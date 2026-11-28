@@ -1,4 +1,6 @@
 //! Dev-only OIDC IdP: pick a username, get tokens, logout clears session.
+// Every unsafe block states its invariant (#87 F56).
+#![warn(clippy::undocumented_unsafe_blocks)]
 
 mod server;
 

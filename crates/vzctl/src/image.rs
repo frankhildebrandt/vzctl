@@ -2820,6 +2820,7 @@ mod tests {
     #[test]
     fn progress_env_enabled_accepts_truthy_values() {
         // Isolate from ambient env in the test process.
+        let _env = crate::test_env::lock();
         let previous = std::env::var_os("VZCTL_PROGRESS");
         std::env::remove_var("VZCTL_PROGRESS");
         assert!(!progress_env_enabled());

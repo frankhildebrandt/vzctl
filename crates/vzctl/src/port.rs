@@ -114,10 +114,7 @@ fn list(
                         if items.is_empty() {
                             println!("No port forwards");
                         } else {
-                            println!(
-                                "{:<17} {:<18} {:<12} {}",
-                                "BIND", "TARGET", "STATE", "SOURCE"
-                            );
+                            println!("{:<17} {:<18} {:<12} SOURCE", "BIND", "TARGET", "STATE");
                             for item in items {
                                 println!(
                                     "{:<17} {:<18} {:<12} {}",

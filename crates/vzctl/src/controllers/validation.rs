@@ -46,119 +46,6 @@ fn loopback(value: &str) -> bool {
         })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn loopback_origins_require_advertised_address_even_without_port() {
-        for endpoint in [
-            "http://localhost/",
-            "https://LOCALHOST",
-            "http://127.0.0.1/",
-            "http://[::1]",
-            "https://[::1]/",
-            "[::1]:5432",
-            "http://[::ffff:127.0.0.1]/",
-            "http://app.localhost:9000",
-        ] {
-            assert!(loopback(endpoint), "{endpoint}");
-        }
-        for endpoint in [
-            "http://objects:9000",
-            "http://[2001:db8::1]/",
-            "db.lan.demo.vz.test:5432",
-        ] {
-            assert!(!loopback(endpoint), "{endpoint}");
-        }
-        for endpoint in ["http://127.1/", "http://2130706433/"] {
-            assert!(
-                !super::super::s3::valid_endpoint(endpoint),
-                "ambiguous numeric hosts must be rejected"
-            );
-        }
-    }
-
-    #[test]
-    fn remote_claim_cannot_advertise_loopback_or_omit_address() {
-        let mut environment: Environment = serde_yaml::from_str(include_str!(
-            "../../tests/fixtures/validate/valid-kubernetes.yaml"
-        ))
-        .unwrap();
-        environment.spec.service_claims.insert(
-            "files".into(),
-            serde_json::from_value(serde_json::json!({
-                "kind":"s3","bucket":"app-files","consumers":[{"vm":"kube-worker"}]
-            }))
-            .unwrap(),
-        );
-        for endpoint in [
-            "http://localhost/",
-            "http://[::1]",
-            "http://127.0.0.1:9000/",
-        ] {
-            environment.spec.service_providers.insert(
-                "objects".into(),
-                serde_json::from_value(serde_json::json!({
-                    "kind":"s3","via":"kube-server","endpoint":endpoint,"implementation":"minio",
-                    "accessKeyFile":"access","secretKeyFile":"secret"
-                }))
-                .unwrap(),
-            );
-            assert!(
-                validate_config(&environment)
-                    .iter()
-                    .any(|i| i.message.contains("advertiseEndpoint")),
-                "{endpoint}"
-            );
-            let provider = environment
-                .spec
-                .service_providers
-                .get_mut("objects")
-                .unwrap();
-            provider.advertise_endpoint = Some("http://[::1]/".into());
-            assert!(validate_config(&environment)
-                .iter()
-                .any(|i| i.message.contains("advertiseEndpoint")));
-            environment
-                .spec
-                .service_providers
-                .get_mut("objects")
-                .unwrap()
-                .advertise_endpoint = Some("http://objects.lan.example.test:9000".into());
-            assert!(validate_config(&environment).is_empty());
-        }
-    }
-    #[test]
-    fn distinct_provider_vms_may_use_the_same_loopback_address_and_database_name() {
-        let mut environment: Environment = serde_yaml::from_str(include_str!(
-            "../../tests/fixtures/validate/valid-kubernetes.yaml"
-        ))
-        .unwrap();
-        for (name, vm) in [("first", "kube-server"), ("second", "kube-worker")] {
-            environment.spec.service_providers.insert(name.into(),serde_json::from_value(serde_json::json!({
-                "kind":"postgres","via":vm,"endpoint":"127.0.0.1:5432","adminUser":"postgres","passwordFile":"admin"
-            })).unwrap());
-            environment.spec.service_claims.insert(
-                name.into(),
-                serde_json::from_value(serde_json::json!({
-                    "kind":"postgres","database":"app","provider":name
-                }))
-                .unwrap(),
-            );
-        }
-        assert!(validate_config(&environment).is_empty());
-        environment
-            .spec
-            .service_providers
-            .get_mut("second")
-            .unwrap()
-            .via = Some("kube-server".into());
-        assert!(validate_config(&environment)
-            .iter()
-            .any(|issue| issue.message.contains("already declares")));
-    }
-}
 pub(crate) fn validate_config(environment: &Environment) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
     let mut issue = |path: String, message: &str| {
@@ -460,4 +347,118 @@ pub(crate) fn validate_config(environment: &Environment) -> Vec<ValidationIssue>
         }
     }
     issues
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loopback_origins_require_advertised_address_even_without_port() {
+        for endpoint in [
+            "http://localhost/",
+            "https://LOCALHOST",
+            "http://127.0.0.1/",
+            "http://[::1]",
+            "https://[::1]/",
+            "[::1]:5432",
+            "http://[::ffff:127.0.0.1]/",
+            "http://app.localhost:9000",
+        ] {
+            assert!(loopback(endpoint), "{endpoint}");
+        }
+        for endpoint in [
+            "http://objects:9000",
+            "http://[2001:db8::1]/",
+            "db.lan.demo.vz.test:5432",
+        ] {
+            assert!(!loopback(endpoint), "{endpoint}");
+        }
+        for endpoint in ["http://127.1/", "http://2130706433/"] {
+            assert!(
+                !super::super::s3::valid_endpoint(endpoint),
+                "ambiguous numeric hosts must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn remote_claim_cannot_advertise_loopback_or_omit_address() {
+        let mut environment: Environment = serde_yaml::from_str(include_str!(
+            "../../tests/fixtures/validate/valid-kubernetes.yaml"
+        ))
+        .unwrap();
+        environment.spec.service_claims.insert(
+            "files".into(),
+            serde_json::from_value(serde_json::json!({
+                "kind":"s3","bucket":"app-files","consumers":[{"vm":"kube-worker"}]
+            }))
+            .unwrap(),
+        );
+        for endpoint in [
+            "http://localhost/",
+            "http://[::1]",
+            "http://127.0.0.1:9000/",
+        ] {
+            environment.spec.service_providers.insert(
+                "objects".into(),
+                serde_json::from_value(serde_json::json!({
+                    "kind":"s3","via":"kube-server","endpoint":endpoint,"implementation":"minio",
+                    "accessKeyFile":"access","secretKeyFile":"secret"
+                }))
+                .unwrap(),
+            );
+            assert!(
+                validate_config(&environment)
+                    .iter()
+                    .any(|i| i.message.contains("advertiseEndpoint")),
+                "{endpoint}"
+            );
+            let provider = environment
+                .spec
+                .service_providers
+                .get_mut("objects")
+                .unwrap();
+            provider.advertise_endpoint = Some("http://[::1]/".into());
+            assert!(validate_config(&environment)
+                .iter()
+                .any(|i| i.message.contains("advertiseEndpoint")));
+            environment
+                .spec
+                .service_providers
+                .get_mut("objects")
+                .unwrap()
+                .advertise_endpoint = Some("http://objects.lan.example.test:9000".into());
+            assert!(validate_config(&environment).is_empty());
+        }
+    }
+    #[test]
+    fn distinct_provider_vms_may_use_the_same_loopback_address_and_database_name() {
+        let mut environment: Environment = serde_yaml::from_str(include_str!(
+            "../../tests/fixtures/validate/valid-kubernetes.yaml"
+        ))
+        .unwrap();
+        for (name, vm) in [("first", "kube-server"), ("second", "kube-worker")] {
+            environment.spec.service_providers.insert(name.into(),serde_json::from_value(serde_json::json!({
+                "kind":"postgres","via":vm,"endpoint":"127.0.0.1:5432","adminUser":"postgres","passwordFile":"admin"
+            })).unwrap());
+            environment.spec.service_claims.insert(
+                name.into(),
+                serde_json::from_value(serde_json::json!({
+                    "kind":"postgres","database":"app","provider":name
+                }))
+                .unwrap(),
+            );
+        }
+        assert!(validate_config(&environment).is_empty());
+        environment
+            .spec
+            .service_providers
+            .get_mut("second")
+            .unwrap()
+            .via = Some("kube-server".into());
+        assert!(validate_config(&environment)
+            .iter()
+            .any(|issue| issue.message.contains("already declares")));
+    }
 }

@@ -7,11 +7,15 @@ pub(super) fn run_self_retrying(
     retryable: impl Fn(&Failure) -> bool,
     progress: &mut ProgressReporter,
 ) -> Result<Value, Failure> {
-    let deadline = Instant::now() + budget;
+    let retry_until = Instant::now() + budget;
     loop {
         match run_self(args, progress) {
             Ok(value) => return Ok(value),
-            Err(failure) if retryable(&failure) && Instant::now() < deadline => {
+            Err(failure)
+                if retryable(&failure)
+                    && Instant::now() < retry_until
+                    && !deadline::current().is_some_and(|deadline| deadline.expired()) =>
+            {
                 std::thread::sleep(Duration::from_secs(2));
             }
             Err(failure) => return Err(failure),
@@ -144,14 +148,16 @@ pub(super) fn rpc_timeout_secs(method: &str, params: &Value) -> u64 {
             .and_then(Value::as_u64)
             .map(|ms| (ms / 1000).saturating_add(10).max(15))
             .unwrap_or(40)
-    } else if let Some(timeout) = edge_reconcile_rpc_timeout_secs(method) {
-        timeout
     } else {
-        10
+        edge_reconcile_rpc_timeout_secs(method).unwrap_or(10)
     }
 }
 
 pub(super) fn run_self(args: &[&str], progress: &mut ProgressReporter) -> Result<Value, Failure> {
+    let deadline = deadline::current();
+    if let Some(deadline) = deadline.as_ref().filter(|deadline| deadline.expired()) {
+        return Err(deadline.failure());
+    }
     let executable = std::env::current_exe()
         .map_err(|error| Failure::new(EXIT_STEP, format!("resolve vzctl executable: {error}")))?;
     let pipe_stderr = progress.pipe_subprocess_stderr();
@@ -191,26 +197,39 @@ pub(super) fn run_self(args: &[&str], progress: &mut ProgressReporter) -> Result
     } else {
         None
     };
-    let mut stdout = Vec::new();
-    child
-        .stdout
-        .as_mut()
-        .ok_or_else(|| {
+    let mut child_stdout = child.stdout.take().ok_or_else(|| {
+        Failure::new(
+            EXIT_STEP,
+            format!("vzctl {}: missing stdout", args.join(" ")),
+        )
+    })?;
+    // Read stdout off-thread so the wait below can enforce the step deadline.
+    let stdout_thread = std::thread::spawn(move || {
+        let mut stdout = Vec::new();
+        child_stdout.read_to_end(&mut stdout).map(|_| stdout)
+    });
+    let status = match deadline::wait_child(&mut child, deadline.as_ref()) {
+        Ok(status) => status,
+        Err(failure) => {
+            // Child terminated; do not block on pipes a grandchild might hold.
+            progress.log(format!("{} (vzctl {})", failure.message, args.join(" ")));
+            return Err(failure);
+        }
+    };
+    let stdout = stdout_thread
+        .join()
+        .map_err(|_| {
             Failure::new(
                 EXIT_STEP,
-                format!("vzctl {}: missing stdout", args.join(" ")),
+                format!("read vzctl {} stdout: reader panicked", args.join(" ")),
             )
         })?
-        .read_to_end(&mut stdout)
         .map_err(|error| {
             Failure::new(
                 EXIT_STEP,
                 format!("read vzctl {} stdout: {error}", args.join(" ")),
             )
         })?;
-    let status = child.wait().map_err(|error| {
-        Failure::new(EXIT_STEP, format!("wait vzctl {}: {error}", args.join(" ")))
-    })?;
     if let Some(handle) = stderr_thread {
         let _ = handle.join();
     }

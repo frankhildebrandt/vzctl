@@ -166,7 +166,7 @@ fn stage_release(
     dest: &Path,
     fetch: &mut impl FnMut(&str, &str, &Path) -> Result<(), GuestUtilsError>,
 ) -> Result<String, GuestUtilsError> {
-    let archive_name = iwatch_archive_name(&version);
+    let archive_name = iwatch_archive_name(version);
     let work = dest.parent().unwrap_or(dest).join("iwatch-download");
     fs::create_dir_all(&work)
         .map_err(|error| GuestUtilsError::new(format!("iwatch work dir: {error}")))?;
@@ -390,6 +390,7 @@ mod tests {
 
     #[test]
     fn version_string_uses_env_pin() {
+        let _env = crate::test_env::lock();
         std::env::set_var("VZCTL_IWATCH_VERSION", "v9.9.9");
         let version = iwatch_version_string().unwrap();
         std::env::remove_var("VZCTL_IWATCH_VERSION");
@@ -651,6 +652,7 @@ dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd  iwatch_1.2.3_d
         let src = dir.join("src-iwatch");
         let dest = dir.join("iwatch");
         fs::write(&src, b"iwatch-bin").unwrap();
+        let _env = crate::test_env::lock();
         std::env::set_var("VZCTL_IWATCH_BIN", &src);
         let sha = stage_iwatch_binary(&dest).unwrap();
         std::env::remove_var("VZCTL_IWATCH_BIN");

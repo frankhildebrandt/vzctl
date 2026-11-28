@@ -203,6 +203,20 @@ fn public_url(value: &str) -> Value {
     json!(value)
 }
 
+/// Kubernetes issue codes passed through verbatim; anything else is reported
+/// as `UnknownKubernetesIssue`.
+const KNOWN_KUBERNETES_ISSUE_CODES: &[&str] = &[
+    "NodeInventoryUnavailable",
+    "InvalidNodeInventory",
+    "ResourceReadFailed",
+    "InvalidResourceInventory",
+    "ManifestReadFailed",
+    "NodesNotReadyAtPinnedVersion",
+    "ResourceMissing",
+    "OwnershipConflict",
+    "ResourceDrift",
+];
+
 fn kubernetes_issues(value: &Value) -> Value {
     json!(value
         .as_array()
@@ -211,20 +225,10 @@ fn kubernetes_issues(value: &Value) -> Value {
         .take(256)
         .map(|issue| {
             let mut result = select(issue, &["operation", "file", "kind", "name", "namespace"]);
-            result["code"] = json!(match issue["code"].as_str() {
-                Some(
-                    code @ ("NodeInventoryUnavailable"
-                    | "InvalidNodeInventory"
-                    | "ResourceReadFailed"
-                    | "InvalidResourceInventory"
-                    | "ManifestReadFailed"
-                    | "NodesNotReadyAtPinnedVersion"
-                    | "ResourceMissing"
-                    | "OwnershipConflict"
-                    | "ResourceDrift"),
-                ) => code,
-                _ => "UnknownKubernetesIssue",
-            });
+            result["code"] = json!(issue["code"]
+                .as_str()
+                .filter(|code| KNOWN_KUBERNETES_ISSUE_CODES.contains(code))
+                .unwrap_or("UnknownKubernetesIssue"));
             result
         })
         .collect::<Vec<_>>())
@@ -375,7 +379,9 @@ fn collect_with_timeout(cli: &VzctlCli, args: &[&str], timeout: Duration) -> Res
     let result = (|| {
         let mut stdout = child.stdout.take().ok_or("missing vzctl output")?;
         let fd = stdout.as_raw_fd();
+        // SAFETY: F_GETFL/F_SETFL on a descriptor owned by the live ChildStdout; integer-only syscalls.
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        // SAFETY: same live descriptor; sets O_NONBLOCK on our own pipe end.
         if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
             return Err("cannot read bounded vzctl output".into());
         }

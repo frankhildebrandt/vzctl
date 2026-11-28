@@ -194,10 +194,10 @@ pub(crate) fn resolve_nats_source(
     })
 }
 
-fn sql_type_config<'a>(
-    environment: &'a Environment,
+fn sql_type_config(
+    environment: &Environment,
     source_type: SourceType,
-) -> Result<&'a SqlDataSourceTypeConfig, String> {
+) -> Result<&SqlDataSourceTypeConfig, String> {
     let data_sources = &environment.spec.observability.data_sources;
     match source_type {
         SourceType::Postgres => data_sources

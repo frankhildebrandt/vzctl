@@ -79,6 +79,8 @@ pub(crate) fn cloud_init_fqdn(vm_id: &str) -> String {
     }
 }
 
+// Flat CLI-option plumbing; bundling into a struct is phase-2 refactoring (#87).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_cloud_init_seed(
     backend: &dyn VmDiskBackend,
     bundle_path: &Path,

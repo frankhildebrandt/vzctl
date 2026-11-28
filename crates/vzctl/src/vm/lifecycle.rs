@@ -158,10 +158,8 @@ pub(super) fn delete_vm(id: &str, force: bool, socket_path: &Path) -> Result<Val
             Failure::new(EXIT_VM_DISK, format!("purge {}: {error}", bundle.display()))
         })?;
         true
-    } else if manifest.is_some() {
-        true
     } else {
-        false
+        manifest.is_some()
     };
 
     let message = if purged {

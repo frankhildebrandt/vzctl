@@ -542,7 +542,7 @@ fn reverse_zones_for_cidr(cidr: &str) -> Result<Vec<String>, Failure> {
             format!("CIDR must use its network address: {cidr}"),
         ));
     }
-    let zone_octets = ((prefix + 7) / 8).min(3);
+    let zone_octets = prefix.div_ceil(8).min(3);
     let zone_bits = zone_octets * 8;
     let count = if prefix >= zone_bits {
         1
@@ -1239,6 +1239,7 @@ fn allow_uid() -> Result<u32, Failure> {
             )
         });
     }
+    // SAFETY: getuid/geteuid take no arguments, cannot fail and touch no memory.
     let uid = unsafe { libc::getuid() };
     if uid == 0 {
         return Err(Failure::new(
@@ -2389,6 +2390,7 @@ mod tests {
     #[test]
     fn doctor_bind_helper_check_reports_missing_without_socket() {
         // Unprivileged guest-port override → ok without LaunchDaemon.
+        let _env = crate::test_env::lock();
         std::env::set_var("VZCTL_DNS_GUEST_PORT", "15353");
         let check = doctor_bind_helper_check();
         std::env::remove_var("VZCTL_DNS_GUEST_PORT");

@@ -905,6 +905,7 @@ fn live_configmap_ssa_contract() {
     let meta = fs::symlink_metadata(path).expect("plan metadata");
     assert!(
         meta.is_file()
+            // SAFETY: getuid/geteuid take no arguments, cannot fail and touch no memory.
             && meta.uid() == unsafe { libc::geteuid() }
             && path.canonicalize().ok().as_deref() == Some(path)
             && meta.permissions().mode() & 0o077 == 0

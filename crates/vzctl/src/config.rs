@@ -10,6 +10,12 @@ use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod writer;
+
+#[cfg(test)]
+pub(crate) use writer::serialize_environment_yaml;
+pub(crate) use writer::{update_environment_file, write_environment_atomic};
+
 const API_VERSION: &str = "vzctl.dev/v1";
 const CONFIG_FILE: &str = "hypernetwork.config.yaml";
 const EXIT_USAGE: u8 = 2;
@@ -211,22 +217,13 @@ pub(crate) struct ResilienceConfig {
     pub(crate) network: NetworkResilienceConfig,
 }
 
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NetworkResilienceConfig {
     #[serde(default, rename = "egressProbe")]
     pub(crate) egress_probe: EgressProbeConfig,
     #[serde(default, rename = "restartVMsOnStuckEgress")]
     pub(crate) restart_vms_on_stuck_egress: bool,
-}
-
-impl Default for NetworkResilienceConfig {
-    fn default() -> Self {
-        Self {
-            egress_probe: EgressProbeConfig::default(),
-            restart_vms_on_stuck_egress: false,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
@@ -2275,18 +2272,17 @@ fn validate_volume_keys(
             None => {
                 // Relative path without config dir (string-only validate): skip existence.
             }
-            Some(candidate) => {
-                if !candidate.is_dir() {
-                    issues.push(ValidationIssue::new(
-                        base,
-                        format!(
-                            "volume path {:?} is not an existing directory",
-                            candidate.display()
-                        ),
-                        "semantic",
-                    ));
-                }
+            Some(candidate) if !candidate.is_dir() => {
+                issues.push(ValidationIssue::new(
+                    base,
+                    format!(
+                        "volume path {:?} is not an existing directory",
+                        candidate.display()
+                    ),
+                    "semantic",
+                ));
             }
+            Some(_) => {}
         }
     }
 }
@@ -2874,99 +2870,6 @@ fn offset_ip(cidr: Ipv4Net, offset: u32) -> Result<Ipv4Addr, String> {
         return Err(format!("host offset {offset} out of range for {cidr}"));
     }
     Ok(Ipv4Addr::from(candidate))
-}
-
-pub(crate) fn serialize_environment_yaml(environment: &Environment) -> String {
-    let spec = &environment.spec;
-    let mut spec_map = serde_json::Map::new();
-    spec_map.insert("project".to_string(), json!(spec.project));
-    spec_map.insert("domain".to_string(), json!(spec.domain));
-    spec_map.insert("dns".to_string(), serde_json::to_value(&spec.dns).unwrap());
-    spec_map.insert(
-        "images".to_string(),
-        serde_json::to_value(&spec.images).unwrap(),
-    );
-    spec_map.insert(
-        "networks".to_string(),
-        serde_json::to_value(&spec.networks).unwrap(),
-    );
-    spec_map.insert("routes".to_string(), json!(spec.routes));
-    spec_map.insert("policies".to_string(), json!(spec.policies));
-    if !spec.volumes.is_empty() {
-        spec_map.insert(
-            "volumes".to_string(),
-            serde_json::to_value(&spec.volumes).unwrap(),
-        );
-    }
-    if !spec.ports.is_empty() {
-        spec_map.insert("ports".to_string(), json!(spec.ports));
-    }
-    if spec.certs.is_some() {
-        spec_map.insert(
-            "certs".to_string(),
-            serde_json::to_value(&spec.certs).unwrap(),
-        );
-    }
-    if spec.ingress.is_some() {
-        spec_map.insert(
-            "ingress".to_string(),
-            serde_json::to_value(&spec.ingress).unwrap(),
-        );
-    }
-    if spec.oidc.is_some() {
-        spec_map.insert(
-            "oidc".to_string(),
-            serde_json::to_value(&spec.oidc).unwrap(),
-        );
-    }
-    if !spec.observability.probes.is_empty() || !spec.observability.data_sources.is_empty() {
-        spec_map.insert(
-            "observability".to_string(),
-            serde_json::to_value(&spec.observability).unwrap(),
-        );
-    }
-    spec_map.insert(
-        "resilience".to_string(),
-        serde_json::to_value(&spec.resilience).unwrap(),
-    );
-    spec_map.insert("vms".to_string(), serde_json::to_value(&spec.vms).unwrap());
-
-    let document = json!({
-        "apiVersion": "hypernetwork/v1",
-        "kind": "Environment",
-        "metadata": { "name": environment.metadata.name },
-        "spec": Value::Object(spec_map),
-    });
-    serde_yaml::to_string(&document).expect("hypernetwork environment always serializes to YAML")
-}
-
-pub(crate) fn write_environment_atomic(
-    path: &Path,
-    environment: &Environment,
-) -> Result<Environment, Vec<ValidationIssue>> {
-    let config_dir = path.parent();
-    let yaml = serialize_environment_yaml(environment);
-    let validated = validate_source_with_base(&yaml, config_dir.as_deref())?;
-    let tmp_path = path.with_extension("yaml.tmp");
-    fs::write(&tmp_path, yaml).map_err(|error| {
-        vec![ValidationIssue::new(
-            "$",
-            format!("cannot write {}: {error}", tmp_path.display()),
-            "io",
-        )]
-    })?;
-    fs::rename(&tmp_path, path).map_err(|error| {
-        vec![ValidationIssue::new(
-            "$",
-            format!(
-                "cannot rename {} to {}: {error}",
-                tmp_path.display(),
-                path.display()
-            ),
-            "io",
-        )]
-    })?;
-    Ok(validated)
 }
 
 pub(crate) struct AddVmOptions {
@@ -4328,7 +4231,9 @@ spec:
         let environment = scaffold_environment("lab", "10.80.0.0/24").unwrap();
         let yaml = serialize_environment_yaml(&environment);
         assert!(yaml.contains("apiVersion: hypernetwork/v1"));
-        assert!(yaml.contains("resilience:"));
+        // Serde defaults are not spelled out (#87 F49 minimal output).
+        assert!(!yaml.contains("null"));
+        assert!(!yaml.contains("serviceClaims"));
         validate_source(&yaml).unwrap();
     }
 }

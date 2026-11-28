@@ -28,6 +28,11 @@ impl LeaseHeartbeat {
                 receiver.recv_timeout(interval),
                 Err(mpsc::RecvTimeoutError::Timeout)
             ) {
+                // A step stuck past its deadline must not hold the lease forever.
+                if let Some(failure) = deadline::heartbeat_expired() {
+                    *reported_failure.lock().unwrap() = Some(failure);
+                    break;
+                }
                 if let Err(error) = rpc(&socket, "stack.heartbeat", params.clone()) {
                     *reported_failure.lock().unwrap() = Some(Failure::new(
                         EXIT_LEASE,

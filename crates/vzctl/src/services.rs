@@ -323,6 +323,7 @@ fn supervisor_socket_path() -> PathBuf {
 }
 
 fn launchd_domain() -> String {
+    // SAFETY: getuid/geteuid take no arguments, cannot fail and touch no memory.
     let uid = unsafe { libc::getuid() };
     format!("gui/{uid}")
 }
@@ -503,10 +504,8 @@ fn collect_status() -> Result<Vec<ServiceStatus>, Failure> {
 
 fn stop_vm_helpers() -> Result<(), Failure> {
     let socket = supervisor_socket_path();
-    if supervisor_reachable(&socket) {
-        if stop_vm_helpers_via_supervisor(&socket).is_ok() {
-            return Ok(());
-        }
+    if supervisor_reachable(&socket) && stop_vm_helpers_via_supervisor(&socket).is_ok() {
+        return Ok(());
     }
     stop_vm_helpers_via_signal()
 }
@@ -551,6 +550,7 @@ fn stop_vm_helpers_via_supervisor(socket_path: &Path) -> Result<(), Failure> {
 }
 
 fn stop_vm_helpers_via_signal() -> Result<(), Failure> {
+    // SAFETY: getuid/geteuid take no arguments, cannot fail and touch no memory.
     let uid = unsafe { libc::getuid() };
     let output = Command::new("/usr/bin/pgrep")
         .args(["-U", &uid.to_string(), "-x", "vz-helper"])
@@ -651,9 +651,7 @@ fn stop_one(spec: ServiceSpec) -> Result<ServiceChange, Failure> {
         if spec.id == ServiceId::Net {
             return Err(Failure::new(
                 EXIT_SERVICES,
-                format!(
-                    "vz-net did not exit cleanly after bootout; refusing SIGKILL (would orphan CIDRs until reboot)"
-                ),
+                "vz-net did not exit cleanly after bootout; refusing SIGKILL (would orphan CIDRs until reboot)".to_string(),
             ));
         }
         return Err(Failure::new(
@@ -858,8 +856,8 @@ fn emit_status(format: Format, statuses: Vec<ServiceStatus>) -> ExitCode {
     match format {
         Format::Human => {
             println!(
-                "{:<12} {:<22} {:<8} {:<12} {}",
-                "SERVICE", "LABEL", "LOADED", "SOCKET", "PLIST"
+                "{:<12} {:<22} {:<8} {:<12} PLIST",
+                "SERVICE", "LABEL", "LOADED", "SOCKET"
             );
             for status in &statuses {
                 let socket = status

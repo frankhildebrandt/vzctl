@@ -67,8 +67,8 @@ pub(crate) fn print_image_list_human(result: &image::ListResult) {
         println!("(no local images)");
     } else {
         println!(
-            "{:<24} {:<10} {:<8} {:<8} {}",
-            "ALIAS", "STATE", "BAKED", "SEALED", "PATH"
+            "{:<24} {:<10} {:<8} {:<8} PATH",
+            "ALIAS", "STATE", "BAKED", "SEALED"
         );
         for image in &result.images {
             let state = if image.sealed {

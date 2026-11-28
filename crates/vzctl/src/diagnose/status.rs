@@ -27,7 +27,9 @@ pub(super) fn collect(
     let result = (|| {
         let mut stdout = child.stdout.take().ok_or(())?;
         let fd = stdout.as_raw_fd();
+        // SAFETY: F_GETFL/F_SETFL on a descriptor owned by the live ChildStdout; integer-only syscalls.
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        // SAFETY: same live descriptor; sets O_NONBLOCK on our own pipe end.
         if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
             return Err(());
         }
@@ -87,6 +89,20 @@ fn conditions(value: &Value) -> Value {
         .map(|v| selected(v, &["type", "status", "reason"]))
         .collect::<Vec<_>>())
 }
+
+/// Kubernetes issue codes passed through verbatim; anything else is reported
+/// as `UnknownKubernetesIssue`.
+const KNOWN_KUBERNETES_ISSUE_CODES: &[&str] = &[
+    "NodeInventoryUnavailable",
+    "InvalidNodeInventory",
+    "ResourceReadFailed",
+    "InvalidResourceInventory",
+    "ManifestReadFailed",
+    "NodesNotReadyAtPinnedVersion",
+    "ResourceMissing",
+    "OwnershipConflict",
+    "ResourceDrift",
+];
 
 pub(super) fn project(envelope: &Value, group: &str) -> Value {
     let data = &envelope["data"];
@@ -172,20 +188,10 @@ pub(super) fn project(envelope: &Value, group: &str) -> Value {
                     .map(|issue| {
                         let mut item =
                             selected(issue, &["operation", "file", "kind", "name", "namespace"]);
-                        item["code"] = json!(match issue["code"].as_str() {
-                            Some(
-                                code @ ("NodeInventoryUnavailable"
-                                | "InvalidNodeInventory"
-                                | "ResourceReadFailed"
-                                | "InvalidResourceInventory"
-                                | "ManifestReadFailed"
-                                | "NodesNotReadyAtPinnedVersion"
-                                | "ResourceMissing"
-                                | "OwnershipConflict"
-                                | "ResourceDrift"),
-                            ) => code,
-                            _ => "UnknownKubernetesIssue",
-                        });
+                        item["code"] = json!(issue["code"]
+                            .as_str()
+                            .filter(|code| KNOWN_KUBERNETES_ISSUE_CODES.contains(code))
+                            .unwrap_or("UnknownKubernetesIssue"));
                         item
                     })
                     .collect::<Vec<_>>());

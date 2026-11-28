@@ -210,7 +210,7 @@ fn print_reconcile(mode: &str) {
             "Create missing resources and start stopped VMs. Does not delete. `--force` skips confirmations."
         }
         "apply" => {
-            "Reconcile drift. Breaking VM/net recreate needs confirm or `--force`.\nIncomplete journal: `--resume` or `--abort` (exit 5). Lease held: exit 6."
+            "Reconcile drift. Breaking VM/net recreate needs confirm or `--force`.\nIncomplete journal: `--resume` or `--abort` (exit 5). Lease held: exit 6.\nStep timeout (exit 24): `VZCTL_STEP_TIMEOUT[_<STEP>]=<seconds>`, 0 disables."
         }
         "down" => {
             "Graceful stop in reverse dependsOn order. `--purge` SIGKILLs helpers and deletes managed resources."

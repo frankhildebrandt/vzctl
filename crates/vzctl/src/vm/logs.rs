@@ -1,5 +1,7 @@
 use super::*;
 
+// Flat CLI-option plumbing; bundling into a struct is phase-2 refactoring (#87).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn logs_vm(
     id: &str,
     follow: bool,
@@ -107,7 +109,7 @@ pub(super) fn read_serial_tail(path: &Path, tail: usize) -> Result<(Vec<String>,
             format!("cannot read serial log {}: {error}", path.display()),
         )
     })?;
-    let all: Vec<(String, bool)> = content.lines().map(|line| redact_log_line(line)).collect();
+    let all: Vec<(String, bool)> = content.lines().map(redact_log_line).collect();
     let start = all.len().saturating_sub(tail);
     let mut redacted = 0usize;
     let lines = all[start..]
@@ -316,6 +318,8 @@ pub(super) fn restart_guest_log_source(
     Ok(())
 }
 
+// Flat CLI-option plumbing; bundling into a struct is phase-2 refactoring (#87).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn guest_logs_vm(
     id: &str,
     source: &str,
@@ -420,6 +424,8 @@ pub(super) fn guest_logs_vm(
     }))
 }
 
+// Flat CLI-option plumbing; bundling into a struct is phase-2 refactoring (#87).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn follow_guest_logs(
     id: &str,
     source: &str,
