@@ -783,3 +783,104 @@ fn logs_reads_serial_tail() {
     assert_eq!(envelope["summary"]["redacted"], 1);
     assert_eq!(envelope["log"]["path"], path.display().to_string());
 }
+
+fn mux_frame(frame_type: u8, payload: &[u8]) -> Vec<u8> {
+    let mut frame = vec![frame_type];
+    frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    frame.extend_from_slice(payload);
+    frame
+}
+
+#[test]
+fn frame_reader_reassembles_frames_split_across_reads() {
+    let mut bytes = mux_frame(MUX_STDOUT, b"hello");
+    bytes.extend(mux_frame(MUX_STDOUT, b""));
+    bytes.extend(mux_frame(MUX_EXIT, &7_i32.to_le_bytes()));
+    let mut reader = FrameReader::default();
+    let mut frames = Vec::new();
+    // Byte-at-a-time is the worst case of a non-blocking socket.
+    for byte in bytes {
+        reader.push(&[byte]);
+        while let Some(frame) = reader.next_frame().unwrap() {
+            frames.push(frame);
+        }
+    }
+    assert_eq!(
+        frames,
+        vec![
+            (MUX_STDOUT, b"hello".to_vec()),
+            (MUX_STDOUT, Vec::new()),
+            (MUX_EXIT, 7_i32.to_le_bytes().to_vec()),
+        ]
+    );
+}
+
+#[test]
+fn frame_reader_rejects_oversized_frames() {
+    let mut reader = FrameReader::default();
+    let mut header = vec![MUX_STDOUT];
+    header.extend_from_slice(&(2_u32 * 1024 * 1024).to_le_bytes());
+    reader.push(&header);
+    assert!(reader.next_frame().is_err());
+}
+
+#[test]
+fn mux_framing_writes_stdout_and_reports_exit() {
+    let mut framing = Framing::Mux(FrameReader::default());
+    let mut stdout = Vec::new();
+    let mut bytes = mux_frame(MUX_STDOUT, b"out");
+    bytes.extend(mux_frame(MUX_EXIT, &300_i32.to_le_bytes()));
+    let (first, rest) = bytes.split_at(4);
+    assert_eq!(framing.on_output(first, &mut stdout).unwrap(), None);
+    assert_eq!(framing.on_output(rest, &mut stdout).unwrap(), Some(255));
+    assert_eq!(stdout, b"out");
+    assert!(
+        framing.on_hangup().is_err(),
+        "hangup without exit is an error"
+    );
+    assert_eq!(Framing::Raw.on_hangup().unwrap(), 0);
+}
+
+#[test]
+fn mux_framing_rejects_unknown_frames() {
+    let mut framing = Framing::Mux(FrameReader::default());
+    let mut stdout = Vec::new();
+    assert!(framing
+        .on_output(&mux_frame(0x7f, b"?"), &mut stdout)
+        .is_err());
+}
+
+#[test]
+fn raw_framing_passes_bytes_through() {
+    let mut framing = Framing::Raw;
+    let mut stdout = Vec::new();
+    assert_eq!(
+        framing.on_output(b"\x1b[0mlogin:", &mut stdout).unwrap(),
+        None
+    );
+    assert_eq!(stdout, b"\x1b[0mlogin:");
+}
+
+#[test]
+fn mux_frames_written_on_nonblocking_socket_arrive_intact() {
+    use std::io::Read;
+    let (mut writer, mut reader) = UnixStream::pair().unwrap();
+    writer.set_nonblocking(true).unwrap();
+    let payload = vec![b'x'; 512 * 1024];
+    let sender = thread::spawn(move || {
+        write_mux_frame(&mut writer, MUX_STDIN, &payload).unwrap();
+        write_mux_frame(&mut writer, MUX_STDIN_EOF, &[]).unwrap();
+    });
+    let mut received = Vec::new();
+    reader.read_to_end(&mut received).unwrap();
+    sender.join().unwrap();
+    let mut frames = FrameReader::default();
+    frames.push(&received);
+    let (frame_type, data) = frames.next_frame().unwrap().unwrap();
+    assert_eq!(frame_type, MUX_STDIN);
+    assert_eq!(data.len(), 512 * 1024);
+    assert_eq!(
+        frames.next_frame().unwrap(),
+        Some((MUX_STDIN_EOF, Vec::new()))
+    );
+}
