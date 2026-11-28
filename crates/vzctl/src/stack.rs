@@ -1,7 +1,8 @@
 use crate::config::{
     add_mount, add_network, add_vm, add_volume, config_path, remove_mount, remove_network,
-    remove_vm, remove_volume, scaffold_environment, validate_path, write_environment_atomic,
-    AddNetworkOptions, AddVmOptions, Environment, NetworkBackend, NetworkMode, ValidationIssue,
+    remove_vm, remove_volume, scaffold_environment, update_environment_file,
+    write_environment_atomic, AddNetworkOptions, AddVmOptions, NetworkBackend, NetworkMode,
+    ValidationIssue,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -255,15 +256,9 @@ fn vm_add(args: &[String], requested_format: Format) -> ExitCode {
     };
     let format = options.common.format;
     let config_file = config_path(&options.common.config);
-    let mut environment = match load_environment(&config_file, format, "stack.vm.add") {
-        Ok(environment) => environment,
-        Err(code) => return ExitCode::from(code),
-    };
-    if let Err(issues) = add_vm(&mut environment, &options.name, &options.vm) {
-        emit_validation_failure(format, "stack.vm.add", &config_file, &issues);
-        return ExitCode::from(EXIT_INVALID);
-    }
-    match write_environment_atomic(&config_file, &environment) {
+    match update_environment_file(&config_file, |environment| {
+        add_vm(environment, &options.name, &options.vm)
+    }) {
         Ok(validated) => {
             let ip = validated
                 .spec
@@ -301,15 +296,9 @@ fn vm_remove(args: &[String], requested_format: Format) -> ExitCode {
     };
     let format = options.format;
     let config_file = config_path(&options.config);
-    let mut environment = match load_environment(&config_file, format, "stack.vm.remove") {
-        Ok(environment) => environment,
-        Err(code) => return ExitCode::from(code),
-    };
-    if let Err(issues) = remove_vm(&mut environment, &options.name) {
-        emit_validation_failure(format, "stack.vm.remove", &config_file, &issues);
-        return ExitCode::from(EXIT_INVALID);
-    }
-    match write_environment_atomic(&config_file, &environment) {
+    match update_environment_file(&config_file, |environment| {
+        remove_vm(environment, &options.name)
+    }) {
         Ok(_) => {
             emit_success(
                 format,
@@ -478,15 +467,9 @@ fn net_add(args: &[String], requested_format: Format) -> ExitCode {
     };
     let format = options.common.format;
     let config_file = config_path(&options.common.config);
-    let mut environment = match load_environment(&config_file, format, "stack.net.add") {
-        Ok(environment) => environment,
-        Err(code) => return ExitCode::from(code),
-    };
-    if let Err(issues) = add_network(&mut environment, &options.name, &options.network) {
-        emit_validation_failure(format, "stack.net.add", &config_file, &issues);
-        return ExitCode::from(EXIT_INVALID);
-    }
-    match write_environment_atomic(&config_file, &environment) {
+    match update_environment_file(&config_file, |environment| {
+        add_network(environment, &options.name, &options.network)
+    }) {
         Ok(_) => {
             emit_success(
                 format,
@@ -522,15 +505,9 @@ fn net_remove(args: &[String], requested_format: Format) -> ExitCode {
     };
     let format = options.format;
     let config_file = config_path(&options.config);
-    let mut environment = match load_environment(&config_file, format, "stack.net.remove") {
-        Ok(environment) => environment,
-        Err(code) => return ExitCode::from(code),
-    };
-    if let Err(issues) = remove_network(&mut environment, &options.name) {
-        emit_validation_failure(format, "stack.net.remove", &config_file, &issues);
-        return ExitCode::from(EXIT_INVALID);
-    }
-    match write_environment_atomic(&config_file, &environment) {
+    match update_environment_file(&config_file, |environment| {
+        remove_network(environment, &options.name)
+    }) {
         Ok(_) => {
             emit_success(
                 format,
@@ -693,15 +670,9 @@ fn volume_add(args: &[String], requested_format: Format) -> ExitCode {
     };
     let format = options.common.format;
     let config_file = config_path(&options.common.config);
-    let mut environment = match load_environment(&config_file, format, "stack.volume.add") {
-        Ok(environment) => environment,
-        Err(code) => return ExitCode::from(code),
-    };
-    if let Err(issues) = add_volume(&mut environment, &options.name, &options.path) {
-        emit_validation_failure(format, "stack.volume.add", &config_file, &issues);
-        return ExitCode::from(EXIT_INVALID);
-    }
-    match write_environment_atomic(&config_file, &environment) {
+    match update_environment_file(&config_file, |environment| {
+        add_volume(environment, &options.name, &options.path)
+    }) {
         Ok(_) => {
             emit_success(
                 format,
@@ -737,15 +708,9 @@ fn volume_remove(args: &[String], requested_format: Format) -> ExitCode {
     };
     let format = options.format;
     let config_file = config_path(&options.config);
-    let mut environment = match load_environment(&config_file, format, "stack.volume.remove") {
-        Ok(environment) => environment,
-        Err(code) => return ExitCode::from(code),
-    };
-    if let Err(issues) = remove_volume(&mut environment, &options.name) {
-        emit_validation_failure(format, "stack.volume.remove", &config_file, &issues);
-        return ExitCode::from(EXIT_INVALID);
-    }
-    match write_environment_atomic(&config_file, &environment) {
+    match update_environment_file(&config_file, |environment| {
+        remove_volume(environment, &options.name)
+    }) {
         Ok(_) => {
             emit_success(
                 format,
@@ -856,21 +821,15 @@ fn mount_add(args: &[String], requested_format: Format) -> ExitCode {
     };
     let format = options.common.format;
     let config_file = config_path(&options.common.config);
-    let mut environment = match load_environment(&config_file, format, "stack.mount.add") {
-        Ok(environment) => environment,
-        Err(code) => return ExitCode::from(code),
-    };
-    if let Err(issues) = add_mount(
-        &mut environment,
-        &options.vm,
-        &options.source,
-        &options.target,
-        options.read_only,
-    ) {
-        emit_validation_failure(format, "stack.mount.add", &config_file, &issues);
-        return ExitCode::from(EXIT_INVALID);
-    }
-    match write_environment_atomic(&config_file, &environment) {
+    match update_environment_file(&config_file, |environment| {
+        add_mount(
+            environment,
+            &options.vm,
+            &options.source,
+            &options.target,
+            options.read_only,
+        )
+    }) {
         Ok(_) => {
             emit_success(
                 format,
@@ -906,15 +865,9 @@ fn mount_remove(args: &[String], requested_format: Format) -> ExitCode {
     };
     let format = options.common.format;
     let config_file = config_path(&options.common.config);
-    let mut environment = match load_environment(&config_file, format, "stack.mount.remove") {
-        Ok(environment) => environment,
-        Err(code) => return ExitCode::from(code),
-    };
-    if let Err(issues) = remove_mount(&mut environment, &options.vm, &options.target) {
-        emit_validation_failure(format, "stack.mount.remove", &config_file, &issues);
-        return ExitCode::from(EXIT_INVALID);
-    }
-    match write_environment_atomic(&config_file, &environment) {
+    match update_environment_file(&config_file, |environment| {
+        remove_mount(environment, &options.vm, &options.target)
+    }) {
         Ok(_) => {
             emit_success(
                 format,
@@ -1122,16 +1075,6 @@ fn parse_named_remove(args: &[String], usage_label: &str) -> Result<NamedRemoveO
         name,
         format,
     })
-}
-
-fn load_environment(path: &Path, format: Format, command: &str) -> Result<Environment, u8> {
-    match validate_path(path) {
-        Ok(environment) => Ok(environment),
-        Err(issues) => {
-            emit_validation_failure(format, command, path, &issues);
-            Err(EXIT_INVALID)
-        }
-    }
 }
 
 fn next_value(args: &[String], index: usize, message: &str) -> Result<String, Failure> {
