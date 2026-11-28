@@ -389,6 +389,237 @@ const CATALOG: &[CatalogEntry] = &[
     },
 ];
 
+/// How strictly `image pull` checks the OpenPGP signature of upstream
+/// checksum files (F68). `auto` verifies whenever `gpg` is installed and a
+/// signing key is pinned for the source, `require` fails otherwise.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SignatureMode {
+    #[default]
+    Auto,
+    Require,
+    Off,
+}
+
+impl SignatureMode {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "auto" => Some(Self::Auto),
+            "require" => Some(Self::Require),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    /// `VZCTL_IMAGE_SIGNATURE=auto|require|off` (default auto).
+    pub fn from_env() -> Self {
+        std::env::var("VZCTL_IMAGE_SIGNATURE")
+            .ok()
+            .and_then(|value| Self::parse(value.trim()))
+            .unwrap_or_default()
+    }
+}
+
+/// Extra verification for `image pull`: signature mode + optional pinned digest.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PullVerification {
+    pub signature: SignatureMode,
+    /// `(algorithm, lowercase hex)` from `--expect-digest sha256:<hex>`.
+    pub expect_digest: Option<(String, String)>,
+}
+
+impl PullVerification {
+    pub fn parse_expect_digest(value: &str) -> Result<(String, String), String> {
+        let (algorithm, digest) = value
+            .split_once(':')
+            .ok_or_else(|| "--expect-digest needs sha256:<hex> or sha512:<hex>".to_string())?;
+        let algorithm = match algorithm {
+            "sha256" => HashAlgorithm::Sha256,
+            "sha512" => HashAlgorithm::Sha512,
+            other => return Err(format!("unsupported digest algorithm {other:?}")),
+        };
+        let digest = digest.to_ascii_lowercase();
+        if digest.len() != algorithm.hex_len() || !digest.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(format!("invalid {} digest", algorithm.name()));
+        }
+        Ok((algorithm.name().to_string(), digest))
+    }
+
+    fn expected(&self) -> Option<(HashAlgorithm, &str)> {
+        self.expect_digest.as_ref().map(|(algorithm, digest)| {
+            let algorithm = if algorithm == "sha512" {
+                HashAlgorithm::Sha512
+            } else {
+                HashAlgorithm::Sha256
+            };
+            (algorithm, digest.as_str())
+        })
+    }
+}
+
+/// OpenPGP signing keys pinned per checksum source. Only sources whose key
+/// fingerprint has been verified are listed; everything else relies on HTTPS +
+/// the upstream checksum (see docs/images/pull-contract-v1.md).
+struct SignatureSpec {
+    /// Detached ASCII-armored signature for the checksum file.
+    signature_url: String,
+    /// Accepted primary-key fingerprints (uppercase hex, no spaces).
+    fingerprints: &'static [&'static str],
+}
+
+/// Ubuntu Cloud Image Builder (Canonical Internal Cloud Image Builder)
+/// <ubuntu-cloudbuilder-noreply@canonical.com>; issuer fingerprint confirmed
+/// from the published `SHA256SUMS.gpg` (2026-11-28).
+const UBUNTU_CLOUD_IMAGE_KEY: &str = "D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81";
+const KEYSERVER_LOOKUP: &str =
+    "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x";
+
+fn signature_spec(checksum_url: &str) -> Option<SignatureSpec> {
+    if checksum_url.starts_with("https://cloud-images.ubuntu.com/")
+        && checksum_url.ends_with("/SHA256SUMS")
+    {
+        return Some(SignatureSpec {
+            signature_url: format!("{checksum_url}.gpg"),
+            fingerprints: &[UBUNTU_CLOUD_IMAGE_KEY],
+        });
+    }
+    None
+}
+
+fn find_gpg() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path| {
+            std::env::split_paths(&path)
+                .map(|dir| dir.join("gpg"))
+                .collect()
+        })
+        .unwrap_or_default();
+    candidates.push(PathBuf::from("/opt/homebrew/bin/gpg"));
+    candidates.push(PathBuf::from("/usr/local/bin/gpg"));
+    candidates.push(PathBuf::from("/usr/local/MacGPG2/bin/gpg"));
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+/// Parse `gpg --status-fd` output: `Ok(Some(fpr))` for a good signature by a
+/// pinned key, `Err` for a bad signature or an unpinned signer.
+fn evaluate_gpg_status(status: &str, pinned: &[&str]) -> Result<String, String> {
+    if status
+        .lines()
+        .any(|line| line.starts_with("[GNUPG:] BADSIG") || line.starts_with("[GNUPG:] ERRSIG"))
+    {
+        return Err("checksum signature is BAD".into());
+    }
+    let valid = status
+        .lines()
+        .find_map(|line| line.strip_prefix("[GNUPG:] VALIDSIG "))
+        .ok_or_else(|| "no valid signature in gpg output".to_string())?;
+    let fields: Vec<&str> = valid.split_whitespace().collect();
+    let signing = fields.first().copied().unwrap_or("");
+    let primary = fields.last().copied().unwrap_or("");
+    if pinned
+        .iter()
+        .any(|fpr| fpr.eq_ignore_ascii_case(signing) || fpr.eq_ignore_ascii_case(primary))
+    {
+        Ok(primary.to_ascii_uppercase())
+    } else {
+        Err(format!("checksum signed by unpinned key {primary}"))
+    }
+}
+
+/// Verify the checksum text against its detached signature with a throwaway
+/// GNUPGHOME. Returns a status string recorded in the pull manifest.
+fn verify_checksum_signature(
+    fetcher: &dyn Fetcher,
+    checksum_url: &str,
+    checksum_text: &str,
+    work_root: &Path,
+    mode: SignatureMode,
+) -> Result<String, PullFailure> {
+    if mode == SignatureMode::Off {
+        return Ok("off".into());
+    }
+    let unverified = |reason: String| -> Result<String, PullFailure> {
+        if mode == SignatureMode::Require {
+            Err(PullFailure::new(
+                EXIT_IMAGE_CHECKSUM,
+                format!("signature required but not verified: {reason}"),
+            ))
+        } else {
+            eprintln!("warning: checksum signature not verified ({reason}); integrity relies on HTTPS + upstream checksum");
+            Ok(format!("unverified: {reason}"))
+        }
+    };
+    let Some(spec) = signature_spec(checksum_url) else {
+        // Expected for most distributions; reported in the result, not warned.
+        if mode == SignatureMode::Require {
+            return unverified("no pinned signing key for this source".into());
+        }
+        return Ok("unverified: no pinned signing key for this source".into());
+    };
+    let Some(gpg) = find_gpg() else {
+        return unverified("gpg not installed".into());
+    };
+    let signature = match fetcher.text(&spec.signature_url) {
+        Ok(text) => text,
+        Err(failure) => return unverified(failure.message),
+    };
+    let mut key_material = String::new();
+    for fpr in spec.fingerprints {
+        match fetcher.text(&format!("{KEYSERVER_LOOKUP}{fpr}")) {
+            Ok(text) => key_material.push_str(&text),
+            Err(failure) => {
+                return unverified(format!("cannot fetch signing key: {}", failure.message))
+            }
+        }
+    }
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let home = work_root.join(format!("gpg-{}-{nonce}", std::process::id()));
+    fs::create_dir_all(&home).map_err(state_error)?;
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).map_err(state_error)?;
+    let result = (|| {
+        let data = home.join("checksums");
+        let sig = home.join("checksums.asc");
+        let key = home.join("key.asc");
+        fs::write(&data, checksum_text).map_err(state_error)?;
+        fs::write(&sig, &signature).map_err(state_error)?;
+        fs::write(&key, &key_material).map_err(state_error)?;
+        let import = Command::new(&gpg)
+            .arg("--homedir")
+            .arg(&home)
+            .args(["--batch", "--quiet", "--import"])
+            .arg(&key)
+            .output()
+            .map_err(|error| {
+                PullFailure::new(EXIT_IMAGE_CHECKSUM, format!("gpg import: {error}"))
+            })?;
+        if !import.status.success() {
+            return unverified("cannot import pinned signing key".into());
+        }
+        let verify = Command::new(&gpg)
+            .arg("--homedir")
+            .arg(&home)
+            .args(["--batch", "--status-fd", "1", "--verify"])
+            .arg(&sig)
+            .arg(&data)
+            .output()
+            .map_err(|error| {
+                PullFailure::new(EXIT_IMAGE_CHECKSUM, format!("gpg verify: {error}"))
+            })?;
+        match evaluate_gpg_status(&String::from_utf8_lossy(&verify.stdout), spec.fingerprints) {
+            Ok(fpr) => Ok(format!("verified: {fpr}")),
+            // A cryptographically bad or foreign signature always fails.
+            Err(message) => Err(PullFailure::new(
+                EXIT_IMAGE_CHECKSUM,
+                format!("checksum signature verification failed for {checksum_url}: {message}"),
+            )),
+        }
+    })();
+    let _ = fs::remove_dir_all(&home);
+    result
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub struct PullFailure {
     pub code: u8,
@@ -420,6 +651,8 @@ pub struct PullResult {
     pub unchanged: bool,
     pub sealed: bool,
     pub aliases: Vec<String>,
+    /// F68: `verified: <fpr>`, `pinned`, `unverified: <reason>` or `off`.
+    pub checksum_trust: String,
 }
 
 #[derive(Debug)]
@@ -542,14 +775,41 @@ fn progress_status(message: &str) {
 }
 
 pub fn pull(alias: &str, images_dir: &Path) -> Result<PullResult, PullFailure> {
-    pull_with(alias, images_dir, &CurlFetcher::new(), true)
+    let verification = PullVerification {
+        signature: SignatureMode::from_env(),
+        expect_digest: None,
+    };
+    pull_verified(alias, images_dir, &verification)
 }
 
+pub fn pull_verified(
+    alias: &str,
+    images_dir: &Path,
+    verification: &PullVerification,
+) -> Result<PullResult, PullFailure> {
+    pull_with_verification(alias, images_dir, &CurlFetcher::new(), true, verification)
+}
+
+#[cfg(test)]
 fn pull_with(
     alias: &str,
     images_dir: &Path,
     fetcher: &dyn Fetcher,
     enforce_host_arch: bool,
+) -> Result<PullResult, PullFailure> {
+    let verification = PullVerification {
+        signature: SignatureMode::Off,
+        expect_digest: None,
+    };
+    pull_with_verification(alias, images_dir, fetcher, enforce_host_arch, &verification)
+}
+
+fn pull_with_verification(
+    alias: &str,
+    images_dir: &Path,
+    fetcher: &dyn Fetcher,
+    enforce_host_arch: bool,
+    verification: &PullVerification,
 ) -> Result<PullResult, PullFailure> {
     if enforce_host_arch && !matches!(std::env::consts::ARCH, "aarch64") {
         return Err(PullFailure::new(
@@ -577,8 +837,65 @@ fn pull_with(
     fs::create_dir_all(images_dir.join("aliases")).map_err(state_error)?;
     fs::create_dir_all(images_dir.join(".tmp")).map_err(state_error)?;
 
-    if let Some(result) = unchanged_result(alias, entry, &source, images_dir)? {
+    // F68: pinned digest (fail before downloading when algorithms match).
+    if let Some((algorithm, expected)) = verification.expected() {
+        if algorithm == source.algorithm && expected != source.digest.to_ascii_lowercase() {
+            return Err(PullFailure::new(
+                EXIT_IMAGE_CHECKSUM,
+                format!(
+                    "upstream {} for {} is {}, but --expect-digest pins {expected}",
+                    algorithm.name(),
+                    source.filename,
+                    source.digest
+                ),
+            ));
+        }
+    }
+    // F68: OpenPGP signature of the upstream checksum file, where pinned.
+    let signature_status = match entry.resolver {
+        Resolver::Static {
+            checksum: Checksum::Remote { url, algorithm },
+            filename,
+            ..
+        } if verification.signature != SignatureMode::Off => {
+            progress_status("Verifying checksum signature…");
+            let text = fetcher.text(url)?;
+            let status = verify_checksum_signature(
+                fetcher,
+                url,
+                &text,
+                &images_dir.join(".tmp"),
+                verification.signature,
+            )?;
+            // The signed text must yield the digest we are about to trust.
+            if digest_from_checksum(&text, filename, algorithm)? != source.digest {
+                return Err(PullFailure::new(
+                    EXIT_IMAGE_CHECKSUM,
+                    "checksum file changed between fetches; refusing to continue",
+                ));
+            }
+            status
+        }
+        Resolver::Static {
+            checksum: Checksum::Inline { .. },
+            ..
+        } => "pinned".to_string(),
+        Resolver::GithubTagged { .. } => "pinned".to_string(),
+        _ if verification.signature == SignatureMode::Require => {
+            return Err(PullFailure::new(
+                EXIT_IMAGE_CHECKSUM,
+                format!("signature required but {alias} has no signed checksum source"),
+            ));
+        }
+        _ => "off".to_string(),
+    };
+    if signature_status != "off" {
+        progress_status(&format!("Checksum trust: {signature_status}"));
+    }
+
+    if let Some(mut result) = unchanged_result(alias, entry, &source, images_dir)? {
         progress_status(&format!("Image {alias} is unchanged"));
+        result.checksum_trust = signature_status;
         return Ok(result);
     }
 
@@ -595,6 +912,21 @@ fn pull_with(
         progress_status(&format!("Downloading {}…", source.filename));
         fetcher.download(&source.url, &downloaded)?;
         progress_status("Verifying checksum…");
+        if let Some((algorithm, expected)) = verification.expected() {
+            if algorithm != source.algorithm {
+                let actual = hash_file(&downloaded, algorithm)?;
+                if actual != expected {
+                    return Err(PullFailure::new(
+                        EXIT_IMAGE_CHECKSUM,
+                        format!(
+                            "{} mismatch for {} against --expect-digest: expected {expected}, got {actual}",
+                            algorithm.name(),
+                            source.filename
+                        ),
+                    ));
+                }
+            }
+        }
         let actual = hash_file(&downloaded, source.algorithm)?;
         if actual != source.digest.to_ascii_lowercase() {
             return Err(PullFailure::new(
@@ -642,6 +974,7 @@ fn pull_with(
             )?;
         }
         Ok(PullResult {
+            checksum_trust: String::new(),
             requested_alias: alias.to_string(),
             canonical_alias: entry.canonical.to_string(),
             distribution: entry.distribution.to_string(),
@@ -663,7 +996,10 @@ fn pull_with(
         })
     })();
     let _ = fs::remove_dir_all(&work_dir);
-    operation
+    operation.map(|mut result| {
+        result.checksum_trust = signature_status;
+        result
+    })
 }
 
 fn catalog_entry(alias: &str) -> Option<&'static CatalogEntry> {
@@ -1485,6 +1821,7 @@ fn unchanged_result(
     // Pull idempotency only needs the content-addressed object. Tagged sealed
     // products are independent artifacts and are not re-hashed here.
     Ok(Some(PullResult {
+        checksum_trust: String::new(),
         requested_alias: alias.to_string(),
         canonical_alias: entry.canonical.to_string(),
         distribution: entry.distribution.to_string(),
@@ -2392,6 +2729,108 @@ mod tests {
         assert_eq!(failure.code, EXIT_IMAGE_CHECKSUM);
         assert!(!directory.join("aliases/ubuntu-latest.json").exists());
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn ubuntu_fixture(digest: &str) -> (FakeFetcher, &'static str) {
+        let entry = catalog_entry("ubuntu-latest").unwrap();
+        let Resolver::Static {
+            url,
+            filename,
+            checksum: Checksum::Remote {
+                url: checksum_url, ..
+            },
+            ..
+        } = entry.resolver
+        else {
+            panic!("unexpected resolver")
+        };
+        (
+            FakeFetcher {
+                texts: HashMap::from([(checksum_url.to_string(), format!("{digest}  {filename}"))]),
+                downloads: HashMap::from([(url.to_string(), b"image".to_vec())]),
+                download_count: RefCell::new(0),
+            },
+            checksum_url,
+        )
+    }
+
+    #[test]
+    fn expect_digest_mismatch_fails_before_download() {
+        let (fetcher, _) = ubuntu_fixture(&"1".repeat(64));
+        let directory = temporary_directory("expect-digest");
+        let verification = PullVerification {
+            signature: SignatureMode::Off,
+            expect_digest: Some(("sha256".into(), "2".repeat(64))),
+        };
+        let failure =
+            pull_with_verification("ubuntu-latest", &directory, &fetcher, false, &verification)
+                .unwrap_err();
+        assert_eq!(failure.code, EXIT_IMAGE_CHECKSUM);
+        assert!(failure.message.contains("--expect-digest"));
+        assert_eq!(*fetcher.download_count.borrow(), 0);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn require_signature_fails_when_unverifiable() {
+        // Signature file / key are not served by the fake fetcher, so `require`
+        // must fail (also when gpg is missing) and never download the image.
+        let (fetcher, _) = ubuntu_fixture(&"1".repeat(64));
+        let directory = temporary_directory("require-sig");
+        let verification = PullVerification {
+            signature: SignatureMode::Require,
+            expect_digest: None,
+        };
+        let failure =
+            pull_with_verification("ubuntu-latest", &directory, &fetcher, false, &verification)
+                .unwrap_err();
+        assert_eq!(failure.code, EXIT_IMAGE_CHECKSUM, "{}", failure.message);
+        assert_eq!(*fetcher.download_count.borrow(), 0);
+        // Sources without a signed checksum file also fail under `require`.
+        let failure = pull_with_verification(
+            "talos-latest",
+            &directory,
+            &FakeFetcher {
+                texts: HashMap::new(),
+                downloads: HashMap::new(),
+                download_count: RefCell::new(0),
+            },
+            false,
+            &verification,
+        )
+        .unwrap_err();
+        assert_ne!(failure.code, 0);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn signature_specs_and_gpg_status_parsing() {
+        let spec =
+            signature_spec("https://cloud-images.ubuntu.com/releases/24.04/release/SHA256SUMS")
+                .unwrap();
+        assert!(spec.signature_url.ends_with("/SHA256SUMS.gpg"));
+        assert_eq!(spec.fingerprints, &[UBUNTU_CLOUD_IMAGE_KEY]);
+        assert!(
+            signature_spec("https://cloud.debian.org/images/cloud/trixie/latest/SHA512SUMS")
+                .is_none()
+        );
+        assert!(
+            signature_spec("https://evil.example/cloud-images.ubuntu.com/SHA256SUMS").is_none()
+        );
+
+        let good = format!(
+            "[GNUPG:] GOODSIG 1A5D6C4C7DB87C81 Ubuntu\n[GNUPG:] VALIDSIG {k} 2026-11-01 0 4 0 1 10 00 {k}\n",
+            k = UBUNTU_CLOUD_IMAGE_KEY
+        );
+        assert_eq!(
+            evaluate_gpg_status(&good, &[UBUNTU_CLOUD_IMAGE_KEY]).unwrap(),
+            UBUNTU_CLOUD_IMAGE_KEY
+        );
+        let foreign = "[GNUPG:] VALIDSIG AAAA 2026-11-01 0 4 0 1 10 00 BBBB\n";
+        assert!(evaluate_gpg_status(foreign, &[UBUNTU_CLOUD_IMAGE_KEY]).is_err());
+        let bad = format!("[GNUPG:] BADSIG 1A5D6C4C7DB87C81 Ubuntu\n{good}");
+        assert!(evaluate_gpg_status(&bad, &[UBUNTU_CLOUD_IMAGE_KEY]).is_err());
+        assert!(evaluate_gpg_status("", &[UBUNTU_CLOUD_IMAGE_KEY]).is_err());
     }
 
     #[test]

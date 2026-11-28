@@ -139,8 +139,42 @@ fn image_pull_options_accept_alias_and_json_in_any_order() {
         ImagePullOptions {
             alias: "ubuntu-latest".to_string(),
             format: OutputFormat::Json,
+            verification: image::PullVerification {
+                signature: image::SignatureMode::from_env(),
+                expect_digest: None,
+            },
         }
     );
+}
+
+#[test]
+fn image_pull_options_parse_signature_and_expect_digest() {
+    let digest = format!("sha256:{}", "AB".repeat(32));
+    let args = [
+        "ubuntu-latest",
+        "--signature",
+        "require",
+        "--expect-digest",
+        digest.as_str(),
+    ]
+    .into_iter()
+    .map(str::to_string);
+    let options = parse_image_pull_options(args).unwrap();
+    assert_eq!(
+        options.verification.signature,
+        image::SignatureMode::Require
+    );
+    assert_eq!(
+        options.verification.expect_digest,
+        Some(("sha256".to_string(), "ab".repeat(32)))
+    );
+    for bad in [
+        vec!["x", "--signature", "maybe"],
+        vec!["x", "--expect-digest", "md5:abcd"],
+        vec!["x", "--expect-digest", "sha256:abcd"],
+    ] {
+        assert!(parse_image_pull_options(bad.into_iter().map(str::to_string)).is_err());
+    }
 }
 
 #[test]
@@ -163,6 +197,7 @@ fn image_pull_json_exposes_digest_alias_and_unsealed_state() {
             "fedora-coreos-latest".to_string(),
             "coreos-latest".to_string(),
         ],
+        checksum_trust: "unverified: no pinned signing key for this source".to_string(),
     };
     let value = image_pull_json(&result);
     assert_eq!(value["command"], "image.pull");

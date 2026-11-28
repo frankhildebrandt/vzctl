@@ -234,7 +234,7 @@ fn print_image() {
 vzctl image — ARM64 cloud/server disks (not installer ISOs)
 
   list [--format human|json]
-  pull <alias> [--format human|json]
+  pull <alias> [--signature auto|require|off] [--expect-digest sha256:<hex>] [--format human|json]
   bake <alias> --tag <tag> [--format human|json]
   seal <name|path> --tag <tag> [--format human|json]
   rebake <alias> --tag <tag> [--format human|json]  (force bake + seal)

@@ -121,6 +121,7 @@ struct ImageSealOptions {
 struct ImagePullOptions {
     alias: String,
     format: OutputFormat,
+    verification: image::PullVerification,
 }
 
 #[derive(Debug)]

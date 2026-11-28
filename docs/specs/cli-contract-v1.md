@@ -303,7 +303,7 @@ aufgelösten Raw-Pfad, SHA256 sowie `baked`/`sealed` (und optional
 `agent_version`) und `tags[]` (pro Artifact-Pin). Leerer Cache liefert Exit `0` mit `images=[]`. Usage `2`,
 Store-Fehler `15`. Details: [Image Pull Contract v1](../images/pull-contract-v1.md).
 
-### `vzctl image pull <alias> --format json`
+### `vzctl image pull <alias> [--signature auto|require|off] [--expect-digest sha256:<hex>] --format json`
 
 Payloads: `image` und `source`; kanonischer Command ist `image.pull`.
 `summary.change` ist `pulled` oder beim idempotenten Re-Pull `unchanged`.
