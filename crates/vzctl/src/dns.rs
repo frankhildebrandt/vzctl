@@ -2389,6 +2389,7 @@ mod tests {
     #[test]
     fn doctor_bind_helper_check_reports_missing_without_socket() {
         // Unprivileged guest-port override → ok without LaunchDaemon.
+        let _env = crate::test_env::lock();
         std::env::set_var("VZCTL_DNS_GUEST_PORT", "15353");
         let check = doctor_bind_helper_check();
         std::env::remove_var("VZCTL_DNS_GUEST_PORT");

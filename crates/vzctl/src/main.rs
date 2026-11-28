@@ -51,6 +51,8 @@ mod route;
 mod services;
 mod skill;
 mod stack;
+#[cfg(test)]
+mod test_env;
 mod vm;
 
 const DEFAULT_MIN_FREE_GIB: u64 = 20;

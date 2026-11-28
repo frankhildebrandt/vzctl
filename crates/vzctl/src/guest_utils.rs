@@ -737,12 +737,6 @@ mod hex {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    fn env_lock() -> &'static Mutex<()> {
-        static LOCK: Mutex<()> = Mutex::new(());
-        &LOCK
-    }
 
     struct BundleCacheFixture(PathBuf);
 
@@ -959,7 +953,7 @@ mod tests {
 
     #[test]
     fn content_fingerprint_is_stable() {
-        let _guard = env_lock().lock().unwrap();
+        let _guard = crate::test_env::lock();
         std::env::set_var("VZCTL_IWATCH_VERSION", "v0.0.0");
         std::env::remove_var("VZCTL_IWATCH_BIN");
         let first = content_fingerprint("0.1.3");
@@ -972,7 +966,7 @@ mod tests {
 
     #[test]
     fn content_fingerprint_changes_with_iwatch_pin() {
-        let _guard = env_lock().lock().unwrap();
+        let _guard = crate::test_env::lock();
         std::env::remove_var("VZCTL_IWATCH_BIN");
         std::env::set_var("VZCTL_IWATCH_VERSION", "v1.0.0");
         let first = content_fingerprint("0.1.7");

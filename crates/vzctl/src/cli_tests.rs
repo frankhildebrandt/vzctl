@@ -19,6 +19,7 @@ use std::cell::RefCell;
 
 #[test]
 fn doctor_options_default_to_human_and_twenty_gib() {
+    let _env = crate::test_env::lock();
     std::env::remove_var("VZCTL_DOCTOR_MIN_FREE_GIB");
     assert_eq!(
         parse_doctor_options(std::iter::empty()).unwrap(),

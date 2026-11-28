@@ -4,14 +4,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
-
-fn env_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
-}
 
 fn temp_state() -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -261,7 +256,7 @@ fn parse_modify_requires_cpus_or_memory() {
 
 #[test]
 fn modify_patches_manifest_resources() {
-    let _guard = env_lock().lock().unwrap();
+    let _guard = crate::test_env::lock();
     let state = temp_state();
     write_bundle_with_resources(&state, "web", 2, 1024);
     std::env::set_var("VZCTL_STATE_DIR", &state);
@@ -293,7 +288,7 @@ fn modify_patches_manifest_resources() {
 
 #[test]
 fn list_merges_disk_and_runtime() {
-    let _guard = env_lock().lock().unwrap();
+    let _guard = crate::test_env::lock();
     let state = temp_state();
     write_bundle(&state, "web", &[]);
     write_bundle(&state, "db", &["router"]);
@@ -371,7 +366,7 @@ fn list_merges_disk_and_runtime() {
 
 #[test]
 fn start_stop_delete_roundtrip_with_mock_supervisor() {
-    let _guard = env_lock().lock().unwrap();
+    let _guard = crate::test_env::lock();
     let state = temp_state();
     write_bundle(&state, "web", &[]);
     let socket = state.join("vz.sock");
@@ -469,7 +464,7 @@ fn start_stop_delete_roundtrip_with_mock_supervisor() {
 
 #[test]
 fn force_delete_cleans_orphan_without_bundle() {
-    let _guard = env_lock().lock().unwrap();
+    let _guard = crate::test_env::lock();
     let state = temp_state();
     let socket = state.join("vz.sock");
     let listener = UnixListener::bind(&socket).unwrap();
@@ -748,7 +743,7 @@ fn parse_logs_and_redact() {
 
 #[test]
 fn logs_reads_serial_tail() {
-    let _guard = env_lock().lock().unwrap();
+    let _guard = crate::test_env::lock();
     let state = temp_state();
     let logs = state.join("logs");
     fs::create_dir_all(&logs).unwrap();
