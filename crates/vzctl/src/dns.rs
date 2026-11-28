@@ -13,11 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const API_VERSION: &str = "vzctl.dev/v1";
 const DEFAULT_CONFIG: &str = "hypernetwork.config.yaml";
 const DEFAULT_DNS_PORT: u16 = 15353;
-const EXIT_USAGE: u8 = 2;
-const EXIT_INVALID: u8 = 3;
-const EXIT_SUPERVISOR: u8 = 10;
-pub(crate) const EXIT_RESOLVER: u8 = 19;
-pub(crate) const EXIT_DNS_QUERY: u8 = 20;
+use crate::exit::{EXIT_DNS_QUERY, EXIT_INVALID_INPUT, EXIT_RESOLVER, EXIT_SUPERVISOR, EXIT_USAGE};
 pub(crate) const BIND_HELPER_LABEL: &str = "com.vzctl.dns-bind";
 pub(crate) const BIND_HELPER_LIBEXEC: &str = "/usr/local/libexec/vzctl/vz-dns-bind";
 pub(crate) const BIND_HELPER_MARKER: &str = "/usr/local/libexec/vzctl/dns-bind.managed";
@@ -309,7 +305,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, Failure> {
                 }
                 let value = next_value(&mut args, "--allow-uid requires a numeric uid")?;
                 let parsed = value.parse::<u32>().map_err(|_| {
-                    Failure::new(EXIT_INVALID, format!("invalid --allow-uid: {value}"))
+                    Failure::new(EXIT_INVALID_INPUT, format!("invalid --allow-uid: {value}"))
                 })?;
                 if allow_uid.replace(parsed).is_some() {
                     return Err(Failure::new(
@@ -332,7 +328,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, Failure> {
                     "PTR" => QueryType::Ptr,
                     _ => {
                         return Err(Failure::new(
-                            EXIT_INVALID,
+                            EXIT_INVALID_INPUT,
                             format!("unsupported DNS query type: {value}"),
                         ))
                     }
@@ -395,7 +391,7 @@ fn resolve_scope(options: &Options) -> Result<Scope, Failure> {
     let config_exists = config.is_file();
     if options.config_explicit && !config_exists {
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("config does not exist: {}", options.config.display()),
         ));
     }
@@ -407,7 +403,7 @@ fn resolve_scope(options: &Options) -> Result<Scope, Failure> {
     if let (Some(explicit), Some(configured)) = (&options.project, &config_project) {
         if explicit != configured {
             return Err(Failure::new(
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
                 format!(
                     "--project {explicit} does not match spec.project {configured} in {}",
                     config.display()
@@ -417,7 +413,7 @@ fn resolve_scope(options: &Options) -> Result<Scope, Failure> {
     }
     let project = options.project.clone().or(config_project).ok_or_else(|| {
         Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("no --project and no {DEFAULT_CONFIG}"),
         )
     })?;
@@ -425,7 +421,7 @@ fn resolve_scope(options: &Options) -> Result<Scope, Failure> {
     let owner = if config_exists {
         let canonical = fs::canonicalize(&config).map_err(|error| {
             Failure::new(
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
                 format!("cannot resolve config {}: {error}", config.display()),
             )
         })?;
@@ -442,13 +438,13 @@ fn resolve_scope(options: &Options) -> Result<Scope, Failure> {
 fn project_from_config(path: &Path) -> Result<String, Failure> {
     let text = fs::read_to_string(path).map_err(|error| {
         Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("cannot read config {}: {error}", path.display()),
         )
     })?;
     let document: YamlValue = serde_yaml::from_str(&text).map_err(|error| {
         Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("cannot parse config {}: {error}", path.display()),
         )
     })?;
@@ -460,7 +456,7 @@ fn project_from_config(path: &Path) -> Result<String, Failure> {
         .map(str::to_string)
         .ok_or_else(|| {
             Failure::new(
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
                 format!("config {} has no spec.project", path.display()),
             )
         })
@@ -486,13 +482,13 @@ fn resolve_reverse_zones(options: &Options) -> Result<BTreeSet<String>, Failure>
 fn cidrs_from_config(path: &Path) -> Result<Vec<String>, Failure> {
     let text = fs::read_to_string(path).map_err(|error| {
         Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("cannot read config {}: {error}", path.display()),
         )
     })?;
     let document: YamlValue = serde_yaml::from_str(&text).map_err(|error| {
         Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("cannot parse config {}: {error}", path.display()),
         )
     })?;
@@ -519,7 +515,7 @@ fn cidrs_from_config(path: &Path) -> Result<Vec<String>, Failure> {
 fn reverse_zones_for_cidr(cidr: &str) -> Result<Vec<String>, Failure> {
     let invalid = || {
         Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("invalid IPv4 CIDR {cidr}; prefix must be /8 through /30"),
         )
     };
@@ -538,7 +534,7 @@ fn reverse_zones_for_cidr(cidr: &str) -> Result<Vec<String>, Failure> {
     let mask = u32::MAX << (32 - prefix);
     if network & mask != network {
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("CIDR must use its network address: {cidr}"),
         ));
     }
@@ -581,7 +577,7 @@ fn validate_project(project: &str) -> Result<(), Failure> {
         Ok(())
     } else {
         Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             "project must be a lowercase DNS label (a-z, 0-9, hyphen; max 63 characters)",
         ))
     }
@@ -593,10 +589,15 @@ fn dns_port() -> Result<u16, Failure> {
             .parse::<u16>()
             .ok()
             .filter(|port| *port > 0)
-            .ok_or_else(|| Failure::new(EXIT_INVALID, format!("invalid VZCTL_DNS_PORT: {value}"))),
+            .ok_or_else(|| {
+                Failure::new(
+                    EXIT_INVALID_INPUT,
+                    format!("invalid VZCTL_DNS_PORT: {value}"),
+                )
+            }),
         Err(std::env::VarError::NotPresent) => Ok(DEFAULT_DNS_PORT),
         Err(error) => Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("invalid VZCTL_DNS_PORT: {error}"),
         )),
     }
@@ -802,13 +803,13 @@ fn execute_query(
     let canonical_name = validate_query_name(name)?;
     let server_address = server.parse::<SocketAddr>().map_err(|_| {
         Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("invalid DNS server {server}; expected IP:port"),
         )
     })?;
     if server_address.port() == 0 {
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("invalid DNS server {server}; port must be greater than zero"),
         ));
     }
@@ -858,7 +859,7 @@ fn validate_query_name(name: &str) -> Result<String, Failure> {
         Ok(canonical)
     } else {
         Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             "DNS name must contain non-empty ASCII labels of at most 63 characters",
         ))
     }
@@ -1126,7 +1127,7 @@ fn install_bind_helper(explicit_uid: Option<u32>) -> Result<(PathBuf, Change), F
     };
     if allow_uid == 0 {
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             "allow-uid must be a non-root user uid (pass --allow-uid or run via sudo from your account)",
         ));
     }
@@ -1231,12 +1232,12 @@ fn allow_uid() -> Result<u32, Failure> {
     if let Ok(value) = std::env::var("SUDO_UID") {
         return value
             .parse::<u32>()
-            .map_err(|_| Failure::new(EXIT_INVALID, format!("invalid SUDO_UID: {value}")));
+            .map_err(|_| Failure::new(EXIT_INVALID_INPUT, format!("invalid SUDO_UID: {value}")));
     }
     if let Ok(value) = std::env::var("VZCTL_DNS_BIND_ALLOW_UID") {
         return value.parse::<u32>().map_err(|_| {
             Failure::new(
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
                 format!("invalid VZCTL_DNS_BIND_ALLOW_UID: {value}"),
             )
         });
@@ -1245,7 +1246,7 @@ fn allow_uid() -> Result<u32, Failure> {
     let uid = unsafe { libc::getuid() };
     if uid == 0 {
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             "cannot infer allow-uid as root; pass --allow-uid <uid> or run via sudo from your user",
         ));
     }
@@ -1275,7 +1276,7 @@ fn bind_helper_source_binary() -> Result<PathBuf, Failure> {
         let path = PathBuf::from(path);
         if !path.is_absolute() {
             return Err(Failure::new(
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
                 format!(
                     "VZCTL_DNS_BIND_BIN must be an absolute path: {}",
                     path.display()
@@ -1290,7 +1291,7 @@ fn bind_helper_source_binary() -> Result<PathBuf, Failure> {
             return Ok(path);
         }
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("VZCTL_DNS_BIND_BIN is not a file: {}", path.display()),
         ));
     }
@@ -1300,7 +1301,7 @@ fn bind_helper_source_binary() -> Result<PathBuf, Failure> {
         }
     }
     Err(Failure::new(
-        EXIT_INVALID,
+        EXIT_INVALID_INPUT,
         "vz-dns-bind binary not found next to vzctl or in /usr/local/bin; run make install or set VZCTL_DNS_BIND_BIN to an absolute path",
     ))
 }
@@ -1314,7 +1315,7 @@ fn check_bind_helper_source_permissions(path: &Path, allow_uid: u32) -> Result<P
         fs::metadata(&canonical).map_err(|error| io_failure("inspect", &canonical, error))?;
     if !meta.is_file() {
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!(
                 "vz-dns-bind source is not a regular file: {}",
                 canonical.display()
@@ -1324,7 +1325,7 @@ fn check_bind_helper_source_permissions(path: &Path, allow_uid: u32) -> Result<P
     let trusted_owner = |uid: u32| uid == 0 || uid == allow_uid;
     if !trusted_owner(meta.uid()) || meta.mode() & 0o022 != 0 {
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!(
                 "refusing vz-dns-bind source {}: must be owned by root or uid {allow_uid} and not group/world-writable",
                 canonical.display()
@@ -1335,7 +1336,7 @@ fn check_bind_helper_source_permissions(path: &Path, allow_uid: u32) -> Result<P
         let dir = fs::metadata(parent).map_err(|error| io_failure("inspect", parent, error))?;
         if !trusted_owner(dir.uid()) || dir.mode() & 0o022 != 0 {
             return Err(Failure::new(
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
                 format!(
                     "refusing vz-dns-bind source directory {}: must be owned by root or uid {allow_uid} and not group/world-writable",
                     parent.display()
@@ -1369,7 +1370,7 @@ fn verify_bind_helper_binary(
     ];
     if bytes.len() < 4 || !MACHO_MAGICS.iter().any(|magic| bytes[..4] == *magic) {
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             "vz-dns-bind source is not a Mach-O executable",
         ));
     }
@@ -1377,7 +1378,7 @@ fn verify_bind_helper_binary(
     if let Some(expected) = expected_sha256 {
         if !expected.eq_ignore_ascii_case(&digest) {
             return Err(Failure::new(
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
                 format!("vz-dns-bind SHA-256 mismatch: expected {expected}, got {digest}"),
             ));
         }
@@ -1394,7 +1395,7 @@ fn verify_bind_helper_binary(
         })?;
     if !verify.status.success() {
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!(
                 "vz-dns-bind code signature invalid: {}",
                 String::from_utf8_lossy(&verify.stderr).trim()
@@ -1420,7 +1421,7 @@ fn verify_bind_helper_binary(
     });
     if !identifier_ok {
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             "vz-dns-bind code signature identifier is not vz-dns-bind",
         ));
     }
@@ -2388,11 +2389,11 @@ mod tests {
         );
         assert_eq!(
             reverse_zones_for_cidr("10.0.80.1/24").unwrap_err().code,
-            EXIT_INVALID
+            EXIT_INVALID_INPUT
         );
         assert_eq!(
             reverse_zones_for_cidr("nope").unwrap_err().code,
-            EXIT_INVALID
+            EXIT_INVALID_INPUT
         );
     }
 
@@ -2598,7 +2599,10 @@ mod tests {
     fn rejects_noncanonical_project_labels() {
         assert!(validate_project("edge-dmz").is_ok());
         for project in ["Edge", "../edge", "edge.dmz", "-edge", "edge-", ""] {
-            assert_eq!(validate_project(project).unwrap_err().code, EXIT_INVALID);
+            assert_eq!(
+                validate_project(project).unwrap_err().code,
+                EXIT_INVALID_INPUT
+            );
         }
     }
 
@@ -2763,7 +2767,7 @@ mod tests {
                 .map(str::to_string),
         )
         .unwrap_err();
-        assert_eq!(unsupported.code, EXIT_INVALID);
+        assert_eq!(unsupported.code, EXIT_INVALID_INPUT);
     }
 
     #[test]

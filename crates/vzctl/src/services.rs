@@ -8,10 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 const API_VERSION: &str = "vzctl.dev/v1";
-const EXIT_USAGE: u8 = 2;
-const EXIT_INVALID: u8 = 3;
-const EXIT_UNAVAILABLE: u8 = 12;
-const EXIT_SERVICES: u8 = 25;
+use crate::exit::{EXIT_INVALID_INPUT, EXIT_SERVICES, EXIT_UNAVAILABLE, EXIT_USAGE};
 
 const AGENT_GONE_TIMEOUT_TENTHS: u32 = 100;
 const NET_AGENT_GONE_TIMEOUT_TENTHS: u32 = 600;
@@ -59,7 +56,7 @@ impl ServiceId {
             "edge" => Ok(Self::Edge),
             "supervisor" => Ok(Self::Supervisor),
             other => Err(Failure::new(
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
                 format!("unknown service: {other} (expected all, net, edge, or supervisor)"),
             )),
         }

@@ -35,7 +35,7 @@ impl LeaseHeartbeat {
                 }
                 if let Err(error) = rpc(&socket, "stack.heartbeat", params.clone()) {
                     *reported_failure.lock().unwrap() = Some(Failure::new(
-                        EXIT_LEASE,
+                        EXIT_LEASE_HELD,
                         format!("apply lease renewal failed: {}", error.message),
                     ));
                     break;

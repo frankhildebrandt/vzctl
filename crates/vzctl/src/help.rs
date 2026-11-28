@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-const EXIT_USAGE: u8 = 2;
+use crate::exit::EXIT_USAGE;
 
 /// True when `token` is a help request (`help`, `-h`, `--help`).
 pub(crate) fn is_help(token: &str) -> bool {

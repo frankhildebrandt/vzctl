@@ -41,12 +41,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const API_VERSION: &str = "vzctl.dev/v1";
-const EXIT_USAGE: u8 = 2;
-const EXIT_INVALID: u8 = 3;
-const EXIT_INCOMPLETE: u8 = crate::EXIT_INCOMPLETE_JOURNAL;
-const EXIT_LEASE: u8 = crate::EXIT_LEASE_HELD;
-const EXIT_SUPERVISOR: u8 = 10;
-const EXIT_STEP: u8 = 24;
+use crate::exit::{
+    EXIT_INCOMPLETE_JOURNAL, EXIT_INVALID_INPUT, EXIT_LEASE_HELD, EXIT_OPERATION, EXIT_SUPERVISOR,
+    EXIT_USAGE,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Format {
@@ -196,8 +194,8 @@ fn run_with_ui(options: &Options, socket_path: &Path) -> ExitCode {
             Err(_) => ExitCode::SUCCESS,
         },
         Err(message) => {
-            emit_failure(format, mode_command, &Failure::new(EXIT_STEP, message));
-            ExitCode::from(EXIT_STEP)
+            emit_failure(format, mode_command, &Failure::new(EXIT_OPERATION, message));
+            ExitCode::from(EXIT_OPERATION)
         }
     }
 }
@@ -318,7 +316,7 @@ fn run(
             json!({"stack_id": stack_id, "holder": holder}),
         );
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             "breaking changes require confirmation or --force",
         ));
     }
@@ -411,7 +409,7 @@ fn run(
         &mut current_desired,
     )?;
     if desired_hash(&current_environment, &current_desired)? != desired_digest {
-        return Err(Failure::new(EXIT_INCOMPLETE,
+        return Err(Failure::new(EXIT_INCOMPLETE_JOURNAL,
             "configuration or referenced inputs changed during apply; abort the journal and apply again"));
     }
     // Join before finish releases the lease, so a late heartbeat cannot race it.
@@ -464,7 +462,7 @@ fn resume_start_index(
         return Ok(0);
     }
     Err(Failure::new(
-        EXIT_INCOMPLETE,
+        EXIT_INCOMPLETE_JOURNAL,
         format!(
             "cannot resume: journal step {step:?} is not a {} step; inspect the journal or use --abort",
             mode.command()
@@ -574,7 +572,7 @@ fn execute_step(
             &crate::state_dir(),
             progress,
         )
-        .map_err(|error| Failure::new(EXIT_STEP, format!("Kubernetes reconcile: {error}"))),
+        .map_err(|error| Failure::new(EXIT_OPERATION, format!("Kubernetes reconcile: {error}"))),
         "ensure_ports" => ensure_ports(environment, socket_path),
         "apply_routes_policies" => apply_routes(environment, socket_path),
         "disable_service_controllers" => rpc(
@@ -664,7 +662,7 @@ fn parse(mode: &str, mut args: impl Iterator<Item = String>) -> Result<Options, 
     }
     if resume && abort {
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             "apply accepts only one of --resume or --abort",
         ));
     }
@@ -695,11 +693,11 @@ fn confirm_breaking(actions: &[PlanAction]) -> Result<bool, Failure> {
     eprint!("Continue? [y/N] ");
     std::io::stderr()
         .flush()
-        .map_err(|error| Failure::new(EXIT_INVALID, error.to_string()))?;
+        .map_err(|error| Failure::new(EXIT_INVALID_INPUT, error.to_string()))?;
     let mut answer = String::new();
     std::io::stdin()
         .read_line(&mut answer)
-        .map_err(|error| Failure::new(EXIT_INVALID, error.to_string()))?;
+        .map_err(|error| Failure::new(EXIT_INVALID_INPUT, error.to_string()))?;
     Ok(matches!(
         answer.trim().to_ascii_lowercase().as_str(),
         "y" | "yes"
@@ -794,7 +792,7 @@ pub(crate) fn reconcile_claim_edge(
 ) -> Result<(), String> {
     guard()?;
     ensure_ca(environment).map_err(|error| error.message)?;
-    let guard = || guard().map_err(|error| Failure::new(EXIT_STEP, error));
+    let guard = || guard().map_err(|error| Failure::new(EXIT_OPERATION, error));
     match kind {
         crate::controllers::ServiceKind::Oidc => {
             ensure_oidc_guarded(environment, config_file, socket, &guard)

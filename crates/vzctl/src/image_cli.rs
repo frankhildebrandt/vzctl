@@ -655,7 +655,7 @@ pub(crate) fn bake_image(options: &ImageBakeOptions) -> Result<image::BakeResult
     if !options.force {
         if let Some(existing) =
             image::already_baked(&images, &options.alias, &options.tag, &agent_version)
-                .map_err(|error| SealFailure::new(EXIT_IMAGE_STATE_FAILED, error))?
+                .map_err(|error| SealFailure::new(EXIT_IMAGE_STATE, error))?
         {
             return Ok(existing);
         }
@@ -706,7 +706,7 @@ pub(crate) fn bake_image(options: &ImageBakeOptions) -> Result<image::BakeResult
 
     let _ = fs::remove_dir_all(&staging);
     image::mark_aliases_baked(&images, &target, &options.tag, &agent_version)
-        .map_err(|error| SealFailure::new(EXIT_IMAGE_STATE_FAILED, error))?;
+        .map_err(|error| SealFailure::new(EXIT_IMAGE_STATE, error))?;
     Ok(image::BakeResult {
         requested_alias: options.alias.clone(),
         canonical_alias: canonical,
@@ -762,7 +762,7 @@ pub(crate) fn bake_with_virt_customize(target: &Path, staging: &Path) -> Result<
         Ok(())
     } else {
         Err(SealFailure::new(
-            EXIT_IMAGE_CUSTOMIZE_FAILED,
+            EXIT_IMAGE_CUSTOMIZE,
             format!("image bake failed: {}", command_text(&output)),
         ))
     }
@@ -959,7 +959,7 @@ pub(crate) fn seal_image_in_dir(
 
     let source_path =
         match image::prepare_alias_for_seal(images_dir, &options.input, &tag, options.force)
-            .map_err(|error| SealFailure::new(EXIT_IMAGE_STATE_FAILED, error))?
+            .map_err(|error| SealFailure::new(EXIT_IMAGE_STATE, error))?
         {
             Some(path) => path,
             None => {
@@ -991,14 +991,14 @@ pub(crate) fn seal_image_in_dir(
         let mut result = read_existing_seal(&marker_path, &source_path, name)?;
         result.already_sealed = true;
         if image::tagged_seal_ready(images_dir, &options.input, &tag)
-            .map_err(|error| SealFailure::new(EXIT_IMAGE_STATE_FAILED, error))?
+            .map_err(|error| SealFailure::new(EXIT_IMAGE_STATE, error))?
         {
             return Ok(result);
         }
         // Repair incomplete tag metadata. Prefer the recorded digest; only hash
         // when this is a known alias that still lacks a tag entry.
         let recorded = image::existing_tag_sealed_digest(images_dir, &options.input, &tag)
-            .map_err(|error| SealFailure::new(EXIT_IMAGE_STATE_FAILED, error))?;
+            .map_err(|error| SealFailure::new(EXIT_IMAGE_STATE, error))?;
         if let Some(digest) = recorded {
             image::mark_aliases_sealed(
                 images_dir,
@@ -1007,9 +1007,9 @@ pub(crate) fn seal_image_in_dir(
                 &tag,
                 Some(&digest),
             )
-            .map_err(|error| SealFailure::new(EXIT_IMAGE_STATE_FAILED, error))?;
+            .map_err(|error| SealFailure::new(EXIT_IMAGE_STATE, error))?;
         } else if image::resolve_alias_pulled(images_dir, &options.input)
-            .map_err(|error| SealFailure::new(EXIT_IMAGE_STATE_FAILED, error))?
+            .map_err(|error| SealFailure::new(EXIT_IMAGE_STATE, error))?
             .is_some()
         {
             image::mark_aliases_sealed(
@@ -1019,7 +1019,7 @@ pub(crate) fn seal_image_in_dir(
                 &tag,
                 None,
             )
-            .map_err(|error| SealFailure::new(EXIT_IMAGE_STATE_FAILED, error))?;
+            .map_err(|error| SealFailure::new(EXIT_IMAGE_STATE, error))?;
         }
         return Ok(result);
     }
@@ -1049,7 +1049,7 @@ pub(crate) fn seal_image_in_dir(
         &tag,
         None,
     )
-    .map_err(|error| SealFailure::new(EXIT_IMAGE_STATE_FAILED, error))?;
+    .map_err(|error| SealFailure::new(EXIT_IMAGE_STATE, error))?;
     Ok(result)
 }
 
@@ -1068,7 +1068,7 @@ pub(crate) fn resolve_vm_image_input(
         return resolve_image_input(input, images_dir);
     }
     if let Some(path) = image::resolve_alias_for_vm(images_dir, input)
-        .map_err(|error| SealFailure::new(EXIT_IMAGE_STATE_FAILED, error))?
+        .map_err(|error| SealFailure::new(EXIT_IMAGE_STATE, error))?
     {
         return Ok(path);
     }
@@ -1079,7 +1079,7 @@ pub(crate) fn resolve_vm_image_input(
         .is_some_and(|name| name == "objects")
     {
         return Err(SealFailure::new(
-            EXIT_IMAGE_STATE_FAILED,
+            EXIT_IMAGE_STATE,
             format!(
                 "image alias {input} is pulled but not sealed; run `vzctl image bake {input} --tag v1` and `vzctl image seal {input} --tag v1` first",
             ),
@@ -1103,7 +1103,7 @@ pub(crate) fn resolve_image_input(input: &str, images_dir: &Path) -> Result<Path
     match image::resolve_alias(images_dir, input) {
         Ok(Some(path)) => return Ok(path),
         Ok(None) => {}
-        Err(error) => return Err(SealFailure::new(EXIT_IMAGE_STATE_FAILED, error)),
+        Err(error) => return Err(SealFailure::new(EXIT_IMAGE_STATE, error)),
     }
 
     let candidates = ["", ".raw", ".qcow", ".qcow2", ".img"]
@@ -1171,13 +1171,13 @@ pub(crate) fn read_existing_seal(
 ) -> Result<ImageSealResult, SealFailure> {
     let marker_text = fs::read_to_string(marker_path).map_err(|error| {
         SealFailure::new(
-            EXIT_IMAGE_STATE_FAILED,
+            EXIT_IMAGE_STATE,
             format!("cannot read seal marker {}: {error}", marker_path.display()),
         )
     })?;
     let marker: Value = serde_json::from_str(&marker_text).map_err(|error| {
         SealFailure::new(
-            EXIT_IMAGE_STATE_FAILED,
+            EXIT_IMAGE_STATE,
             format!("invalid seal marker {}: {error}", marker_path.display()),
         )
     })?;
@@ -1186,7 +1186,7 @@ pub(crate) fn read_existing_seal(
         || marker["source_path"] != source_path.to_string_lossy().as_ref()
     {
         return Err(SealFailure::new(
-            EXIT_IMAGE_STATE_FAILED,
+            EXIT_IMAGE_STATE,
             format!("seal marker does not match {}", source_path.display()),
         ));
     }
@@ -1195,7 +1195,7 @@ pub(crate) fn read_existing_seal(
         .filter(|format| matches!(*format, "raw" | "qcow" | "qcow2"))
         .ok_or_else(|| {
             SealFailure::new(
-                EXIT_IMAGE_STATE_FAILED,
+                EXIT_IMAGE_STATE,
                 format!("seal marker has invalid format: {}", marker_path.display()),
             )
         })?
@@ -1203,7 +1203,7 @@ pub(crate) fn read_existing_seal(
     let permissions = fs::metadata(source_path)
         .map_err(|error| {
             SealFailure::new(
-                EXIT_IMAGE_STATE_FAILED,
+                EXIT_IMAGE_STATE,
                 format!(
                     "cannot inspect sealed image {}: {error}",
                     source_path.display()
@@ -1213,7 +1213,7 @@ pub(crate) fn read_existing_seal(
         .permissions();
     if permissions.mode() & 0o222 != 0 {
         return Err(SealFailure::new(
-            EXIT_IMAGE_STATE_FAILED,
+            EXIT_IMAGE_STATE,
             format!(
                 "seal marker exists but image is writable: {}",
                 source_path.display()
@@ -1238,7 +1238,7 @@ pub(crate) fn write_seal_marker_and_lock(result: &ImageSealResult) -> Result<(),
     )
     .map_err(|error| {
         SealFailure::new(
-            EXIT_IMAGE_STATE_FAILED,
+            EXIT_IMAGE_STATE,
             format!(
                 "cannot create images directory for {}: {error}",
                 result.marker_path.display()
@@ -1262,7 +1262,7 @@ pub(crate) fn write_seal_marker_and_lock(result: &ImageSealResult) -> Result<(),
     )
     .map_err(|error| {
         SealFailure::new(
-            EXIT_IMAGE_STATE_FAILED,
+            EXIT_IMAGE_STATE,
             format!(
                 "cannot write seal marker {}: {error}",
                 temporary_marker.display()
@@ -1273,7 +1273,7 @@ pub(crate) fn write_seal_marker_and_lock(result: &ImageSealResult) -> Result<(),
     let original_permissions = fs::metadata(&result.source_path)
         .map_err(|error| {
             SealFailure::new(
-                EXIT_IMAGE_STATE_FAILED,
+                EXIT_IMAGE_STATE,
                 format!("cannot inspect {}: {error}", result.source_path.display()),
             )
         })?
@@ -1283,7 +1283,7 @@ pub(crate) fn write_seal_marker_and_lock(result: &ImageSealResult) -> Result<(),
     if let Err(error) = fs::set_permissions(&result.source_path, sealed_permissions) {
         let _ = fs::remove_file(&temporary_marker);
         return Err(SealFailure::new(
-            EXIT_IMAGE_STATE_FAILED,
+            EXIT_IMAGE_STATE,
             format!(
                 "cannot make {} read-only: {error}",
                 result.source_path.display()
@@ -1294,7 +1294,7 @@ pub(crate) fn write_seal_marker_and_lock(result: &ImageSealResult) -> Result<(),
         let _ = fs::set_permissions(&result.source_path, original_permissions);
         let _ = fs::remove_file(&temporary_marker);
         return Err(SealFailure::new(
-            EXIT_IMAGE_STATE_FAILED,
+            EXIT_IMAGE_STATE,
             format!(
                 "cannot publish seal marker {}: {error}",
                 result.marker_path.display()
@@ -1408,7 +1408,7 @@ impl ImageSealBackend for LibguestfsBackend {
             path,
             image_format,
             IMAGE_PRESERVATION_CHECKS,
-            EXIT_IMAGE_INVARIANT_FAILED,
+            EXIT_IMAGE_INVARIANT,
             "required guest-agent files are missing",
         )
     }
@@ -1418,7 +1418,7 @@ impl ImageSealBackend for LibguestfsBackend {
             path,
             image_format,
             IMAGE_CLEANUP_COMMANDS,
-            EXIT_IMAGE_CUSTOMIZE_FAILED,
+            EXIT_IMAGE_CUSTOMIZE,
             "image cleanup failed",
         )
     }
@@ -1428,7 +1428,7 @@ impl ImageSealBackend for LibguestfsBackend {
             path,
             image_format,
             IMAGE_CLONE_SAFE_CHECKS,
-            EXIT_IMAGE_INVARIANT_FAILED,
+            EXIT_IMAGE_INVARIANT,
             "clone-safe cleanup verification failed",
         )
     }

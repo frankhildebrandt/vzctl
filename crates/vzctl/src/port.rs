@@ -6,8 +6,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 const API_VERSION: &str = "vzctl.dev/v1";
-const EXIT_USAGE: u8 = 2;
-const EXIT_SUPERVISOR: u8 = 10;
+use crate::exit::{EXIT_SUPERVISOR, EXIT_USAGE};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Format {

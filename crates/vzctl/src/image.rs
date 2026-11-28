@@ -8,12 +8,10 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const EXIT_IMAGE_NETWORK: u8 = 21;
-pub const EXIT_IMAGE_CHECKSUM: u8 = 22;
-pub const EXIT_IMAGE_ARCH: u8 = 23;
-const EXIT_INVALID_INPUT: u8 = 3;
-const EXIT_UNAVAILABLE: u8 = 12;
-const EXIT_IMAGE_STATE: u8 = 15;
+use crate::exit::{
+    EXIT_IMAGE_ARCH, EXIT_IMAGE_CHECKSUM, EXIT_IMAGE_NETWORK, EXIT_IMAGE_STATE, EXIT_INVALID_INPUT,
+    EXIT_UNAVAILABLE,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum HashAlgorithm {

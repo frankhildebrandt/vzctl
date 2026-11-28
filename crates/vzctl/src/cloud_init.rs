@@ -11,7 +11,7 @@ pub(crate) fn new_vm_identity(
         .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut random))
         .map_err(|error| {
             VmCreateFailure::new(
-                EXIT_VM_DISK_PREP_FAILED,
+                EXIT_VM_DISK,
                 format!("cannot generate VM identity: {error}"),
             )
         })?;
@@ -41,10 +41,7 @@ pub(crate) fn new_vm_identity(
             File::open("/dev/urandom")
                 .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut bytes))
                 .map_err(|error| {
-                    VmCreateFailure::new(
-                        EXIT_VM_DISK_PREP_FAILED,
-                        format!("cannot generate NIC MAC: {error}"),
-                    )
+                    VmCreateFailure::new(EXIT_VM_DISK, format!("cannot generate NIC MAC: {error}"))
                 })?;
         }
         mac_addresses.push(format!(
@@ -99,7 +96,7 @@ pub(crate) fn prepare_cloud_init_seed(
         .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut token_bytes))
         .map_err(|error| {
             VmCreateFailure::new(
-                EXIT_VM_DISK_PREP_FAILED,
+                EXIT_VM_DISK,
                 format!("cannot generate guest-agent token: {error}"),
             )
         })?;
@@ -109,7 +106,7 @@ pub(crate) fn prepare_cloud_init_seed(
     let seed_directory = bundle_path.join(".cidata.seed");
     fs::create_dir(&seed_directory).map_err(|error| {
         VmCreateFailure::new(
-            EXIT_VM_DISK_PREP_FAILED,
+            EXIT_VM_DISK,
             format!(
                 "cannot create cloud-init staging directory {}: {error}",
                 seed_directory.display()
@@ -118,7 +115,7 @@ pub(crate) fn prepare_cloud_init_seed(
     })?;
     fs::set_permissions(&seed_directory, fs::Permissions::from_mode(0o700)).map_err(|error| {
         VmCreateFailure::new(
-            EXIT_VM_DISK_PREP_FAILED,
+            EXIT_VM_DISK,
             format!(
                 "cannot protect cloud-init staging directory {}: {error}",
                 seed_directory.display()
@@ -188,10 +185,7 @@ pub(crate) fn prepare_cloud_init_seed(
         // rest) and SSH password auth is never enabled implicitly; opt in via
         // a user `--cloud-init` snippet with `ssh_pwauth: true`.
         let password = crate::sha_crypt::sha512_crypt(password).map_err(|error| {
-            VmCreateFailure::new(
-                EXIT_VM_DISK_PREP_FAILED,
-                format!("cannot hash root password: {error}"),
-            )
+            VmCreateFailure::new(EXIT_VM_DISK, format!("cannot hash root password: {error}"))
         })?;
         system.insert(
             serde_yaml::Value::String("disable_root".into()),
@@ -334,14 +328,14 @@ pub(crate) fn prepare_cloud_init_seed(
     if roles.iter().any(|role| role == "docker") {
         let project = project.unwrap_or("default");
         let (_, pubkey) = docker::ensure_ssh_keypair(&state_dir(), project)
-            .map_err(|error| VmCreateFailure::new(EXIT_VM_DISK_PREP_FAILED, error))?;
+            .map_err(|error| VmCreateFailure::new(EXIT_VM_DISK, error))?;
         let include_engine = cloud_init.is_none();
         let docker_cfg = docker::docker_role_cloud_config(&pubkey, include_engine, docker_bip);
         let system_value = serde_yaml::Value::Mapping(system.clone());
         let mut merged = docker::merge_cloud_config(system_value, Some(docker_cfg));
         if let Some(path) = cloud_init {
             let user = docker::load_user_cloud_init(path)
-                .map_err(|error| VmCreateFailure::new(EXIT_VM_DISK_PREP_FAILED, error))?;
+                .map_err(|error| VmCreateFailure::new(EXIT_VM_DISK, error))?;
             merged = docker::merge_cloud_config(merged, Some(user));
         }
         if let Some(bip) = docker_bip {
@@ -380,7 +374,7 @@ pub(crate) fn prepare_cloud_init_seed(
         }
         let summary = summarize_cloud_init(&merged, roles, cloud_init.is_some());
         let user_data = docker::render_user_data(&merged)
-            .map_err(|error| VmCreateFailure::new(EXIT_VM_DISK_PREP_FAILED, error))?;
+            .map_err(|error| VmCreateFailure::new(EXIT_VM_DISK, error))?;
         write_cloud_init_iso(
             backend,
             &seed_directory,
@@ -405,12 +399,12 @@ pub(crate) fn prepare_cloud_init_seed(
     let mut merged = serde_yaml::Value::Mapping(system);
     if let Some(path) = cloud_init {
         let user = docker::load_user_cloud_init(path)
-            .map_err(|error| VmCreateFailure::new(EXIT_VM_DISK_PREP_FAILED, error))?;
+            .map_err(|error| VmCreateFailure::new(EXIT_VM_DISK, error))?;
         merged = docker::merge_cloud_config(merged, Some(user));
     }
     let summary = summarize_cloud_init(&merged, roles, cloud_init.is_some());
     let user_data = docker::render_user_data(&merged)
-        .map_err(|error| VmCreateFailure::new(EXIT_VM_DISK_PREP_FAILED, error))?;
+        .map_err(|error| VmCreateFailure::new(EXIT_VM_DISK, error))?;
     write_cloud_init_iso(
         backend,
         &seed_directory,
@@ -499,7 +493,7 @@ pub(crate) fn write_cloud_init_iso(
             .create_cloud_init_iso(seed_directory, cidata_path)
             .map_err(|error| {
                 VmCreateFailure::new(
-                    EXIT_VM_DISK_PREP_FAILED,
+                    EXIT_VM_DISK,
                     format!(
                         "cannot create NoCloud seed {}: {error}",
                         cidata_path.display()
@@ -508,7 +502,7 @@ pub(crate) fn write_cloud_init_iso(
             })?;
         fs::set_permissions(cidata_path, fs::Permissions::from_mode(0o600)).map_err(|error| {
             VmCreateFailure::new(
-                EXIT_VM_DISK_PREP_FAILED,
+                EXIT_VM_DISK,
                 format!(
                     "cannot protect NoCloud seed {}: {error}",
                     cidata_path.display()
@@ -520,7 +514,7 @@ pub(crate) fn write_cloud_init_iso(
     seed_result?;
     cleanup_result.map_err(|error| {
         VmCreateFailure::new(
-            EXIT_VM_DISK_PREP_FAILED,
+            EXIT_VM_DISK,
             format!(
                 "cannot remove cloud-init staging directory {}: {error}",
                 seed_directory.display()
@@ -797,7 +791,7 @@ pub(crate) fn ensure_root_disk_min_bytes(
 ) -> Result<(), VmCreateFailure> {
     let metadata = fs::metadata(path).map_err(|error| {
         VmCreateFailure::new(
-            EXIT_VM_DISK_PREP_FAILED,
+            EXIT_VM_DISK,
             format!("cannot stat root disk {}: {error}", path.display()),
         )
     })?;
@@ -810,7 +804,7 @@ pub(crate) fn ensure_root_disk_min_bytes(
         .and_then(|file| file.set_len(min_bytes))
         .map_err(|error| {
             VmCreateFailure::new(
-                EXIT_VM_DISK_PREP_FAILED,
+                EXIT_VM_DISK,
                 format!(
                     "cannot grow root disk {} to {min_bytes} bytes: {error}",
                     path.display()
@@ -827,7 +821,7 @@ pub(crate) fn write_private_file(path: &Path, contents: &[u8]) -> Result<(), VmC
         .open(path)
         .map_err(|error| {
             VmCreateFailure::new(
-                EXIT_VM_DISK_PREP_FAILED,
+                EXIT_VM_DISK,
                 format!("cannot create private file {}: {error}", path.display()),
             )
         })?;
@@ -835,7 +829,7 @@ pub(crate) fn write_private_file(path: &Path, contents: &[u8]) -> Result<(), VmC
         .and_then(|_| file.sync_all())
         .map_err(|error| {
             VmCreateFailure::new(
-                EXIT_VM_DISK_PREP_FAILED,
+                EXIT_VM_DISK,
                 format!("cannot write private file {}: {error}", path.display()),
             )
         })

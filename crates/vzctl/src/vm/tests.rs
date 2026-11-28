@@ -498,7 +498,7 @@ fn force_delete_cleans_orphan_without_bundle() {
     std::env::set_var("VZCTL_STATE_DIR", &state);
     assert!(!state.join("vms/mos").exists());
     let missing = delete_vm("mos", false, &socket).unwrap_err();
-    assert_eq!(missing.code, EXIT_INVALID);
+    assert_eq!(missing.code, EXIT_INVALID_INPUT);
 
     let deleted = delete_vm("mos", true, &socket).unwrap();
     assert_eq!(deleted["vm"]["deleted"], true);
@@ -584,7 +584,7 @@ fn exec_parses_interactive_tty_flags() {
         false,
     )
     .unwrap_err();
-    assert_eq!(err.code, EXIT_INVALID);
+    assert_eq!(err.code, EXIT_INVALID_INPUT);
 }
 
 #[test]
@@ -642,7 +642,7 @@ fn parse_logs_and_redact() {
         false,
     )
     .unwrap_err();
-    assert_eq!(err.code, EXIT_INVALID);
+    assert_eq!(err.code, EXIT_INVALID_INPUT);
 
     let filtered = parse(
         [
@@ -675,7 +675,7 @@ fn parse_logs_and_redact() {
         false,
     )
     .unwrap_err();
-    assert_eq!(serial_filter.code, EXIT_INVALID);
+    assert_eq!(serial_filter.code, EXIT_INVALID_INPUT);
 
     let listed = parse(
         ["logs".into(), "web".into(), "--list-sources".into()].into_iter(),
@@ -716,7 +716,7 @@ fn parse_logs_and_redact() {
         false,
     )
     .unwrap_err();
-    assert_eq!(serial_restart.code, EXIT_INVALID);
+    assert_eq!(serial_restart.code, EXIT_INVALID_INPUT);
 
     assert_eq!(redact_log_line("boot ok"), ("boot ok".into(), false));
     assert_eq!(

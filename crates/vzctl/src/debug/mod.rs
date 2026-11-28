@@ -21,10 +21,7 @@ use self::sql::{
 
 const API_VERSION: &str = "vzctl.dev/v1";
 const DEFAULT_CONFIG: &str = "hypernetwork.config.yaml";
-const EXIT_USAGE: u8 = 2;
-const EXIT_INVALID: u8 = 3;
-const EXIT_SUPERVISOR: u8 = 10;
-pub(crate) const EXIT_DEBUG: u8 = 26;
+use crate::exit::{EXIT_DEBUG, EXIT_INVALID_INPUT, EXIT_SUPERVISOR, EXIT_USAGE};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Format {
@@ -112,9 +109,9 @@ fn run(options: Options, socket_path: &Path) -> ExitCode {
             emit_failure(
                 options.format,
                 command_for_action(&options.action),
-                &Failure::new(EXIT_INVALID, message),
+                &Failure::new(EXIT_INVALID_INPUT, message),
             );
-            return ExitCode::from(EXIT_INVALID);
+            return ExitCode::from(EXIT_INVALID_INPUT);
         }
     };
     if let Err(message) = ensure_data_sources(&stack.environment.spec.observability.data_sources) {
@@ -122,9 +119,9 @@ fn run(options: Options, socket_path: &Path) -> ExitCode {
             emit_failure(
                 options.format,
                 command_for_action(&options.action),
-                &Failure::new(EXIT_INVALID, message),
+                &Failure::new(EXIT_INVALID_INPUT, message),
             );
-            return ExitCode::from(EXIT_INVALID);
+            return ExitCode::from(EXIT_INVALID_INPUT);
         }
     }
 
@@ -272,8 +269,8 @@ fn sql_query(
     let sql = match validate_read_only_sql(&sql) {
         Ok(value) => value,
         Err(message) => {
-            emit_failure(format, command, &Failure::new(EXIT_INVALID, message));
-            return ExitCode::from(EXIT_INVALID);
+            emit_failure(format, command, &Failure::new(EXIT_INVALID_INPUT, message));
+            return ExitCode::from(EXIT_INVALID_INPUT);
         }
     };
     let limited = if sql.to_ascii_uppercase().contains("LIMIT") {
@@ -284,8 +281,8 @@ fn sql_query(
     let resolved = match resolve_sql_source(stack, source_type, source_name) {
         Ok(value) => value,
         Err(message) => {
-            emit_failure(format, command, &Failure::new(EXIT_INVALID, message));
-            return ExitCode::from(EXIT_INVALID);
+            emit_failure(format, command, &Failure::new(EXIT_INVALID_INPUT, message));
+            return ExitCode::from(EXIT_INVALID_INPUT);
         }
     };
     let argv = match source_type {
@@ -483,15 +480,15 @@ fn run_nats(
     let resolved = match resolve_nats_source(stack, source_name) {
         Ok(value) => value,
         Err(message) => {
-            emit_failure(format, command, &Failure::new(EXIT_INVALID, message));
-            return ExitCode::from(EXIT_INVALID);
+            emit_failure(format, command, &Failure::new(EXIT_INVALID_INPUT, message));
+            return ExitCode::from(EXIT_INVALID_INPUT);
         }
     };
     let plan = match plan_nats_exec(&resolved, inner_argv) {
         Ok(value) => value,
         Err(message) => {
-            emit_failure(format, command, &Failure::new(EXIT_INVALID, message));
-            return ExitCode::from(EXIT_INVALID);
+            emit_failure(format, command, &Failure::new(EXIT_INVALID_INPUT, message));
+            return ExitCode::from(EXIT_INVALID_INPUT);
         }
     };
     let (outcome, duration_ms) =

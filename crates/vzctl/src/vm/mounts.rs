@@ -88,7 +88,7 @@ pub(super) fn mount_vm(
         flag.push_str(",ro");
     }
     let mount = crate::mounts::parse_mount_flag(&flag)
-        .map_err(|message| Failure::new(EXIT_INVALID, message))?;
+        .map_err(|message| Failure::new(EXIT_INVALID_INPUT, message))?;
     let mut mounts = crate::mounts::read_manifest_mounts(&bundle)
         .map_err(|message| Failure::new(EXIT_VM_DISK, message))?;
     if mounts
@@ -96,7 +96,7 @@ pub(super) fn mount_vm(
         .any(|existing| existing.name == mount.name && existing.target != mount.target)
     {
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!(
                 "mount name {} already maps to {}",
                 mount.name,
@@ -113,7 +113,7 @@ pub(super) fn mount_vm(
         .any(|existing| existing.target == mount.target && existing.name != mount.name)
     {
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("mount target {} is already in use", mount.target),
         ));
     }
@@ -204,7 +204,7 @@ pub(super) fn unmount_vm(
         true
     });
     if mounts.len() == before {
-        return Err(Failure::new(EXIT_INVALID, "mount not found"));
+        return Err(Failure::new(EXIT_INVALID_INPUT, "mount not found"));
     }
     crate::mounts::write_manifest_mounts(&bundle, &mounts)
         .map_err(|message| Failure::new(EXIT_VM_DISK, message))?;

@@ -4,6 +4,7 @@
 //! (root disk), attaches the target raw image as data disk, runs a cloud-init
 //! runbook, and parses `VZCTL_BUILDER_RESULT` from the helper serial log.
 
+use crate::exit::EXIT_UNAVAILABLE;
 use serde_json::{json, Value};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
@@ -186,7 +187,10 @@ fn resize_raw(path: &Path, size: &str) -> Result<(), BuilderFailure> {
         .arg(size)
         .status()
         .map_err(|error| {
-            BuilderFailure::new(12, format!("cannot start qemu-img resize: {error}"))
+            BuilderFailure::new(
+                EXIT_UNAVAILABLE,
+                format!("cannot start qemu-img resize: {error}"),
+            )
         })?;
     if status.success() {
         Ok(())
@@ -233,13 +237,19 @@ fn verify_cached_sha256(path: &Path) -> Result<(), BuilderFailure> {
 fn sha256_file(path: &Path) -> Result<String, BuilderFailure> {
     use sha2::{Digest, Sha256};
     let mut file = File::open(path).map_err(|error| {
-        BuilderFailure::new(12, format!("cannot open {}: {error}", path.display()))
+        BuilderFailure::new(
+            EXIT_UNAVAILABLE,
+            format!("cannot open {}: {error}", path.display()),
+        )
     })?;
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 1024 * 64];
     loop {
         let read = file.read(&mut buffer).map_err(|error| {
-            BuilderFailure::new(12, format!("cannot read {}: {error}", path.display()))
+            BuilderFailure::new(
+                EXIT_UNAVAILABLE,
+                format!("cannot read {}: {error}", path.display()),
+            )
         })?;
         if read == 0 {
             break;
@@ -511,16 +521,16 @@ pub fn run_builder_vm(options: BuilderRunOptions<'_>) -> Result<BuilderResult, B
     let vm_id = format!("vzb-{token}");
     let bundle_s = bundle
         .to_str()
-        .ok_or_else(|| BuilderFailure::new(12, "builder bundle path is not UTF-8"))?;
+        .ok_or_else(|| BuilderFailure::new(EXIT_UNAVAILABLE, "builder bundle path is not UTF-8"))?;
     let disk_s = disk
         .to_str()
-        .ok_or_else(|| BuilderFailure::new(12, "builder disk path is not UTF-8"))?;
-    let data_s = data_disk
-        .to_str()
-        .ok_or_else(|| BuilderFailure::new(12, "builder data-disk path is not UTF-8"))?;
+        .ok_or_else(|| BuilderFailure::new(EXIT_UNAVAILABLE, "builder disk path is not UTF-8"))?;
+    let data_s = data_disk.to_str().ok_or_else(|| {
+        BuilderFailure::new(EXIT_UNAVAILABLE, "builder data-disk path is not UTF-8")
+    })?;
     let cidata_s = cidata
         .to_str()
-        .ok_or_else(|| BuilderFailure::new(12, "builder cidata path is not UTF-8"))?;
+        .ok_or_else(|| BuilderFailure::new(EXIT_UNAVAILABLE, "builder cidata path is not UTF-8"))?;
     let sock_s = state
         .join("missing.sock")
         .to_str()
@@ -550,7 +560,9 @@ pub fn run_builder_vm(options: BuilderRunOptions<'_>) -> Result<BuilderResult, B
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| BuilderFailure::new(12, format!("cannot start vz-helper: {error}")))?;
+        .map_err(|error| {
+            BuilderFailure::new(EXIT_UNAVAILABLE, format!("cannot start vz-helper: {error}"))
+        })?;
 
     let result = match wait_for_result(&mut child, &vm_id, options.timeout, options.progress) {
         Ok(result) => {
@@ -608,13 +620,13 @@ fn run_builder_bootstrap(root_raw: &Path, progress: bool) -> Result<BuilderResul
     let vm_id = format!("vzb-{token}");
     let bundle_s = bundle
         .to_str()
-        .ok_or_else(|| BuilderFailure::new(12, "builder bundle path is not UTF-8"))?;
+        .ok_or_else(|| BuilderFailure::new(EXIT_UNAVAILABLE, "builder bundle path is not UTF-8"))?;
     let disk_s = root_raw
         .to_str()
-        .ok_or_else(|| BuilderFailure::new(12, "builder disk path is not UTF-8"))?;
+        .ok_or_else(|| BuilderFailure::new(EXIT_UNAVAILABLE, "builder disk path is not UTF-8"))?;
     let cidata_s = cidata
         .to_str()
-        .ok_or_else(|| BuilderFailure::new(12, "builder cidata path is not UTF-8"))?;
+        .ok_or_else(|| BuilderFailure::new(EXIT_UNAVAILABLE, "builder cidata path is not UTF-8"))?;
     let sock_s = state
         .join("missing.sock")
         .to_str()
@@ -642,7 +654,9 @@ fn run_builder_bootstrap(root_raw: &Path, progress: bool) -> Result<BuilderResul
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| BuilderFailure::new(12, format!("cannot start vz-helper: {error}")))?;
+        .map_err(|error| {
+            BuilderFailure::new(EXIT_UNAVAILABLE, format!("cannot start vz-helper: {error}"))
+        })?;
 
     let result = match wait_for_result(&mut child, &vm_id, Duration::from_secs(1_800), progress) {
         Ok(result) => {
@@ -1074,7 +1088,9 @@ fn create_cidata_iso(seed: &Path, destination: &Path) -> Result<(), BuilderFailu
         .arg(destination)
         .arg(seed)
         .output()
-        .map_err(|error| BuilderFailure::new(12, format!("cannot start hdiutil: {error}")))?;
+        .map_err(|error| {
+            BuilderFailure::new(EXIT_UNAVAILABLE, format!("cannot start hdiutil: {error}"))
+        })?;
     if output.status.success() {
         Ok(())
     } else {
@@ -1122,7 +1138,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 fn io_err(error: io::Error) -> BuilderFailure {
-    BuilderFailure::new(12, error.to_string())
+    BuilderFailure::new(EXIT_UNAVAILABLE, error.to_string())
 }
 
 pub fn doctor_builder_check(images_dir: &Path) -> (String, String, Value) {

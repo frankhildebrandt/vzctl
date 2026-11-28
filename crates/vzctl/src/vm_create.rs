@@ -478,7 +478,7 @@ pub(crate) fn create_vm_bundle_in_dirs(
     let marker_path = seal_marker_path(images_directory, &source_path);
     if !marker_path.is_file() {
         return Err(VmCreateFailure::new(
-            EXIT_IMAGE_STATE_FAILED,
+            EXIT_IMAGE_STATE,
             format!(
                 "sealed marker missing for {}; run `vzctl image seal` first",
                 source_path.display()
@@ -512,7 +512,7 @@ pub(crate) fn create_vm_bundle_in_dirs(
     let base_bytes = fs::metadata(&source.source_path)
         .map_err(|error| {
             VmCreateFailure::new(
-                EXIT_IMAGE_STATE_FAILED,
+                EXIT_IMAGE_STATE,
                 format!(
                     "cannot stat sealed base {}: {error}",
                     source.source_path.display()
@@ -532,7 +532,7 @@ pub(crate) fn create_vm_bundle_in_dirs(
     }
     fs::create_dir_all(vms_directory).map_err(|error| {
         VmCreateFailure::new(
-            EXIT_VM_DISK_PREP_FAILED,
+            EXIT_VM_DISK,
             format!(
                 "cannot create VM directory {}: {error}",
                 vms_directory.display()
@@ -548,7 +548,7 @@ pub(crate) fn create_vm_bundle_in_dirs(
     }
     fs::create_dir_all(&bundle_path).map_err(|error| {
         VmCreateFailure::new(
-            EXIT_VM_DISK_PREP_FAILED,
+            EXIT_VM_DISK,
             format!("cannot create VM bundle {}: {error}", bundle_path.display()),
         )
     })?;
@@ -588,7 +588,7 @@ pub(crate) fn prepare_vm_disks(
         .unwrap_or_else(|| "unknown".to_string());
     if !filesystem.eq_ignore_ascii_case("apfs") {
         return Err(VmCreateFailure::new(
-            EXIT_VM_DISK_PREP_FAILED,
+            EXIT_VM_DISK,
             format!(
                 "VM storage must be on APFS so writable roots share sealed base blocks; {} is on {filesystem}",
                 bundle_path.display()
@@ -599,7 +599,7 @@ pub(crate) fn prepare_vm_disks(
         .clone_linked(&source.source_path, &root_disk_path)
         .map_err(|error| {
             VmCreateFailure::new(
-                EXIT_VM_DISK_PREP_FAILED,
+                EXIT_VM_DISK,
                 format!(
                     "clonefile failed for shared base {} -> {}: {error}",
                     source.source_path.display(),
@@ -727,7 +727,7 @@ pub(crate) fn write_vm_manifest(result: &VmCreateResult) -> Result<(), VmCreateF
     )
     .map_err(|error| {
         VmCreateFailure::new(
-            EXIT_VM_DISK_PREP_FAILED,
+            EXIT_VM_DISK,
             format!(
                 "cannot write VM manifest {}: {error}",
                 manifest_path.display()

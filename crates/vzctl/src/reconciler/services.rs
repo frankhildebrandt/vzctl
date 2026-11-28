@@ -10,7 +10,7 @@ pub(super) fn ensure_docker_context(environment: &Environment) -> Result<(), Fai
         return Ok(());
     }
     crate::docker::ensure_context(&environment.spec.project, &crate::state_dir(), None)
-        .map_err(|error| Failure::new(EXIT_STEP, format!("docker context: {error}")))?;
+        .map_err(|error| Failure::new(EXIT_OPERATION, format!("docker context: {error}")))?;
     Ok(())
 }
 
@@ -43,7 +43,7 @@ pub(super) fn ensure_containers(
         )
         .map_err(|error| {
             Failure::new(
-                EXIT_STEP,
+                EXIT_OPERATION,
                 format!("ensure containers on VM {vm_key}: {error}"),
             )
         })?;
@@ -60,7 +60,7 @@ pub(super) fn ensure_containers(
             })
             .ok_or_else(|| {
                 Failure::new(
-                    EXIT_STEP,
+                    EXIT_OPERATION,
                     format!("docker VM {vm_key} has no backend: docker network"),
                 )
             })?;
@@ -76,14 +76,14 @@ pub(super) fn ensure_containers(
             })
             .ok_or_else(|| {
                 Failure::new(
-                    EXIT_STEP,
+                    EXIT_OPERATION,
                     format!("docker VM {vm_key} has no primary vmnet network"),
                 )
             })?;
         let docker_cidr = environment.spec.networks[&docker_attachment.name]
             .cidr
             .parse::<ipnet::Ipv4Net>()
-            .map_err(|error| Failure::new(EXIT_STEP, format!("docker DNS CIDR: {error}")))?;
+            .map_err(|error| Failure::new(EXIT_OPERATION, format!("docker DNS CIDR: {error}")))?;
         let networks = rpc(socket_path, "net.list", json!({}))?;
         let listener = networks["networks"]
             .as_array()
@@ -92,7 +92,7 @@ pub(super) fn ensure_containers(
             .find(|network| {
                 network["name"] == primary.name && network["project"] == environment.spec.project
             })
-            .ok_or_else(|| Failure::new(EXIT_STEP, "Docker DNS listener network missing"))?;
+            .ok_or_else(|| Failure::new(EXIT_OPERATION, "Docker DNS listener network missing"))?;
         let listener_id = listener.get("id").unwrap_or(&listener["name"]);
         let discovered = crate::docker::collect_vm_container_dns(
             &environment.spec.project,
@@ -101,7 +101,7 @@ pub(super) fn ensure_containers(
             &vm.compose_files,
             docker_cidr,
         )
-        .map_err(|error| Failure::new(EXIT_STEP, format!("container DNS: {error}")))?;
+        .map_err(|error| Failure::new(EXIT_OPERATION, format!("container DNS: {error}")))?;
         dns_records.extend(discovered.into_iter().map(|record| {
             json!({
                 "name": record.name,
@@ -145,7 +145,7 @@ pub(super) fn ensure_ca(environment: &Environment) -> Result<(), Failure> {
         return Ok(());
     }
     crate::certs::ensure_ca(&crate::state_dir(), false)
-        .map_err(|e| Failure::new(EXIT_STEP, format!("ensure CA: {e}")))?;
+        .map_err(|e| Failure::new(EXIT_OPERATION, format!("ensure CA: {e}")))?;
     Ok(())
 }
 
@@ -189,14 +189,14 @@ pub(super) fn ensure_oidc_guarded(
         &route_hosts,
         &environment.spec.service_claims,
     )
-    .map_err(|e| Failure::new(EXIT_STEP, format!("oidc clients: {e}")))?;
+    .map_err(|e| Failure::new(EXIT_OPERATION, format!("oidc clients: {e}")))?;
 
     let storage = state_dir
         .join("runtime")
         .join("oidc")
         .join(&environment.spec.project);
     guard()?;
-    fs::create_dir_all(&storage).map_err(|e| Failure::new(EXIT_STEP, e.to_string()))?;
+    fs::create_dir_all(&storage).map_err(|e| Failure::new(EXIT_OPERATION, e.to_string()))?;
 
     match oidc.mode {
         config::OidcMode::OidcSimple => {
@@ -206,7 +206,7 @@ pub(super) fn ensure_oidc_guarded(
                 &clients,
                 &oidc.users,
             )
-            .map_err(|e| Failure::new(EXIT_STEP, format!("oidc-simple config: {e}")))?;
+            .map_err(|e| Failure::new(EXIT_OPERATION, format!("oidc-simple config: {e}")))?;
             let binary = state_dir.join("bin").join("vzctl-oidc-simple");
             let binary = if binary.exists() {
                 binary
@@ -244,20 +244,21 @@ pub(super) fn ensure_oidc_guarded(
                     .join(rel)
             });
             let host_uplink = crate::oidc::load_host_uplink(&state_dir)
-                .map_err(|e| Failure::new(EXIT_STEP, format!("oidc host uplink: {e}")))?;
+                .map_err(|e| Failure::new(EXIT_OPERATION, format!("oidc host uplink: {e}")))?;
             let resolved_uplink = crate::oidc::merge_uplink(
                 &state_dir,
                 &environment.spec.project,
                 host_uplink.as_ref(),
                 oidc.uplink.as_ref(),
             )
-            .map_err(|e| Failure::new(EXIT_STEP, format!("oidc uplink: {e}")))?;
+            .map_err(|e| Failure::new(EXIT_OPERATION, format!("oidc uplink: {e}")))?;
             // F61: no shared default credentials; generate a per-project login
             // only when neither passwordFile nor an uplink provides one.
             let dev_login = if password_file.is_none() && resolved_uplink.is_none() {
                 Some(
-                    crate::oidc::ensure_dev_login(&state_dir, &environment.spec.project)
-                        .map_err(|e| Failure::new(EXIT_STEP, format!("oidc dev login: {e}")))?,
+                    crate::oidc::ensure_dev_login(&state_dir, &environment.spec.project).map_err(
+                        |e| Failure::new(EXIT_OPERATION, format!("oidc dev login: {e}")),
+                    )?,
                 )
             } else {
                 None
@@ -271,7 +272,7 @@ pub(super) fn ensure_oidc_guarded(
                 resolved_uplink.as_ref(),
                 dev_login.as_ref(),
             )
-            .map_err(|e| Failure::new(EXIT_STEP, format!("dex config: {e}")))?;
+            .map_err(|e| Failure::new(EXIT_OPERATION, format!("dex config: {e}")))?;
 
             let binary = state_dir.join("bin").join("dex");
             let binary = if binary.exists() {
@@ -323,7 +324,7 @@ pub(super) fn ensure_ingress_guarded(
         }
         guard()?;
         crate::certs::mint_leaf(&state_dir, &route.host, &extras)
-            .map_err(|e| Failure::new(EXIT_STEP, format!("mint {}: {e}", route.host)))?;
+            .map_err(|e| Failure::new(EXIT_OPERATION, format!("mint {}: {e}", route.host)))?;
     }
 
     let snapshot = rpc(socket_path, "net.list", json!({}))?;
@@ -333,7 +334,7 @@ pub(super) fn ensure_ingress_guarded(
         .cloned()
         .unwrap_or_default();
     let rendered = crate::ingress::render(environment, &networks, &attachments, &state_dir)
-        .map_err(|e| Failure::new(EXIT_STEP, format!("caddyfile: {e}")))?;
+        .map_err(|e| Failure::new(EXIT_OPERATION, format!("caddyfile: {e}")))?;
 
     let binary = state_dir.join("bin").join("caddy");
     let binary = if binary.exists() {
@@ -383,9 +384,9 @@ pub(super) fn ensure_ca_rollout(
         return Ok(());
     }
     let state_dir = crate::state_dir();
-    let pem = crate::certs::read_ca_pem(&state_dir).map_err(|e| Failure::new(EXIT_STEP, e))?;
+    let pem = crate::certs::read_ca_pem(&state_dir).map_err(|e| Failure::new(EXIT_OPERATION, e))?;
     let fingerprint =
-        crate::certs::read_fingerprint(&state_dir).map_err(|e| Failure::new(EXIT_STEP, e))?;
+        crate::certs::read_fingerprint(&state_dir).map_err(|e| Failure::new(EXIT_OPERATION, e))?;
     let targets = environment
         .spec
         .vms
@@ -481,7 +482,7 @@ where
         Ok(())
     } else {
         Err(Failure::new(
-            EXIT_STEP,
+            EXIT_OPERATION,
             format!("CA rollout failed: {}", failures.join("; ")),
         ))
     }
@@ -495,7 +496,7 @@ pub(super) fn validate_ca_inject_result(
         Ok(result.clone())
     } else {
         Err(Failure::new(
-            EXIT_STEP,
+            EXIT_OPERATION,
             "ca_inject returned an invalid result",
         ))
     }
@@ -511,7 +512,7 @@ pub(super) fn validate_ca_exec_result(result: Value) -> Result<Value, Failure> {
         .or_else(|| result["stdout"].as_str())
         .unwrap_or("missing vm.exec result");
     Err(Failure::new(
-        EXIT_STEP,
+        EXIT_OPERATION,
         format!("guest command exited with {}: {detail}", result["exit"]),
     ))
 }
@@ -527,9 +528,9 @@ pub(super) fn ensure_oidc_inject(
     if !path.exists() {
         return Ok(());
     }
-    let raw = fs::read_to_string(&path).map_err(|e| Failure::new(EXIT_STEP, e.to_string()))?;
+    let raw = fs::read_to_string(&path).map_err(|e| Failure::new(EXIT_OPERATION, e.to_string()))?;
     let clients: Value =
-        serde_json::from_str(&raw).map_err(|e| Failure::new(EXIT_STEP, e.to_string()))?;
+        serde_json::from_str(&raw).map_err(|e| Failure::new(EXIT_OPERATION, e.to_string()))?;
     let list = clients["clients"].as_array().cloned().unwrap_or_default();
     for client in list {
         let Some(id) = client["id"].as_str() else {
@@ -558,7 +559,7 @@ pub(super) fn oidc_env_exec_params(
     let secret = client["secret"]
         .as_str()
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| Failure::new(EXIT_STEP, format!("OIDC client {id} has no secret")))?;
+        .ok_or_else(|| Failure::new(EXIT_OPERATION, format!("OIDC client {id} has no secret")))?;
     let redirect = client["redirectURIs"]
         .as_array()
         .and_then(|a| a.first())
@@ -572,7 +573,7 @@ pub(super) fn oidc_env_exec_params(
     ] {
         if value.contains(['\n', '\r', '\0']) {
             return Err(Failure::new(
-                EXIT_STEP,
+                EXIT_OPERATION,
                 format!("OIDC {name} for {id} contains a line break; refusing to write oidc.env"),
             ));
         }
@@ -622,7 +623,10 @@ pub(super) fn ensure_service_claims(
         return Ok(());
     }
     let file = fs::canonicalize(config::config_path(config_path)).map_err(|error| {
-        Failure::new(EXIT_INVALID, format!("resolve controller config: {error}"))
+        Failure::new(
+            EXIT_INVALID_INPUT,
+            format!("resolve controller config: {error}"),
+        )
     })?;
     rpc(
         socket,
@@ -635,7 +639,7 @@ pub(super) fn ensure_service_claims(
         socket,
         &crate::state_dir(),
     )
-    .map_err(|error| Failure::new(EXIT_STEP, format!("service claims: {error}")))?;
+    .map_err(|error| Failure::new(EXIT_OPERATION, format!("service claims: {error}")))?;
     check_claim_readiness(&result)?;
     let observed = result["claims"]
         .as_array()
@@ -650,7 +654,7 @@ pub(super) fn ensure_service_claims(
         .any(|name| !observed.contains(name.as_str()))
     {
         return Err(Failure::new(
-            EXIT_STEP,
+            EXIT_OPERATION,
             "service controller omitted a declared claim",
         ));
     }
@@ -664,13 +668,13 @@ pub(super) fn check_claim_readiness(result: &Value) -> Result<(), Failure> {
         .is_some_and(|warnings| !warnings.is_empty())
     {
         return Err(Failure::new(
-            EXIT_STEP,
+            EXIT_OPERATION,
             "service controller reported discovery or status warnings; inspect controller status",
         ));
     }
     let claims = result["claims"]
         .as_array()
-        .ok_or_else(|| Failure::new(EXIT_STEP, "service controller omitted claim status"))?;
+        .ok_or_else(|| Failure::new(EXIT_OPERATION, "service controller omitted claim status"))?;
     let failed = claims
         .iter()
         .filter(|claim| claim["state"] != "Ready" && claim["state"] != "Retained")
@@ -691,7 +695,7 @@ pub(super) fn check_claim_readiness(result: &Value) -> Result<(), Failure> {
         Ok(())
     } else {
         Err(Failure::new(
-            EXIT_STEP,
+            EXIT_OPERATION,
             format!("service claims not Ready: {}", failed.join("; ")),
         ))
     }

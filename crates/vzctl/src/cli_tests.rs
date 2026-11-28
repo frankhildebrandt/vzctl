@@ -112,22 +112,22 @@ fn doctor_warns_for_external_network_state_but_fails_internal_dataplane() {
 fn stable_exit_code_mapping_matches_cli_contract() {
     assert_eq!(EXIT_USAGE, 2);
     assert_eq!(EXIT_INVALID_INPUT, 3);
-    assert_eq!(EXIT_INCOMPLETE_JOURNAL, 5);
-    assert_eq!(EXIT_LEASE_HELD, 6);
-    assert_eq!(EXIT_SUPERVISOR_UNHEALTHY, 10);
+    assert_eq!(crate::exit::EXIT_INCOMPLETE_JOURNAL, 5);
+    assert_eq!(crate::exit::EXIT_LEASE_HELD, 6);
+    assert_eq!(EXIT_SUPERVISOR, 10);
     assert_eq!(EXIT_HOST_UNSUPPORTED, 11);
     assert_eq!(EXIT_UNAVAILABLE, 12);
-    assert_eq!(EXIT_IMAGE_CUSTOMIZE_FAILED, 13);
-    assert_eq!(EXIT_IMAGE_INVARIANT_FAILED, 14);
-    assert_eq!(EXIT_IMAGE_STATE_FAILED, 15);
-    assert_eq!(EXIT_VM_DISK_PREP_FAILED, 16);
-    assert_eq!(network::EXIT_NETWORK, 17);
-    assert_eq!(route::EXIT_ROUTE, 18);
-    assert_eq!(dns::EXIT_RESOLVER, 19);
-    assert_eq!(dns::EXIT_DNS_QUERY, 20);
-    assert_eq!(image::EXIT_IMAGE_NETWORK, 21);
-    assert_eq!(image::EXIT_IMAGE_CHECKSUM, 22);
-    assert_eq!(image::EXIT_IMAGE_ARCH, 23);
+    assert_eq!(EXIT_IMAGE_CUSTOMIZE, 13);
+    assert_eq!(EXIT_IMAGE_INVARIANT, 14);
+    assert_eq!(EXIT_IMAGE_STATE, 15);
+    assert_eq!(EXIT_VM_DISK, 16);
+    assert_eq!(crate::exit::EXIT_NETWORK, 17);
+    assert_eq!(crate::exit::EXIT_ROUTE, 18);
+    assert_eq!(crate::exit::EXIT_RESOLVER, 19);
+    assert_eq!(crate::exit::EXIT_DNS_QUERY, 20);
+    assert_eq!(crate::exit::EXIT_IMAGE_NETWORK, 21);
+    assert_eq!(crate::exit::EXIT_IMAGE_CHECKSUM, 22);
+    assert_eq!(crate::exit::EXIT_IMAGE_ARCH, 23);
 }
 
 #[test]
@@ -981,7 +981,7 @@ fn non_apfs_refuses_to_copy_the_shared_base_image() {
     )
     .unwrap_err();
 
-    assert_eq!(failure.code, EXIT_VM_DISK_PREP_FAILED);
+    assert_eq!(failure.code, EXIT_VM_DISK);
     assert!(failure.message.contains("APFS"));
     assert!(backend.calls().is_empty());
     fs::remove_dir_all(directory).unwrap();
@@ -1110,7 +1110,7 @@ fn clonefile_failure_is_exit_16_and_removes_partial_bundle() {
     )
     .unwrap_err();
 
-    assert_eq!(failure.code, EXIT_VM_DISK_PREP_FAILED);
+    assert_eq!(failure.code, EXIT_VM_DISK);
     assert!(failure.message.contains("clonefile failed"));
     assert!(!vms_directory.join("web").exists());
     assert_eq!(

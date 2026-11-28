@@ -11,6 +11,10 @@ use events::*;
 mod doctor;
 use doctor::*;
 
+use exit::{
+    EXIT_HOST_UNSUPPORTED, EXIT_IMAGE_CUSTOMIZE, EXIT_IMAGE_INVARIANT, EXIT_IMAGE_STATE,
+    EXIT_INVALID_INPUT, EXIT_SUPERVISOR, EXIT_UNAVAILABLE, EXIT_USAGE, EXIT_VM_DISK,
+};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::fs;
@@ -34,6 +38,7 @@ mod debug;
 mod diagnose;
 mod dns;
 mod docker;
+mod exit;
 mod guest_utils;
 mod help;
 mod host_paths;
@@ -63,17 +68,6 @@ const DEFAULT_MIN_FREE_GIB: u64 = 20;
 const DEFAULT_DNS_PORT: u16 = 15353;
 const CLI_API_VERSION: &str = "vzctl.dev/v1";
 const VM_CREATE_API_VERSION: &str = "vzctl.dev/v2";
-const EXIT_USAGE: u8 = 2;
-const EXIT_INVALID_INPUT: u8 = 3;
-const EXIT_INCOMPLETE_JOURNAL: u8 = 5;
-const EXIT_LEASE_HELD: u8 = 6;
-const EXIT_SUPERVISOR_UNHEALTHY: u8 = 10;
-const EXIT_HOST_UNSUPPORTED: u8 = 11;
-const EXIT_UNAVAILABLE: u8 = 12;
-const EXIT_IMAGE_CUSTOMIZE_FAILED: u8 = 13;
-const EXIT_IMAGE_INVARIANT_FAILED: u8 = 14;
-const EXIT_IMAGE_STATE_FAILED: u8 = 15;
-const EXIT_VM_DISK_PREP_FAILED: u8 = 16;
 pub(crate) const IMAGE_PRESERVATION_CHECKS: &[&str] = &[
     "test -x /usr/local/sbin/vzctl-agent && test -s /usr/local/sbin/vzctl-agent",
     "test -s /usr/lib/vzctl-agent/image-metadata.json",

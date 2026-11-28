@@ -42,7 +42,7 @@ pub(super) fn logs_serial_vm(id: &str, follow: bool, tail: usize) -> Result<Valu
     let bundle = bundle_path(id);
     if !bundle.join("vm.json").is_file() {
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("VM bundle not found: {}", bundle.display()),
         ));
     }
@@ -337,7 +337,7 @@ pub(super) fn guest_logs_vm(
     if restart {
         if log_source_kind(id, source, socket_path).as_deref() == Some("journald") {
             return Err(Failure::new(
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
                 format!("cannot restart journald source {source}"),
             ));
         }

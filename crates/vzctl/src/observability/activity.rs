@@ -147,6 +147,6 @@ pub(super) fn validate_inventory(runtime: &Value) -> Result<(), (String, u8)> {
     }
     Err((
         "VM inventory is malformed; stopped state cannot be determined".into(),
-        EXIT_INVALID,
+        EXIT_INVALID_INPUT,
     ))
 }

@@ -133,7 +133,7 @@ pub(crate) fn doctor(options: DoctorOptions) -> ExitCode {
         .iter()
         .any(|check| check.id == "supervisor.health" && check.status == CheckStatus::Fail)
     {
-        EXIT_SUPERVISOR_UNHEALTHY
+        EXIT_SUPERVISOR
     } else {
         0
     };

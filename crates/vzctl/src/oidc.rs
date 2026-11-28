@@ -10,8 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const API_VERSION: &str = "vzctl.dev/v1";
-const EXIT_USAGE: u8 = 2;
-const EXIT_FAILED: u8 = 10;
+use crate::exit::{EXIT_SUPERVISOR, EXIT_USAGE};
 const DEFAULT_SCOPES: &[&str] = &["openid", "profile", "email"];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -342,7 +341,7 @@ fn status(
 
     let host = match load_host_uplink(state_dir) {
         Ok(v) => v,
-        Err(e) => return emit_failure(format, "oidc.status", EXIT_FAILED, e),
+        Err(e) => return emit_failure(format, "oidc.status", EXIT_SUPERVISOR, e),
     };
 
     let project_for_uplink = resolved_project.as_deref().or(project.as_deref());
@@ -512,7 +511,7 @@ fn clients(format_project: (Format, Option<String>), state_dir: &Path) -> ExitCo
                     return emit_failure(
                         format,
                         "oidc.clients",
-                        EXIT_FAILED,
+                        EXIT_SUPERVISOR,
                         format!("parse clients.json: {e}"),
                     );
                 }
@@ -521,7 +520,7 @@ fn clients(format_project: (Format, Option<String>), state_dir: &Path) -> ExitCo
                 return emit_failure(
                     format,
                     "oidc.clients",
-                    EXIT_FAILED,
+                    EXIT_SUPERVISOR,
                     format!("read clients.json: {e}"),
                 );
             }

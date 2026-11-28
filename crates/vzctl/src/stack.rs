@@ -10,8 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const API_VERSION: &str = "vzctl.dev/v1";
-const EXIT_USAGE: u8 = 2;
-const EXIT_INVALID: u8 = 3;
+use crate::exit::{EXIT_INVALID_INPUT, EXIT_USAGE};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Format {
@@ -108,30 +107,30 @@ fn init_command(args: &[String], requested_format: Format) -> ExitCode {
     let target_dir = options.directory;
     if let Err(error) = fs::create_dir_all(&target_dir) {
         let failure = Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("cannot create {}: {error}", target_dir.display()),
         );
         emit_failure(format, "stack.init", &failure);
-        return ExitCode::from(EXIT_INVALID);
+        return ExitCode::from(EXIT_INVALID_INPUT);
     }
     let config_file = config_path(&target_dir);
     if config_file.exists() && !options.force {
         let failure = Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!(
                 "config already exists: {}; use --force to overwrite",
                 config_file.display()
             ),
         );
         emit_failure(format, "stack.init", &failure);
-        return ExitCode::from(EXIT_INVALID);
+        return ExitCode::from(EXIT_INVALID_INPUT);
     }
     let environment = match scaffold_environment(&options.name, &options.cidr) {
         Ok(environment) => environment,
         Err(message) => {
-            let failure = Failure::new(EXIT_INVALID, message);
+            let failure = Failure::new(EXIT_INVALID_INPUT, message);
             emit_failure(format, "stack.init", &failure);
-            return ExitCode::from(EXIT_INVALID);
+            return ExitCode::from(EXIT_INVALID_INPUT);
         }
     };
     match write_environment_atomic(&config_file, &environment) {
@@ -154,7 +153,7 @@ fn init_command(args: &[String], requested_format: Format) -> ExitCode {
         }
         Err(issues) => {
             emit_validation_failure(format, "stack.init", &config_file, &issues);
-            ExitCode::from(EXIT_INVALID)
+            ExitCode::from(EXIT_INVALID_INPUT)
         }
     }
 }
@@ -281,7 +280,7 @@ fn vm_add(args: &[String], requested_format: Format) -> ExitCode {
         }
         Err(issues) => {
             emit_validation_failure(format, "stack.vm.add", &config_file, &issues);
-            ExitCode::from(EXIT_INVALID)
+            ExitCode::from(EXIT_INVALID_INPUT)
         }
     }
 }
@@ -313,7 +312,7 @@ fn vm_remove(args: &[String], requested_format: Format) -> ExitCode {
         }
         Err(issues) => {
             emit_validation_failure(format, "stack.vm.remove", &config_file, &issues);
-            ExitCode::from(EXIT_INVALID)
+            ExitCode::from(EXIT_INVALID_INPUT)
         }
     }
 }
@@ -372,7 +371,7 @@ fn parse_vm_add(args: &[String]) -> Result<VmAddOptions, Failure> {
                 index += 1;
                 let raw = next_value(args, index, "--cpus requires a value")?;
                 cpus = Some(raw.parse().map_err(|_| {
-                    Failure::new(EXIT_INVALID, "--cpus must be a positive integer")
+                    Failure::new(EXIT_INVALID_INPUT, "--cpus must be a positive integer")
                 })?);
                 index += 1;
             }
@@ -386,7 +385,7 @@ fn parse_vm_add(args: &[String]) -> Result<VmAddOptions, Failure> {
                 let role = next_value(args, index, "--role requires router or docker")?;
                 if role != "router" && role != "docker" {
                     return Err(Failure::new(
-                        EXIT_INVALID,
+                        EXIT_INVALID_INPUT,
                         "--role must be router or docker",
                     ));
                 }
@@ -490,7 +489,7 @@ fn net_add(args: &[String], requested_format: Format) -> ExitCode {
         }
         Err(issues) => {
             emit_validation_failure(format, "stack.net.add", &config_file, &issues);
-            ExitCode::from(EXIT_INVALID)
+            ExitCode::from(EXIT_INVALID_INPUT)
         }
     }
 }
@@ -526,7 +525,7 @@ fn net_remove(args: &[String], requested_format: Format) -> ExitCode {
         }
         Err(issues) => {
             emit_validation_failure(format, "stack.net.remove", &config_file, &issues);
-            ExitCode::from(EXIT_INVALID)
+            ExitCode::from(EXIT_INVALID_INPUT)
         }
     }
 }
@@ -569,7 +568,10 @@ fn parse_net_add(args: &[String]) -> Result<NetAddOptions, Failure> {
                     "shared" => NetworkMode::Shared,
                     "host" => NetworkMode::Host,
                     _ => {
-                        return Err(Failure::new(EXIT_INVALID, "--mode must be shared or host"));
+                        return Err(Failure::new(
+                            EXIT_INVALID_INPUT,
+                            "--mode must be shared or host",
+                        ));
                     }
                 };
                 index += 1;
@@ -582,7 +584,7 @@ fn parse_net_add(args: &[String]) -> Result<NetAddOptions, Failure> {
                     "docker" => NetworkBackend::Docker,
                     _ => {
                         return Err(Failure::new(
-                            EXIT_INVALID,
+                            EXIT_INVALID_INPUT,
                             "--backend must be vmnet or docker",
                         ));
                     }
@@ -693,7 +695,7 @@ fn volume_add(args: &[String], requested_format: Format) -> ExitCode {
         }
         Err(issues) => {
             emit_validation_failure(format, "stack.volume.add", &config_file, &issues);
-            ExitCode::from(EXIT_INVALID)
+            ExitCode::from(EXIT_INVALID_INPUT)
         }
     }
 }
@@ -729,7 +731,7 @@ fn volume_remove(args: &[String], requested_format: Format) -> ExitCode {
         }
         Err(issues) => {
             emit_validation_failure(format, "stack.volume.remove", &config_file, &issues);
-            ExitCode::from(EXIT_INVALID)
+            ExitCode::from(EXIT_INVALID_INPUT)
         }
     }
 }
@@ -850,7 +852,7 @@ fn mount_add(args: &[String], requested_format: Format) -> ExitCode {
         }
         Err(issues) => {
             emit_validation_failure(format, "stack.mount.add", &config_file, &issues);
-            ExitCode::from(EXIT_INVALID)
+            ExitCode::from(EXIT_INVALID_INPUT)
         }
     }
 }
@@ -883,7 +885,7 @@ fn mount_remove(args: &[String], requested_format: Format) -> ExitCode {
         }
         Err(issues) => {
             emit_validation_failure(format, "stack.mount.remove", &config_file, &issues);
-            ExitCode::from(EXIT_INVALID)
+            ExitCode::from(EXIT_INVALID_INPUT)
         }
     }
 }
@@ -1148,7 +1150,7 @@ fn emit_validation_failure(format: Format, command: &str, path: &Path, issues: &
                     "apiVersion": API_VERSION,
                     "command": command,
                     "status": "fail",
-                    "exit_code": EXIT_INVALID,
+                    "exit_code": EXIT_INVALID_INPUT,
                     "summary": {
                         "message": "hypernetwork/v1 config is invalid",
                         "errors": issues.len(),

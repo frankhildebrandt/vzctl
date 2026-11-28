@@ -8,10 +8,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 const API_VERSION: &str = "vzctl.dev/v1";
-const EXIT_USAGE: u8 = 2;
-const EXIT_INVALID: u8 = 3;
-const EXIT_SUPERVISOR: u8 = 10;
-pub(crate) const EXIT_NETWORK: u8 = 17;
+use crate::exit::{EXIT_INVALID_INPUT, EXIT_NETWORK, EXIT_SUPERVISOR, EXIT_USAGE};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Format {
@@ -473,7 +470,7 @@ fn rpc(socket_path: &Path, method: &str, params: Value) -> Result<Value, Failure
         let rpc_code = error["code"].as_i64().unwrap_or(-32031);
         return Err(Failure {
             code: if rpc_code == -32602 {
-                EXIT_INVALID
+                EXIT_INVALID_INPUT
             } else {
                 EXIT_NETWORK
             },
@@ -813,7 +810,7 @@ fn usage(message: impl Into<String>) -> Failure {
 
 fn invalid(message: impl Into<String>) -> Failure {
     Failure {
-        code: EXIT_INVALID,
+        code: EXIT_INVALID_INPUT,
         message: message.into(),
     }
 }
@@ -1002,7 +999,7 @@ mod tests {
         ]
         .into_iter()
         .map(str::to_string);
-        assert_eq!(parse(bridged).unwrap_err().code, EXIT_INVALID);
+        assert_eq!(parse(bridged).unwrap_err().code, EXIT_INVALID_INPUT);
         let bad_label = [
             "attach",
             "web",
@@ -1015,15 +1012,15 @@ mod tests {
         ]
         .into_iter()
         .map(str::to_string);
-        assert_eq!(parse(bad_label).unwrap_err().code, EXIT_INVALID);
+        assert_eq!(parse(bad_label).unwrap_err().code, EXIT_INVALID_INPUT);
         let noncanonical = ["create", "dmz", "--cidr", "10.80.0.1/24"]
             .into_iter()
             .map(str::to_string);
-        assert_eq!(parse(noncanonical).unwrap_err().code, EXIT_INVALID);
+        assert_eq!(parse(noncanonical).unwrap_err().code, EXIT_INVALID_INPUT);
         let invalid_ip = ["attach", "web", "--network", "dmz", "--ip", "not-an-ip"]
             .into_iter()
             .map(str::to_string);
-        assert_eq!(parse(invalid_ip).unwrap_err().code, EXIT_INVALID);
+        assert_eq!(parse(invalid_ip).unwrap_err().code, EXIT_INVALID_INPUT);
     }
 
     #[test]

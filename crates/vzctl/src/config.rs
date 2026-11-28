@@ -18,8 +18,7 @@ pub(crate) use writer::{update_environment_file, write_environment_atomic};
 
 const API_VERSION: &str = "vzctl.dev/v1";
 const CONFIG_FILE: &str = "hypernetwork.config.yaml";
-const EXIT_USAGE: u8 = 2;
-const EXIT_INVALID: u8 = 3;
+use crate::exit::{EXIT_INVALID_INPUT, EXIT_USAGE};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Format {
@@ -699,7 +698,7 @@ pub(crate) fn command(args: impl Iterator<Item = String>) -> ExitCode {
         }
         Err(issues) => {
             emit_validation_failure(options.format, &path, &issues);
-            ExitCode::from(EXIT_INVALID)
+            ExitCode::from(EXIT_INVALID_INPUT)
         }
     }
 }
@@ -2709,7 +2708,7 @@ fn emit_validation_failure(format: Format, path: &Path, issues: &[ValidationIssu
         Format::Json => println!(
             "{}",
             failure_envelope(
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
                 &format!(
                     "hypernetwork/v1 config has {} validation error(s)",
                     issues.len()

@@ -63,13 +63,13 @@ pub(super) fn rpc_with_timeout(
     if let Some(error) = response.get("error") {
         let rpc_code = error["code"].as_i64().unwrap_or(-32031);
         let code = if rpc_code == -32602 {
-            EXIT_INVALID
+            EXIT_INVALID_INPUT
         } else if method.starts_with("net.") {
             EXIT_NETWORK
         } else if method == "vm.exec" || method.starts_with("vm.agent.") {
             EXIT_GUEST
         } else {
-            EXIT_VM_OP
+            EXIT_OPERATION
         };
         return Err(Failure::new(code, {
             let message = error["message"]

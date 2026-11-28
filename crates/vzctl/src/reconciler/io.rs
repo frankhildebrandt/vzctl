@@ -122,9 +122,9 @@ pub(super) fn rpc(socket_path: &Path, method: &str, params: Value) -> Result<Val
         .map_err(|error| Failure::new(EXIT_SUPERVISOR, format!("{method}: {error}")))?;
     if let Some(error) = response.get("error").filter(|value| !value.is_null()) {
         let code = match error["code"].as_i64() {
-            Some(5) => EXIT_INCOMPLETE,
-            Some(6) => EXIT_LEASE,
-            _ => EXIT_STEP,
+            Some(5) => EXIT_INCOMPLETE_JOURNAL,
+            Some(6) => EXIT_LEASE_HELD,
+            _ => EXIT_OPERATION,
         };
         return Err(Failure::new(
             code,
@@ -158,8 +158,9 @@ pub(super) fn run_self(args: &[&str], progress: &mut ProgressReporter) -> Result
     if let Some(deadline) = deadline.as_ref().filter(|deadline| deadline.expired()) {
         return Err(deadline.failure());
     }
-    let executable = std::env::current_exe()
-        .map_err(|error| Failure::new(EXIT_STEP, format!("resolve vzctl executable: {error}")))?;
+    let executable = std::env::current_exe().map_err(|error| {
+        Failure::new(EXIT_OPERATION, format!("resolve vzctl executable: {error}"))
+    })?;
     let pipe_stderr = progress.pipe_subprocess_stderr();
     let mut child = Command::new(executable)
         .args(args)
@@ -172,7 +173,10 @@ pub(super) fn run_self(args: &[&str], progress: &mut ProgressReporter) -> Result
         })
         .spawn()
         .map_err(|error| {
-            Failure::new(EXIT_STEP, format!("run vzctl {}: {error}", args.join(" ")))
+            Failure::new(
+                EXIT_OPERATION,
+                format!("run vzctl {}: {error}", args.join(" ")),
+            )
         })?;
     let stderr_thread = if pipe_stderr {
         child.stderr.take().map(|stderr| {
@@ -199,7 +203,7 @@ pub(super) fn run_self(args: &[&str], progress: &mut ProgressReporter) -> Result
     };
     let mut child_stdout = child.stdout.take().ok_or_else(|| {
         Failure::new(
-            EXIT_STEP,
+            EXIT_OPERATION,
             format!("vzctl {}: missing stdout", args.join(" ")),
         )
     })?;
@@ -220,13 +224,13 @@ pub(super) fn run_self(args: &[&str], progress: &mut ProgressReporter) -> Result
         .join()
         .map_err(|_| {
             Failure::new(
-                EXIT_STEP,
+                EXIT_OPERATION,
                 format!("read vzctl {} stdout: reader panicked", args.join(" ")),
             )
         })?
         .map_err(|error| {
             Failure::new(
-                EXIT_STEP,
+                EXIT_OPERATION,
                 format!("read vzctl {} stdout: {error}", args.join(" ")),
             )
         })?;
@@ -244,13 +248,13 @@ pub(super) fn run_self(args: &[&str], progress: &mut ProgressReporter) -> Result
             })
             .unwrap_or_else(|| format!("vzctl {} failed", args.join(" ")));
         return Err(Failure::new(
-            status.code().unwrap_or(EXIT_STEP as i32) as u8,
+            status.code().unwrap_or(EXIT_OPERATION as i32) as u8,
             message,
         ));
     }
     serde_json::from_slice(&stdout).map_err(|error| {
         Failure::new(
-            EXIT_STEP,
+            EXIT_OPERATION,
             format!("vzctl {} returned invalid JSON: {error}", args.join(" ")),
         )
     })
@@ -269,15 +273,16 @@ pub(super) fn run_self_privileged(
 }
 
 pub(super) fn failure_needs_dns_elevation(failure: &Failure) -> bool {
-    failure.code == crate::dns::EXIT_RESOLVER
+    failure.code == crate::exit::EXIT_RESOLVER
         || failure.message.contains("Permission denied")
         || failure.message.contains("run this command with sudo")
         || failure.message.contains("os error 13")
 }
 
 pub(super) fn run_self_elevated(args: &[&str]) -> Result<Value, Failure> {
-    let executable = std::env::current_exe()
-        .map_err(|error| Failure::new(EXIT_STEP, format!("resolve vzctl executable: {error}")))?;
+    let executable = std::env::current_exe().map_err(|error| {
+        Failure::new(EXIT_OPERATION, format!("resolve vzctl executable: {error}"))
+    })?;
     let shell = std::iter::once(executable.to_string_lossy().as_ref())
         .chain(args.iter().copied())
         .map(shell_quote)
@@ -290,11 +295,11 @@ pub(super) fn run_self_elevated(args: &[&str]) -> Result<Value, Failure> {
     let output = Command::new("osascript")
         .args(["-e", &script])
         .output()
-        .map_err(|error| Failure::new(EXIT_STEP, format!("osascript elevate: {error}")))?;
+        .map_err(|error| Failure::new(EXIT_OPERATION, format!("osascript elevate: {error}")))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(Failure::new(
-            crate::dns::EXIT_RESOLVER,
+            crate::exit::EXIT_RESOLVER,
             if stderr.is_empty() {
                 format!(
                     "Admin elevation failed or cancelled for: vzctl {}",
@@ -319,7 +324,7 @@ pub(super) fn run_self_elevated(args: &[&str]) -> Result<Value, Failure> {
                 .and_then(Value::as_str)
                 .unwrap_or("elevated dns command failed")
                 .to_string();
-            return Err(Failure::new(crate::dns::EXIT_RESOLVER, message));
+            return Err(Failure::new(crate::exit::EXIT_RESOLVER, message));
         }
         return Ok(value);
     }

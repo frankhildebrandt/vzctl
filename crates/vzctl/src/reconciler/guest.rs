@@ -114,7 +114,7 @@ pub(super) fn await_cloud_init(
             Ok(())
         } else {
             Err(Failure::new(
-                EXIT_STEP,
+                EXIT_OPERATION,
                 format!("cloud-init provisioning failed: {}", failures.join("; ")),
             ))
         }
@@ -408,7 +408,7 @@ pub(super) fn ensure_guest_utils(
         return Ok(());
     }
     let bundle = crate::guest_utils::ensure_cached_bundle(&crate::state_dir())
-        .map_err(|error| Failure::new(EXIT_STEP, error.message))?;
+        .map_err(|error| Failure::new(EXIT_OPERATION, error.message))?;
     progress.log(format!(
         "guest utils bundle {} (agent {})",
         bundle.bundle_id, bundle.agent_version
@@ -416,7 +416,7 @@ pub(super) fn ensure_guest_utils(
     let results = crate::guest_utils::rollout_targets(&targets, &bundle, &mut |method, params| {
         rpc(socket_path, method, params).map_err(|failure| failure.message)
     })
-    .map_err(|error| Failure::new(EXIT_STEP, error.message))?;
+    .map_err(|error| Failure::new(EXIT_OPERATION, error.message))?;
     let upgraded = results
         .iter()
         .filter(|result| result["status"].as_str() == Some("upgraded"))
@@ -446,7 +446,7 @@ pub(super) fn ensure_docker_project_mount(
         return Ok(());
     }
     let project_dir = crate::mounts::resolve_project_dir(config_path)
-        .map_err(|message| Failure::new(EXIT_INVALID, message))?;
+        .map_err(|message| Failure::new(EXIT_INVALID_INPUT, message))?;
     let target = project_dir.to_string_lossy().into_owned();
     let source = project_dir.to_string_lossy().into_owned();
     for name in docker_vms {
@@ -463,7 +463,7 @@ pub(super) fn ensure_docker_project_mount(
                 // Still call mount so a running VM that lost the bind remounts.
             } else if existing.source != project_dir {
                 return Err(Failure::new(
-                    EXIT_INVALID,
+                    EXIT_INVALID_INPUT,
                     format!(
                         "docker VM {runtime_id}: mount target {target} already uses source {} (expected project dir {})",
                         existing.source.display(),

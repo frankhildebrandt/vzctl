@@ -33,13 +33,13 @@ pub(super) fn validate_network_ownership(
         let desired_cidr = desired
             .cidr
             .parse::<ipnet::Ipv4Net>()
-            .map_err(|error| Failure::new(EXIT_INVALID, error.to_string()))?;
+            .map_err(|error| Failure::new(EXIT_INVALID_INPUT, error.to_string()))?;
         for actual in snapshot["networks"].as_array().into_iter().flatten() {
             let owned = actual["name"] == *name && actual["project"] == environment.spec.project;
             if owned {
                 if actual["stack"] != stack_id(environment) {
                     return Err(Failure::new(
-                        EXIT_INVALID,
+                        EXIT_INVALID_INPUT,
                         format!(
                         "network {name} belongs to another stack; explicit adoption is required"
                     ),
@@ -50,7 +50,7 @@ pub(super) fn validate_network_ownership(
                         if attachment["project"] != environment.spec.project
                             || attachment["stack"] != stack_id(environment)
                         {
-                            return Err(Failure::new(EXIT_INVALID, format!(
+                            return Err(Failure::new(EXIT_INVALID_INPUT, format!(
                                 "network {name} has foreign or unowned attachments; --force cannot detach them"
                             )));
                         }
@@ -64,7 +64,7 @@ pub(super) fn validate_network_ownership(
             {
                 if desired_cidr.contains(&cidr.network()) || cidr.contains(&desired_cidr.network())
                 {
-                    return Err(Failure::new(EXIT_INVALID, format!(
+                    return Err(Failure::new(EXIT_INVALID_INPUT, format!(
                         "network {name} CIDR {} overlaps existing network {}/{} ({cidr}); --force cannot change another owner",
                         desired.cidr, actual["project"].as_str().unwrap_or("<global>"),
                         actual["name"].as_str().unwrap_or("<unknown>")
@@ -92,7 +92,7 @@ pub(super) fn ensure_networks(
             if network_changed(existing, network) {
                 if !force {
                     return Err(Failure::new(
-                        EXIT_INVALID,
+                        EXIT_INVALID_INPUT,
                         format!("network {name} requires recreate; use --force"),
                     ));
                 }
@@ -377,7 +377,7 @@ pub(super) fn detach_networks(
 pub(super) fn ensure_ports(environment: &Environment, socket_path: &Path) -> Result<(), Failure> {
     let forwards = config::collect_port_forwards(environment).map_err(|issues| {
         Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             issues
                 .iter()
                 .map(|issue| format!("{}: {}", issue.path, issue.message))
@@ -415,7 +415,7 @@ pub(super) fn ensure_ports(environment: &Environment, socket_path: &Path) -> Res
             .and_then(|item| item["ip"].as_str())
             .ok_or_else(|| {
                 Failure::new(
-                    EXIT_STEP,
+                    EXIT_OPERATION,
                     format!(
                         "port forward {} needs attachment IP for VM {}",
                         forward.source, runtime_id

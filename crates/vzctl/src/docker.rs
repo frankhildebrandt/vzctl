@@ -14,9 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 const API_VERSION: &str = "vzctl.dev/v1";
-const EXIT_USAGE: u8 = 2;
-const EXIT_INVALID: u8 = 3;
-const EXIT_RUNTIME: u8 = 24;
+use crate::exit::{EXIT_INVALID_INPUT, EXIT_OPERATION, EXIT_USAGE};
 const DOCKER_USER: &str = "vzctl";
 
 /// Resolve the host `docker` CLI. LaunchAgent-spawned apply jobs often inherit a
@@ -1424,7 +1422,7 @@ pub(crate) fn command(
             return docker_failure(
                 error_format,
                 command_name.unwrap_or("docker"),
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
                 "cannot determine project; pass --project".into(),
             );
         }
@@ -1436,7 +1434,7 @@ pub(crate) fn command(
             return docker_failure(
                 error_format,
                 command_name.unwrap_or("docker"),
-                EXIT_RUNTIME,
+                EXIT_OPERATION,
                 error,
             );
         }
@@ -1465,14 +1463,14 @@ pub(crate) fn command(
                     .status(),
                 Err(error) => {
                     eprintln!("{error}");
-                    return ExitCode::from(EXIT_RUNTIME);
+                    return ExitCode::from(EXIT_OPERATION);
                 }
             };
             match status {
                 Ok(status) => ExitCode::from(status.code().unwrap_or(1) as u8),
                 Err(error) => {
                     eprintln!("docker failed: {error}");
-                    ExitCode::from(EXIT_RUNTIME)
+                    ExitCode::from(EXIT_OPERATION)
                 }
             }
         }
@@ -1686,7 +1684,7 @@ fn run_structured_op(
                     return docker_failure(
                         format,
                         structured_command(op).unwrap_or("docker"),
-                        EXIT_RUNTIME,
+                        EXIT_OPERATION,
                         error,
                     );
                 }
@@ -1740,7 +1738,7 @@ fn run_structured_op(
                     return docker_failure(
                         format,
                         structured_command(op).unwrap_or("docker"),
-                        EXIT_RUNTIME,
+                        EXIT_OPERATION,
                         error,
                     );
                 }
@@ -1759,7 +1757,7 @@ fn run_structured_op(
                 Ok(v) => v,
                 Err(error) => {
                     eprintln!("docker inspect decode failed: {error}");
-                    return ExitCode::from(EXIT_RUNTIME);
+                    return ExitCode::from(EXIT_OPERATION);
                 }
             };
             let inspect = match parsed {
@@ -1791,7 +1789,7 @@ fn run_structured_op(
                     return docker_failure(
                         format,
                         structured_command(op).unwrap_or("docker"),
-                        EXIT_RUNTIME,
+                        EXIT_OPERATION,
                         error,
                     );
                 }
@@ -1843,7 +1841,7 @@ fn run_structured_op(
                     return docker_failure(
                         format,
                         structured_command(op).unwrap_or("docker"),
-                        EXIT_RUNTIME,
+                        EXIT_OPERATION,
                         error,
                     );
                 }

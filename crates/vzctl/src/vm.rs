@@ -30,14 +30,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const API_VERSION: &str = "vzctl.dev/v1";
-const EXIT_USAGE: u8 = 2;
-const EXIT_INVALID: u8 = 3;
-const EXIT_SUPERVISOR: u8 = 10;
-const EXIT_UNAVAILABLE: u8 = 12;
-const EXIT_VM_DISK: u8 = 16;
-const EXIT_NETWORK: u8 = 17;
-const EXIT_GUEST: u8 = 18;
-const EXIT_VM_OP: u8 = 24;
+use crate::exit::{
+    EXIT_GUEST, EXIT_INVALID_INPUT, EXIT_NETWORK, EXIT_OPERATION, EXIT_SUPERVISOR,
+    EXIT_UNAVAILABLE, EXIT_USAGE, EXIT_VM_DISK,
+};
 const TRANSFER_MAX_BYTES: usize = 256 * 1024;
 const DEFAULT_LOG_TAIL: usize = 200;
 
@@ -318,7 +314,7 @@ fn execute(options: &Options, socket_path: &Path) -> Result<Value, Failure> {
             })
         }
         Operation::Exec { .. } => Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             "vm exec interactive tty requires both -i/--interactive and -t/--tty (use -it)",
         )),
         Operation::Transfer { id, src, dst } => transfer_vm(id, src, dst, socket_path),

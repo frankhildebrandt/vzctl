@@ -14,10 +14,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 const API_VERSION: &str = "vzctl.dev/v1";
-const EXIT_USAGE: u8 = 2;
-const EXIT_INVALID: u8 = 3;
-const EXIT_DEGRADED: u8 = 1;
-const EXIT_CRITICAL: u8 = 2;
+use crate::exit::{EXIT_CRITICAL, EXIT_DEGRADED, EXIT_INVALID_INPUT, EXIT_USAGE};
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// `stack.status` reads `vz_edge.services` and `ingress_bindings` from this RPC.
 const SUPERVISOR_HEALTH_METHOD: &str = "daemon.health";
@@ -250,7 +247,7 @@ impl StatusReport {
 fn collect_status(directory: &Path, socket_path: &Path) -> Result<StatusReport, (String, u8)> {
     let config_file = config_path(directory);
     let environment = validate_path(&config_file)
-        .map_err(|issues| (format_issues(&config_file, &issues), EXIT_INVALID))?;
+        .map_err(|issues| (format_issues(&config_file, &issues), EXIT_INVALID_INPUT))?;
     collect_status_from(&environment, socket_path)
 }
 
@@ -263,7 +260,7 @@ fn collect_status_from(
         .map_err(|_| {
             (
                 "VM inventory unavailable; stopped state cannot be determined".into(),
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
             )
         })?;
     validate_inventory(&runtime)?;
@@ -1236,7 +1233,7 @@ pub(crate) fn stack_watch_command(args: &[String], socket_path: &Path) -> ExitCo
                     Ok(parsed) if parsed > 0 => interval = parsed,
                     _ => {
                         eprintln!("--interval must be a positive integer");
-                        return ExitCode::from(EXIT_INVALID);
+                        return ExitCode::from(EXIT_INVALID_INPUT);
                     }
                 }
                 index += 2;
