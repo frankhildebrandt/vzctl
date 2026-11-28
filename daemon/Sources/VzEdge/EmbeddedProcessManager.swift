@@ -50,6 +50,9 @@ final class EmbeddedProcessManager: @unchecked Sendable {
         var failures: Int
         var lastError: String?
         var restart: DispatchWorkItem?
+        /// Bumped for every start attempt; a slow start only commits while it
+        /// still owns the latest generation (stop/ensure/shutdown invalidate it).
+        var generation: Int = 0
     }
 
     private let lock = NSLock()
@@ -78,25 +81,40 @@ final class EmbeddedProcessManager: @unchecked Sendable {
         return try desired.map { try ensure($0) }
     }
 
+    /// Blocking start/stop work (terminate grace, readiness probing) runs outside
+    /// `lock`, so status queries and exit handling never wait behind a slow child.
     func ensure(_ spec: Spec) throws -> [String: JSONValue] {
         try spec.validateIdentity()
         try validateConfiguration(spec)
-        return try lock.withLock {
+        let plan = try lock.withLock { () -> (old: Managed?, generation: Int)? in
             guard !stopped else { throw EmbeddedProcessError.invalid("edge process manager stopped") }
             if let current = managed[spec.name], current.spec == spec,
                current.process?.isRunning == true {
-                return statusLocked(name: spec.name)
+                return nil
             }
-            stopLocked(name: spec.name)
+            let old = managed.removeValue(forKey: spec.name)
+            old?.restart?.cancel()
+            let generation = (old?.generation ?? 0) + 1
             managed[spec.name] = Managed(
-                spec: spec, process: nil, failures: 0, lastError: nil, restart: nil
+                spec: spec, process: nil, failures: 0, lastError: nil, restart: nil,
+                generation: generation
             )
-            try startLocked(name: spec.name)
-            return statusLocked(name: spec.name)
+            return (old, generation)
         }
+        guard let plan else { return lock.withLock { statusLocked(name: spec.name) } }
+        if let old = plan.old { retire(old) }
+        try startAndCommit(name: spec.name, spec: spec, generation: plan.generation)
+        return lock.withLock { statusLocked(name: spec.name) }
     }
 
-    func stop(name: String) { lock.withLock { stopLocked(name: name) } }
+    func stop(name: String) {
+        let item = lock.withLock { () -> Managed? in
+            let item = managed.removeValue(forKey: name)
+            item?.restart?.cancel()
+            return item
+        }
+        if let item { retire(item) }
+    }
 
     func orphanCount(for spec: Spec) -> Int {
         EmbeddedProcessReaper.countOrphans(
@@ -111,10 +129,14 @@ final class EmbeddedProcessManager: @unchecked Sendable {
     }
 
     func shutdown() {
-        lock.withLock {
+        let items = lock.withLock { () -> [Managed] in
             stopped = true
-            for name in Array(managed.keys) { stopLocked(name: name) }
+            let items = Array(managed.values)
+            managed.removeAll()
+            for item in items { item.restart?.cancel() }
+            return items
         }
+        for item in items { retire(item) }
     }
 
     private func validateConfiguration(_ spec: Spec) throws {
@@ -184,9 +206,51 @@ final class EmbeddedProcessManager: @unchecked Sendable {
         }
     }
 
-    private func startLocked(name: String) throws {
-        guard var item = managed[name] else { return }
-        let spec = item.spec
+    /// Starts a child for `generation` outside the lock and installs it only if no
+    /// newer ensure/stop happened meanwhile. Failures schedule a restart (also for
+    /// the very first start) and are rethrown to the caller.
+    private func startAndCommit(name: String, spec: Spec, generation: Int) throws {
+        let process: Process
+        do {
+            process = try launch(name: name, spec: spec)
+        } catch {
+            lock.withLock {
+                guard !stopped, var item = managed[name], item.generation == generation else { return }
+                item.lastError = Self.errorHint(error)
+                item.failures += 1
+                scheduleRestartLocked(name: name, item: &item)
+                managed[name] = item
+            }
+            throw error
+        }
+        let committed = lock.withLock { () -> Bool in
+            guard !stopped, var item = managed[name], item.generation == generation else { return false }
+            item.process = process
+            item.restart = nil
+            if !process.isRunning {
+                // Exited between readiness and commit: the termination handler did
+                // not see it as current, so account for it here.
+                item.process = nil
+                item.failures += 1
+                item.lastError = "exit \(process.terminationStatus)"
+                scheduleRestartLocked(name: name, item: &item)
+            }
+            managed[name] = item
+            return true
+        }
+        if !committed {
+            terminate(process)
+            try? FileManager.default.removeItem(atPath: spec.pidFile)
+        }
+    }
+
+    private static func errorHint(_ error: Error) -> String {
+        if case let EmbeddedProcessError.exited(_, hint) = error { return hint }
+        return String(describing: error)
+    }
+
+    /// Blocking: spawn, wait for readiness, write the pid file. No lock held.
+    private func launch(name: String, spec: Spec) throws -> Process {
         EmbeddedProcessReaper.reapStale(
             binary: spec.binary,
             workDir: spec.workDir,
@@ -217,8 +281,6 @@ final class EmbeddedProcessManager: @unchecked Sendable {
             let hint = logTail(path: logPath)
                 ?? (process.isRunning ? "readiness timed out" : "exit \(process.terminationStatus)")
             terminate(process)
-            item.lastError = hint
-            managed[name] = item
             throw EmbeddedProcessError.exited(name, "readiness failed: \(hint)")
         }
         do {
@@ -230,9 +292,7 @@ final class EmbeddedProcessManager: @unchecked Sendable {
             throw error
         }
         _ = chmod(spec.pidFile, 0o600)
-        item.process = process
-        item.restart = nil
-        managed[name] = item
+        return process
     }
 
     private func childExited(name: String, pid: Int32, status: Int32) {
@@ -248,20 +308,19 @@ final class EmbeddedProcessManager: @unchecked Sendable {
     }
 
     private func restart(name: String) {
-        lock.withLock {
-            guard !stopped, managed[name] != nil else { return }
-            do { try startLocked(name: name) }
-            catch {
-                guard var item = managed[name] else { return }
-                item.lastError = String(describing: error)
-                item.failures += 1
-                scheduleRestartLocked(name: name, item: &item)
-                managed[name] = item
-            }
+        let attempt = lock.withLock { () -> (Spec, Int)? in
+            guard !stopped, var item = managed[name], item.process == nil else { return nil }
+            item.generation += 1
+            item.restart = nil
+            managed[name] = item
+            return (item.spec, item.generation)
         }
+        guard let (spec, generation) = attempt else { return }
+        try? startAndCommit(name: name, spec: spec, generation: generation)
     }
 
     private func scheduleRestartLocked(name: String, item: inout Managed) {
+        item.restart?.cancel()
         let delay = min(30, 1 << min(max(0, item.failures - 1), 5))
         let work = DispatchWorkItem { [weak self] in self?.restart(name: name) }
         item.restart = work
@@ -270,8 +329,8 @@ final class EmbeddedProcessManager: @unchecked Sendable {
         )
     }
 
-    private func stopLocked(name: String) {
-        guard let item = managed.removeValue(forKey: name) else { return }
+    /// Stops a removed entry's child and pid file. Blocking; call without `lock`.
+    private func retire(_ item: Managed) {
         item.restart?.cancel()
         if let process = item.process { terminate(process) }
         try? FileManager.default.removeItem(atPath: item.spec.pidFile)

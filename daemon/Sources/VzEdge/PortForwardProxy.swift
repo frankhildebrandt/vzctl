@@ -22,8 +22,14 @@ enum PortProxyError: Error, CustomStringConvertible {
 
 /// Userspace TCP proxy: host loopback → guest IP (Alpha port forwards).
 final class PortForwardProxy: @unchecked Sendable {
+    static let backendConnectTimeout: TimeInterval = 5
     private let lock = NSLock()
     private var listeners: [String: Listener] = [:]
+
+    /// Test hook: open proxied sessions across all listeners.
+    var sessionCount: Int {
+        lock.withLock { listeners.values.reduce(0) { $0 + $1.sessionCount } }
+    }
 
     func ensure(_ desired: [PortForwardRecord]) throws -> [PortForwardRecord] {
         lock.lock()
@@ -145,6 +151,8 @@ final class PortForwardProxy: @unchecked Sendable {
             source.resume()
         }
 
+        var sessionCount: Int { sessionLock.withLock { sessions.count } }
+
         func matches(_ other: PortForwardRecord) -> Bool {
             record.bind == other.bind
                 && record.hostPort == other.hostPort
@@ -212,13 +220,10 @@ final class PortForwardProxy: @unchecked Sendable {
                 Darwin.close(sock)
                 throw PortProxyError.invalidAddress(record.guestIP)
             }
-            let result = withUnsafePointer(to: &addr) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    Darwin.connect(sock, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-                }
-            }
-            guard result == 0 else {
-                let code = errno
+            // Bounded connect: an unreachable guest must not stall the accept queue
+            // for the kernel's ~75 s SYN timeout.
+            let code = connectWithTimeout(sock, &addr, timeout: PortForwardProxy.backendConnectTimeout)
+            guard code == 0 else {
                 Darwin.close(sock)
                 throw PortProxyError.bindFailed(record.guestIP, record.guestPort, code)
             }
@@ -226,7 +231,10 @@ final class PortForwardProxy: @unchecked Sendable {
         }
     }
 
-    private final class Session: @unchecked Sendable {
+    /// One proxied connection. Cancel handlers capture the descriptor values (not
+    /// `self`): the session is released from `sessions` in `close()` before the
+    /// asynchronous cancel handlers run, so `[weak self]` there leaked both FDs.
+    final class Session: @unchecked Sendable {
         let id = UUID()
         private let client: Int32
         private let backend: Int32
@@ -236,6 +244,7 @@ final class PortForwardProxy: @unchecked Sendable {
         private let onClose: (UUID) -> Void
         private let lock = NSLock()
         private var closed = false
+        private let closedGroup = DispatchGroup()
 
         init(client: Int32, backend: Int32, onClose: @escaping (UUID) -> Void) {
             self.client = client
@@ -245,45 +254,64 @@ final class PortForwardProxy: @unchecked Sendable {
         }
 
         func start() {
-            let clientSource = DispatchSource.makeReadSource(fileDescriptor: client, queue: queue)
+            let clientFD = client
+            let backendFD = backend
+            let clientSource = DispatchSource.makeReadSource(fileDescriptor: clientFD, queue: queue)
             clientSource.setEventHandler { [weak self] in
-                self?.relay(from: self?.client ?? -1, to: self?.backend ?? -1)
+                self?.relay(from: clientFD, to: backendFD)
             }
-            clientSource.setCancelHandler { [weak self] in
-                if let fd = self?.client { Darwin.close(fd) }
+            closedGroup.enter()
+            let group = closedGroup
+            clientSource.setCancelHandler {
+                Darwin.close(clientFD)
+                group.leave()
             }
-            let backendSource = DispatchSource.makeReadSource(fileDescriptor: backend, queue: queue)
+            let backendSource = DispatchSource.makeReadSource(fileDescriptor: backendFD, queue: queue)
             backendSource.setEventHandler { [weak self] in
-                self?.relay(from: self?.backend ?? -1, to: self?.client ?? -1)
+                self?.relay(from: backendFD, to: clientFD)
             }
-            backendSource.setCancelHandler { [weak self] in
-                if let fd = self?.backend { Darwin.close(fd) }
+            closedGroup.enter()
+            backendSource.setCancelHandler {
+                Darwin.close(backendFD)
+                group.leave()
             }
-            self.clientSource = clientSource
-            self.backendSource = backendSource
+            lock.withLock {
+                self.clientSource = clientSource
+                self.backendSource = backendSource
+            }
             clientSource.resume()
             backendSource.resume()
         }
 
         func close() {
-            lock.lock()
-            defer { lock.unlock() }
-            guard !closed else { return }
-            closed = true
-            clientSource?.cancel()
-            backendSource?.cancel()
-            clientSource = nil
-            backendSource = nil
+            let sources = lock.withLock { () -> (DispatchSourceRead?, DispatchSourceRead?)? in
+                guard !closed else { return nil }
+                closed = true
+                let sources = (clientSource, backendSource)
+                clientSource = nil
+                backendSource = nil
+                return sources
+            }
+            guard let sources else { return }
+            if sources.0 == nil, sources.1 == nil {
+                // Never started: nothing owns the descriptors yet.
+                Darwin.close(client)
+                Darwin.close(backend)
+            }
+            sources.0?.cancel()
+            sources.1?.cancel()
             onClose(id)
         }
 
+        /// Test hook: true once both descriptors were closed.
+        func waitUntilClosed(timeout: TimeInterval) -> Bool {
+            closedGroup.wait(timeout: .now() + timeout) == .success
+        }
+
         private func relay(from sourceFD: Int32, to destinationFD: Int32) {
-            guard sourceFD >= 0, destinationFD >= 0 else {
-                close()
-                return
-            }
             var buffer = [UInt8](repeating: 0, count: 16 * 1024)
             let readCount = Darwin.read(sourceFD, &buffer, buffer.count)
+            if readCount < 0, errno == EINTR || errno == EAGAIN { return }
             if readCount <= 0 {
                 close()
                 return
@@ -291,6 +319,7 @@ final class PortForwardProxy: @unchecked Sendable {
             var written = 0
             while written < readCount {
                 let result = Darwin.write(destinationFD, &buffer[written], readCount - written)
+                if result < 0, errno == EINTR { continue }
                 if result <= 0 {
                     close()
                     return
@@ -298,5 +327,36 @@ final class PortForwardProxy: @unchecked Sendable {
                 written += result
             }
         }
+    }
+}
+
+/// Nonblocking connect bounded by `timeout`; returns 0 or an errno value. The
+/// socket is switched back to blocking mode on success.
+func connectWithTimeout(_ sock: Int32, _ addr: inout sockaddr_in, timeout: TimeInterval) -> Int32 {
+    let flags = fcntl(sock, F_GETFL)
+    _ = fcntl(sock, F_SETFL, flags | O_NONBLOCK)
+    defer { _ = fcntl(sock, F_SETFL, flags) }
+    let result = withUnsafePointer(to: &addr) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            Darwin.connect(sock, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+        }
+    }
+    if result == 0 { return 0 }
+    guard errno == EINPROGRESS else { return errno }
+    var descriptor = pollfd(fd: sock, events: Int16(POLLOUT), revents: 0)
+    let deadline = Date().addingTimeInterval(timeout)
+    while true {
+        let remaining = deadline.timeIntervalSinceNow
+        guard remaining > 0 else { return ETIMEDOUT }
+        let ready = poll(&descriptor, 1, Int32(max(1, remaining * 1_000)))
+        if ready < 0 {
+            if errno == EINTR { continue }
+            return errno
+        }
+        if ready == 0 { return ETIMEDOUT }
+        var error: Int32 = 0
+        var length = socklen_t(MemoryLayout<Int32>.size)
+        guard getsockopt(sock, SOL_SOCKET, SO_ERROR, &error, &length) == 0 else { return errno }
+        return error
     }
 }

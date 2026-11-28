@@ -29,14 +29,15 @@ final class EdgeServer: @unchecked Sendable {
     private let manifestPath: URL
     private let lock = NSLock()
     private let reconcileLock = NSLock()
-    private var listener: Int32 = -1
-    private var ownsSocket = false
+    private var rpcServer: UDSJSONRPCServer?
+    private var stopped = false
     private var generation: Int64 = 0
     private var digest = ""
     private var desired: JSONValue = .object([:])
     private var lastError: String?
     private var ingressGuestWarning: String?
     private var ingressWatchdog: DispatchSourceTimer?
+    private let ingressWatchdogLock = NSLock()
     private var cachedServiceSpecs: [EmbeddedProcessManager.Spec] = []
     private let dnsConfiguration: DNSConfiguration
     private let dnsServer: DNSServer
@@ -67,78 +68,54 @@ final class EdgeServer: @unchecked Sendable {
     }
 
     func run() throws {
-        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw EdgeServerError.system("socket", errno) }
-        lock.withLock { listener = fd }
+        SocketIO.raiseFileDescriptorLimit()
+        let server = UDSJSONRPCServer(
+            socketPath: socketPath,
+            // Edge reconcile payloads (Caddyfiles, DNS records) can be large.
+            options: .init(probeExistingSocket: false)
+        ) { [weak self] line, _ in
+            guard let self else { return .close }
+            return .respond(self.response(for: line))
+        }
+        guard lock.withLock({ () -> Bool in
+            guard !stopped else { return false }
+            rpcServer = server
+            return true
+        }) else { return }
         do {
             try prepareSocketPath()
-            var address = try unixAddress(path: socketPath)
-            let result = withUnsafePointer(to: &address) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-                }
+            do {
+                try server.bindAndListen()
+            } catch let UDSJSONRPCServerError.system(operation, code) {
+                throw EdgeServerError.system(operation, code)
             }
-            guard result == 0 else { throw EdgeServerError.system("bind", errno) }
-            lock.withLock { ownsSocket = true }
-            guard chmod(socketPath, 0o600) == 0 else {
-                throw EdgeServerError.system("chmod edge socket", errno)
-            }
-            guard Darwin.listen(fd, 16) == 0 else { throw EdgeServerError.system("listen", errno) }
             startIngressWatchdog()
-            while true {
-                let client = Darwin.accept(fd, nil, nil)
-                if client < 0 {
-                    if errno == EINTR { continue }
-                    if lock.withLock({ listener < 0 }) { break }
-                    throw EdgeServerError.system("accept", errno)
-                }
-                DispatchQueue.global().async { [weak self] in self?.handle(client) }
-            }
+            try server.serve()
         } catch {
             stop()
             throw error
         }
     }
 
+    /// Idempotent; safe from signal handlers and `run()` concurrently.
     func stop() {
-        ingressWatchdog?.cancel()
-        ingressWatchdog = nil
-        let state = lock.withLock { () -> (Int32, Bool) in
-            let fd = listener
-            listener = -1
-            let unlink = ownsSocket
-            ownsSocket = false
-            return (fd, unlink)
+        let server = lock.withLock { () -> UDSJSONRPCServer?? in
+            guard !stopped else { return .none }
+            stopped = true
+            let server = rpcServer
+            rpcServer = nil
+            return .some(server)
         }
-        if state.0 >= 0 {
-            Darwin.shutdown(state.0, SHUT_RDWR)
-            Darwin.close(state.0)
+        guard case let .some(rpc) = server else { return }
+        ingressWatchdogLock.withLock {
+            ingressWatchdog?.cancel()
+            ingressWatchdog = nil
         }
-        if state.1 { Darwin.unlink(socketPath) }
+        rpc?.stop()
         dnsServer.shutdown()
         portProxy.shutdown()
         gatewayProxy.shutdown()
         processes.shutdown()
-    }
-
-    private func handle(_ client: Int32) {
-        defer { Darwin.close(client) }
-        guard peerUID(client) == geteuid() else { return }
-        var pending = Data()
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        while true {
-            let count = Darwin.read(client, &buffer, buffer.count)
-            if count <= 0 { return }
-            pending.append(buffer, count: count)
-            while let newline = pending.firstIndex(of: 0x0A) {
-                let line = Data(pending[..<newline])
-                pending.removeSubrange(...newline)
-                if line.isEmpty { continue }
-                let response = response(for: line)
-                guard let encoded = try? JSONRPCFraming.encode(response),
-                      writeAll(encoded, to: client) else { return }
-            }
-        }
     }
 
     private func response(for data: Data) -> JSONRPCResponse {
@@ -577,6 +554,8 @@ final class EdgeServer: @unchecked Sendable {
     }
 
     private func startIngressWatchdog() {
+        ingressWatchdogLock.lock()
+        defer { ingressWatchdogLock.unlock() }
         guard ingressWatchdog == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
         timer.schedule(deadline: .now() + 30, repeating: 30)
@@ -748,38 +727,4 @@ private func loopbackEndpoint(_ value: String) throws -> (String, UInt16) {
         throw EdgeServerError.invalid("service listen must be 127.0.0.1:port")
     }
     return ("127.0.0.1", port)
-}
-
-private func unixAddress(path: String) throws -> sockaddr_un {
-    var address = sockaddr_un()
-    address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
-    address.sun_family = sa_family_t(AF_UNIX)
-    let bytes = Array(path.utf8)
-    guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else {
-        throw EdgeServerError.invalid("edge socket path is too long")
-    }
-    withUnsafeMutableBytes(of: &address.sun_path) { raw in
-        raw.copyBytes(from: bytes)
-        raw[bytes.count] = 0
-    }
-    return address
-}
-
-private func peerUID(_ fd: Int32) -> uid_t? {
-    var uid: uid_t = 0
-    var gid: gid_t = 0
-    return getpeereid(fd, &uid, &gid) == 0 ? uid : nil
-}
-
-private func writeAll(_ data: Data, to fd: Int32) -> Bool {
-    data.withUnsafeBytes { raw in
-        guard let base = raw.baseAddress else { return true }
-        var offset = 0
-        while offset < raw.count {
-            let count = Darwin.write(fd, base.advanced(by: offset), raw.count - offset)
-            if count <= 0 { return false }
-            offset += count
-        }
-        return true
-    }
 }

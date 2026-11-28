@@ -849,6 +849,9 @@ final class DNSServer: @unchecked Sendable {
             }
             guard count > 0 else { break }
             let request = Data(buffer.prefix(Int(count)))
+            // Never answer responses (QR=1) or runt packets: replying to spoofed
+            // responses enables reflection loops between resolvers.
+            guard Self.isQuery(request) else { continue }
             let peerCopy = DNSPeer(storage: peer, length: peerLength)
             if requiresUpstream(request, horizon: horizon) {
                 resolveUpstream(to: peerCopy, on: descriptor, request: request, horizon: horizon)
@@ -935,7 +938,15 @@ final class DNSServer: @unchecked Sendable {
         response(for: request, horizon: horizon)
     }
 
+    /// A DNS query: full header present and the QR bit (response flag) clear.
+    static func isQuery(_ packet: Data) -> Bool {
+        guard let flags = readUInt16(packet, 2), packet.count >= dnsHeaderLength else { return false }
+        return flags & 0x8000 == 0
+    }
+
+    /// Empty data means "send nothing" (responses, runt packets).
     func response(for request: Data, horizon: DNSHorizon = .host) -> Data {
+        guard Self.isQuery(request) else { return Data() }
         guard let question = parseQuestion(request) else {
             return errorResponse(request, responseCode: 1)
         }
