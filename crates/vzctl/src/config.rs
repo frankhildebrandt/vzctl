@@ -1136,7 +1136,7 @@ fn validate_references(
             ));
         }
         if let Some(memory) = &vm.memory {
-            if let Err(message) = crate::parse_memory_mib(memory) {
+            if let Err(message) = crate::vm_create::parse_memory_mib(memory) {
                 issues.push(ValidationIssue::new(
                     format!("{vm_base}.memory"),
                     message,

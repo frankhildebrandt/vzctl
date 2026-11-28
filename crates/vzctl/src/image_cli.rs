@@ -1,5 +1,6 @@
 //! Image command parsing, bake/seal orchestration and disk backends.
 
+use crate::doctor::command_text;
 use crate::*;
 
 pub(crate) fn image_command(args: impl Iterator<Item = String>) -> ExitCode {

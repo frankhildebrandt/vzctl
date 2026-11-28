@@ -1,5 +1,13 @@
 //! VM creation, identity-independent disks and manifest contract.
 
+use crate::cloud_init::{
+    emit_vm_create_failure, ensure_root_disk_min_bytes, new_vm_identity, prepare_cloud_init_seed,
+};
+use crate::doctor::{command_text, filesystem_type};
+use crate::image_cli::{
+    images_dir, read_existing_seal, requested_output_format, resolve_vm_image_input,
+    seal_marker_path,
+};
 use crate::*;
 
 pub(crate) fn vm_command(mut args: impl Iterator<Item = String>) -> ExitCode {

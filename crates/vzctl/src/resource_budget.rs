@@ -22,7 +22,7 @@ pub(crate) fn assess_with_host_memory(
     let mut warnings = Vec::new();
     let requested = environment.spec.vms.values().fold(0u64, |sum, vm| {
         let memory = match vm.memory.as_deref() {
-            Some(value) => match crate::parse_memory_mib(value) {
+            Some(value) => match crate::vm_create::parse_memory_mib(value) {
                 Ok(memory) => memory,
                 Err(_) => {
                     warnings.push("RAM-Budget unvollständig: ungültige VM-Speicherangabe.".into());

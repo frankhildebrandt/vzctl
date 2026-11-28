@@ -3,16 +3,15 @@
 
 // Every unsafe block states its invariant (#87 F56).
 #![warn(clippy::undocumented_unsafe_blocks)]
-mod image_cli;
-use image_cli::*;
-mod vm_create;
-use vm_create::*;
+use doctor::{doctor, parse_doctor_options};
+use events::events_command;
+use image_cli::image_command;
+use vm_create::vm_command;
 mod cloud_init;
-use cloud_init::*;
-mod events;
-use events::*;
 mod doctor;
-use doctor::*;
+mod events;
+mod image_cli;
+mod vm_create;
 
 use exit::{
     EXIT_HOST_UNSUPPORTED, EXIT_IMAGE_CUSTOMIZE, EXIT_IMAGE_INVARIANT, EXIT_IMAGE_STATE,

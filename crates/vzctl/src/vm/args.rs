@@ -285,7 +285,7 @@ pub(super) fn parse_modify(args: Vec<String>) -> Result<Options, Failure> {
                     .get(index + 1)
                     .ok_or_else(|| usage("--memory requires a size"))?;
                 memory_mib = Some(
-                    crate::parse_memory_mib(value)
+                    crate::vm_create::parse_memory_mib(value)
                         .map_err(|message| Failure::new(EXIT_INVALID_INPUT, message))?,
                 );
                 index += 2;
@@ -950,7 +950,7 @@ pub(super) fn positional(args: &[String], message: &str) -> Result<String, Failu
 }
 
 pub(super) fn validate_vm_id(id: &str) -> Result<(), Failure> {
-    if crate::valid_vm_id(id) {
+    if crate::vm_create::valid_vm_id(id) {
         Ok(())
     } else {
         Err(Failure::new(

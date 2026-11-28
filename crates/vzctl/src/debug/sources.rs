@@ -217,7 +217,7 @@ fn resolve_via(environment: &Environment, vm_key: &str) -> Result<ResolvedVia, S
         return Err(format!("via references unknown VM {:?}", vm_key));
     }
     Ok(ResolvedVia {
-        vm_id: crate::runtime_vm_id(&environment.spec.project, vm_key),
+        vm_id: crate::vm_create::runtime_vm_id(&environment.spec.project, vm_key),
         vm_key: vm_key.to_string(),
     })
 }

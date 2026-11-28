@@ -201,7 +201,7 @@ pub(crate) fn render(
         let upstream = IngressUpstream::parse(&route.to)?;
         let backend = match &upstream {
             IngressUpstream::Vm { name, port } => {
-                let runtime = crate::runtime_vm_id(&environment.spec.project, name);
+                let runtime = crate::vm_create::runtime_vm_id(&environment.spec.project, name);
                 let ip = vm_ips
                     .get(&runtime)
                     .or_else(|| vm_ips.get(name))

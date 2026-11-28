@@ -1,5 +1,6 @@
 //! Per-VM identity and cloud-init seed construction.
 
+use crate::vm_create::vm_id_basename;
 use crate::*;
 
 pub(crate) fn new_vm_identity(vm_id: &str, nic_count: usize) -> Result<VmIdentity, Failure> {

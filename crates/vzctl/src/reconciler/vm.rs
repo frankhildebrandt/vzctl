@@ -6,7 +6,7 @@ pub(super) fn ensure_images(
 ) -> Result<(), Failure> {
     ensure_images_from_cache(
         environment,
-        &crate::images_dir(),
+        &crate::image_cli::images_dir(),
         progress,
         |args, progress| run_self(args, progress).map(|_| ()),
     )
@@ -121,18 +121,21 @@ pub(super) fn ensure_vms(
             continue;
         }
         let image_cfg = &environment.spec.images[&vm.from];
-        let sealed_path =
-            crate::image::resolve_alias_tag(&crate::images_dir(), &image_cfg.from, &image_cfg.tag)
-                .map_err(|error| Failure::new(EXIT_OPERATION, error))?
-                .ok_or_else(|| {
-                    Failure::new(
-                        EXIT_OPERATION,
-                        format!(
-                            "sealed image {}:{} missing after ensure_images",
-                            image_cfg.from, image_cfg.tag
-                        ),
-                    )
-                })?;
+        let sealed_path = crate::image::resolve_alias_tag(
+            &crate::image_cli::images_dir(),
+            &image_cfg.from,
+            &image_cfg.tag,
+        )
+        .map_err(|error| Failure::new(EXIT_OPERATION, error))?
+        .ok_or_else(|| {
+            Failure::new(
+                EXIT_OPERATION,
+                format!(
+                    "sealed image {}:{} missing after ensure_images",
+                    image_cfg.from, image_cfg.tag
+                ),
+            )
+        })?;
         let size = disk_gib(&vm.disk)?;
         let mut owned = vec![
             "vm".to_string(),
@@ -591,9 +594,10 @@ pub(super) fn disk_gib(value: &str) -> Result<u64, Failure> {
 }
 
 pub(super) fn memory_mib(value: &str) -> Result<u64, Failure> {
-    crate::parse_memory_mib(value).map_err(|message| Failure::new(EXIT_INVALID_INPUT, message))
+    crate::vm_create::parse_memory_mib(value)
+        .map_err(|message| Failure::new(EXIT_INVALID_INPUT, message))
 }
 
 pub(super) fn vm_runtime_id(environment: &Environment, config_name: &str) -> String {
-    crate::runtime_vm_id(&environment.spec.project, config_name)
+    crate::vm_create::runtime_vm_id(&environment.spec.project, config_name)
 }

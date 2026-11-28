@@ -22,7 +22,7 @@ pub(crate) fn doctor_json(stack: &LoadedStack, socket_path: &Path) -> Result<Val
             }
         };
         let via_key = type_config.via.clone();
-        let vm_id = crate::runtime_vm_id(&stack.environment.spec.project, &via_key);
+        let vm_id = crate::vm_create::runtime_vm_id(&stack.environment.spec.project, &via_key);
         let tool = source_type.tool_binary();
         let which = crate::vm::exec_in_vm(
             &vm_id,

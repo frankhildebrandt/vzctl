@@ -1,4 +1,22 @@
 use super::*;
+use crate::cloud_init::{
+    append_ca_inject_files, append_ca_trust_update_command, base64url_unpadded, cloud_init_fqdn,
+    render_cloud_init_network_config, summarize_cloud_init,
+};
+use crate::doctor::{
+    doctor_json, filesystem_for_mount_point, filesystem_type, has_virtualization_entitlement,
+    parse_df_available_kib, parse_doctor_options, resilience_doctor_status, resolver_points_to,
+    supervisor_edge_remediation,
+};
+use crate::events::{parse_events_options, valid_event_filter};
+use crate::image_cli::{
+    image_pull_json, image_seal_json, parse_image_pull_options, parse_image_seal_options,
+    resolve_image_input, seal_image_in_dir,
+};
+use crate::vm_create::{
+    create_vm_bundle_in_dirs, parse_memory_mib, parse_vm_create_options, resolve_create_vm_id,
+    valid_vm_id, vm_create_json, vm_id_basename,
+};
 
 #[test]
 fn ca_nocloud_assets_include_privileged_installer_and_trust_update() {
