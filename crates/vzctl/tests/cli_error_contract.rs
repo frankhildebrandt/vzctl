@@ -5,7 +5,7 @@ use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -317,14 +317,42 @@ fn controller_watch_keeps_cycle_failures_separate_from_stream_exit() {
             .unwrap(),
     );
     let stdout = child.0.stdout.take().unwrap();
+    let stderr = child.0.stderr.take().unwrap();
     let (sender, receiver) = mpsc::channel();
     let reader = thread::spawn(move || {
         for line in BufReader::new(stdout).lines().take(2) {
             sender.send(line.unwrap()).unwrap();
         }
     });
-    for _ in 0..2 {
-        let line = receiver.recv_timeout(Duration::from_secs(8)).unwrap();
+    // Drain stderr concurrently so a chatty child can never block on a full
+    // pipe; keep it for the failure message.
+    let stderr_log = Arc::new(Mutex::new(String::new()));
+    let stderr_reader = {
+        let log = Arc::clone(&stderr_log);
+        thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                let mut log = log.lock().unwrap();
+                log.push_str(&line);
+                log.push('\n');
+            }
+        })
+    };
+    let started = Instant::now();
+    for index in 0..2 {
+        // Generous bound for loaded CI runners: first cycle is immediate,
+        // the second follows after the 5s interval.
+        let line = receiver
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap_or_else(|error| {
+                let _ = child.0.kill();
+                let _ = child.0.wait();
+                thread::sleep(Duration::from_millis(200));
+                panic!(
+                    "watch line {index} not received after {:?}: {error:?}; stderr: {}",
+                    started.elapsed(),
+                    stderr_log.lock().unwrap()
+                )
+            });
         let value: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(value["command"], "controller.watch");
         assert_eq!(value["status"], "fail");
@@ -344,5 +372,6 @@ fn controller_watch_keeps_cycle_failures_separate_from_stream_exit() {
         thread::sleep(Duration::from_millis(20));
     };
     assert_eq!(status.code(), Some(0));
+    let _ = stderr_reader.join();
     assert_eq!(fs::read_dir(&state.0).unwrap().count(), 0);
 }
