@@ -3,8 +3,19 @@ import Foundation
 import SQLite3
 import VzDaemonKit
 
-final class StateDatabase {
+/// Single shared SQLite connection. All access is serialized by `connectionLock`
+/// (recursive, so transaction bodies can call the statement helpers); multi-step
+/// writes run in `withTransaction`, which holds the lock from BEGIN to COMMIT so
+/// statements of other threads cannot interleave into the transaction and
+/// `sqlite3_errmsg` always describes the caller's own failure.
+final class StateDatabase: @unchecked Sendable {
+    /// `PRAGMA user_version` written by the newest migration.
+    static let schemaVersion: Int32 = 2
+    static let busyTimeoutMilliseconds: Int32 = 5_000
+
     private var handle: OpaquePointer?
+    private let connectionLock = NSRecursiveLock()
+    private var transactionDepth = 0
     private let reconcileLock = NSLock()
     private let leaseDuration: TimeInterval
     private let leaseNow: () -> Date
@@ -27,10 +38,59 @@ final class StateDatabase {
                 throw SupervisorError.system("chmod state database", errno)
             }
 
+            sqlite3_busy_timeout(handle, Self.busyTimeoutMilliseconds)
             try execute("PRAGMA journal_mode=WAL;")
             try execute("PRAGMA foreign_keys=ON;")
-            try execute(
-                """
+            try migrate()
+            try quickCheck()
+        } catch {
+            sqlite3_close(handle)
+            handle = nil
+            throw error
+        }
+    }
+
+    deinit {
+        sqlite3_close_v2(handle)
+    }
+
+    /// Ordered, versioned migrations. Each runs in its own transaction together
+    /// with the `user_version` bump, so a failure leaves the previous version intact.
+    /// Steps are idempotent because unversioned (v0) databases from older builds
+    /// already contain part of the schema.
+    private var migrations: [(version: Int32, apply: () throws -> Void)] {
+        [
+            (1, migrateBaseSchema),
+            (2, migrateNetworkIdentity),
+        ]
+    }
+
+    private func migrate() throws {
+        let current = try userVersion()
+        guard current <= Self.schemaVersion else {
+            throw SupervisorError.database(
+                "state.sqlite schema v\(current) is newer than this supervisor (v\(Self.schemaVersion)); refusing to downgrade"
+            )
+        }
+        for migration in migrations where migration.version > current {
+            try withTransaction {
+                try migration.apply()
+                try execute("PRAGMA user_version = \(migration.version);")
+            }
+        }
+    }
+
+    func userVersion() throws -> Int32 {
+        try withStatement("PRAGMA user_version;") { statement in
+            guard sqlite3_step(statement) == SQLITE_ROW else { throw databaseError() }
+            return sqlite3_column_int(statement, 0)
+        }
+    }
+
+    /// v1: base tables plus columns that older builds added via `ALTER TABLE`.
+    private func migrateBaseSchema() throws {
+        try execute(
+            """
                 CREATE TABLE IF NOT EXISTS resources (
                     id TEXT PRIMARY KEY,
                     kind TEXT NOT NULL,
@@ -129,50 +189,59 @@ final class StateDatabase {
                     updated_at TEXT NOT NULL
                 );
                 INSERT OR IGNORE INTO edge_meta (singleton, generation) VALUES (1, 0);
-                """
-            )
-            // Older DBs: add nat_egress if missing (ignore duplicate-column errors).
-            _ = try? execute(
-                "ALTER TABLE networks ADD COLUMN nat_egress INTEGER NOT NULL DEFAULT 1;"
-            )
-            // Older DBs: add backend if missing (vmnet | docker).
-            _ = try? execute(
-                "ALTER TABLE networks ADD COLUMN backend TEXT NOT NULL DEFAULT 'vmnet';"
-            )
-            _ = try? execute(
-                "ALTER TABLE edge_projects ADD COLUMN dns_records_json TEXT NOT NULL DEFAULT '[]';"
-            )
-            try migrateNetworkIdentity()
-            try quickCheck()
-        } catch {
-            sqlite3_close(handle)
-            handle = nil
-            throw error
+            """
+        )
+        try addColumnIfMissing(
+            table: "networks", column: "nat_egress", definition: "INTEGER NOT NULL DEFAULT 1"
+        )
+        try addColumnIfMissing(
+            table: "networks", column: "backend", definition: "TEXT NOT NULL DEFAULT 'vmnet'"
+        )
+        try addColumnIfMissing(
+            table: "edge_projects", column: "dns_records_json", definition: "TEXT NOT NULL DEFAULT '[]'"
+        )
+    }
+
+    /// v2: preserve physical keys/FKs and live vz-net handles while adding scoped names.
+    private func migrateNetworkIdentity() throws {
+        try addColumnIfMissing(table: "networks", column: "logical_name", definition: "TEXT")
+        try execute("UPDATE networks SET logical_name = name WHERE logical_name IS NULL;")
+        try execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS networks_project_name
+            ON networks(COALESCE(project, ''), logical_name);
+            """)
+    }
+
+    func columns(of table: String) throws -> [String] {
+        try withStatement("PRAGMA table_info(\(table));") { statement in
+            var names: [String] = []
+            while sqlite3_step(statement) == SQLITE_ROW { names.append(text(statement, 1)) }
+            return names
         }
     }
 
-    deinit {
-        sqlite3_close(handle)
+    private func addColumnIfMissing(table: String, column: String, definition: String) throws {
+        guard try !columns(of: table).contains(column) else { return }
+        try execute("ALTER TABLE \(table) ADD COLUMN \(column) \(definition);")
     }
 
-    /// Preserve physical keys/FKs and live vz-net handles while adding scoped names.
-    private func migrateNetworkIdentity() throws {
+    /// Runs `body` in one `BEGIN IMMEDIATE` transaction while holding the
+    /// connection lock. Nested calls join the outer transaction.
+    func withTransaction<T>(_ body: () throws -> T) throws -> T {
+        connectionLock.lock()
+        defer { connectionLock.unlock() }
+        if transactionDepth > 0 {
+            transactionDepth += 1
+            defer { transactionDepth -= 1 }
+            return try body()
+        }
         try execute("BEGIN IMMEDIATE;")
+        transactionDepth = 1
+        defer { transactionDepth = 0 }
         do {
-            let columns: [String] = try withStatement("PRAGMA table_info(networks);") { statement in
-                var names: [String] = []
-                while sqlite3_step(statement) == SQLITE_ROW { names.append(text(statement, 1)) }
-                return names
-            }
-            if !columns.contains("logical_name") {
-                try execute("ALTER TABLE networks ADD COLUMN logical_name TEXT;")
-            }
-            try execute("UPDATE networks SET logical_name = name WHERE logical_name IS NULL;")
-            try execute("""
-                CREATE UNIQUE INDEX IF NOT EXISTS networks_project_name
-                ON networks(COALESCE(project, ''), logical_name);
-                """)
+            let value = try body()
             try execute("COMMIT;")
+            return value
         } catch {
             try? execute("ROLLBACK;")
             throw error
@@ -180,6 +249,8 @@ final class StateDatabase {
     }
 
     private func execute(_ sql: String) throws {
+        connectionLock.lock()
+        defer { connectionLock.unlock() }
         var error: UnsafeMutablePointer<CChar>?
         guard sqlite3_exec(handle, sql, nil, nil, &error) == SQLITE_OK else {
             let message = error.map { String(cString: $0) } ?? "unknown error"
@@ -189,6 +260,8 @@ final class StateDatabase {
     }
 
     private func quickCheck() throws {
+        connectionLock.lock()
+        defer { connectionLock.unlock() }
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(handle, "PRAGMA quick_check;", -1, &statement, nil) == SQLITE_OK else {
             throw SupervisorError.database("could not prepare quick_check")
@@ -415,8 +488,7 @@ final class StateDatabase {
     }
 
     func replacePortForwards(project: String, stack: String, records: [PortForwardRecord]) throws {
-        try execute("BEGIN IMMEDIATE;")
-        do {
+        try withTransaction {
             try withStatement(
                 "DELETE FROM port_forwards WHERE project = ? AND stack = ?;"
             ) { statement in
@@ -445,10 +517,6 @@ final class StateDatabase {
                     try stepDone(statement)
                 }
             }
-            try execute("COMMIT;")
-        } catch {
-            try? execute("ROLLBACK;")
-            throw error
         }
     }
 
@@ -560,8 +628,7 @@ final class StateDatabase {
 
     func nextEdgeGeneration() throws -> Int64 {
         try reconcileLock.withLock {
-            try execute("BEGIN IMMEDIATE;")
-            do {
+            return try withTransaction {
                 try execute("UPDATE edge_meta SET generation = generation + 1 WHERE singleton = 1;")
                 let generation = try withStatement(
                     "SELECT generation FROM edge_meta WHERE singleton = 1;"
@@ -569,11 +636,7 @@ final class StateDatabase {
                     guard sqlite3_step(statement) == SQLITE_ROW else { throw databaseError() }
                     return sqlite3_column_int64(statement, 0)
                 }
-                try execute("COMMIT;")
                 return generation
-            } catch {
-                try? execute("ROLLBACK;")
-                throw error
             }
         }
     }
@@ -648,26 +711,28 @@ final class StateDatabase {
         let now = ISO8601DateFormatter().string(from: Date())
         let encoded = try value.map(encodeJSON)
         let defaultHosts = try encodeJSON(.array([]))
-        try withStatement(
-            """
-            INSERT OR IGNORE INTO edge_projects
-                (project, host_services_json, updated_at)
-            VALUES (?, ?, ?);
-            """
-        ) { statement in
-            try bind(project, at: 1, to: statement)
-            try bind(defaultHosts, at: 2, to: statement)
-            try bind(now, at: 3, to: statement)
-            try stepDone(statement)
-        }
-        try withStatement(
-            "UPDATE edge_projects SET \(column) = ?, updated_at = ? WHERE project = ?;"
-        ) { statement in
-            if let encoded { try bind(encoded, at: 1, to: statement) }
-            else { sqlite3_bind_null(statement, 1) }
-            try bind(now, at: 2, to: statement)
-            try bind(project, at: 3, to: statement)
-            try stepDone(statement)
+        try withTransaction {
+            try withStatement(
+                """
+                INSERT OR IGNORE INTO edge_projects
+                    (project, host_services_json, updated_at)
+                VALUES (?, ?, ?);
+                """
+            ) { statement in
+                try bind(project, at: 1, to: statement)
+                try bind(defaultHosts, at: 2, to: statement)
+                try bind(now, at: 3, to: statement)
+                try stepDone(statement)
+            }
+            try withStatement(
+                "UPDATE edge_projects SET \(column) = ?, updated_at = ? WHERE project = ?;"
+            ) { statement in
+                if let encoded { try bind(encoded, at: 1, to: statement) }
+                else { sqlite3_bind_null(statement, 1) }
+                try bind(now, at: 2, to: statement)
+                try bind(project, at: 3, to: statement)
+                try stepDone(statement)
+            }
         }
     }
 
@@ -704,8 +769,7 @@ final class StateDatabase {
         resume: Bool
     ) throws -> JournalRecord {
         try reconcileLock.withLock {
-            try execute("BEGIN IMMEDIATE;")
-            do {
+            return try withTransaction {
                 if let current = try incompleteJournal(stackID: stackID) {
                     if let currentLease = try lease(stackID: stackID),
                        leaseBlocks(currentLease, for: holder)
@@ -723,7 +787,6 @@ final class StateDatabase {
                         status: "running",
                         error: nil
                     )
-                    try execute("COMMIT;")
                     return try journal(id: current.id)!
                 }
                 if let currentLease = try lease(stackID: stackID),
@@ -750,11 +813,7 @@ final class StateDatabase {
                     try bind(now, at: 6, to: statement)
                     try stepDone(statement)
                 }
-                try execute("COMMIT;")
                 return try journal(id: id)!
-            } catch {
-                try? execute("ROLLBACK;")
-                throw error
             }
         }
     }
@@ -763,8 +822,10 @@ final class StateDatabase {
     /// This does not change the checkpoint or emit a new apply.step event.
     func heartbeatApply(id: String, stackID: String, holder: String) throws {
         try reconcileLock.withLock {
-            try requireApplyLease(id: id, stackID: stackID, holder: holder)
-            try upsertLease(stackID: stackID, holder: holder)
+            try withTransaction {
+                try requireApplyLease(id: id, stackID: stackID, holder: holder)
+                try upsertLease(stackID: stackID, holder: holder)
+            }
         }
     }
 
@@ -789,10 +850,12 @@ final class StateDatabase {
         error: String?
     ) throws -> JournalRecord {
         try reconcileLock.withLock {
-            try requireApplyLease(id: id, stackID: stackID, holder: holder)
-            try upsertLease(stackID: stackID, holder: holder)
-            try updateJournal(id: id, step: step, status: status, error: error)
-            return try journal(id: id)!
+            try withTransaction {
+                try requireApplyLease(id: id, stackID: stackID, holder: holder)
+                try upsertLease(stackID: stackID, holder: holder)
+                try updateJournal(id: id, step: step, status: status, error: error)
+                return try journal(id: id)!
+            }
         }
     }
 
@@ -803,8 +866,7 @@ final class StateDatabase {
         resourcesJSON: String
     ) throws {
         try reconcileLock.withLock {
-            try execute("BEGIN IMMEDIATE;")
-            do {
+            try withTransaction {
                 try requireApplyLease(id: id, stackID: stackID, holder: holder)
                 let resources = try JSONDecoder().decode(
                     [StackResourceRecord].self,
@@ -836,27 +898,25 @@ final class StateDatabase {
                 }
                 try updateJournal(id: id, step: "done", status: "done", error: nil)
                 try deleteLease(stackID: stackID, holder: holder)
-                try execute("COMMIT;")
-            } catch {
-                try? execute("ROLLBACK;")
-                throw error
             }
         }
     }
 
     func abortApply(stackID: String, holder: String) throws -> JournalRecord {
         try reconcileLock.withLock {
-            guard let current = try incompleteJournal(stackID: stackID) else {
-                throw ReconcileDatabaseError.noIncomplete
+            try withTransaction {
+                guard let current = try incompleteJournal(stackID: stackID) else {
+                    throw ReconcileDatabaseError.noIncomplete
+                }
+                if let currentLease = try lease(stackID: stackID),
+                   leaseBlocks(currentLease, for: holder)
+                {
+                    throw ReconcileDatabaseError.leaseHeld(currentLease)
+                }
+                try updateJournal(id: current.id, step: current.step, status: "aborted", error: nil)
+                try deleteLease(stackID: stackID, holder: nil)
+                return try journal(id: current.id)!
             }
-            if let currentLease = try lease(stackID: stackID),
-               leaseBlocks(currentLease, for: holder)
-            {
-                throw ReconcileDatabaseError.leaseHeld(currentLease)
-            }
-            try updateJournal(id: current.id, step: current.step, status: "aborted", error: nil)
-            try deleteLease(stackID: stackID, holder: nil)
-            return try journal(id: current.id)!
         }
     }
 
@@ -1095,6 +1155,8 @@ final class StateDatabase {
     }
 
     private func withStatement<T>(_ sql: String, body: (OpaquePointer) throws -> T) throws -> T {
+        connectionLock.lock()
+        defer { connectionLock.unlock() }
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK,
               let statement
@@ -1126,7 +1188,8 @@ final class StateDatabase {
     }
 
     private func text(_ statement: OpaquePointer, _ index: Int32) -> String {
-        String(cString: sqlite3_column_text(statement, index))
+        guard let value = sqlite3_column_text(statement, index) else { return "" }
+        return String(cString: value)
     }
 
     private func optionalText(_ statement: OpaquePointer, _ index: Int32) -> String? {
@@ -1149,8 +1212,13 @@ final class StateDatabase {
         return try JSONDecoder().decode([String: String].self, from: data)
     }
 
+    /// Call only while holding `connectionLock` (inside the statement helpers).
     private func databaseError() -> SupervisorError {
-        SupervisorError.database(String(cString: sqlite3_errmsg(handle)))
+        let message = String(cString: sqlite3_errmsg(handle))
+        if sqlite3_errcode(handle) == SQLITE_CONSTRAINT {
+            return SupervisorError.databaseConstraint(message)
+        }
+        return SupervisorError.database(message)
     }
 }
 

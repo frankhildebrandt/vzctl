@@ -738,6 +738,9 @@ final class RestRouter: @unchecked Sendable {
     ) throws -> RestHTTPResponse {
         guard rest.count >= 2 else { throw RestRouteError(404, .notFound, "project route") }
         let project = rest[1]
+        guard Self.isSafeProjectName(project) else {
+            throw RestRouteError(400, .badRequest, "invalid project name")
+        }
 
         if rest.count >= 3, rest[2] == "containers" {
             if rest.count == 3 {
@@ -797,6 +800,19 @@ final class RestRouter: @unchecked Sendable {
         }
 
         throw RestRouteError(404, .notFound, "project sub-route")
+    }
+
+    /// Project names become path components (`projects/{project}/…`): reject
+    /// traversal, separators and control characters (DNS-label-like charset).
+    static func isSafeProjectName(_ value: String) -> Bool {
+        guard !value.isEmpty, value.utf8.count <= 63, value != ".", value != ".." else { return false }
+        guard let first = value.unicodeScalars.first,
+              CharacterSet.alphanumerics.contains(first), first.isASCII
+        else { return false }
+        return value.unicodeScalars.allSatisfy { scalar in
+            scalar.isASCII
+                && (CharacterSet.alphanumerics.contains(scalar) || scalar == "-" || scalar == "_" || scalar == ".")
+        } && !value.contains("..")
     }
 
     // MARK: - Certs / DNS / OIDC / Host
@@ -937,45 +953,72 @@ final class RestRouter: @unchecked Sendable {
             return
         }
 
-        let preamble = Data(
-            """
-            HTTP/1.1 200 OK\r
-            Content-Type: text/event-stream\r
-            Cache-Control: no-cache\r
-            Connection: keep-alive\r
-            \r
+        guard writeData(Self.ssePreamble, to: client) else { return }
+        // Long-lived stream: no request read timeout; bounded writes.
+        SocketIO.setReceiveTimeout(client, seconds: 0)
+        SocketIO.setSendTimeout(client, seconds: 5)
 
-            """.utf8
+        // Event frames are written by the subscriber's own queue (never on the
+        // emitter thread); heartbeats share the write lock so frames never interleave.
+        let writeLock = NSLock()
+        let handlerId = server.events.add(
+            filter: filter,
+            onDrop: { Darwin.shutdown(client, SHUT_RDWR) },
+            deliver: { envelope, _ in
+                guard let encoded = try? JSONEncoder().encode(envelope),
+                      let line = String(data: encoded, encoding: .utf8)
+                else { return true }
+                let frame = Data("data: \(line)\n\n".utf8)
+                return writeLock.withLock { writeData(frame, to: client) }
+            }
         )
-        guard writeData(preamble, to: client) else { return }
-
-        let handlerId = server.addEventListener(filter: filter) { envelope in
-            guard let encoded = try? JSONEncoder().encode(envelope),
-                  let line = String(data: encoded, encoding: .utf8)
-            else { return }
-            let frame = Data("data: \(line)\n\n".utf8)
-            _ = writeData(frame, to: client)
+        defer { server.events.remove(handlerId) }
+        Self.waitForHangup(client, heartbeat: Self.sseHeartbeatInterval) {
+            writeLock.withLock { writeData(Self.sseHeartbeat, to: client) }
         }
-        defer { server.removeEventListener(handlerId) }
+    }
 
-        var byte: UInt8 = 0
-        while Darwin.read(client, &byte, 1) > 0 {}
+    static let sseHeartbeatInterval: TimeInterval = 15
+    static let sseHeartbeat = Data(": keepalive\n\n".utf8)
+    static let ssePreamble = Data(
+        """
+        HTTP/1.1 200 OK\r
+        Content-Type: text/event-stream\r
+        Cache-Control: no-cache\r
+        Connection: keep-alive\r
+        \r
+
+        """.utf8
+    )
+
+    /// Blocks until the SSE client hangs up; sends a comment heartbeat whenever the
+    /// connection was idle for `heartbeat` seconds (stops when a write fails).
+    static func waitForHangup(_ client: Int32, heartbeat: TimeInterval, sendHeartbeat: () -> Bool) {
+        var descriptor = pollfd(fd: client, events: Int16(POLLIN), revents: 0)
+        var byte = [UInt8](repeating: 0, count: 256)
+        while true {
+            descriptor.revents = 0
+            let ready = Darwin.poll(&descriptor, 1, Int32(heartbeat * 1_000))
+            if ready < 0 {
+                if errno == EINTR { continue }
+                return
+            }
+            if ready == 0 {
+                guard sendHeartbeat() else { return }
+                continue
+            }
+            let count = Darwin.read(client, &byte, byte.count)
+            if count < 0, errno == EINTR || errno == EAGAIN { continue }
+            if count <= 0 { return }
+        }
     }
 
     private func streamJobLog(jobId: String, client: Int32) {
-        let preamble = Data(
-            """
-            HTTP/1.1 200 OK\r
-            Content-Type: text/event-stream\r
-            Cache-Control: no-cache\r
-            Connection: keep-alive\r
-            \r
-
-            """.utf8
-        )
-        guard writeData(preamble, to: client) else { return }
+        guard writeData(Self.ssePreamble, to: client) else { return }
+        SocketIO.setSendTimeout(client, seconds: 5)
 
         var sent = 0
+        var lastWrite = Date()
         while true {
             let lines = jobs.logLines(jobId)
             if sent < lines.count {
@@ -984,6 +1027,7 @@ final class RestRouter: @unchecked Sendable {
                     guard writeData(frame, to: client) else { return }
                 }
                 sent = lines.count
+                lastWrite = Date()
             }
             if let job = jobs.get(jobId),
                job.status == .succeeded || job.status == .failed
@@ -992,6 +1036,11 @@ final class RestRouter: @unchecked Sendable {
                 _ = writeData(done, to: client)
                 return
             }
+            if Date().timeIntervalSince(lastWrite) >= Self.sseHeartbeatInterval {
+                guard writeData(Self.sseHeartbeat, to: client) else { return }
+                lastWrite = Date()
+            }
+            if SocketIO.peerClosed(client) { return }
             Thread.sleep(forTimeInterval: 0.25)
         }
     }
@@ -1346,14 +1395,5 @@ struct RestRouteError: Error {
 
 @discardableResult
 private func writeData(_ data: Data, to fd: Int32) -> Bool {
-    data.withUnsafeBytes { raw in
-        guard let base = raw.baseAddress else { return false }
-        var offset = 0
-        while offset < data.count {
-            let written = Darwin.write(fd, base.advanced(by: offset), data.count - offset)
-            if written <= 0 { return false }
-            offset += written
-        }
-        return true
-    }
+    SocketIO.writeAll(data, to: fd)
 }

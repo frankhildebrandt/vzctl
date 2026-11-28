@@ -107,9 +107,8 @@ extension SupervisorServer {
                 let record = stateLock.withLock { helpers[vmID] }
                 if let record, record.state == "starting" || record.state == "running" {
                     _ = stateLock.withLock { expectedHelperStops.insert(vmID) }
-                    let killResult = Darwin.kill(pid_t(record.pid), signal)
-                    let killErrno = errno
-                    if killResult != 0, killErrno != ESRCH {
+                    let killErrno = record.signalHelper(signal)
+                    if killErrno != 0, killErrno != ESRCH {
                         _ = stateLock.withLock { expectedHelperStops.remove(vmID) }
                         throw SupervisorError.system("stop helper \(vmID)", killErrno)
                     }
@@ -161,7 +160,7 @@ extension SupervisorServer {
                 let record = stateLock.withLock { helpers[vmID] }
                 if let record, record.state == "starting" || record.state == "running" {
                     _ = stateLock.withLock { expectedHelperStops.insert(vmID) }
-                    _ = Darwin.kill(pid_t(record.pid), SIGKILL)
+                    _ = record.signalHelper(SIGKILL)
                 } else if let process = stateLock.withLock({ helperProcesses[vmID] }),
                           process.isRunning
                 {
@@ -416,14 +415,31 @@ struct HelperRecord: Sendable {
     let bundle: String
     let lastError: String?
     let updatedAt: String
+    /// Captured while the helper is known alive (spawn / helper.hello / state);
+    /// nil when the pid was already gone. Guards signals against PID reuse.
+    let identity: ProcessIdentity?
 
-    init(vmID: String, state: String, pid: Int, bundle: String, lastError: String?) {
+    init(
+        vmID: String, state: String, pid: Int, bundle: String, lastError: String?,
+        identity: ProcessIdentity?? = .none
+    ) {
         self.vmID = vmID
         self.state = state
         self.pid = pid
         self.bundle = bundle
         self.lastError = lastError
         updatedAt = ISO8601DateFormatter().string(from: Date())
+        switch identity {
+        case let .some(value): self.identity = value
+        case .none: self.identity = pid_t(exactly: pid).flatMap { ProcessIdentity.current(pid: $0) }
+        }
+    }
+
+    /// Signals the recorded helper only if its pid still names the same process.
+    /// Returns 0 or an errno (`ESRCH` when gone or reused).
+    func signalHelper(_ signal: Int32) -> Int32 {
+        guard let identity else { return ESRCH }
+        return identity.signal(signal)
     }
 
     init?(params: JSONValue?) {

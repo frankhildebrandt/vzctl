@@ -35,6 +35,8 @@ final class RestJobRunner: @unchecked Sendable {
     private var jobs: [String: RestJob] = [:]
     private var order: [String] = []
     private var cancelledJobs = Set<String>()
+    private var shuttingDown = false
+    private let activeRuns = DispatchGroup()
     private let stateDirectory: URL
     private var vzctlPathOverride: String?
     private let limits: Limits
@@ -70,6 +72,9 @@ final class RestJobRunner: @unchecked Sendable {
             progressLabel: nil
         )
         try lock.withLock {
+            guard !shuttingDown else {
+                throw RestRouteError(409, .failedPrecondition, "supervisor is shutting down")
+            }
             let active = jobs.values.filter { $0.status == .queued || $0.status == .running }.count
             guard active < max(1, min(limits.activeJobs, limits.retainedJobs)) else {
                 throw RestRouteError(429, .conflict, "too many active jobs; retry after a running job finishes")
@@ -79,8 +84,10 @@ final class RestJobRunner: @unchecked Sendable {
             pruneLocked()
         }
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.run(jobId: id, arguments: arguments, environment: environment)
+        activeRuns.enter()
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            defer { activeRuns.leave() }
+            run(jobId: id, arguments: arguments, environment: environment)
         }
         return id
     }
@@ -101,6 +108,13 @@ final class RestJobRunner: @unchecked Sendable {
             cancelledJobs.insert(id)
             return true
         }
+    }
+
+    /// Supervisor shutdown: refuse new jobs and stop running job processes
+    /// (SIGTERM, SIGKILL after the runner's grace period). Waits up to `timeout`.
+    func shutdown(timeout: TimeInterval = 5) {
+        lock.withLock { shuttingDown = true }
+        _ = activeRuns.wait(timeout: .now() + timeout)
     }
 
     /// LaunchAgents inherit a minimal PATH (`/usr/bin:/bin:…`). Homebrew tools
@@ -160,7 +174,10 @@ final class RestJobRunner: @unchecked Sendable {
             let parsed = parseJSONValue(result.stdout)
             update(jobId) { job in
                 job.updatedAt = isoNow()
-                if cancelledJobs.contains(jobId) {
+                if shuttingDown {
+                    job.status = .failed
+                    job.error = "supervisor shut down; job process was stopped"
+                } else if cancelledJobs.contains(jobId) {
                     job.status = .failed
                     job.error = JobProcessError.cancelled.description
                 } else if result.exitCode == 0 {
@@ -183,7 +200,9 @@ final class RestJobRunner: @unchecked Sendable {
         } catch {
             update(jobId) { job in
                 job.status = .failed
-                job.error = String(describing: error)
+                job.error = shuttingDown
+                    ? "supervisor shut down; job process was stopped"
+                    : String(describing: error)
                 job.updatedAt = isoNow()
             }
         }
@@ -202,7 +221,7 @@ final class RestJobRunner: @unchecked Sendable {
             executable: resolveVzctl(), arguments: arguments,
             environment: Self.jobEnvironment(stateDirectory: stateDirectory, overrides: environment),
             timeout: limits.jobTimeout,
-            cancelled: { self.lock.withLock { self.cancelledJobs.contains(jobId) } },
+            cancelled: { self.lock.withLock { self.shuttingDown || self.cancelledJobs.contains(jobId) } },
             onStderr: { accumulator.append($0) }
         )
     }

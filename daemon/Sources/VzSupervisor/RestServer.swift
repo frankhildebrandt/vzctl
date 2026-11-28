@@ -3,16 +3,44 @@ import Foundation
 import VzDaemonKit
 
 final class RestServer: @unchecked Sendable {
+    struct Limits: Sendable {
+        var maxConnections = 128
+        /// `SO_RCVTIMEO` while reading a request (slowloris protection).
+        var readTimeout: TimeInterval = 30
+        var sendTimeout: TimeInterval = 30
+        var maxHeaderBytes = RestHTTP.maxHeaderBytes
+        var maxBodyBytes = RestHTTP.maxBodyBytes
+    }
+
     private let listenSpec: RestListenSpec
     private let router: RestRouter
+    private let limits: Limits
     private let lock = NSLock()
     private var listenerFD: Int32 = -1
     private var ownsUnixSocket = false
     private var unixPath: String?
+    private var activeClients: Set<Int32> = []
+    /// TCP mode only: bearer token + Host/Origin checks (UDS keeps peer-UID auth).
+    let tcpAuth: RestTCPAuth?
 
-    init(listenSpec: RestListenSpec, router: RestRouter) {
+    init(
+        listenSpec: RestListenSpec,
+        router: RestRouter,
+        stateDirectory: URL? = nil,
+        limits: Limits = Limits()
+    ) throws {
         self.listenSpec = listenSpec
         self.router = router
+        self.limits = limits
+        if case let .tcp(_, port) = listenSpec {
+            let directory = stateDirectory ?? router.stateDirectory
+            tcpAuth = try RestTCPAuth.load(
+                tokenURL: RestTCPAuth.defaultTokenURL(stateDirectory: directory),
+                port: port
+            )
+        } else {
+            tcpAuth = nil
+        }
     }
 
     var description: String { listenSpec.description }
@@ -25,20 +53,20 @@ final class RestServer: @unchecked Sendable {
             try listenTCP(host: host, port: port)
         }
         let fd = lock.withLock { listenerFD }
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.acceptLoop(fd)
-        }
+        let thread = Thread { [weak self] in self?.acceptLoop(fd) }
+        thread.name = "rest-accept"
+        thread.start()
     }
 
     func stop() {
-        let state = lock.withLock { () -> (Int32, Bool, String?) in
+        let state = lock.withLock { () -> (Int32, Bool, String?, [Int32]) in
             let fd = listenerFD
             let unlink = ownsUnixSocket
             let path = unixPath
             listenerFD = -1
             ownsUnixSocket = false
             unixPath = nil
-            return (fd, unlink, path)
+            return (fd, unlink, path, Array(activeClients))
         }
         if state.0 >= 0 {
             Darwin.shutdown(state.0, SHUT_RDWR)
@@ -47,27 +75,42 @@ final class RestServer: @unchecked Sendable {
         if state.1, let path = state.2 {
             Darwin.unlink(path)
         }
+        // Wake SSE streams / blocked reads; their workers close the descriptors.
+        for client in state.3 { Darwin.shutdown(client, SHUT_RDWR) }
     }
 
     private func acceptLoop(_ fd: Int32) {
         while true {
-            let alive = lock.withLock { listenerFD >= 0 }
+            let alive = lock.withLock { listenerFD == fd }
             guard alive else { break }
             let client = Darwin.accept(fd, nil, nil)
             if client < 0 {
-                if errno == EINTR { continue }
+                let code = errno
+                if code == EINTR || code == ECONNABORTED { continue }
+                if code == EMFILE || code == ENFILE {
+                    Thread.sleep(forTimeInterval: 0.1)
+                    continue
+                }
                 break
             }
-            var noSigPipe: Int32 = 1
-            setsockopt(
-                client,
-                SOL_SOCKET,
-                SO_NOSIGPIPE,
-                &noSigPipe,
-                socklen_t(MemoryLayout<Int32>.size)
-            )
-            DispatchQueue.global().async { [weak self] in
-                self?.handleClient(client)
+            SocketIO.setNoSigPipe(client)
+            let admitted = lock.withLock { () -> Bool in
+                guard listenerFD == fd, activeClients.count < limits.maxConnections else { return false }
+                activeClients.insert(client)
+                return true
+            }
+            guard admitted else {
+                let busy = (try? RestHTTPResponse.error(
+                    503, code: .failedPrecondition, message: "too many concurrent connections"
+                )) ?? RestHTTPResponse.text(503, "too many concurrent connections")
+                SocketIO.setSendTimeout(client, seconds: 1)
+                SocketIO.writeAll(RestHTTP.encodeResponse(busy), to: client)
+                Darwin.close(client)
+                continue
+            }
+            DispatchQueue.global().async { [self] in
+                handleClient(client)
+                lock.withLock { _ = activeClients.remove(client) }
                 Darwin.close(client)
             }
         }
@@ -75,27 +118,53 @@ final class RestServer: @unchecked Sendable {
 
     private func handleClient(_ client: Int32) {
         if case .unix = listenSpec {
-            guard peerUID(client) == geteuid() else { return }
+            guard SocketIO.peerUID(client) == geteuid() else { return }
         }
+        SocketIO.setReceiveTimeout(client, seconds: limits.readTimeout)
+        SocketIO.setSendTimeout(client, seconds: limits.sendTimeout)
 
-        var pending = Data()
+        var reader = RestHTTPRequestReader(
+            maxHeaderBytes: limits.maxHeaderBytes,
+            maxBodyBytes: limits.maxBodyBytes
+        )
         var buffer = [UInt8](repeating: 0, count: 16_384)
         while true {
             let count = Darwin.read(client, &buffer, buffer.count)
+            if count < 0, errno == EINTR { continue }
             if count <= 0 { return }
-            pending.append(buffer, count: count)
-            if let request = RestHTTP.parseRequest(from: pending) {
-                // SSE / long-lived: router may take ownership and return nil body write.
+            buffer.withUnsafeBytes { reader.append(UnsafeRawBufferPointer(rebasing: $0[0..<count])) }
+            switch reader.next() {
+            case .incomplete:
+                continue
+            case let .invalid(status, message):
+                respondError(client, status: status, code: .badRequest, message: message)
+                return
+            case let .complete(request):
+                if let tcpAuth {
+                    if let rejection = tcpAuth.check(request) {
+                        respondError(
+                            client, status: rejection.status,
+                            code: rejection.status == 401 ? .unauthorized : .forbidden,
+                            message: rejection.message
+                        )
+                        return
+                    }
+                }
+                // SSE / long-lived: router may take ownership of the connection.
                 if router.handleStreaming(request: request, client: client) {
                     return
                 }
                 let response = router.handle(request)
-                let encoded = RestHTTP.encodeResponse(response)
-                _ = writeAll(encoded, to: client)
+                SocketIO.writeAll(RestHTTP.encodeResponse(response), to: client)
                 return
             }
-            if pending.count > 8_000_000 { return }
         }
+    }
+
+    private func respondError(_ client: Int32, status: Int, code: RestErrorCode, message: String) {
+        let response = (try? RestHTTPResponse.error(status, code: code, message: message))
+            ?? RestHTTPResponse.text(status, message)
+        SocketIO.writeAll(RestHTTP.encodeResponse(response), to: client)
     }
 
     private func listenUnix(path: String) throws {
@@ -217,24 +286,4 @@ final class RestServer: @unchecked Sendable {
         return address
     }
 
-    private func peerUID(_ fd: Int32) -> uid_t? {
-        var credentials = xucred()
-        var length = socklen_t(MemoryLayout<xucred>.size)
-        let result = withUnsafeMutablePointer(to: &credentials) {
-            getsockopt(fd, SOL_LOCAL, LOCAL_PEERCRED, $0, &length)
-        }
-        return result == 0 ? credentials.cr_uid : nil
-    }
-
-    private func writeAll(_ data: Data, to fd: Int32) -> Bool {
-        data.withUnsafeBytes { raw in
-            var offset = 0
-            while offset < data.count {
-                let written = Darwin.write(fd, raw.baseAddress!.advanced(by: offset), data.count - offset)
-                if written <= 0 { return false }
-                offset += written
-            }
-            return true
-        }
-    }
 }

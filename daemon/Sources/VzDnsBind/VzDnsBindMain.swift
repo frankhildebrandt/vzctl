@@ -209,6 +209,12 @@ enum VzDnsBindMain {
                 return
             }
             let proto = request.proto.lowercased()
+            let interfaces = ipv4Interfaces().map {
+                DnsBind.InterfaceAddress(name: $0.name, address: $0.address)
+            }
+            guard DnsBind.isAllowedBindAddress(request.address, interfaces: interfaces) else {
+                throw DnsBind.ValidationError.addressNotAllowed(request.address)
+            }
             let bound = try bindSocket(address: request.address, port: request.port, proto: proto)
 
             if proto == DnsBind.protoTCP {
@@ -366,7 +372,7 @@ enum VzDnsBindMain {
     /// Backward-compatible safety net for TCP callers. The normal lifecycle uses
     /// explicit alias.ensure before any ingress listener is opened.
     private static func ensureHostServiceAlias(address: String) throws {
-        if address == "127.0.0.1" || address == "0.0.0.0" { return }
+        if address.hasPrefix("127.") { return }
         guard let cidr = cidrForHostServiceAddress(address) else {
             throw ServeError.usage("no vmnet bridge found for host-service alias \(address)")
         }

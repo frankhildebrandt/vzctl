@@ -23,8 +23,8 @@ final class NetServer: @unchecked Sendable {
     let socketPath: String
     private let store = NetRuntimeStore()
     private let stateLock = NSLock()
-    private var listener: Int32 = -1
-    private var ownsSocket = false
+    private var rpcServer: UDSJSONRPCServer?
+    private var stopped = false
 
     init(stateDirectory: URL) throws {
         try FileManager.default.createDirectory(
@@ -39,76 +39,49 @@ final class NetServer: @unchecked Sendable {
     }
 
     func run() throws {
-        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw NetServerError.system("socket", errno) }
-        stateLock.withLock { listener = fd }
+        SocketIO.raiseFileDescriptorLimit()
+        // Root may inspect vz-net (diagnostics); other users are rejected.
+        let server = UDSJSONRPCServer(
+            socketPath: socketPath,
+            options: .init(allowedPeerUIDs: [geteuid(), 0], maxLineBytes: 1_048_576)
+        ) { [weak self] line, _ in
+            guard let self else { return .close }
+            return .respond(self.response(for: line))
+        }
+        guard stateLock.withLock({ () -> Bool in
+            guard !stopped else { return false }
+            rpcServer = server
+            return true
+        }) else { return }
         do {
-            try prepareSocketPath()
-            var address = try unixAddress(path: socketPath)
-            let bindResult = withUnsafePointer(to: &address) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-                }
+            do {
+                try server.bindAndListen()
+            } catch UDSJSONRPCServerError.socketInUse(let path) {
+                throw NetServerError.socketInUse(path)
+            } catch UDSJSONRPCServerError.socketPathTooLong {
+                throw NetServerError.socketPathTooLong
+            } catch let UDSJSONRPCServerError.system(operation, code) {
+                throw NetServerError.system(operation, code)
             }
-            guard bindResult == 0 else { throw NetServerError.system("bind", errno) }
-            stateLock.withLock { ownsSocket = true }
-            guard chmod(socketPath, 0o600) == 0 else {
-                throw NetServerError.system("chmod", errno)
-            }
-            guard Darwin.listen(fd, 16) == 0 else {
-                throw NetServerError.system("listen", errno)
-            }
-            while true {
-                let client = Darwin.accept(fd, nil, nil)
-                if client < 0 {
-                    if errno == EINTR { continue }
-                    let current = stateLock.withLock { listener }
-                    if current < 0 { break }
-                    throw NetServerError.system("accept", errno)
-                }
-                DispatchQueue.global().async { [weak self] in
-                    self?.handle(client)
-                }
-            }
+            try server.serve()
         } catch {
             stop()
             throw error
         }
     }
 
+    /// Graceful only (releases vmnet refs); idempotent.
     func stop() {
+        let server = stateLock.withLock { () -> UDSJSONRPCServer?? in
+            guard !stopped else { return .none }
+            stopped = true
+            let server = rpcServer
+            rpcServer = nil
+            return .some(server)
+        }
+        guard case let .some(rpc) = server else { return }
+        rpc?.stop()
         store.shutdown()
-        let fd = stateLock.withLock { () -> Int32 in
-            let current = listener
-            listener = -1
-            return current
-        }
-        if fd >= 0 {
-            Darwin.close(fd)
-        }
-        if stateLock.withLock({ ownsSocket }) {
-            unlink(socketPath)
-            stateLock.withLock { ownsSocket = false }
-        }
-    }
-
-    private func handle(_ client: Int32) {
-        defer { Darwin.close(client) }
-        var buffer = Data()
-        var chunk = [UInt8](repeating: 0, count: 4096)
-        while true {
-            let count = Darwin.read(client, &chunk, chunk.count)
-            if count <= 0 { return }
-            buffer.append(contentsOf: chunk.prefix(count))
-            while let newline = buffer.firstIndex(of: 0x0A) {
-                let line = Data(buffer[..<newline])
-                buffer.removeSubrange(...newline)
-                if line.isEmpty { continue }
-                let response = response(for: line)
-                guard let encoded = try? JSONRPCFraming.encode(response) else { return }
-                guard writeAll(encoded, to: client) else { return }
-            }
-        }
     }
 
     private func response(for data: Data) -> JSONRPCResponse {
@@ -233,52 +206,5 @@ final class NetServer: @unchecked Sendable {
             throw NetRuntimeError.invalid("params must be an object")
         }
         return values
-    }
-
-    private func prepareSocketPath() throws {
-        if FileManager.default.fileExists(atPath: socketPath) {
-            var probe = try unixAddress(path: socketPath)
-            let probeFd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-            if probeFd >= 0 {
-                defer { Darwin.close(probeFd) }
-                let connected = withUnsafePointer(to: &probe) {
-                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                        Darwin.connect(probeFd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-                    }
-                }
-                if connected == 0 {
-                    throw NetServerError.socketInUse(socketPath)
-                }
-            }
-            unlink(socketPath)
-        }
-    }
-
-    private func unixAddress(path: String) throws -> sockaddr_un {
-        var address = sockaddr_un()
-        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
-        address.sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(path.utf8)
-        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else {
-            throw NetServerError.socketPathTooLong
-        }
-        withUnsafeMutableBytes(of: &address.sun_path) { raw in
-            raw.copyBytes(from: bytes)
-            raw[bytes.count] = 0
-        }
-        return address
-    }
-
-    private func writeAll(_ data: Data, to fd: Int32) -> Bool {
-        data.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return true }
-            var offset = 0
-            while offset < raw.count {
-                let count = Darwin.write(fd, base.advanced(by: offset), raw.count - offset)
-                if count <= 0 { return false }
-                offset += count
-            }
-            return true
-        }
     }
 }

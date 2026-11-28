@@ -9,6 +9,8 @@ public enum DnsBind {
     public static let libexecBinary = "/usr/local/libexec/vzctl/vz-dns-bind"
     public static let launchDaemonPlist = "/Library/LaunchDaemons/com.vzctl.dns-bind.plist"
     public static let privilegedPortLimit: UInt16 = 1024
+    /// The root helper only binds what vz-edge needs: DNS and ingress HTTP(S).
+    public static let allowedBindPorts: Set<UInt16> = [53, 80, 443]
     public static let defaultGuestDNSPort: UInt16 = 53
     /// Exclusive unprivileged backend used behind PF redirection. Binding the
     /// public UDP/53 directly races with mDNSResponder's wildcard listener.
@@ -144,6 +146,8 @@ public enum DnsBind {
         case invalidProto(String)
         case portNotPrivileged(UInt16)
         case portInvalid
+        case portNotAllowed(UInt16)
+        case addressNotAllowed(String)
         case invalidCIDR(String)
         case invalidFirewall(String)
 
@@ -161,6 +165,10 @@ public enum DnsBind {
                 return "port \(port) is not privileged (< \(privilegedPortLimit))"
             case .portInvalid:
                 return "port must be > 0"
+            case let .portNotAllowed(port):
+                return "port \(port) is not allowed (allowed: 53, 80, 443)"
+            case let .addressNotAllowed(address):
+                return "address \(address) is neither loopback nor a managed vmnet bridge address"
             case let .invalidCIDR(cidr):
                 return "invalid canonical IPv4 CIDR: \(cidr)"
             case let .invalidFirewall(message):
@@ -226,10 +234,53 @@ public enum DnsBind {
         guard proto == protoUDP || proto == protoTCP else {
             throw ValidationError.invalidProto(request.proto)
         }
+        guard allowedBindPorts.contains(request.port) else {
+            throw ValidationError.portNotAllowed(request.port)
+        }
         var addr = in_addr()
         guard inet_pton(AF_INET, request.address, &addr) == 1 else {
             throw ValidationError.invalidAddress(request.address)
         }
+        // Wildcard, multicast and broadcast binds are never needed.
+        let host = UInt32(bigEndian: addr.s_addr)
+        guard host != 0, host != UInt32.max, host >> 28 != 0xE else {
+            throw ValidationError.addressNotAllowed(request.address)
+        }
+    }
+
+    /// A local IPv4 interface address as seen by the root helper.
+    public struct InterfaceAddress: Equatable, Sendable {
+        public let name: String
+        public let address: String
+
+        public init(name: String, address: String) {
+            self.name = name
+            self.address = address
+        }
+    }
+
+    /// Runtime allowlist (root helper): loopback (`127.0.0.0/8`) or an address of
+    /// a vmnet bridge (`bridgeN`) — its gateway `.0` (guest DNS) or the host
+    /// service `.1` next to it (ingress alias, created on demand for TCP).
+    public static func isAllowedBindAddress(_ address: String, interfaces: [InterfaceAddress]) -> Bool {
+        var target = in_addr()
+        guard inet_pton(AF_INET, address, &target) == 1 else { return false }
+        let host = UInt32(bigEndian: target.s_addr)
+        if host >> 24 == 127 { return true }
+        for interface in interfaces where isManagedBridge(interface.name) {
+            var bridge = in_addr()
+            guard inet_pton(AF_INET, interface.address, &bridge) == 1 else { continue }
+            let bridgeHost = UInt32(bigEndian: bridge.s_addr)
+            if host == bridgeHost || host == bridgeHost &+ 1 { return true }
+        }
+        return false
+    }
+
+    /// vmnet host bridges are named `bridge<N>` (e.g. `bridge100`).
+    public static func isManagedBridge(_ name: String) -> Bool {
+        guard name.hasPrefix("bridge") else { return false }
+        let suffix = name.dropFirst("bridge".count)
+        return !suffix.isEmpty && suffix.allSatisfy(\.isNumber)
     }
 
     public static func validate(_ request: AliasRequest) throws {

@@ -7,6 +7,8 @@ enum SupervisorError: Error, CustomStringConvertible {
     case socketInUse(String)
     case socketPathTooLong
     case database(String)
+    /// SQLite constraint violation (UNIQUE / FK / CHECK) — a genuine conflict.
+    case databaseConstraint(String)
 
     var description: String {
         switch self {
@@ -16,7 +18,7 @@ enum SupervisorError: Error, CustomStringConvertible {
             return "supervisor already listens at \(path)"
         case .socketPathTooLong:
             return "Unix socket path is too long"
-        case let .database(message):
+        case let .database(message), let .databaseConstraint(message):
             return "SQLite: \(message)"
         }
     }
@@ -47,8 +49,8 @@ final class SupervisorServer: @unchecked Sendable {
     private let startedAt = ContinuousClock.now
     let stateLock = NSLock()
     let edgeReconcileLock = NSLock()
-    var listener: Int32 = -1
-    private var ownsSocket = false
+    private var rpcServer: UDSJSONRPCServer?
+    private var stopRequested = false
     let database: StateDatabase
     let networkRegistry: NetworkRegistry
     let edgeClient: VzEdgeClient
@@ -57,8 +59,8 @@ final class SupervisorServer: @unchecked Sendable {
     var helperStartsInFlight: Set<String> = []
     var helperStartupTimeout: TimeInterval = 5
     var expectedHelperStops: Set<String> = []
-    var subscribers: [UUID: EventSubscriber] = [:]
-    var eventListeners: [UUID: EventListener] = [:]
+    /// Event fan-out to `events.subscribe` clients and SSE listeners (F74).
+    let events = EventFanout()
     private var restServer: RestServer?
     private var networkResilience: NetworkResilienceController?
     private var systemdEvents: SystemdEventBridge?
@@ -100,41 +102,38 @@ final class SupervisorServer: @unchecked Sendable {
     }
 
     func run() throws {
-        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw SupervisorError.system("socket", errno) }
-
-        stateLock.withLock { listener = fd }
+        SocketIO.raiseFileDescriptorLimit()
+        let server = UDSJSONRPCServer(
+            socketPath: socketPath,
+            options: .init(sendTimeout: 30, listenBacklog: 64)
+        ) { [unowned self] line, connection in
+            self.handleLine(line, connection: connection)
+        }
+        guard stateLock.withLock({ () -> Bool in
+            guard !stopRequested else { return false }
+            rpcServer = server
+            return true
+        }) else { return }
         do {
-            try prepareSocketPath()
-            var address = try unixAddress(path: socketPath)
-            let bindResult = withUnsafePointer(to: &address) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-                }
-            }
-            guard bindResult == 0 else { throw SupervisorError.system("bind", errno) }
-            stateLock.withLock { ownsSocket = true }
-            guard chmod(socketPath, 0o600) == 0 else {
-                throw SupervisorError.system("chmod", errno)
-            }
-            guard Darwin.listen(fd, 16) == 0 else {
-                throw SupervisorError.system("listen", errno)
+            do {
+                try server.bindAndListen()
+            } catch UDSJSONRPCServerError.socketInUse(let path) {
+                throw SupervisorError.socketInUse(path)
+            } catch UDSJSONRPCServerError.socketPathTooLong {
+                throw SupervisorError.socketPathTooLong
+            } catch let UDSJSONRPCServerError.system(operation, code) {
+                throw SupervisorError.system(operation, code)
             }
             reconcileEdge(reason: "startup")
 
             restRouter.server = self
-            let rest = RestServer(listenSpec: apiListenSpec, router: restRouter)
+            let rest = try RestServer(listenSpec: apiListenSpec, router: restRouter, stateDirectory: stateDirectory)
             try rest.start()
-            restServer = rest
-
             let resilience = NetworkResilienceController(
                 probe: { [unowned self] in self.probeNetworkRecovery() },
                 fallback: { [unowned self] result in self.attemptNetworkFallback(result) },
                 event: { [unowned self] type, data in self.emit(type: type, data: data) }
             )
-            networkResilience = resilience
-            resilience.start()
-
             let systemdBridge = SystemdEventBridge(
                 stateDirectory: stateDirectory,
                 runningVMs: { [unowned self] in
@@ -145,46 +144,31 @@ final class SupervisorServer: @unchecked Sendable {
                     }
                 },
                 hasSubscriber: { [unowned self] in
-                    self.stateLock.withLock {
-                        self.subscribers.values.contains {
-                            $0.filter.matches("vm.systemd.unit")
-                        }
-                    }
+                    self.events.hasSubscriber(matching: "vm.systemd.unit")
                 },
                 emit: { [unowned self] type, data in self.emit(type: type, data: data) }
             )
-            systemdEvents = systemdBridge
+            // A signal may have raced with startup: publish components under the
+            // lock so `stop()` either sees and stops them or startup bails out.
+            let proceed = stateLock.withLock { () -> Bool in
+                guard !stopRequested else { return false }
+                restServer = rest
+                networkResilience = resilience
+                systemdEvents = systemdBridge
+                return true
+            }
+            guard proceed else {
+                rest.stop()
+                throw CancellationError()
+            }
+            resilience.start()
             systemdBridge.start()
             controllerReconciler.start()
 
-            while true {
-                let client = Darwin.accept(fd, nil, nil)
-                if client < 0 {
-                    if errno == EINTR { continue }
-                    if stateLock.withLock({ listener < 0 }) { break }
-                    throw SupervisorError.system("accept", errno)
-                }
-                var noSigPipe: Int32 = 1
-                setsockopt(
-                    client,
-                    SOL_SOCKET,
-                    SO_NOSIGPIPE,
-                    &noSigPipe,
-                    socklen_t(MemoryLayout<Int32>.size)
-                )
-                var sendTimeout = timeval(tv_sec: 2, tv_usec: 0)
-                setsockopt(
-                    client,
-                    SOL_SOCKET,
-                    SO_SNDTIMEO,
-                    &sendTimeout,
-                    socklen_t(MemoryLayout<timeval>.size)
-                )
-                DispatchQueue.global().async { [self] in
-                    handle(client)
-                    Darwin.close(client)
-                }
-            }
+            try server.serve()
+        } catch is CancellationError {
+            stop()
+            return
         } catch {
             stop()
             throw error
@@ -192,34 +176,29 @@ final class SupervisorServer: @unchecked Sendable {
         stop()
     }
 
+    /// Idempotent and safe to call concurrently (signal handlers + `run()` exit).
     func stop() {
+        let components = stateLock.withLock { () -> (
+            UDSJSONRPCServer?, RestServer?, NetworkResilienceController?, SystemdEventBridge?
+        )? in
+            guard !stopRequested else { return nil }
+            stopRequested = true
+            let components = (rpcServer, restServer, networkResilience, systemdEvents)
+            rpcServer = nil
+            restServer = nil
+            networkResilience = nil
+            systemdEvents = nil
+            return components
+        }
+        guard let (rpc, rest, resilience, systemd) = components else { return }
         controllerReconciler.stop()
-        networkResilience?.stop()
-        networkResilience = nil
-        systemdEvents?.stop()
-        systemdEvents = nil
-        let state = stateLock.withLock { () -> (Int32, Bool, [Int32]) in
-            let current = listener
-            let shouldUnlink = ownsSocket
-            let clients = subscribers.values.map(\.fd)
-            listener = -1
-            ownsSocket = false
-            subscribers.removeAll()
-            return (current, shouldUnlink, clients)
-        }
-        if state.0 >= 0 {
-            Darwin.shutdown(state.0, SHUT_RDWR)
-            Darwin.close(state.0)
-        }
-        if state.1 {
-            Darwin.unlink(socketPath)
-        }
-        for client in state.2 {
-            Darwin.shutdown(client, SHUT_RDWR)
-        }
+        resilience?.stop()
+        systemd?.stop()
+        rpc?.stop()
+        events.closeAll()
+        rest?.stop()
+        restJobs.shutdown()
         networkRegistry.shutdown()
-        restServer?.stop()
-        restServer = nil
     }
 
     /// In-process JSON-RPC dispatch for the REST control plane.
@@ -232,22 +211,6 @@ final class SupervisorServer: @unchecked Sendable {
             )
         }
         return response(for: data)
-    }
-
-    @discardableResult
-    func addEventListener(
-        filter: EventFilter,
-        handler: @escaping @Sendable (EventEnvelope) -> Void
-    ) -> UUID {
-        let id = UUID()
-        stateLock.withLock {
-            eventListeners[id] = EventListener(filter: filter, handler: handler)
-        }
-        return id
-    }
-
-    func removeEventListener(_ id: UUID) {
-        stateLock.withLock { _ = eventListeners.removeValue(forKey: id) }
     }
 
     var apiListenDescription: String { apiListenSpec.description }
@@ -270,31 +233,17 @@ final class SupervisorServer: @unchecked Sendable {
         expected || status == 0 ? "stopped" : "failed"
     }
 
-    private func handle(_ client: Int32) {
-        guard peerUID(client) == geteuid() else { return }
-
-        var pending = Data()
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        while true {
-            let count = Darwin.read(client, &buffer, buffer.count)
-            if count <= 0 { return }
-            pending.append(buffer, count: count)
-
-            while let newline = pending.firstIndex(of: 0x0A) {
-                let line = pending[..<newline]
-                pending.removeSubrange(...newline)
-                guard !line.isEmpty else { continue }
-                if let request = try? JSONRPCFraming.decode(JSONRPCRequest.self, from: Data(line)),
-                   request.method == "events.subscribe"
-                {
-                    subscribe(client, request: request)
-                    return
-                }
-                let response = response(for: Data(line))
-                guard let encoded = try? JSONRPCFraming.encode(response) else { return }
-                if !writeAll(encoded, to: client) { return }
-            }
+    private func handleLine(
+        _ line: Data,
+        connection: UDSJSONRPCServer.Connection
+    ) -> UDSJSONRPCServer.Reply {
+        if let request = try? JSONRPCFraming.decode(JSONRPCRequest.self, from: line),
+           request.method == "events.subscribe"
+        {
+            subscribe(connection, request: request)
+            return .close
         }
+        return .respond(response(for: line))
     }
 
     private func response(for data: Data) -> JSONRPCResponse {
@@ -355,7 +304,7 @@ final class SupervisorServer: @unchecked Sendable {
                     "vz_edge": edgeHealth.json,
                     "vz_net_ok": .bool(netHealth.ok),
                     "vz_net": netHealth.json,
-                    "network_resilience": networkResilience?.health() ?? .object([
+                    "network_resilience": stateLock.withLock({ networkResilience })?.health() ?? .object([
                         "state": .string("stopped"),
                     ]),
                 ]),
@@ -367,61 +316,7 @@ final class SupervisorServer: @unchecked Sendable {
         }
     }
 
-    private func prepareSocketPath() throws {
-        if FileManager.default.fileExists(atPath: socketPath) {
-            let probe = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-            if probe >= 0 {
-                defer { Darwin.close(probe) }
-                var address = try unixAddress(path: socketPath)
-                let connected = withUnsafePointer(to: &address) {
-                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                        Darwin.connect(probe, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-                    }
-                }
-                if connected == 0 {
-                    throw SupervisorError.socketInUse(socketPath)
-                }
-            }
-            guard Darwin.unlink(socketPath) == 0 else {
-                throw SupervisorError.system("unlink stale socket", errno)
-            }
-        }
-    }
-
-    private func unixAddress(path: String) throws -> sockaddr_un {
-        var address = sockaddr_un()
-        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
-        address.sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(path.utf8)
-        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else {
-            throw SupervisorError.socketPathTooLong
-        }
-        withUnsafeMutableBytes(of: &address.sun_path) { raw in
-            raw.copyBytes(from: bytes)
-            raw[bytes.count] = 0
-        }
-        return address
-    }
-
-    private func peerUID(_ fd: Int32) -> uid_t? {
-        var credentials = xucred()
-        var length = socklen_t(MemoryLayout<xucred>.size)
-        let result = withUnsafeMutablePointer(to: &credentials) {
-            getsockopt(fd, SOL_LOCAL, LOCAL_PEERCRED, $0, &length)
-        }
-        return result == 0 ? credentials.cr_uid : nil
-    }
-
     func writeAll(_ data: Data, to fd: Int32) -> Bool {
-        data.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return true }
-            var offset = 0
-            while offset < raw.count {
-                let count = Darwin.write(fd, base.advanced(by: offset), raw.count - offset)
-                if count <= 0 { return false }
-                offset += count
-            }
-            return true
-        }
+        SocketIO.writeAll(data, to: fd)
     }
 }

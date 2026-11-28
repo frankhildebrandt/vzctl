@@ -212,24 +212,28 @@ final class NetworkRegistry: @unchecked Sendable {
                 project: project ?? network.project,
                 stack: stack ?? network.stack
             )
+            // One transaction: upsert + removal of superseded automatic attachments
+            // either all land or none (no half-attached VM).
             do {
-                let current = try database.attachments().filter { $0.vmID == vmID }
-                if current.contains(where: { $0.networkID == network.id }) {
-                    try database.updateAttachment(record)
-                } else {
-                    try database.insertAttachment(record)
+                try database.withTransaction {
+                    let current = try database.attachments().filter { $0.vmID == vmID }
+                    if current.contains(where: { $0.networkID == network.id }) {
+                        try database.updateAttachment(record)
+                    } else {
+                        try database.insertAttachment(record)
+                    }
+                    for old in current where old.labels[Self.automaticLabel] == "true"
+                        && old.networkID != network.id
+                    {
+                        try database.deleteAttachment(
+                            vmID: old.vmID,
+                            networkName: old.networkID
+                        )
+                    }
                 }
-                for old in current where old.labels[Self.automaticLabel] == "true"
-                    && old.networkID != network.id
-                {
-                    try database.deleteAttachment(
-                        vmID: old.vmID,
-                        networkName: old.networkID
-                    )
-                }
-            } catch {
+            } catch let SupervisorError.databaseConstraint(message) {
                 throw NetworkRegistryError.conflict(
-                    "cannot attach \(vmID) to \(networkName): VM/network or IP already attached"
+                    "cannot attach \(vmID) to \(networkName): VM/network or IP already attached (\(message))"
                 )
             }
             return record

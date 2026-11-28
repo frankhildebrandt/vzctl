@@ -47,6 +47,47 @@ struct EmbeddedProcessManagerTests {
         #expect(fixture.openLogDescriptors() == 0)
     }
 
+    @Test func failedFirstStartSchedulesRestartAndStopCancelsIt() throws {
+        let fixture = try ProcessFixture()
+        defer { fixture.cleanup() }
+        let manager = EmbeddedProcessManager()
+        defer { manager.shutdown() }
+        let spec = try fixture.spec(config: "never-ready", readiness: .init(host: "127.0.0.1", port: 1))
+        #expect(throws: (any Error).self) { _ = try manager.ensure(spec) }
+        #expect(manager.statusAll().first?["restarts"] == .number(1))
+        // The first retry fires after ~1 s and fails again (still not ready).
+        let deadline = Date().addingTimeInterval(8)
+        while Date() < deadline {
+            if case let .number(value)? = manager.statusAll().first?["restarts"], value >= 2 { break }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        guard case let .number(restarts)? = manager.statusAll().first?["restarts"] else {
+            Issue.record("missing status")
+            return
+        }
+        #expect(restarts >= 2, "a failed first start must be retried")
+        manager.stop(name: spec.name)
+        #expect(manager.statusAll().isEmpty)
+    }
+
+    @Test func statusIsAnsweredWhileAStartIsBlockedInReadiness() throws {
+        let fixture = try ProcessFixture()
+        defer { fixture.cleanup() }
+        let manager = EmbeddedProcessManager()
+        defer { manager.shutdown() }
+        let spec = try fixture.spec(config: "slow", readiness: .init(host: "127.0.0.1", port: 1))
+        let finished = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            _ = try? manager.ensure(spec)
+            finished.signal()
+        }
+        Thread.sleep(forTimeInterval: 0.5)
+        let started = Date()
+        _ = manager.statusAll()
+        #expect(Date().timeIntervalSince(started) < 0.5, "status must not wait behind readiness probing")
+        #expect(finished.wait(timeout: .now() + 10) == .success)
+    }
+
     @Test func repeatedStartAndStopReleaseParentLogDescriptors() throws {
         let fixture = try ProcessFixture()
         defer { fixture.cleanup() }
