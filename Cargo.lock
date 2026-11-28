@@ -2695,7 +2695,7 @@ dependencies = [
  "ipnet",
  "jsonschema",
  "libc",
- "pem 3.0.6",
+ "pem 4.0.0",
  "rcgen",
  "schemars 0.8.22",
  "serde",
