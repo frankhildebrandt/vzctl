@@ -315,8 +315,4 @@ final class SupervisorServer: @unchecked Sendable {
         default: return nil
         }
     }
-
-    func writeAll(_ data: Data, to fd: Int32) -> Bool {
-        SocketIO.writeAll(data, to: fd)
-    }
 }

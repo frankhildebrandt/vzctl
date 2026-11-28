@@ -59,21 +59,10 @@ public struct VzEdgeClient: Sendable {
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &receiveTimeout,
                    socklen_t(MemoryLayout<timeval>.size))
 
-        var address = sockaddr_un()
-        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
-        address.sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(socketPath.utf8)
-        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else {
+        guard let connected = SocketIO.withUnixAddress(path: socketPath, {
+            Darwin.connect(fd, $0, $1)
+        }) else {
             throw VzEdgeClientError.unavailable("vz-edge socket path is too long")
-        }
-        withUnsafeMutableBytes(of: &address.sun_path) { raw in
-            raw.copyBytes(from: bytes)
-            raw[bytes.count] = 0
-        }
-        let connected = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
         }
         guard connected == 0 else {
             throw VzEdgeClientError.unavailable("vz-edge is unavailable at \(socketPath)")
@@ -81,7 +70,7 @@ public struct VzEdgeClient: Sendable {
 
         let request = JSONRPCRequest(method: method, params: params, id: .number(1))
         let encoded = try JSONRPCFraming.encode(request)
-        guard writeAll(encoded, to: fd), let line = readLine(from: fd) else {
+        guard SocketIO.writeAll(encoded, to: fd), let line = readLine(from: fd) else {
             throw VzEdgeClientError.unavailable("vz-edge did not respond")
         }
         let response = try JSONRPCFraming.decode(JSONRPCResponse.self, from: line)
@@ -90,19 +79,6 @@ public struct VzEdgeClient: Sendable {
             throw VzEdgeClientError.invalidResponse("vz-edge response has no result")
         }
         return result
-    }
-
-    private func writeAll(_ data: Data, to fd: Int32) -> Bool {
-        data.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return true }
-            var offset = 0
-            while offset < raw.count {
-                let count = Darwin.write(fd, base.advanced(by: offset), raw.count - offset)
-                if count <= 0 { return false }
-                offset += count
-            }
-            return true
-        }
     }
 
     private func readLine(from fd: Int32) -> Data? {

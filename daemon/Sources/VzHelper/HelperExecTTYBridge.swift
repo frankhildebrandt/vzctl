@@ -77,22 +77,11 @@ enum HelperExecTTYBridge {
         }
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw HelperError.system("exec tty socket", errno) }
-        var address = sockaddr_un()
-        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
-        address.sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(session.socketPath.utf8)
-        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else {
+        guard let bound = SocketIO.withUnixAddress(path: session.socketPath, {
+            Darwin.bind(fd, $0, $1)
+        }) else {
             Darwin.close(fd)
             throw HelperError.invalid("exec tty socket path is too long")
-        }
-        withUnsafeMutableBytes(of: &address.sun_path) { raw in
-            raw.copyBytes(from: bytes)
-            raw[bytes.count] = 0
-        }
-        let bound = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
         }
         guard bound == 0 else {
             let code = errno
@@ -143,7 +132,7 @@ enum HelperExecTTYBridge {
                 do {
                     let (type, payload) = try session.client.readMux(timeout: 3600)
                     let frame = try GuestAgentMux.encode(type: type, payload: payload)
-                    if !writeAll(frame, to: clientFD) { return }
+                    if !SocketIO.writeAll(frame, to: clientFD) { return }
                     if type == .exit { return }
                 } catch {
                     return
@@ -188,19 +177,6 @@ enum HelperExecTTYBridge {
             }
         }
         return data
-    }
-
-    private static func writeAll(_ data: Data, to fd: Int32) -> Bool {
-        data.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return true }
-            var offset = 0
-            while offset < raw.count {
-                let count = Darwin.write(fd, base.advanced(by: offset), raw.count - offset)
-                if count <= 0 { return false }
-                offset += count
-            }
-            return true
-        }
     }
 
     private static func cleanup(session: Session) {
