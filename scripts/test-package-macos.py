@@ -77,6 +77,8 @@ elif tool == "otool":
     if os.environ.get("BAD_QEMU"):
         print("\t/opt/homebrew/lib/unbundled.dylib (compatibility version 1.0.0)")
 elif tool == "pkgbuild":
+    if "--sign" in args:
+        (root/"pkg-sign").write_text(args[args.index("--sign")+1])
     source=pathlib.Path(args[args.index("--root")+1])
     scripts=pathlib.Path(args[args.index("--scripts")+1])
     shutil.copytree(source,root/"captured-payload")
@@ -84,6 +86,16 @@ elif tool == "pkgbuild":
     (root/"pkg-version").write_text(args[args.index("--version")+1])
     shutil.copy2(args[args.index("--component-plist")+1], root/"components.plist")
     pathlib.Path(args[-1]).write_bytes(b"TEST-PKG")
+elif tool == "codesign":
+    if "--entitlements" in args and "-d" in args:
+        keys = json.loads((root/"entitlements.json").read_text()).get(pathlib.Path(args[-1]).name, [])
+        if keys:
+            import plistlib
+            sys.stdout.buffer.write(plistlib.dumps({key: True for key in keys}))
+    elif "--verify" in args:
+        pass
+    else:
+        record()
 elif tool == "hdiutil":
     output = args[args.index("-o")+1] if "-o" in args else args[-1]
     pathlib.Path(output).write_bytes(b"TEST-DMG")
@@ -102,13 +114,14 @@ class PackagingTests(unittest.TestCase):
         self.tools.mkdir()
         (self.root / "home with spaces").mkdir()
         for name in ["stat", "dscl", "id", "sudo", "chown", "sleep", "pgrep", "helper-stop",
-                     "launchctl", "ditto", "otool", "pkgbuild", "hdiutil"]:
+                     "launchctl", "ditto", "otool", "pkgbuild", "hdiutil", "codesign"]:
             self.executable(self.tools / name, f"#!{sys.executable}\n{FAKE_TOOL}")
         self.env = dict(os.environ, PACKAGE_TEST_ROOT=str(self.root),
                         PATH=f"{self.tools}:{os.environ['PATH']}", RELEASE_TAG="dev")
         for path in ["scripts/package-macos.sh", "scripts/package-metadata.py",
                      "packaging/macos/preinstall", "packaging/macos/postinstall",
-                     "packaging/macos/installer-common.sh", "daemon/scripts/stop-vz-helpers.sh"]:
+                     "packaging/macos/installer-common.sh", "daemon/scripts/stop-vz-helpers.sh",
+                     "scripts/sign-macos.sh", "packaging/macos/vzctl.entitlements"]:
             target = self.project / path
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path, target)
@@ -142,11 +155,20 @@ class PackagingTests(unittest.TestCase):
         app = ui / "src-tauri/target/release/bundle/macos/vzctl.app/Contents"
         app.mkdir(parents=True, exist_ok=True)
         (app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": version}))
+        (app / "Resources").mkdir(exist_ok=True)
+        (app / "Resources/THIRD_PARTY_LICENSES").write_text("fixture third-party notices\n")
+        (self.project / "dist").mkdir(exist_ok=True)
+        (self.project / "dist/THIRD_PARTY_LICENSES").write_text("fixture third-party notices\n")
         for name in ["caddy", "dex", "qemu-img"]:
             directory = self.project / f"daemon/Vendor/{name}"
             self.executable(directory / name, "#!/bin/sh\nexit 0\n")
             (directory / "VERSION").write_text("1.2.3\n")
             (directory / "LICENSE").write_text("fixture vendor license\n")
+        qemu = self.project / "daemon/Vendor/qemu-img"
+        (qemu / "BUILD").write_text("source\n")
+        (qemu / "SOURCES").write_text("qemu\t1.2.3\tGPL-2.0-only\thttps://example.invalid/q.tar.xz\t" + "0" * 64 + "\tqemu-img\n")
+        (qemu / "licenses").mkdir(exist_ok=True)
+        (qemu / "licenses/qemu-COPYING.GPL-2.0").write_text("fixture gpl\n")
         (self.project / "LICENSE").write_text("fixture project license\n")
         (self.project / "README.md").write_text("fixture readme\n")
 
@@ -217,6 +239,51 @@ class PackagingTests(unittest.TestCase):
         self.assertIn("non-relocatable", result.stderr)
         result = self.package(UNIVERSAL_QEMU="1")
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_release_requires_qemu_source_build_and_ships_third_party_notices(self):
+        result = self.package(APPLE_INSTALLER_SIGNING_IDENTITY="Developer ID Installer: Test (TEAM123)")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "pkg-sign").read_text(), "Developer ID Installer: Test (TEAM123)")
+        payload = self.root / "captured-payload/usr/local"
+        self.assertTrue((payload / "share/vzctl/THIRD_PARTY_LICENSES").is_file())
+        self.assertTrue((payload / "libexec/vzctl/qemu-img/SOURCES").is_file())
+        self.assertTrue((payload / "libexec/vzctl/qemu-img/licenses/qemu-COPYING.GPL-2.0").is_file())
+        with tarfile.open(next((self.project / "dist").glob("*.tar.gz"))) as tar:
+            self.assertTrue(any(member.name.endswith("/THIRD_PARTY_LICENSES") for member in tar))
+
+        (self.project / "daemon/Vendor/qemu-img/BUILD").write_text("prebuilt\n")
+        shutil.rmtree(self.root / "captured-payload")
+        shutil.rmtree(self.root / "captured-scripts")
+        result = self.package(RELEASE_TAG="v0.0.1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("pinned qemu-img source build", result.stderr)
+        self.assertFalse((self.root / "captured-payload").exists())
+        self.assertEqual(self.package().returncode, 0)
+
+        self.populate("0.0.1")
+        (self.project / "dist/THIRD_PARTY_LICENSES").unlink()
+        result = self.package()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("third-party-licenses", result.stderr)
+
+    def test_sign_verify_enforces_virtualization_only_entitlements(self):
+        def verify(entitlements):
+            (self.root / "entitlements.json").write_text(json.dumps(entitlements))
+            return subprocess.run(["bash", str(self.project / "scripts/sign-macos.sh"), "verify"],
+                                  env=dict(self.env, APPLE_SIGNING_IDENTITY=""),
+                                  text=True, capture_output=True, timeout=30)
+        virt = ["com.apple.security.virtualization"]
+        good = {name: virt for name in ["vz-helper", "vz-supervisor", "vz-net"]}
+        result = verify(good)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = verify(dict(good, **{"vz-helper": virt + ["com.apple.security.get-task-allow"]}))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("exactly com.apple.security.virtualization", result.stderr)
+        result = verify(dict(good, **{"vz-edge": virt}))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must not carry entitlements", result.stderr)
+        result = verify({"vz-helper": virt, "vz-supervisor": virt})
+        self.assertNotEqual(result.returncode, 0)
 
     def install_hooks(self):
         directory = self.root / "hooks"

@@ -42,6 +42,9 @@ postinstall_src="$root/packaging/macos/postinstall"
 preinstall_src="$root/packaging/macos/preinstall"
 common_src="$root/packaging/macos/installer-common.sh"
 stop_helpers_src="$root/daemon/scripts/stop-vz-helpers.sh"
+third_party=${THIRD_PARTY_LICENSES:-"$root/dist/THIRD_PARTY_LICENSES"}
+installer_identity=${APPLE_INSTALLER_SIGNING_IDENTITY:-}
+app_identity=${APPLE_SIGNING_IDENTITY:-}
 
 die() {
   echo "package-macos: $*" >&2
@@ -79,6 +82,18 @@ for vendor in caddy dex qemu-img; do
   need_file "$directory/LICENSE"
 done
 need_file "$root/LICENSE"
+[ -f "$third_party" ] || die "missing $third_party (run make third-party-licenses)"
+[ -f "$tauri_app/Contents/Resources/THIRD_PARTY_LICENSES" ] \
+  || die "vzctl.app lacks Contents/Resources/THIRD_PARTY_LICENSES (run make third-party-licenses ui-build)"
+qemu_bundle="$root/daemon/Vendor/qemu-img"
+if [ "$tag" != dev ]; then
+  # Release packages must ship the pinned qemu-img source build with full
+  # license texts and a source manifest for the corresponding-source asset.
+  [ "$(cat "$qemu_bundle/BUILD" 2>/dev/null)" = source ] \
+    || die "release $tag requires a pinned qemu-img source build (QEMU_IMG_BUILD=source make vendor-qemu-img)"
+  need_file "$qemu_bundle/SOURCES"
+  ls "$qemu_bundle/licenses/"* >/dev/null 2>&1 || die "missing $qemu_bundle/licenses"
+fi
 metadata=$(mktemp "${TMPDIR:-/tmp}/vzctl-package-metadata.XXXXXX")
 trap 'rm -f "$metadata"' EXIT INT TERM
 python3 "$root/scripts/package-metadata.py" "$root" "$tag" > "$metadata"
@@ -96,6 +111,7 @@ for vendor in caddy dex qemu-img; do
 done
 cp "$root/README.md" "$tar_dir/"
 cp "$root/LICENSE" "$tar_dir/LICENSE"
+cp "$third_party" "$tar_dir/THIRD_PARTY_LICENSES"
 cp "$metadata" "$tar_dir/VERSION.json"
 tar -C "$dist" -czf "$dist/${name}.tar.gz" "$name"
 rm -rf "$tar_dir"
@@ -114,6 +130,7 @@ for vendor in caddy dex qemu-img; do
   ditto "$root/daemon/Vendor/$vendor" "$pkg_root/usr/local/libexec/vzctl/$vendor"
 done
 cp "$root/LICENSE" "$pkg_root/usr/local/share/vzctl/LICENSE"
+cp "$third_party" "$pkg_root/usr/local/share/vzctl/THIRD_PARTY_LICENSES"
 cp "$metadata" "$pkg_root/usr/local/share/vzctl/VERSION.json"
 ditto "$tauri_app" "$pkg_root/Applications/vzctl.app"
 
@@ -136,7 +153,14 @@ with open(sys.argv[1], "wb") as output:
         "BundleOverwriteAction": "upgrade",
     }], output)
 PY
-pkgbuild \
+# Positional parameters carry the optional installer signing flags.
+set --
+if [ -n "$installer_identity" ]; then
+  set -- --sign "$installer_identity" --timestamp
+else
+  echo "package-macos: WARNING: APPLE_INSTALLER_SIGNING_IDENTITY unset; .pkg is NOT signed" >&2
+fi
+pkgbuild "$@" \
   --root "$pkg_root" \
   --scripts "$scripts_dir" \
   --component-plist "$components" \
@@ -153,6 +177,8 @@ rm -f "$components"
 ditto "$tauri_app" "$dmg_stage/vzctl.app"
 ln -s /Applications "$dmg_stage/Applications"
 cp "$dist/${name}.pkg" "$dmg_stage/Install vzctl.pkg"
+cp "$root/LICENSE" "$dmg_stage/LICENSE.txt"
+cp "$third_party" "$dmg_stage/THIRD_PARTY_LICENSES.txt"
 cat >"$dmg_stage/README.txt" <<EOF
 vzctl ${tag}
 
@@ -174,6 +200,9 @@ hdiutil create \
 hdiutil convert "$tmp_dmg" -format UDZO -imagekey zlib-level=9 -o "$dist/${name}.dmg" >/dev/null
 rm -f "$tmp_dmg"
 rm -rf "$dmg_stage"
+if [ -n "$app_identity" ]; then
+  codesign --force --timestamp --sign "$app_identity" "$dist/${name}.dmg"
+fi
 shasum -a 256 "$dist/${name}.dmg" >"$dist/${name}.dmg.sha256"
 
 echo "package-macos: wrote"
