@@ -252,6 +252,16 @@ pub(super) fn ensure_oidc_guarded(
                 oidc.uplink.as_ref(),
             )
             .map_err(|e| Failure::new(EXIT_STEP, format!("oidc uplink: {e}")))?;
+            // F61: no shared default credentials; generate a per-project login
+            // only when neither passwordFile nor an uplink provides one.
+            let dev_login = if password_file.is_none() && resolved_uplink.is_none() {
+                Some(
+                    crate::oidc::ensure_dev_login(&state_dir, &environment.spec.project)
+                        .map_err(|e| Failure::new(EXIT_STEP, format!("oidc dev login: {e}")))?,
+                )
+            } else {
+                None
+            };
             let config_yaml = crate::oidc::render_dex_config(
                 &oidc.issuer,
                 &oidc.listen,
@@ -259,6 +269,7 @@ pub(super) fn ensure_oidc_guarded(
                 password_file.as_deref(),
                 &storage,
                 resolved_uplink.as_ref(),
+                dev_login.as_ref(),
             )
             .map_err(|e| Failure::new(EXIT_STEP, format!("dex config: {e}")))?;
 

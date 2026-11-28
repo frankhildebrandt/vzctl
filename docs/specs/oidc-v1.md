@@ -97,12 +97,28 @@ OIDC_CA_PATH=/etc/ssl/certs/ca-certificates.crt
 ## Dev users (embedded)
 
 Static passwords from `passwordFile` (bcrypt). No production passwords in Git.
-Without `passwordFile`/`uplink`, Dex ships a default `admin` / `password`.
+`passwordFile` must be a YAML list of Dex `staticPasswords`; a configured but
+missing file is an apply error (never a silent fallback).
+
+Without `passwordFile`/`uplink`, apply generates a **per-project dev login**
+(F61): user `admin` / `admin@vzctl.local`, random 24-char password stored 0600
+at `~/Library/Application Support/vzctl/projects/{project}/oidc/dev-admin-password`.
+Only its bcrypt hash (via `/usr/sbin/htpasswd`, password on stdin, cached as
+`dev-admin-password.bcrypt`) goes into the Dex config. There is no shared
+default password any more. Retrieve it with:
+
+```bash
+vzctl oidc status --project <p> --show-password
+```
+
+Clients without `id`/`secret` are rejected; there is no `"secret"` literal
+fallback. The Dex config is built as a structured document and serialized with
+serde_yaml (F62), so values cannot change the YAML structure.
 
 ## CLI
 
 ```bash
-vzctl oidc status
+vzctl oidc status [--project P] [--show-password]
 vzctl oidc clients
 ```
 
