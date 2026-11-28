@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"net"
 	"os"
 	"syscall"
@@ -33,19 +34,42 @@ func (a vsockAddr) String() string  { return "any:" + itoa(a.port) }
 
 type vsockListener struct {
 	file *os.File
+	raw  syscall.RawConn
 	addr vsockAddr
 }
 
+// Accept waits on the runtime netpoller (the listener is SOCK_NONBLOCK) so
+// Close unblocks it, and returns non-blocking connections whose deadlines
+// work (os.File only honours deadlines for pollable descriptors).
 func (l *vsockListener) Accept() (net.Conn, error) {
-	fd, _, errno := syscall.Syscall6(
-		syscall.SYS_ACCEPT4,
-		l.file.Fd(),
-		0,
-		0,
-		syscall.SOCK_CLOEXEC,
-		0,
-		0,
+	var (
+		fd    uintptr
+		errno syscall.Errno
 	)
+	err := l.raw.Read(func(listenFD uintptr) bool {
+		for {
+			fd, _, errno = syscall.Syscall6(
+				syscall.SYS_ACCEPT4,
+				listenFD,
+				0,
+				0,
+				syscall.SOCK_CLOEXEC|syscall.SOCK_NONBLOCK,
+				0,
+				0,
+			)
+			if errno != syscall.EINTR {
+				break
+			}
+		}
+		// false parks the goroutine until the listener is readable again.
+		return errno != syscall.EAGAIN
+	})
+	if err != nil {
+		if errors.Is(err, os.ErrClosed) {
+			return nil, net.ErrClosed
+		}
+		return nil, err
+	}
 	if errno != 0 {
 		return nil, os.NewSyscallError("accept4", errno)
 	}
@@ -80,7 +104,7 @@ func (c *vsockConn) SetReadDeadline(t time.Time) error  { return c.file.SetReadD
 func (c *vsockConn) SetWriteDeadline(t time.Time) error { return c.file.SetWriteDeadline(t) }
 
 func listenVsock(port uint32) (net.Listener, error) {
-	fd, err := syscall.Socket(afVsock, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	fd, err := syscall.Socket(afVsock, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC|syscall.SOCK_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +138,12 @@ func listenVsock(port uint32) (net.Listener, error) {
 		return nil, syscall.EBADF
 	}
 	closeFD = false
-	return &vsockListener{file: file, addr: vsockAddr{port: port}}, nil
+	raw, err := file.SyscallConn()
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return &vsockListener{file: file, raw: raw, addr: vsockAddr{port: port}}, nil
 }
 
 func itoa(value uint32) string {

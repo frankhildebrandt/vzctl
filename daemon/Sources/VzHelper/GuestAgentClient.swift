@@ -177,8 +177,8 @@ final class GuestAgentClient: @unchecked Sendable {
             // Wire contract: non-zero exits are error responses with details.
             // Callers (router status/apply) expect AgentExecResult, not a throw.
             let exit = details.values["exit"] as? Int ?? 1
-            let stdout = details.values["stdout"] as? String ?? ""
-            let stderr = details.values["stderr"] as? String ?? ""
+            let stdout = Self.execStream(details.values, "stdout") ?? ""
+            let stderr = Self.execStream(details.values, "stderr") ?? ""
             let truncated = details.values["truncated"] as? Bool ?? false
             if details.values["exit"] == nil, details.values["signal"] != nil {
                 throw GuestAgentError.remote(code: code, message: message, details: details)
@@ -192,13 +192,23 @@ final class GuestAgentClient: @unchecked Sendable {
         }
         guard
             let exit = result["exit"] as? Int,
-            let stdout = result["stdout"] as? String,
-            let stderr = result["stderr"] as? String,
+            let stdout = Self.execStream(result, "stdout"),
+            let stderr = Self.execStream(result, "stderr"),
             let truncated = result["truncated"] as? Bool
         else {
             throw GuestAgentError.protocolViolation("invalid exec result")
         }
         return AgentExecResult(exit: exit, stdout: stdout, stderr: stderr, truncated: truncated)
+    }
+
+    /// Reads `stdout`/`stderr`, or their `*_b64` form when the agent answered
+    /// with `output_encoding: "base64"` (guest-agent v1 optional extension).
+    private static func execStream(_ values: [String: Any], _ key: String) -> String? {
+        if let text = values[key] as? String { return text }
+        guard let encoded = values["\(key)_b64"] as? String,
+              let data = Data(base64Encoded: encoded)
+        else { return nil }
+        return String(decoding: data, as: UTF8.self)
     }
 
     /// Negotiates an interactive PTY upgrade. After success, only mux frames

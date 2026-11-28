@@ -25,7 +25,7 @@ QEMU_IMG_LIBEXEC := $(STATE_DIR)/libexec/qemu-img
 .DEFAULT_GOAL := help
 
 .PHONY: help build build-cli build-daemon build-agent ci release \
-	test test-cli test-daemon test-agent test-packaging \
+	test test-cli test-daemon test-agent test-agent-linux test-packaging \
 	fmt fmt-check doctor doctor-json sign-helper \
 	vendor vendor-caddy vendor-dex vendor-qemu-img install-vendor install-qemu-img \
 	validate validate-edge-dmz validate-k3s \
@@ -147,6 +147,11 @@ test-daemon: build-cli ## Swift- und Daemon-Script-Tests mit echtem CLI-Vertrag 
 
 test-agent: ## Guest-Agent-Tests ausführen
 	$(GO) test -C guest-agent ./...
+
+GO_LINUX_IMAGE ?= golang:1.23
+
+test-agent-linux: ## Guest-Agent-Tests unter Linux mit -race (Docker, Image GO_LINUX_IMAGE)
+	docker run --rm -v "$(CURDIR)/guest-agent:/src" -w /src $(GO_LINUX_IMAGE) go test -race ./...
 
 test-packaging: ## Paket-Payload und Installer isoliert mit Fake-Diensten prüfen
 	python3 scripts/test-package-macos.py

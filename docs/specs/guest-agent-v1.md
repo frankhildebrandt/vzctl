@@ -50,6 +50,24 @@ Each message is exactly one frame:
   the receiver returns `proto`; otherwise it closes the connection.
 - There is no delimiter, compression or binary attachment in v1. Binary input
   is base64 in JSON and counts toward the frame limit.
+- JSON is encoded without HTML escaping (`<`, `>`, `&` stay literal); receivers
+  must accept both forms.
+- Agents never emit a response frame above the limit. Truncation is measured on
+  the **encoded** payload: oversized `stdout`/`stderr`/`stdout_b64`/
+  `stderr_b64`/`body_b64` fields are shortened (UTF-8 on rune boundaries,
+  base64 on 4-character quanta) and the response carries `truncated: true`.
+  Any other oversized response becomes an `internal` error with
+  `details.truncated: true`.
+
+### Connection limits and deadlines
+
+- `hello` must complete within 10 s of accept; otherwise the agent closes the
+  connection.
+- A single frame write that stalls for 60 s (host stopped reading) closes the
+  connection.
+- The agent serves at most 64 concurrent connections (excess connections are
+  closed immediately) and at most 64 concurrent one-shot requests per
+  connection (excess requests receive `internal` with `details.limit`).
 
 ## Message envelope
 
@@ -164,7 +182,7 @@ a `rotate_token` method are not part of v1.
 |---|---|---|---|
 | `ping` | optional `nonce` string | `pong: true`, optional echoed `nonce` | 1 s / 5 s |
 | `version` | `{}` | `agent_version`, `v`, `capabilities` | 1 s / 5 s |
-| `exec` | `cmd`, optional `cwd`, `env`, `stdin_b64`, `timeout_ms`, `tty`, `cols`, `rows` | one-shot: `exit`/`stdout`/`stderr`/`truncated`; tty: `upgraded: true` then mux | 30 s / 600 s (one-shot); tty until exit/disconnect |
+| `exec` | `cmd`, optional `cwd`, `env`, `stdin_b64`, `timeout_ms`, `output_encoding`, `tty`, `cols`, `rows` | one-shot: `exit`/`stdout`/`stderr`/`truncated` (or `stdout_b64`/`stderr_b64` with `output_encoding: "base64"`); tty: `upgraded: true` then mux | 30 s / 600 s (one-shot); tty until exit/disconnect |
 | `report_ip` | `{}` | `interfaces` array | 2 s / 10 s |
 | `health` | `{}` | `status` (`ok`\|`degraded`\|`down`), `uptime_ms`, `queue_depth`, `p99_exec_ms`, `checks`, optional `last_error` | 2 s / 10 s |
 | `time_hint` | `host_unix_ms`, `reason` | `observed_guest_unix_ms`, `offset_ms`, `action` | 2 s / 5 s |
@@ -342,7 +360,20 @@ returns `exec_failed`; its details contain `exit` (integer or `null`), optional
 
 Stdout and stderr are captured separately and capped at 256 KiB each. Once a
 stream reaches its cap the agent continues draining it, discards excess bytes
-and sets `truncated: true`, preventing a child-process pipe deadlock.
+and sets `truncated: true`, preventing a child-process pipe deadlock. After the
+child exits the agent waits at most 2 s for the output pipes to close (a
+daemonized descendant may hold them); the exit status stays authoritative.
+
+Optional `output_encoding` (backward compatible, default `"utf8"`):
+
+- `"utf8"`: `stdout`/`stderr` are JSON strings; invalid UTF-8 is replaced by
+  U+FFFD.
+- `"base64"`: the agent returns `stdout_b64`/`stderr_b64` (standard base64,
+  byte-exact) plus `output_encoding: "base64"` instead of `stdout`/`stderr`, in
+  both the success result and `exec_failed` details.
+
+Any other value is `proto`. Agents that predate the field ignore it and answer
+in UTF-8 mode, so hosts that request base64 must accept either form.
 
 ### `exec` with `tty: true` (capability `exec_tty`)
 
@@ -387,11 +418,19 @@ Mux frame (little-endian), max payload `1,048,576` bytes:
 | `0x01` | stdin | helper → agent | raw bytes |
 | `0x02` | stdout | agent → helper | raw PTY master bytes |
 | `0x04` | resize | helper → agent | `u16 cols`, `u16 rows` (LE) |
-| `0x05` | exit | agent → helper | `i32` exit status (LE); then EOF |
+| `0x05` | exit | agent → helper | `i32` exit status (LE); then EOF. Signal termination is `128 + signal`. |
 | `0x06` | stdin_eof | helper → agent | empty |
 
 Unknown types are a `proto` failure and close the connection. One-shot `exec`
 without `tty` is unchanged.
+
+After the child exits, the agent drains remaining PTY output (bounded to 2 s
+for background jobs that keep the PTY open) before sending `exit`; no `stdout`
+frame follows `exit`.
+
+`services.stream` uses the same `exit` encoding (`0` at upstream EOF, `1` on
+upstream read error). Agents before 0.1.8 sent ASCII `"0"`/`"1"` there;
+hosts must accept both.
 
 ### `report_ip`
 

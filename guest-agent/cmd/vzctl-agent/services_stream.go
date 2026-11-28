@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"io"
 	"net/http"
 
@@ -59,11 +60,20 @@ func pipeHTTPStream(writer *responseWriter, resp *http.Response) error {
 			}
 		}
 		if err == io.EOF {
-			return writer.writeMux(muxExit, []byte("0"))
+			return writer.writeMux(muxExit, muxExitPayload(0))
 		}
 		if err != nil {
-			_ = writer.writeMux(muxExit, []byte("1"))
+			_ = writer.writeMux(muxExit, muxExitPayload(1))
 			return err
 		}
 	}
+}
+
+// muxExitPayload encodes an exit status as i32 little-endian (spec: mux type
+// 0x05). Agents before 0.1.8 sent ASCII "0"/"1" for services.stream;
+// hosts accept both.
+func muxExitPayload(status int32) []byte {
+	payload := make([]byte, 4)
+	binary.LittleEndian.PutUint32(payload, uint32(status))
+	return payload
 }

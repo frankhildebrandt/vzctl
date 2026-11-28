@@ -42,11 +42,24 @@ const (
 	maxExecEnv               = 128
 	maxExecEnvBytes          = 64 * 1024
 	defaultTimeHintThreshold = time.Second
+	// frameWriteTimeout bounds a single frame write so a host that stops
+	// reading cannot pin agent goroutines forever.
+	frameWriteTimeout = 60 * time.Second
+	// maxConnections caps concurrently served vsock connections.
+	maxConnections = 64
+	// maxInflightPerConn caps concurrent one-shot requests per connection.
+	maxInflightPerConn = 64
+	// execWaitDelay bounds how long Wait waits for stdout/stderr EOF after
+	// the child exited (daemonized grandchildren may keep the pipes open).
+	execWaitDelay = 2 * time.Second
 )
 
 var (
 	version   = "dev"
 	startedAt = time.Now()
+	// handshakeTimeout bounds how long an unauthenticated peer may hold a
+	// connection before completing hello (variable for tests).
+	handshakeTimeout = 10 * time.Second
 )
 
 var capabilities = []string{"ping", "version", "exec", "exec_tty", "report_ip", "health", "time_hint", "fs_mount", "ca_inject", "network_probe", "stats", "guest_publish"}
@@ -79,6 +92,10 @@ type server struct {
 	health   *healthTracker
 	services *serviceRegistry
 	systemd  *systemd.Manager
+
+	statsOnce   sync.Once
+	healthOnce  sync.Once
+	systemdOnce sync.Once
 }
 
 type timeHintPolicy struct {
@@ -100,8 +117,11 @@ type execParams struct {
 	StdinB64  *string           `json:"stdin_b64,omitempty"`
 	TimeoutMS *int64            `json:"timeout_ms,omitempty"`
 	TTY       bool              `json:"tty,omitempty"`
-	Cols      *int              `json:"cols,omitempty"`
-	Rows      *int              `json:"rows,omitempty"`
+	// OutputEncoding "base64" returns stdout_b64/stderr_b64 instead of
+	// stdout/stderr (lossless for binary output). Default "utf8".
+	OutputEncoding string `json:"output_encoding,omitempty"`
+	Cols           *int   `json:"cols,omitempty"`
+	Rows           *int   `json:"rows,omitempty"`
 }
 
 type cappedBuffer struct {
@@ -175,7 +195,12 @@ func main() {
 		stats:    newStatsCollector(),
 		health:   newHealthTracker(),
 		services: newServiceRegistry(),
+		systemd:  systemd.NewManager(),
 	}
+	// Initialise lazily-guarded state before any connection goroutine runs.
+	s.collector()
+	s.tracker()
+	s.systemdManager()
 	publishServer, err := startPublishHTTP(s.services, guestPublishSocket)
 	if err != nil {
 		log.Printf("guest publish socket unavailable: %v", err)
@@ -184,17 +209,27 @@ func main() {
 		log.Printf("guest publish listening on %s", guestPublishSocket)
 	}
 	var connectionID atomic.Uint64
+	slots := make(chan struct{}, maxConnections)
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
+			if errors.Is(err, net.ErrClosed) || errors.Is(err, os.ErrClosed) {
 				return
 			}
 			log.Printf("accept failed")
+			time.Sleep(10 * time.Millisecond)
 			continue
 		}
 		id := connectionID.Add(1)
+		select {
+		case slots <- struct{}{}:
+		default:
+			log.Printf("connection %d rejected: connection limit reached", id)
+			_ = conn.Close()
+			continue
+		}
 		go func() {
+			defer func() { <-slots }()
 			defer conn.Close()
 			if err := s.serveConn(conn); err != nil && !errors.Is(err, io.EOF) {
 				// Only the connection identifier is logged. Requests and tokens are not.
@@ -235,6 +270,9 @@ func loadToken(path string) ([]byte, error) {
 }
 
 func (s *server) serveConn(conn net.Conn) error {
+	// The handshake must complete within handshakeTimeout. Deadline errors are
+	// ignored for transports without deadline support.
+	_ = conn.SetDeadline(time.Now().Add(handshakeTimeout))
 	payload, err := readFrame(conn)
 	if err != nil {
 		return err
@@ -254,6 +292,7 @@ func (s *server) serveConn(conn net.Conn) error {
 	if closeConn || !ok {
 		return errors.New("hello rejected")
 	}
+	_ = conn.SetDeadline(time.Time{})
 
 	connectionContext, cancelConnection := context.WithCancel(context.Background())
 	defer cancelConnection()
@@ -327,6 +366,17 @@ func (s *server) serveConn(conn net.Conn) error {
 				inflightMu.Unlock()
 				continue
 			}
+			// The host sends nothing after the upgrade; a read error means it
+			// hung up, so cancel the upstream request instead of blocking on
+			// an idle SSE body forever.
+			go func() {
+				for {
+					if _, _, err := readMuxFrame(conn); err != nil {
+						cancelRequest()
+						return
+					}
+				}
+			}()
 			err := pipeHTTPStream(writer, httpResp)
 			cancelRequest()
 			inflightMu.Lock()
@@ -384,6 +434,15 @@ func (s *server) serveConn(conn net.Conn) error {
 			}
 			continue
 		}
+		if len(inflight) >= maxInflightPerConn {
+			inflightMu.Unlock()
+			if err := writer.write(errorResponse(req.ID, "internal", "too many in-flight requests", map[string]any{
+				"limit": maxInflightPerConn,
+			})); err != nil {
+				return err
+			}
+			continue
+		}
 		requestContext, cancelRequest := context.WithCancel(connectionContext)
 		inflight[req.ID] = cancelRequest
 		inflightMu.Unlock()
@@ -391,6 +450,7 @@ func (s *server) serveConn(conn net.Conn) error {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
+			defer cancelRequest()
 			response := handleRequestWithPolicy(
 				requestContext,
 				req,
@@ -400,10 +460,12 @@ func (s *server) serveConn(conn net.Conn) error {
 				s.services,
 				s.systemdManager(),
 			)
+			// Release the id before the (possibly slow) network write; the
+			// mutex is never held across I/O.
 			inflightMu.Lock()
-			_ = writer.write(response)
 			delete(inflight, req.ID)
 			inflightMu.Unlock()
+			_ = writer.write(response)
 		}()
 	}
 }
@@ -411,12 +473,14 @@ func (s *server) serveConn(conn net.Conn) error {
 func (w *responseWriter) write(response response) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	_ = w.conn.SetWriteDeadline(time.Now().Add(frameWriteTimeout))
 	return writeResponse(w.conn, response)
 }
 
 func (w *responseWriter) writeMux(frameType byte, payload []byte) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	_ = w.conn.SetWriteDeadline(time.Now().Add(frameWriteTimeout))
 	return writeMuxFrame(w.conn, frameType, payload)
 }
 
@@ -463,16 +527,20 @@ func handleCancel(req request, mu *sync.Mutex, inflight map[string]context.Cance
 }
 
 func (s *server) collector() *statsCollector {
-	if s.stats == nil {
-		s.stats = newStatsCollector()
-	}
+	s.statsOnce.Do(func() {
+		if s.stats == nil {
+			s.stats = newStatsCollector()
+		}
+	})
 	return s.stats
 }
 
 func (s *server) tracker() *healthTracker {
-	if s.health == nil {
-		s.health = newHealthTracker()
-	}
+	s.healthOnce.Do(func() {
+		if s.health == nil {
+			s.health = newHealthTracker()
+		}
+	})
 	return s.health
 }
 
@@ -578,7 +646,8 @@ func handleRequestWithPolicy(
 		if systemdMgr == nil {
 			systemdMgr = systemd.NewManager()
 		}
-		systemdMgr.EnsureWatcher(ctx)
+		// The watcher is started once by server.systemdManager with a
+		// process-lifetime context, never with a request context.
 		return handleSystemdEvents(req, systemdMgr)
 	default:
 		return errorResponse(req.ID, "unsupported", "method is not supported", map[string]any{
@@ -684,25 +753,25 @@ func runExec(parent context.Context, req request) response {
 	stderr := &cappedBuffer{limit: maxExecStream}
 	command.Stdout = stdout
 	command.Stderr = stderr
+	command.WaitDelay = execWaitDelay
 
 	if err := command.Start(); err != nil {
-		return execFailure(req.ID, nil, nil, stdout, stderr, err.Error())
+		return execFailureEncoded(req.ID, params.OutputEncoding, nil, nil, stdout, stderr, err.Error())
 	}
 	wait := make(chan error, 1)
 	go func() { wait <- command.Wait() }()
 
 	select {
 	case err := <-wait:
-		if err == nil {
-			return successResponse(req.ID, map[string]any{
-				"exit":      0,
-				"stdout":    stdout.buffer.String(),
-				"stderr":    stderr.buffer.String(),
-				"truncated": stdout.truncated || stderr.truncated,
-			})
+		// ErrWaitDelay: the child exited but a daemonized descendant kept the
+		// output pipes open; the exit status is still authoritative.
+		if err == nil || (errors.Is(err, exec.ErrWaitDelay) && command.ProcessState.Success()) {
+			result := execStreams(params.OutputEncoding, stdout, stderr)
+			result["exit"] = 0
+			return successResponse(req.ID, result)
 		}
 		exit, signal := processStatus(command.ProcessState)
-		return execFailure(req.ID, exit, signal, stdout, stderr, err.Error())
+		return execFailureEncoded(req.ID, params.OutputEncoding, exit, signal, stdout, stderr, err.Error())
 	case <-ctx.Done():
 		_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
 		<-wait
@@ -789,6 +858,11 @@ func prepareTTYExec(parent context.Context, req request) (response, *ttySession)
 	}
 }
 
+// ttyDrainTimeout bounds how long PTY output is drained after the child
+// exited. Background jobs that inherited the PTY would otherwise keep the
+// master readable forever.
+const ttyDrainTimeout = 2 * time.Second
+
 func runTTYSession(conn net.Conn, writer *responseWriter, session *ttySession) error {
 	defer func() {
 		_ = session.ptm.Close()
@@ -802,22 +876,31 @@ func runTTYSession(conn net.Conn, writer *responseWriter, session *ttySession) e
 	done := make(chan struct{})
 	var exitOnce sync.Once
 	var exitStatus int32
+	finish := func(status int32) {
+		exitOnce.Do(func() {
+			exitStatus = status
+			close(done)
+		})
+	}
 	waitErr := make(chan error, 1)
 	go func() {
 		waitErr <- session.command.Wait()
 	}()
 
+	readerDone := make(chan struct{})
 	go func() {
+		defer close(readerDone)
 		buf := make([]byte, 32*1024)
 		for {
 			n, err := session.ptm.Read(buf)
 			if n > 0 {
 				if writeErr := writer.writeMux(muxStdout, buf[:n]); writeErr != nil {
-					exitOnce.Do(func() { close(done) })
+					finish(0)
 					return
 				}
 			}
 			if err != nil {
+				// EIO once every slave fd is closed, or the master was closed.
 				return
 			}
 		}
@@ -825,55 +908,72 @@ func runTTYSession(conn net.Conn, writer *responseWriter, session *ttySession) e
 
 	go func() {
 		err := <-waitErr
-		status := int32(0)
-		if err != nil {
-			if exit, _ := processStatus(session.command.ProcessState); exit != nil {
-				status = int32(*exit)
-			} else {
-				status = 1
-			}
+		status := ttyExitStatus(err, session.command.ProcessState)
+		// Drain remaining PTY output before reporting exit so the tail of
+		// the session (e.g. a final prompt or error) is not lost.
+		select {
+		case <-readerDone:
+		case <-time.After(ttyDrainTimeout):
+		case <-done:
 		}
-		exitOnce.Do(func() {
-			exitStatus = status
-			close(done)
-		})
+		finish(status)
 	}()
 
 	go func() {
 		for {
 			frameType, payload, err := readMuxFrame(conn)
 			if err != nil {
-				exitOnce.Do(func() { close(done) })
+				finish(0)
 				return
 			}
 			switch frameType {
 			case muxStdin:
 				if _, err := session.ptm.Write(payload); err != nil {
-					exitOnce.Do(func() { close(done) })
+					finish(0)
 					return
 				}
 			case muxStdinEOF:
 				// Keep PTY open until process exits; ignore further stdin.
 			case muxResize:
 				if len(payload) != 4 {
-					exitOnce.Do(func() { close(done) })
+					finish(0)
 					return
 				}
 				cols := binary.LittleEndian.Uint16(payload[0:2])
 				rows := binary.LittleEndian.Uint16(payload[2:4])
 				_ = setPTYSize(session.ptm, cols, rows)
 			default:
-				exitOnce.Do(func() { close(done) })
+				finish(0)
 				return
 			}
 		}
 	}()
 
 	<-done
-	payload := make([]byte, 4)
-	binary.LittleEndian.PutUint32(payload, uint32(exitStatus))
-	_ = writer.writeMux(muxExit, payload)
+	// Stop the reader before the exit frame so no stdout frame can follow it.
+	_ = session.ptm.Close()
+	select {
+	case <-readerDone:
+	case <-time.After(time.Second):
+	}
+	_ = writer.writeMux(muxExit, muxExitPayload(exitStatus))
 	return nil
+}
+
+// ttyExitStatus maps a wait result to a shell-style status: the exit code,
+// or 128+signal for signal termination.
+func ttyExitStatus(err error, state *os.ProcessState) int32 {
+	if err == nil {
+		return 0
+	}
+	exit, signal := processStatus(state)
+	if exit != nil {
+		return int32(*exit)
+	}
+	if signal != nil {
+		return int32(128 + *signal)
+	}
+	return 1
 }
 
 func validateExecParams(params execParams) (time.Duration, []byte, error) {
@@ -905,6 +1005,12 @@ func validateExecParams(params execParams) (time.Duration, []byte, error) {
 	}
 	if envBytes > maxExecEnvBytes {
 		return 0, nil, errors.New("env exceeds 64 KiB")
+	}
+
+	switch params.OutputEncoding {
+	case "", outputEncodingUTF8, outputEncodingBase64:
+	default:
+		return 0, nil, errors.New("output_encoding must be utf8 or base64")
 	}
 
 	timeout := defaultExecTime
@@ -987,11 +1093,19 @@ func execFailure(
 	stderr *cappedBuffer,
 	message string,
 ) response {
-	details := map[string]any{
-		"stdout":    stdout.buffer.String(),
-		"stderr":    stderr.buffer.String(),
-		"truncated": stdout.truncated || stderr.truncated,
-	}
+	return execFailureEncoded(id, outputEncodingUTF8, exit, signal, stdout, stderr, message)
+}
+
+func execFailureEncoded(
+	id string,
+	encoding string,
+	exit *int,
+	signal *int,
+	stdout *cappedBuffer,
+	stderr *cappedBuffer,
+	message string,
+) response {
+	details := execStreams(encoding, stdout, stderr)
 	if exit == nil {
 		details["exit"] = nil
 	} else {
@@ -1001,6 +1115,27 @@ func execFailure(
 		details["signal"] = *signal
 	}
 	return errorResponse(id, "exec_failed", message, details)
+}
+
+const (
+	outputEncodingUTF8   = "utf8"
+	outputEncodingBase64 = "base64"
+)
+
+// execStreams renders captured output. UTF-8 mode keeps the v1 fields
+// `stdout`/`stderr` (invalid UTF-8 is replaced by U+FFFD by encoding/json);
+// base64 mode uses `stdout_b64`/`stderr_b64` and is byte-exact.
+func execStreams(encoding string, stdout, stderr *cappedBuffer) map[string]any {
+	result := map[string]any{"truncated": stdout.truncated || stderr.truncated}
+	if encoding == outputEncodingBase64 {
+		result["stdout_b64"] = base64.StdEncoding.EncodeToString(stdout.buffer.Bytes())
+		result["stderr_b64"] = base64.StdEncoding.EncodeToString(stderr.buffer.Bytes())
+		result["output_encoding"] = outputEncodingBase64
+		return result
+	}
+	result["stdout"] = stdout.buffer.String()
+	result["stderr"] = stderr.buffer.String()
+	return result
 }
 
 func collectInterfaces() ([]map[string]any, error) {
@@ -1152,7 +1287,7 @@ func readFrame(r io.Reader) ([]byte, error) {
 }
 
 func writeResponse(w io.Writer, resp response) error {
-	payload, err := json.Marshal(resp)
+	payload, err := encodeResponse(resp)
 	if err != nil {
 		return err
 	}
