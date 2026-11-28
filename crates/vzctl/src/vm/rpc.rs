@@ -1,4 +1,5 @@
 use super::*;
+use crate::supervisor_rpc::{self, ExitPolicy, RpcError, Timeouts};
 
 pub(super) fn rpc_timeout_secs(method: &str, params: &Value) -> u64 {
     if method == "vm.start" {
@@ -27,69 +28,39 @@ pub(super) fn rpc_with_timeout(
     params: Value,
     timeout_secs: u64,
 ) -> Result<Value, Failure> {
-    let mut stream = UnixStream::connect(socket_path).map_err(|error| {
-        Failure::new(
-            EXIT_SUPERVISOR,
-            format!("supervisor socket {}: {error}", socket_path.display()),
-        )
-    })?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(timeout_secs)))
-        .and_then(|_| stream.set_write_timeout(Some(Duration::from_secs(timeout_secs.min(10)))))
-        .map_err(|error| {
-            Failure::new(
-                EXIT_SUPERVISOR,
-                format!("supervisor timeout setup: {error}"),
-            )
-        })?;
-    let request = json!({
-        "jsonrpc": "2.0",
-        "method": method,
-        "params": params,
-        "id": 1,
-    });
-    writeln!(stream, "{request}")
-        .map_err(|error| Failure::new(EXIT_SUPERVISOR, format!("supervisor request: {error}")))?;
-    let mut line = String::new();
-    BufReader::new(stream)
-        .read_line(&mut line)
-        .map_err(|error| Failure::new(EXIT_SUPERVISOR, format!("supervisor response: {error}")))?;
-    let response: Value = serde_json::from_str(&line).map_err(|error| {
-        Failure::new(
-            EXIT_SUPERVISOR,
-            format!("invalid supervisor response: {error}"),
-        )
-    })?;
-    if let Some(error) = response.get("error") {
-        let rpc_code = error["code"].as_i64().unwrap_or(-32031);
-        let code = if rpc_code == -32602 {
-            EXIT_INVALID_INPUT
-        } else if method.starts_with("net.") {
-            EXIT_NETWORK
-        } else if method == "vm.exec" || method.starts_with("vm.agent.") {
-            EXIT_GUEST
-        } else {
-            EXIT_OPERATION
-        };
-        return Err(Failure::new(code, {
-            let message = error["message"]
-                .as_str()
-                .unwrap_or("VM operation failed")
-                .to_string();
-            if message == "Method not found"
-                && (method == "vm.exec" || method.starts_with("vm.agent."))
-            {
-                format!(
-                    "helper does not support {method}; restart the VM \
-                         (`vzctl vm stop <id> && vzctl vm start <id>`) after upgrading vz-helper"
-                )
-            } else {
-                message
-            }
-        }));
+    supervisor_rpc::call(
+        socket_path,
+        method,
+        params,
+        Timeouts::long_read(timeout_secs),
+    )
+    .map_err(|error| vm_failure(method, error))
+}
+
+fn is_guest_method(method: &str) -> bool {
+    method == "vm.exec" || method.starts_with("vm.agent.")
+}
+
+/// Exit policy for VM-family methods: network methods → 17, guest-agent
+/// methods → 18, other VM operations → 24.
+fn vm_exit_policy(method: &str) -> ExitPolicy {
+    let remote = if method.starts_with("net.") {
+        EXIT_NETWORK
+    } else if is_guest_method(method) {
+        EXIT_GUEST
+    } else {
+        EXIT_OPERATION
+    };
+    ExitPolicy::domain(EXIT_SUPERVISOR, remote, "VM operation failed")
+}
+
+fn vm_failure(method: &str, error: RpcError) -> Failure {
+    let mut failure = error.into_failure(&vm_exit_policy(method));
+    if failure.message == "Method not found" && is_guest_method(method) {
+        failure.message = format!(
+            "helper does not support {method}; restart the VM \
+                 (`vzctl vm stop <id> && vzctl vm start <id>`) after upgrading vz-helper"
+        );
     }
-    response
-        .get("result")
-        .cloned()
-        .ok_or_else(|| Failure::new(EXIT_SUPERVISOR, "supervisor response has no result"))
+    failure
 }

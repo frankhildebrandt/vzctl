@@ -1,14 +1,12 @@
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
 
 const API_VERSION: &str = "vzctl.dev/v1";
 use crate::exit::{EXIT_INVALID_INPUT, EXIT_ROUTE, EXIT_SUPERVISOR, EXIT_USAGE};
 use crate::failure::Failure;
+use crate::supervisor_rpc::{self, ExitPolicy, Timeouts};
 const DEFAULT_CONFIG: &str = "hypernetwork.config.yaml";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -337,52 +335,12 @@ fn requested_format(args: &[String]) -> Format {
         .unwrap_or(Format::Human)
 }
 
+const ROUTE_RPC: ExitPolicy =
+    ExitPolicy::domain(EXIT_SUPERVISOR, EXIT_ROUTE, "route operation failed");
+
 fn rpc(socket_path: &Path, method: &str, params: Value) -> Result<Value, Failure> {
-    let mut stream = UnixStream::connect(socket_path).map_err(|error| {
-        Failure::new(
-            EXIT_SUPERVISOR,
-            format!("supervisor socket {}: {error}", socket_path.display()),
-        )
-    })?;
-    let timeout = Some(Duration::from_secs(35));
-    stream
-        .set_read_timeout(timeout)
-        .and_then(|_| stream.set_write_timeout(timeout))
-        .map_err(|error| Failure::new(EXIT_SUPERVISOR, format!("supervisor timeout: {error}")))?;
-    let request = json!({
-        "jsonrpc": "2.0",
-        "method": method,
-        "params": params,
-        "id": 1,
-    });
-    writeln!(stream, "{request}")
-        .map_err(|error| Failure::new(EXIT_SUPERVISOR, format!("supervisor write: {error}")))?;
-    let mut response = String::new();
-    BufReader::new(stream)
-        .read_line(&mut response)
-        .map_err(|error| Failure::new(EXIT_SUPERVISOR, format!("supervisor read: {error}")))?;
-    let value: Value = serde_json::from_str(&response).map_err(|error| {
-        Failure::new(EXIT_SUPERVISOR, format!("invalid supervisor JSON: {error}"))
-    })?;
-    if let Some(error) = value["error"].as_object() {
-        let code = error["code"].as_i64().unwrap_or(-32018);
-        let message = error["message"]
-            .as_str()
-            .unwrap_or("route operation failed")
-            .to_string();
-        return Err(Failure::new(
-            if code == -32602 {
-                EXIT_INVALID_INPUT
-            } else {
-                EXIT_ROUTE
-            },
-            message,
-        ));
-    }
-    value
-        .get("result")
-        .cloned()
-        .ok_or_else(|| Failure::new(EXIT_SUPERVISOR, "supervisor response has no result"))
+    supervisor_rpc::call(socket_path, method, params, Timeouts::secs(35))
+        .map_err(|error| error.into_failure(&ROUTE_RPC))
 }
 
 fn print_human(envelope: &Value) {

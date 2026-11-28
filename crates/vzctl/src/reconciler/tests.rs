@@ -237,14 +237,19 @@ fn edge_reconcile_rpc_uses_extended_timeout() {
 
 #[test]
 fn rpc_transient_failure_matches_ingress_timeout_and_edge_errors() {
-    assert!(rpc_transient_failure(
-        "ingress.ensure: Resource temporarily unavailable (os error 35)"
-    ));
-    assert!(rpc_transient_failure("vz-edge did not respond"));
-    assert!(rpc_transient_failure(
-        "dns-bind connect: Connection refused"
-    ));
-    assert!(!rpc_transient_failure("invalid Caddyfile"));
+    use crate::supervisor_rpc::{RemoteError, RpcError};
+    let remote = |message: &str| {
+        RpcError::Remote(RemoteError {
+            code: Some(-32000),
+            message: Some(message.into()),
+            data: None,
+        })
+    };
+    // ingress.ensure read timeout: EAGAIN (os error 35) from SO_RCVTIMEO.
+    assert!(RpcError::Read(std::io::Error::from_raw_os_error(35)).is_transient());
+    assert!(remote("vz-edge did not respond").is_transient());
+    assert!(remote("dns-bind connect: Connection refused").is_transient());
+    assert!(!remote("invalid Caddyfile").is_transient());
 }
 
 #[test]

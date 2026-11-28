@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use serde_yaml::Value as YamlValue;
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
@@ -15,6 +15,7 @@ const DEFAULT_CONFIG: &str = "hypernetwork.config.yaml";
 const DEFAULT_DNS_PORT: u16 = 15353;
 use crate::exit::{EXIT_DNS_QUERY, EXIT_INVALID_INPUT, EXIT_RESOLVER, EXIT_SUPERVISOR, EXIT_USAGE};
 use crate::failure::Failure;
+use crate::supervisor_rpc::{self, ExitPolicy, Timeouts};
 pub(crate) const BIND_HELPER_LABEL: &str = "com.vzctl.dns-bind";
 pub(crate) const BIND_HELPER_LIBEXEC: &str = "/usr/local/libexec/vzctl/vz-dns-bind";
 pub(crate) const BIND_HELPER_MARKER: &str = "/usr/local/libexec/vzctl/dns-bind.managed";
@@ -717,54 +718,11 @@ fn dns_status(socket_path: &Path) -> Result<Value, Failure> {
     rpc(socket_path, "dns.status", json!({}))
 }
 
+const DNS_RPC: ExitPolicy = ExitPolicy::uniform(EXIT_SUPERVISOR, "supervisor rpc error");
+
 fn rpc(socket_path: &Path, method: &str, params: Value) -> Result<Value, Failure> {
-    let mut stream = UnixStream::connect(socket_path).map_err(|error| {
-        Failure::new(
-            EXIT_SUPERVISOR,
-            format!("supervisor socket {}: {error}", socket_path.display()),
-        )
-    })?;
-    let timeout = Some(Duration::from_secs(5));
-    stream
-        .set_read_timeout(timeout)
-        .and_then(|_| stream.set_write_timeout(timeout))
-        .map_err(|error| {
-            Failure::new(
-                EXIT_SUPERVISOR,
-                format!("supervisor timeout setup: {error}"),
-            )
-        })?;
-    let request = json!({
-        "jsonrpc": "2.0",
-        "method": method,
-        "params": params,
-        "id": 1,
-    });
-    writeln!(stream, "{request}")
-        .map_err(|error| Failure::new(EXIT_SUPERVISOR, format!("supervisor request: {error}")))?;
-    let mut line = String::new();
-    BufReader::new(stream)
-        .read_line(&mut line)
-        .map_err(|error| Failure::new(EXIT_SUPERVISOR, format!("supervisor response: {error}")))?;
-    let response: Value = serde_json::from_str(&line).map_err(|error| {
-        Failure::new(
-            EXIT_SUPERVISOR,
-            format!("invalid supervisor response: {error}"),
-        )
-    })?;
-    if let Some(error) = response.get("error") {
-        return Err(Failure::new(
-            EXIT_SUPERVISOR,
-            error["message"]
-                .as_str()
-                .unwrap_or("supervisor rpc error")
-                .to_string(),
-        ));
-    }
-    response
-        .get("result")
-        .cloned()
-        .ok_or_else(|| Failure::new(EXIT_SUPERVISOR, "supervisor response has no result"))
+    supervisor_rpc::call(socket_path, method, params, Timeouts::secs(5))
+        .map_err(|error| error.into_failure(&DNS_RPC))
 }
 
 /// Resolve A records via the host listener. Empty vec means NXDOMAIN/no answers.
@@ -2233,6 +2191,7 @@ fn launchctl_bind_helper_loaded() -> bool {
 mod tests {
     use super::*;
     use serde_json::Value;
+    use std::io::{BufRead, BufReader};
     use std::os::unix::fs::symlink;
     use std::thread;
 

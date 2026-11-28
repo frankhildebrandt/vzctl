@@ -15,6 +15,7 @@ use std::process::{Command, ExitCode, Stdio};
 
 const API_VERSION: &str = "vzctl.dev/v1";
 use crate::exit::{EXIT_INVALID_INPUT, EXIT_OPERATION, EXIT_USAGE};
+use crate::supervisor_rpc::{self, CallOptions, RpcError, Timeouts};
 const DOCKER_USER: &str = "vzctl";
 
 /// Resolve the host `docker` CLI. LaunchAgent-spawned apply jobs often inherit a
@@ -1887,32 +1888,9 @@ fn infer_project(socket_path: &Path) -> Option<String> {
         })
 }
 
-fn rpc(socket_path: &Path, method: &str, params: JsonValue) -> Result<JsonValue, String> {
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
-    use std::time::Duration;
-
-    let mut stream =
-        UnixStream::connect(socket_path).map_err(|error| format!("supervisor connect: {error}"))?;
-    stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
-    stream.set_write_timeout(Some(Duration::from_secs(5))).ok();
-    let request = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": method,
-        "params": params,
-    });
-    writeln!(stream, "{request}").map_err(|error| format!("supervisor write: {error}"))?;
-    let mut line = String::new();
-    BufReader::new(stream)
-        .read_line(&mut line)
-        .map_err(|error| format!("supervisor read: {error}"))?;
-    let response: JsonValue =
-        serde_json::from_str(&line).map_err(|error| format!("supervisor decode: {error}"))?;
-    if let Some(error) = response.get("error") {
-        return Err(error.to_string());
-    }
-    Ok(response.get("result").cloned().unwrap_or(JsonValue::Null))
+fn rpc(socket_path: &Path, method: &str, params: JsonValue) -> Result<JsonValue, RpcError> {
+    let options = CallOptions::new(Timeouts::secs(5)).nullable();
+    supervisor_rpc::call_with(socket_path, method, params, options)
 }
 
 #[derive(Debug)]

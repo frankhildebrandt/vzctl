@@ -62,6 +62,7 @@ mod services;
 mod sha_crypt;
 mod skill;
 mod stack;
+mod supervisor_rpc;
 #[cfg(test)]
 mod test_env;
 mod vm;

@@ -1,4 +1,5 @@
 use super::*;
+use crate::supervisor_rpc::{self, ExitPolicy, RpcError, Timeouts};
 
 /// Retry `run_self` while `retryable` matches, until `budget` elapses.
 pub(super) fn run_self_retrying(
@@ -57,29 +58,14 @@ pub(super) fn rpc_retrying(
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         guard()?;
-        match rpc(socket_path, method, params.clone()) {
+        match rpc_call(socket_path, method, params.clone()) {
             Ok(value) => return Ok(value),
-            Err(failure)
-                if rpc_transient_failure(&failure.message) && Instant::now() < deadline =>
-            {
+            Err(error) if error.is_transient() && Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_secs(2));
             }
-            Err(failure) => return Err(failure),
+            Err(error) => return Err(rpc_failure(error)),
         }
     }
-}
-
-pub(super) fn rpc_transient_failure(message: &str) -> bool {
-    message.contains("os error 35")
-        || message.contains("WouldBlock")
-        || message.contains("Timed out")
-        || message.contains("timeout")
-        || message.contains("Connection reset")
-        || message.contains("Connection refused")
-        || message.contains("vz-edge")
-        || message.contains("dns-bind")
-        || message.contains("did not respond")
-        || message.contains("Resource temporarily unavailable")
 }
 
 pub(super) fn edge_reconcile_rpc_timeout_secs(method: &str) -> Option<u64> {
@@ -97,44 +83,26 @@ pub(super) fn edge_reconcile_rpc_timeout_secs(method: &str) -> Option<u64> {
     }
 }
 
+/// Reconciler exit policy: remote journal/lease codes pass through, other
+/// remote failures are step failures (24), transport failures supervisor (10).
+const RECONCILER_RPC: ExitPolicy = ExitPolicy {
+    transport: EXIT_SUPERVISOR,
+    pass_through_journal_codes: true,
+    ..ExitPolicy::uniform(EXIT_OPERATION, "supervisor error")
+};
+
+pub(super) fn rpc_failure(error: RpcError) -> Failure {
+    error.into_failure(&RECONCILER_RPC)
+}
+
+/// Typed call, for callers that classify failures (retry) before mapping.
+pub(super) fn rpc_call(socket_path: &Path, method: &str, params: Value) -> Result<Value, RpcError> {
+    let timeouts = Timeouts::long_read(rpc_timeout_secs(method, &params));
+    supervisor_rpc::call(socket_path, method, params, timeouts)
+}
+
 pub(super) fn rpc(socket_path: &Path, method: &str, params: Value) -> Result<Value, Failure> {
-    let mut stream = UnixStream::connect(socket_path).map_err(|error| {
-        Failure::new(
-            EXIT_SUPERVISOR,
-            format!("connect {}: {error}", socket_path.display()),
-        )
-    })?;
-    let timeout_secs = rpc_timeout_secs(method, &params);
-    stream
-        .set_read_timeout(Some(Duration::from_secs(timeout_secs)))
-        .map_err(|error| Failure::new(EXIT_SUPERVISOR, error.to_string()))?;
-    stream
-        .set_write_timeout(Some(Duration::from_secs(timeout_secs.min(10))))
-        .map_err(|error| Failure::new(EXIT_SUPERVISOR, error.to_string()))?;
-    let request = json!({"jsonrpc": "2.0", "method": method, "params": params, "id": 1});
-    writeln!(stream, "{request}")
-        .map_err(|error| Failure::new(EXIT_SUPERVISOR, format!("{method}: {error}")))?;
-    let mut line = String::new();
-    BufReader::new(stream)
-        .read_line(&mut line)
-        .map_err(|error| Failure::new(EXIT_SUPERVISOR, format!("{method}: {error}")))?;
-    let response: Value = serde_json::from_str(&line)
-        .map_err(|error| Failure::new(EXIT_SUPERVISOR, format!("{method}: {error}")))?;
-    if let Some(error) = response.get("error").filter(|value| !value.is_null()) {
-        let code = match error["code"].as_i64() {
-            Some(5) => EXIT_INCOMPLETE_JOURNAL,
-            Some(6) => EXIT_LEASE_HELD,
-            _ => EXIT_OPERATION,
-        };
-        return Err(Failure::new(
-            code,
-            error["message"].as_str().unwrap_or("supervisor error"),
-        ));
-    }
-    response
-        .get("result")
-        .cloned()
-        .ok_or_else(|| Failure::new(EXIT_SUPERVISOR, format!("{method}: missing result")))
+    rpc_call(socket_path, method, params).map_err(rpc_failure)
 }
 
 pub(super) fn rpc_timeout_secs(method: &str, params: &Value) -> u64 {

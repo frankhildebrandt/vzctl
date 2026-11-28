@@ -1,6 +1,5 @@
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -10,6 +9,7 @@ use std::time::Duration;
 const API_VERSION: &str = "vzctl.dev/v1";
 use crate::exit::{EXIT_INVALID_INPUT, EXIT_SERVICES, EXIT_UNAVAILABLE, EXIT_USAGE};
 use crate::failure::Failure;
+use crate::supervisor_rpc::{self, CallOptions, ExitPolicy, Timeouts};
 
 const AGENT_GONE_TIMEOUT_TENTHS: u32 = 100;
 const NET_AGENT_GONE_TIMEOUT_TENTHS: u32 = 600;
@@ -572,38 +572,15 @@ fn stop_vm_helpers_via_signal() -> Result<(), Failure> {
     ))
 }
 
+const SERVICES_RPC: ExitPolicy = ExitPolicy::uniform(EXIT_SERVICES, "rpc error");
+
 fn rpc(socket_path: &Path, method: &str, params: Value) -> Result<Value, Failure> {
-    let mut stream = UnixStream::connect(socket_path).map_err(|error| {
-        Failure::new(
-            EXIT_SERVICES,
-            format!("connect {}: {error}", socket_path.display()),
-        )
-    })?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(30)))
-        .map_err(|error| Failure::new(EXIT_SERVICES, error.to_string()))?;
-    stream
-        .set_write_timeout(Some(Duration::from_secs(10)))
-        .map_err(|error| Failure::new(EXIT_SERVICES, error.to_string()))?;
-    let request = json!({"jsonrpc": "2.0", "method": method, "params": params, "id": 1});
-    writeln!(stream, "{request}")
-        .map_err(|error| Failure::new(EXIT_SERVICES, format!("{method}: {error}")))?;
-    let mut line = String::new();
-    BufReader::new(stream)
-        .read_line(&mut line)
-        .map_err(|error| Failure::new(EXIT_SERVICES, format!("{method}: {error}")))?;
-    let response: Value = serde_json::from_str(&line)
-        .map_err(|error| Failure::new(EXIT_SERVICES, format!("{method}: {error}")))?;
-    if let Some(error) = response.get("error").filter(|value| !value.is_null()) {
-        return Err(Failure::new(
-            EXIT_SERVICES,
-            format!(
-                "{method}: {}",
-                error["message"].as_str().unwrap_or("rpc error")
-            ),
-        ));
-    }
-    Ok(response["result"].clone())
+    let options = CallOptions::new(Timeouts::new(30, 10)).nullable();
+    supervisor_rpc::call_with(socket_path, method, params, options).map_err(|error| {
+        let mut failure = error.into_failure(&SERVICES_RPC);
+        failure.message = format!("{method}: {}", failure.message);
+        failure
+    })
 }
 
 fn stop_one(spec: ServiceSpec) -> Result<ServiceChange, Failure> {

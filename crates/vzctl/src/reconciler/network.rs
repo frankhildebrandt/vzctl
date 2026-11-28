@@ -1,4 +1,5 @@
 use super::*;
+use crate::supervisor_rpc::RpcError;
 
 fn network_changed(actual: &Value, desired: &config::NetworkConfig) -> bool {
     actual["cidr"] != desired.cidr
@@ -491,22 +492,42 @@ pub(super) fn apply_routes(environment: &Environment, socket_path: &Path) -> Res
     let budget = if has_docker { 600 } else { 180 };
     let deadline = Instant::now() + Duration::from_secs(budget);
     loop {
-        match rpc(
+        match rpc_call(
             socket_path,
             "route.apply",
             json!({"project": environment.spec.project, "router": null, "policies": environment.spec.policies}),
         ) {
             Ok(_) => return Ok(()),
             Err(error) => {
-                let retryable = error.message.contains("no new privileges")
-                    || error.message.contains("guest agent unavailable")
-                    || error.message.contains("Connection reset")
-                    || error.message.contains("is not running");
-                if !retryable || Instant::now() >= deadline {
-                    return Err(error);
+                if !route_apply_retryable(&error) || Instant::now() >= deadline {
+                    return Err(rpc_failure(error));
                 }
                 std::thread::sleep(Duration::from_secs(5));
             }
         }
     }
+}
+
+/// Router guests report these while cloud-final is still restarting the
+/// agent; remote messages carry no structured code, so match them on the
+/// remote error only. A reset local connection is retried by kind.
+const ROUTE_APPLY_RETRY_MARKERS: &[&str] = &[
+    "no new privileges",
+    "guest agent unavailable",
+    "Connection reset",
+    "is not running",
+];
+
+fn route_apply_retryable(error: &RpcError) -> bool {
+    if error.io_kind() == Some(std::io::ErrorKind::ConnectionReset) {
+        return true;
+    }
+    error
+        .remote()
+        .and_then(|remote| remote.message.as_deref())
+        .is_some_and(|message| {
+            ROUTE_APPLY_RETRY_MARKERS
+                .iter()
+                .any(|marker| message.contains(marker))
+        })
 }
