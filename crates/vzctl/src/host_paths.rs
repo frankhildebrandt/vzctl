@@ -178,7 +178,11 @@ impl HostPathPolicy {
                 }
             }
         }
-        if self.allowlist.iter().any(|root| canonical.starts_with(root)) {
+        if self
+            .allowlist
+            .iter()
+            .any(|root| canonical.starts_with(root))
+        {
             return Ok(canonical);
         }
         Err(format!(

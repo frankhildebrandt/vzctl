@@ -18,13 +18,54 @@ fn supported_extensions(
         if !seen.insert(oid.clone())
             || !matches!(
                 oid.as_str(),
-                "2.5.29.14" | "2.5.29.15" | "2.5.29.17" | "2.5.29.19" | "2.5.29.35" | "2.5.29.37"
+                "2.5.29.14"
+                    | "2.5.29.15"
+                    | "2.5.29.17"
+                    | "2.5.29.19"
+                    | "2.5.29.30"
+                    | "2.5.29.35"
+                    | "2.5.29.37"
             )
         {
             return Err("certificate contains unsupported or duplicate extensions; explicit expert migration required".into());
         }
     }
     Ok(())
+}
+
+/// True when the certificate carries a critical NameConstraints extension
+/// with at least one permitted subtree (F58).
+pub(super) fn name_constrained(cert_pem: &str) -> bool {
+    let Ok(der) = certificate(cert_pem) else {
+        return false;
+    };
+    let Ok((_, cert)) = parse_x509_certificate(&der) else {
+        return false;
+    };
+    cert.extensions().iter().any(|extension| {
+        extension.critical
+            && matches!(
+                extension.parsed_extension(),
+                ParsedExtension::NameConstraints(value)
+                    if value.permitted_subtrees.as_ref().is_some_and(|subtrees| !subtrees.is_empty())
+            )
+    })
+}
+
+/// DNS SANs of a leaf (for name-constraint pre-checks before upgrade).
+pub(super) fn leaf_dns_sans(cert_pem: &str) -> Result<Vec<String>, String> {
+    let der = certificate(cert_pem)?;
+    let (_, cert) = parse_x509_certificate(&der).map_err(|_| "invalid leaf certificate DER")?;
+    let mut names = Vec::new();
+    if let Ok(Some(san)) = cert.subject_alternative_name() {
+        for name in &san.value.general_names {
+            match name {
+                x509_parser::extensions::GeneralName::DNSName(dns) => names.push(dns.to_string()),
+                other => names.push(format!("{other:?}")),
+            }
+        }
+    }
+    Ok(names)
 }
 
 pub(super) fn same_leaf_identity(old: &str, new: &str) -> Result<(), String> {

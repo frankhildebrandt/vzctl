@@ -1,8 +1,8 @@
 //! Local CA under Application Support/vzctl/ca/ (v0.2 / #45).
 
 use rcgen::{
-    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
-    KeyPair, KeyUsagePurpose,
+    BasicConstraints, CertificateParams, CidrSubnet, DistinguishedName, DnType,
+    ExtendedKeyUsagePurpose, GeneralSubtree, IsCa, KeyPair, KeyUsagePurpose, NameConstraints,
 };
 
 mod profile;
@@ -21,6 +21,63 @@ const API_VERSION: &str = "vzctl.dev/v1";
 const EXIT_USAGE: u8 = 2;
 const EXIT_INVALID: u8 = 3;
 const EXIT_FAILED: u8 = 10;
+
+/// DNS zones the local root may sign for (RFC 5280 NameConstraints, F58).
+pub(crate) const PERMITTED_DNS_ZONES: &[&str] = &["vz.test", "localhost"];
+/// IPv4 ranges the local root may sign for (loopback + RFC 1918 hypernets).
+const PERMITTED_IPV4: &[([u8; 4], u8)] = &[
+    ([127, 0, 0, 0], 8),
+    ([10, 0, 0, 0], 8),
+    ([172, 16, 0, 0], 12),
+    ([192, 168, 0, 0], 16),
+];
+/// Lifetime of newly created roots (was 10 years before F58).
+const CA_VALIDITY_DAYS: i64 = 1095;
+const LEAF_VALIDITY_DAYS: i64 = 825;
+const NAME_CONSTRAINTS_UPGRADE_HINT: &str = "root CA has no name constraints (F58); stage a constrained candidate with `vzctl certs ca upgrade --output <new-private-directory>` and promote it with trust rollout";
+
+/// Critical NameConstraints for new roots and profile upgrades.
+pub(crate) fn ca_name_constraints() -> NameConstraints {
+    let mut permitted: Vec<GeneralSubtree> = PERMITTED_DNS_ZONES
+        .iter()
+        .map(|zone| GeneralSubtree::DnsName((*zone).to_string()))
+        .collect();
+    permitted.extend(PERMITTED_IPV4.iter().map(|(addr, prefix)| {
+        GeneralSubtree::IpAddress(CidrSubnet::from_v4_prefix(*addr, *prefix))
+    }));
+    NameConstraints {
+        permitted_subtrees: permitted,
+        excluded_subtrees: Vec::new(),
+    }
+}
+
+/// Strict lowercase DNS hostname: labels `[a-z0-9-]`, 1-63 chars, no leading or
+/// trailing hyphen, total <= 253. No wildcards, IPs-as-names are still names.
+pub(crate) fn valid_cert_hostname(name: &str) -> bool {
+    (1..=253).contains(&name.len())
+        && name.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        })
+}
+
+/// SAN allowed for leaves minted by vzctl: valid hostname under a permitted zone.
+pub(crate) fn permitted_san(name: &str) -> bool {
+    valid_cert_hostname(name)
+        && PERMITTED_DNS_ZONES
+            .iter()
+            .any(|zone| name == *zone || name.ends_with(&format!(".{zone}")))
+}
+
+/// `Some(true)` when the active root carries NameConstraints, `None` without CA.
+pub(crate) fn ca_name_constrained(state_dir: &Path) -> Option<bool> {
+    let pem = fs::read_to_string(ca_cert_path(state_dir)).ok()?;
+    Some(profile::name_constrained(&pem))
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Format {
@@ -271,7 +328,15 @@ pub(crate) fn trust_cert_path(state_dir: &Path) -> PathBuf {
 }
 
 pub(crate) fn leaf_paths(state_dir: &Path, san: &str) -> (PathBuf, PathBuf, PathBuf) {
-    let dir = issued_dir(state_dir).join(san);
+    // Only validated hostnames become path components; anything else (e.g.
+    // `../x`, `/abs`) maps to an inert hashed directory that is never minted.
+    let dir = if valid_cert_hostname(san) {
+        issued_dir(state_dir).join(san)
+    } else {
+        let digest = Sha256::digest(san.as_bytes());
+        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        issued_dir(state_dir).join(format!("_invalid-{hex}"))
+    };
     (
         dir.join("cert.pem"),
         dir.join("key.pem"),
@@ -417,11 +482,18 @@ pub(crate) fn ensure_ca(state_dir: &Path, force: bool) -> Result<Value, String> 
         {
             return Err("CA fingerprint/trust copy is inconsistent; inspect state and complete an explicit reviewed rollout".into());
         }
+        let constrained = profile::name_constrained(cert);
         return Ok(json!({
             "created": false,
             "fingerprint": fp,
             "cert": cert_path,
             "trust": trust_cert_path(state_dir),
+            "name_constrained": constrained,
+            "upgrade_recommended": if constrained {
+                Value::Null
+            } else {
+                Value::String(NAME_CONSTRAINTS_UPGRADE_HINT.into())
+            },
         }));
     }
 
@@ -431,7 +503,8 @@ pub(crate) fn ensure_ca(state_dir: &Path, force: bool) -> Result<Value, String> 
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
     params.use_authority_key_identifier_extension = true;
     params.not_before = OffsetDateTime::now_utc() - Duration::minutes(5);
-    params.not_after = OffsetDateTime::now_utc() + Duration::days(3650);
+    params.not_after = OffsetDateTime::now_utc() + Duration::days(CA_VALIDITY_DAYS);
+    params.name_constraints = Some(ca_name_constraints());
     let mut dn = DistinguishedName::new();
     dn.push(DnType::CommonName, "vzctl Local CA");
     dn.push(DnType::OrganizationName, "vzctl");
@@ -456,6 +529,7 @@ pub(crate) fn ensure_ca(state_dir: &Path, force: bool) -> Result<Value, String> 
         "fingerprint": fp,
         "cert": cert_path,
         "trust": trust_cert_path(state_dir),
+        "name_constrained": true,
     }))
 }
 
@@ -464,6 +538,14 @@ pub(crate) fn mint_leaf(
     primary: &str,
     extra_sans: &[String],
 ) -> Result<Value, String> {
+    for name in std::iter::once(primary).chain(extra_sans.iter().map(String::as_str)) {
+        if !permitted_san(name) {
+            return Err(format!(
+                "SAN {name:?} is not a lowercase DNS hostname under {}; the local CA only signs those zones",
+                PERMITTED_DNS_ZONES.join(" / ")
+            ));
+        }
+    }
     ensure_ca(state_dir, false)?;
     let ca_pem = read_ca_pem(state_dir)?;
     let ca_key_pem =
@@ -471,6 +553,9 @@ pub(crate) fn mint_leaf(
     let ca_key = KeyPair::from_pem(&ca_key_pem).map_err(|e| format!("parse CA key: {e}"))?;
     let ca_params =
         CertificateParams::from_ca_cert_pem(&ca_pem).map_err(|e| format!("parse CA cert: {e}"))?;
+    // A leaf never outlives its root.
+    let leaf_not_after =
+        (OffsetDateTime::now_utc() + Duration::days(LEAF_VALIDITY_DAYS)).min(ca_params.not_after);
     let ca_cert = ca_params
         .self_signed(&ca_key)
         .map_err(|e| format!("rebuild CA cert: {e}"))?;
@@ -485,7 +570,7 @@ pub(crate) fn mint_leaf(
     let mut params =
         CertificateParams::new(names.clone()).map_err(|e| format!("leaf params: {e}"))?;
     params.not_before = OffsetDateTime::now_utc() - Duration::minutes(5);
-    params.not_after = OffsetDateTime::now_utc() + Duration::days(825);
+    params.not_after = leaf_not_after;
     params.is_ca = IsCa::ExplicitNoCa;
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
@@ -532,7 +617,7 @@ pub(crate) fn mint_leaf(
         "san": primary,
         "sans": names,
         "fingerprint": fp,
-        "not_after_unix": (OffsetDateTime::now_utc() + Duration::days(825)).unix_timestamp(),
+        "not_after_unix": leaf_not_after.unix_timestamp(),
         "issued_unix": SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -601,9 +686,16 @@ pub(crate) fn host_trust_status(state_dir: &Path) -> Value {
     }
     let fingerprint = read_fingerprint(state_dir).ok();
     let trusted = mac_keychain_trusts(&cert);
+    let constrained = ca_name_constrained(state_dir).unwrap_or(false);
     json!({
         "present": true,
         "trusted": trusted,
+        "name_constrained": constrained,
+        "upgrade_recommended": if constrained {
+            Value::Null
+        } else {
+            Value::String(NAME_CONSTRAINTS_UPGRADE_HINT.into())
+        },
         "fingerprint": fingerprint,
         "cert": cert,
         "fix": if trusted {
@@ -876,6 +968,88 @@ mod tests {
     }
 
     #[test]
+    fn new_ca_is_name_constrained_with_short_lifetime_and_rejects_foreign_sans() {
+        let temp = TempState::new();
+        let info = ensure_ca(&temp.0, false).unwrap();
+        assert_eq!(info["name_constrained"], true);
+        assert_eq!(ca_name_constrained(&temp.0), Some(true));
+        let params = CertificateParams::from_ca_cert_pem(&read_ca_pem(&temp.0).unwrap()).unwrap();
+        let constraints = params.name_constraints.expect("name constraints");
+        assert!(constraints
+            .permitted_subtrees
+            .contains(&GeneralSubtree::DnsName("vz.test".into())));
+        assert!(constraints
+            .permitted_subtrees
+            .contains(&GeneralSubtree::DnsName("localhost".into())));
+        assert!(params.not_after <= OffsetDateTime::now_utc() + Duration::days(CA_VALIDITY_DAYS));
+        assert!(
+            params.not_after > OffsetDateTime::now_utc() + Duration::days(CA_VALIDITY_DAYS - 2)
+        );
+        for bad in [
+            "www.example.com",
+            "../../root",
+            "/etc/passwd",
+            "UPPER.vz.test",
+            "*.vz.test",
+            "10.0.0.1",
+            "a..vz.test",
+        ] {
+            assert!(mint_leaf(&temp.0, bad, &[]).is_err(), "{bad}");
+            assert!(
+                mint_leaf(&temp.0, "ok.svc.p.vz.test", &[bad.to_string()]).is_err(),
+                "{bad}"
+            );
+        }
+        let info = mint_leaf(&temp.0, "ok.svc.p.vz.test", &["ok.localhost".into()]).unwrap();
+        assert_eq!(info["sans"], json!(["ok.svc.p.vz.test", "ok.localhost"]));
+        // Leaves never outlive the root.
+        let leaf = fs::read_to_string(leaf_paths(&temp.0, "ok.svc.p.vz.test").0).unwrap();
+        let leaf = CertificateParams::from_ca_cert_pem(&leaf).unwrap();
+        assert!(leaf.not_after <= params.not_after);
+    }
+
+    #[test]
+    fn leaf_paths_never_traverse_for_invalid_names() {
+        let state = Path::new("/state");
+        for bad in ["../../etc", "/abs/path", "a/b", "..", ""] {
+            let (cert, _, _) = leaf_paths(state, bad);
+            assert!(cert.starts_with(issued_dir(state)), "{bad}");
+            let relative = cert.strip_prefix(issued_dir(state)).unwrap();
+            assert_eq!(relative.components().count(), 2, "{bad}");
+            assert!(relative.to_string_lossy().starts_with("_invalid-"), "{bad}");
+        }
+        assert_eq!(
+            leaf_paths(state, "web.svc.p.vz.test").0,
+            issued_dir(state).join("web.svc.p.vz.test/cert.pem")
+        );
+    }
+
+    #[test]
+    fn legacy_root_without_constraints_is_reported_not_rejected() {
+        let temp = TempState::new();
+        ensure_dirs(&temp.0).unwrap();
+        // Strict F45 profile but no NameConstraints (pre-F58 root).
+        let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        ca.use_authority_key_identifier_extension = true;
+        let key = KeyPair::generate().unwrap();
+        let pem = ca.self_signed(&key).unwrap().pem();
+        write_public(&ca_cert_path(&temp.0), pem.as_bytes()).unwrap();
+        write_secret(&ca_key_path(&temp.0), key.serialize_pem().as_bytes()).unwrap();
+        write_public(&fingerprint_path(&temp.0), fingerprint_pem(&pem).as_bytes()).unwrap();
+        write_public(&trust_cert_path(&temp.0), pem.as_bytes()).unwrap();
+        let info = ensure_ca(&temp.0, false).unwrap();
+        assert_eq!(info["created"], false);
+        assert_eq!(info["name_constrained"], false);
+        assert!(info["upgrade_recommended"]
+            .as_str()
+            .unwrap()
+            .contains("certs ca upgrade"));
+        assert_eq!(host_trust_status(&temp.0)["name_constrained"], false);
+    }
+
+    #[test]
     fn upgrade_stages_complete_strict_chains_with_identical_keys_and_root_identity() {
         let temp = TempState::new();
         let state = temp.0.join("active");
@@ -895,6 +1069,10 @@ mod tests {
             serde_json::from_slice(&fs::read(candidate.join("manifest.json")).unwrap()).unwrap();
         assert_eq!(manifest["private_keys_unchanged"], true);
         assert_eq!(manifest["root_subject_and_ski_preserved"], true);
+        assert_eq!(manifest["name_constrained"], true);
+        assert!(profile::name_constrained(
+            &fs::read_to_string(candidate.join("ca/root/ca.crt")).unwrap()
+        ));
         for item in manifest["files"].as_array().unwrap() {
             let relative = item["path"].as_str().unwrap();
             let bytes = fs::read(candidate.join(relative)).unwrap();

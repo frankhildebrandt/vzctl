@@ -1634,6 +1634,14 @@ fn validate_certs_ingress_oidc(environment: &Environment, issues: &mut Vec<Valid
                         "ingress route host must not use *.localhost; use *.svc.{project}.vz.test (hostAliases publishes localhost separately)",
                         "semantic",
                     ));
+                } else if let Err(message) =
+                    validate_ingress_host(&route.host, &environment.spec.domain)
+                {
+                    issues.push(ValidationIssue::new(
+                        format!("{route_base}.host"),
+                        message,
+                        "semantic",
+                    ));
                 } else if !hosts.insert(route.host.as_str()) {
                     issues.push(ValidationIssue::new(
                         format!("{route_base}.host"),
@@ -2215,6 +2223,29 @@ fn validate_dns_keys<'a>(
             ));
         }
     }
+}
+
+/// Ingress route hosts become Caddyfile site addresses, certificate SANs and
+/// `ca/issued/<host>` directory names, so they must be strict DNS names under
+/// `.svc.{spec.domain}` inside the CA's permitted zone (F59).
+pub(crate) fn validate_ingress_host(host: &str, domain: &str) -> Result<(), String> {
+    let suffix = format!(".svc.{domain}");
+    if !crate::certs::valid_cert_hostname(host) {
+        return Err(format!(
+            "ingress route host {host:?} must be a lowercase DNS name (labels a-z, 0-9, '-', max 63 chars)"
+        ));
+    }
+    if !host.ends_with(&suffix) || host.len() == suffix.len() {
+        return Err(format!(
+            "ingress route host {host:?} must be <name>{suffix}"
+        ));
+    }
+    if !crate::certs::permitted_san(host) {
+        return Err(format!(
+            "ingress route host {host:?} must be under vz.test (spec.domain {domain:?}); the local CA only signs vz.test and localhost"
+        ));
+    }
+    Ok(())
 }
 
 fn valid_dns_label(name: &str) -> bool {
@@ -3928,6 +3959,60 @@ spec:
         assert!(issues
             .iter()
             .any(|issue| issue.message.contains("never use *.localhost")));
+    }
+
+    #[test]
+    fn ingress_hosts_must_be_strict_svc_names() {
+        let template = r#"
+apiVersion: hypernetwork/v1
+kind: Environment
+metadata: { name: edge-dmz }
+spec:
+  project: edge-dmz
+  domain: edge-dmz.vz.test
+  dns:
+    enabled: true
+    hostResolver: true
+    hostListen: "127.0.0.1:15353"
+    forward: { enabled: true, upstream: system }
+  images:
+    ubuntu-base: { from: ubuntu-latest, role: base, tag: v1 }
+  networks:
+    dmz: { cidr: 10.80.0.0/24, mode: shared }
+  routes: []
+  policies: []
+  ingress:
+    enabled: true
+    routes:
+      - { host: HOST, to: "web:80" }
+  vms:
+    web:
+      from: ubuntu-base
+      disk: 4G
+      networks: [{ name: dmz, ip: 10.80.0.10 }]
+"#;
+        let ok = template.replace("HOST", "web.svc.edge-dmz.vz.test");
+        assert!(validate_source(&ok).is_ok());
+        for bad in [
+            "\"web.svc.edge-dmz.vz.test {\\n\\tadmin localhost:2019\\n}\"",
+            "\"../../../../tmp/x.svc.edge-dmz.vz.test\"",
+            "\"web.svc.edge-dmz.vz.test/../../x\"",
+            "Web.svc.edge-dmz.vz.test",
+            "web.example.com",
+            "svc.edge-dmz.vz.test",
+            "\"*.svc.edge-dmz.vz.test\"",
+            "web.svc.other.vz.test",
+            "-web.svc.edge-dmz.vz.test",
+        ] {
+            let source = template.replace("HOST", bad);
+            let issues = validate_source(&source).unwrap_err();
+            assert!(
+                issues.iter().any(|issue| issue.path.ends_with(".host")
+                    && issue.message.contains("ingress route host")),
+                "{bad}: {issues:?}"
+            );
+        }
+        assert!(validate_ingress_host("web.svc.x.example.com", "x.example.com").is_err());
     }
 
     #[test]
