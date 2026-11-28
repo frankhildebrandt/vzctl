@@ -1,7 +1,6 @@
 use super::*;
 use super::{mutate::*, schema::*, validation::*};
 use jsonschema::error::ValidationErrorKind;
-use jsonschema::JSONSchema;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
@@ -12,7 +11,7 @@ fn http_probe_expect_accepts_legacy_spelling_and_emits_canonical() {
         assert_eq!(expect, ProbeExpect::Http2xx);
         assert_eq!(serde_json::to_value(expect).unwrap(), json!("http2xx"));
         let schema = json_schema();
-        let validator = JSONSchema::compile(&schema).unwrap();
+        let validator = jsonschema::validator_for(&schema).unwrap();
         let mut document: Value = serde_yaml::from_str(include_str!(
             "../../../../examples/edge-dmz/hypernetwork.config.yaml"
         ))
@@ -65,7 +64,7 @@ spec:
 #[test]
 fn exported_schema_rejects_missing_required_sections() {
     let schema = json_schema();
-    let compiled = JSONSchema::compile(&schema).unwrap();
+    let compiled = jsonschema::validator_for(&schema).unwrap();
     let document = json!({
         "apiVersion": "hypernetwork/v1",
         "kind": "Environment",
@@ -73,11 +72,10 @@ fn exported_schema_rejects_missing_required_sections() {
         "spec": { "project": "edge-dmz" }
     });
     let paths = compiled
-        .validate(&document)
-        .unwrap_err()
+        .iter_errors(&document)
         .map(|error| {
-            let mut path = pointer_to_json_path(&error.instance_path.to_string());
-            if let ValidationErrorKind::Required { property } = error.kind {
+            let mut path = pointer_to_json_path(&error.instance_path().to_string());
+            if let ValidationErrorKind::Required { property } = error.kind() {
                 path.push('.');
                 path.push_str(property.as_str().unwrap());
             }
