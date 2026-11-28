@@ -12,7 +12,7 @@ base64 = "0.22"
 crossterm = "0.28"
 ctrlc = "3.4"
 ipnet = "2.12"
-jsonschema = { version = "0.18", default-features = false }
+jsonschema = { version = "0.61", default-features = false }
 libc = "0.2"
 pem = "3"
 rcgen = { version = "0.13", features = ["pem", "x509-parser"] }
