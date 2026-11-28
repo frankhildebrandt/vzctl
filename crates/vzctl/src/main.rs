@@ -1,3 +1,5 @@
+// Every unsafe block states its invariant (#87 F56).
+#![warn(clippy::undocumented_unsafe_blocks)]
 mod image_cli;
 use image_cli::*;
 mod vm_create;
@@ -330,6 +332,7 @@ impl Check {
 
 fn ignore_sigpipe() {
     // Rust's default stdout writer panics on EPIPE; UI streaming closes pipes on kill.
+    // SAFETY: installs SIG_IGN (no Rust handler) for SIGPIPE at startup, before any threads exist.
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     }

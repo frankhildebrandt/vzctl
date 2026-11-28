@@ -333,6 +333,7 @@ fn controller_watch_keeps_cycle_failures_separate_from_stream_exit() {
     }
     reader.join().unwrap();
     // Only signal the process created by this fixture.
+    // SAFETY: kill(2) takes plain integers; the PID is this test's own unreaped child.
     assert_eq!(unsafe { libc::kill(child.0.id() as i32, libc::SIGINT) }, 0);
     let deadline = Instant::now() + Duration::from_secs(3);
     let status = loop {

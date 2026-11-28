@@ -323,6 +323,7 @@ fn supervisor_socket_path() -> PathBuf {
 }
 
 fn launchd_domain() -> String {
+    // SAFETY: getuid/geteuid take no arguments, cannot fail and touch no memory.
     let uid = unsafe { libc::getuid() };
     format!("gui/{uid}")
 }
@@ -549,6 +550,7 @@ fn stop_vm_helpers_via_supervisor(socket_path: &Path) -> Result<(), Failure> {
 }
 
 fn stop_vm_helpers_via_signal() -> Result<(), Failure> {
+    // SAFETY: getuid/geteuid take no arguments, cannot fail and touch no memory.
     let uid = unsafe { libc::getuid() };
     let output = Command::new("/usr/bin/pgrep")
         .args(["-U", &uid.to_string(), "-x", "vz-helper"])

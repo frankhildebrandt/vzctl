@@ -379,7 +379,9 @@ fn collect_with_timeout(cli: &VzctlCli, args: &[&str], timeout: Duration) -> Res
     let result = (|| {
         let mut stdout = child.stdout.take().ok_or("missing vzctl output")?;
         let fd = stdout.as_raw_fd();
+        // SAFETY: F_GETFL/F_SETFL on a descriptor owned by the live ChildStdout; integer-only syscalls.
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        // SAFETY: same live descriptor; sets O_NONBLOCK on our own pipe end.
         if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
             return Err("cannot read bounded vzctl output".into());
         }

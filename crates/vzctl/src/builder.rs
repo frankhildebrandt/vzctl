@@ -704,6 +704,7 @@ fn wait_for_result(
             {
                 use std::os::fd::AsRawFd;
                 let fd = stdout.as_raw_fd();
+                // SAFETY: F_GETFL/F_SETFL on a descriptor owned by the live ChildStdout; integer-only syscalls.
                 unsafe {
                     let flags = libc::fcntl(fd, libc::F_GETFL);
                     if flags >= 0 {
@@ -1090,7 +1091,7 @@ fn create_cidata_iso(seed: &Path, destination: &Path) -> Result<(), BuilderFailu
 fn copy_or_clone(source: &Path, destination: &Path) -> Result<(), BuilderFailure> {
     #[cfg(target_os = "macos")]
     {
-        if clonefile(source, destination).is_ok() {
+        if crate::vm_create::clonefile_path(source, destination).is_ok() {
             return Ok(());
         }
     }
@@ -1100,7 +1101,7 @@ fn copy_or_clone(source: &Path, destination: &Path) -> Result<(), BuilderFailure
 fn link_or_copy(source: &Path, destination: &Path) -> Result<(), BuilderFailure> {
     #[cfg(target_os = "macos")]
     {
-        if clonefile(source, destination).is_ok() {
+        if crate::vm_create::clonefile_path(source, destination).is_ok() {
             return Ok(());
         }
     }
@@ -1108,25 +1109,6 @@ fn link_or_copy(source: &Path, destination: &Path) -> Result<(), BuilderFailure>
         return Ok(());
     }
     fs::copy(source, destination).map(|_| ()).map_err(io_err)
-}
-
-#[cfg(target_os = "macos")]
-fn clonefile(source: &Path, destination: &Path) -> io::Result<()> {
-    use std::ffi::CString;
-    use std::os::raw::{c_char, c_int};
-    use std::os::unix::ffi::OsStrExt;
-    unsafe extern "C" {
-        fn clonefile(source: *const c_char, destination: *const c_char, flags: c_int) -> c_int;
-    }
-    let source = CString::new(source.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in path"))?;
-    let destination = CString::new(destination.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in path"))?;
-    if unsafe { clonefile(source.as_ptr(), destination.as_ptr(), 0) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {

@@ -826,6 +826,8 @@ impl VmDiskBackend for NativeVmDiskBackend {
     }
 }
 
+/// APFS copy-on-write clone (`clonefile(2)`); the single binding used by VM
+/// creation and the image builder.
 #[cfg(target_os = "macos")]
 pub(crate) fn clonefile_path(source: &Path, destination: &Path) -> Result<(), io::Error> {
     use std::ffi::CString;
@@ -841,6 +843,8 @@ pub(crate) fn clonefile_path(source: &Path, destination: &Path) -> Result<(), io
     let destination = CString::new(destination.as_os_str().as_bytes()).map_err(|_| {
         io::Error::new(io::ErrorKind::InvalidInput, "destination path contains NUL")
     })?;
+    // SAFETY: both pointers come from live, NUL-terminated CStrings that
+    // outlive the call; clonefile only reads them.
     if unsafe { clonefile(source.as_ptr(), destination.as_ptr(), 0) } == 0 {
         Ok(())
     } else {

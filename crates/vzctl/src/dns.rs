@@ -1239,6 +1239,7 @@ fn allow_uid() -> Result<u32, Failure> {
             )
         });
     }
+    // SAFETY: getuid/geteuid take no arguments, cannot fail and touch no memory.
     let uid = unsafe { libc::getuid() };
     if uid == 0 {
         return Err(Failure::new(

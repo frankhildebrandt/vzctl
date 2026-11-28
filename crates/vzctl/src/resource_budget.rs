@@ -58,6 +58,7 @@ pub(crate) fn assess_with_host_memory(
 pub(crate) fn host_memory_mib() -> Option<u64> {
     let mut bytes = 0u64;
     let mut size = std::mem::size_of::<u64>();
+    // SAFETY: `bytes`/`size` are live, correctly sized out-parameters for hw.memsize (u64); the name is a NUL-terminated C literal.
     let result = unsafe {
         libc::sysctlbyname(
             c"hw.memsize".as_ptr(),
