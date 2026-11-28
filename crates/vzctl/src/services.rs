@@ -1,3 +1,6 @@
+use crate::exit::{EXIT_INVALID_INPUT, EXIT_SERVICES, EXIT_UNAVAILABLE, EXIT_USAGE};
+use crate::failure::Failure;
+use crate::supervisor_rpc::{self, CallOptions, ExitPolicy, Timeouts};
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::net::UnixStream;
@@ -7,9 +10,6 @@ use std::thread;
 use std::time::Duration;
 
 const API_VERSION: &str = "vzctl.dev/v1";
-use crate::exit::{EXIT_INVALID_INPUT, EXIT_SERVICES, EXIT_UNAVAILABLE, EXIT_USAGE};
-use crate::failure::Failure;
-use crate::supervisor_rpc::{self, CallOptions, ExitPolicy, Timeouts};
 
 const AGENT_GONE_TIMEOUT_TENTHS: u32 = 100;
 const NET_AGENT_GONE_TIMEOUT_TENTHS: u32 = 600;

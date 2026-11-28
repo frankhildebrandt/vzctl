@@ -1,6 +1,7 @@
 //! Embedded Dex OIDC CLI (v0.2 / #46) + OIDC uplink federator.
 
 use crate::config::OidcUplink;
+use crate::exit::{EXIT_SUPERVISOR, EXIT_USAGE};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -10,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const API_VERSION: &str = "vzctl.dev/v1";
-use crate::exit::{EXIT_SUPERVISOR, EXIT_USAGE};
 const DEFAULT_SCOPES: &[&str] = &["openid", "profile", "email"];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

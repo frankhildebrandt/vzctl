@@ -1,3 +1,6 @@
+use crate::exit::{EXIT_INVALID_INPUT, EXIT_NETWORK, EXIT_SUPERVISOR, EXIT_USAGE};
+use crate::failure::Failure;
+use crate::supervisor_rpc::{self, ExitPolicy, Timeouts};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
@@ -5,9 +8,6 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const API_VERSION: &str = "vzctl.dev/v1";
-use crate::exit::{EXIT_INVALID_INPUT, EXIT_NETWORK, EXIT_SUPERVISOR, EXIT_USAGE};
-use crate::failure::Failure;
-use crate::supervisor_rpc::{self, ExitPolicy, Timeouts};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Format {

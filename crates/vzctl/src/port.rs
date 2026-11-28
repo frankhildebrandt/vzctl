@@ -1,11 +1,11 @@
+use crate::exit::{EXIT_SUPERVISOR, EXIT_USAGE};
+use crate::failure::Failure;
+use crate::supervisor_rpc::{self, CallOptions, ExitPolicy, Timeouts};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::process::ExitCode;
 
 const API_VERSION: &str = "vzctl.dev/v1";
-use crate::exit::{EXIT_SUPERVISOR, EXIT_USAGE};
-use crate::failure::Failure;
-use crate::supervisor_rpc::{self, CallOptions, ExitPolicy, Timeouts};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Format {

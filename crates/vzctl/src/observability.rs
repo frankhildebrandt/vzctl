@@ -7,6 +7,7 @@ use crate::config::{
     config_path, validate_path, Environment, ObservabilityProbe, ProbeExpect, ValidationIssue,
     VmConfig,
 };
+use crate::exit::{EXIT_CRITICAL, EXIT_DEGRADED, EXIT_INVALID_INPUT, EXIT_USAGE};
 use serde_json::{json, Value};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -14,7 +15,6 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 const API_VERSION: &str = "vzctl.dev/v1";
-use crate::exit::{EXIT_CRITICAL, EXIT_DEGRADED, EXIT_INVALID_INPUT, EXIT_USAGE};
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// `stack.status` reads `vz_edge.services` and `ingress_bindings` from this RPC.
 const SUPERVISOR_HEALTH_METHOD: &str = "daemon.health";

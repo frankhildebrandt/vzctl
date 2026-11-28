@@ -4,14 +4,14 @@ use crate::config::{
     write_environment_atomic, AddNetworkOptions, AddVmOptions, NetworkBackend, NetworkMode,
     ValidationIssue,
 };
+use crate::exit::{EXIT_INVALID_INPUT, EXIT_USAGE};
+use crate::failure::Failure;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const API_VERSION: &str = "vzctl.dev/v1";
-use crate::exit::{EXIT_INVALID_INPUT, EXIT_USAGE};
-use crate::failure::Failure;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Format {

@@ -1,12 +1,12 @@
+use crate::exit::{EXIT_INVALID_INPUT, EXIT_ROUTE, EXIT_SUPERVISOR, EXIT_USAGE};
+use crate::failure::Failure;
+use crate::supervisor_rpc::{self, ExitPolicy, Timeouts};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const API_VERSION: &str = "vzctl.dev/v1";
-use crate::exit::{EXIT_INVALID_INPUT, EXIT_ROUTE, EXIT_SUPERVISOR, EXIT_USAGE};
-use crate::failure::Failure;
-use crate::supervisor_rpc::{self, ExitPolicy, Timeouts};
 const DEFAULT_CONFIG: &str = "hypernetwork.config.yaml";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

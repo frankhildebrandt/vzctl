@@ -9,45 +9,37 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-const API_VERSION: &str = "vzctl.dev/v1";
-
-const DEFAULT_CONFIG: &str = "hypernetwork.config.yaml";
-
-const DEFAULT_DNS_PORT: u16 = 15353;
+mod bind_helper;
+mod resolver;
+mod wire;
 
 use crate::exit::{EXIT_DNS_QUERY, EXIT_INVALID_INPUT, EXIT_RESOLVER, EXIT_SUPERVISOR, EXIT_USAGE};
 use crate::failure::Failure;
 use crate::supervisor_rpc::{self, ExitPolicy, Timeouts};
+use bind_helper::{install_bind_helper, uninstall_bind_helper};
+use resolver::{install, uninstall};
+use wire::{build_query, execute_query, rcode_name, transaction_id, QueryResponse, QueryType};
 
+const API_VERSION: &str = "vzctl.dev/v1";
+const DEFAULT_CONFIG: &str = "hypernetwork.config.yaml";
+const DEFAULT_DNS_PORT: u16 = 15353;
 pub(crate) const BIND_HELPER_LABEL: &str = "com.vzctl.dns-bind";
-
 pub(crate) const BIND_HELPER_LIBEXEC: &str = "/usr/local/libexec/vzctl/vz-dns-bind";
-
 pub(crate) const BIND_HELPER_MARKER: &str = "/usr/local/libexec/vzctl/dns-bind.managed";
-
 pub(crate) const BIND_HELPER_PLIST: &str = "/Library/LaunchDaemons/com.vzctl.dns-bind.plist";
-
 pub(crate) const BIND_HELPER_SOCKET_DEFAULT: &str = "/var/run/vzctl/dns-bind.sock";
 
 const MANAGED_MARKER: &str = "# managed-by: vzctl";
-
 /// Legacy catch-all reverse file. Replaced by per-CIDR reverse zone files so
 /// macOS forwards external PTR queries to the regular upstream; still removed
 /// on install (migration) and last-project uninstall.
 const LEGACY_REVERSE_RESOLVER_DOMAIN: &str = "in-addr.arpa";
-
 const REVERSE_SCOPE_MARKER: &str = "# scope: ipv4-reverse";
-
 const DEFAULT_DNS_SERVER: &str = "127.0.0.1:15353";
-
 const DNS_TIMEOUT: Duration = Duration::from_secs(2);
-
 const DNS_HEADER_LENGTH: usize = 12;
-
 const BIND_HELPER_SOCKET: &str = BIND_HELPER_SOCKET_DEFAULT;
-
 const BIND_HELPER_LOG_DIR: &str = "/Library/Logs/vzctl";
-
 const BIND_HELPER_PLIST_TEMPLATE: &str =
     include_str!("../../../daemon/launchd/com.vzctl.dns-bind.plist.template");
 
@@ -83,10 +75,6 @@ impl Action {
         matches!(self, Self::InstallBindHelper | Self::UninstallBindHelper)
     }
 }
-
-mod wire;
-
-use wire::{build_query, execute_query, rcode_name, transaction_id, QueryResponse, QueryType};
 
 #[derive(Debug, Eq, PartialEq)]
 struct Options {
@@ -713,10 +701,6 @@ pub(crate) fn lookup_a_addresses(name: &str) -> Result<Vec<String>, String> {
     }
 }
 
-mod bind_helper;
-
-use bind_helper::{install_bind_helper, uninstall_bind_helper};
-
 fn emit_bind_helper_success(format: Format, action: Action, path: &Path, change: Change) {
     let message = format!("bind-helper {}: {}", change.as_str(), path.display());
     match format {
@@ -743,10 +727,6 @@ fn emit_bind_helper_success(format: Format, action: Action, path: &Path, change:
         ),
     }
 }
-
-mod resolver;
-
-use resolver::{install, uninstall};
 
 fn io_failure(operation: &str, path: &Path, error: io::Error) -> Failure {
     let sudo = if error.kind() == io::ErrorKind::PermissionDenied {

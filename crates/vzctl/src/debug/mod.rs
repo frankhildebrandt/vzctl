@@ -18,11 +18,11 @@ use self::sources::{
 use self::sql::{
     build_mysql_argv, build_psql_argv, parse_mysql_tsv, parse_psql_tsv, validate_read_only_sql,
 };
+use crate::exit::{EXIT_DEBUG, EXIT_INVALID_INPUT, EXIT_SUPERVISOR, EXIT_USAGE};
+use crate::failure::Failure;
 
 const API_VERSION: &str = "vzctl.dev/v1";
 const DEFAULT_CONFIG: &str = "hypernetwork.config.yaml";
-use crate::exit::{EXIT_DEBUG, EXIT_INVALID_INPUT, EXIT_SUPERVISOR, EXIT_USAGE};
-use crate::failure::Failure;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Format {

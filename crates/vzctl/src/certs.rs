@@ -7,6 +7,7 @@ use rcgen::{
 
 mod profile;
 mod upgrade;
+use crate::exit::{EXIT_INVALID_INPUT, EXIT_SUPERVISOR, EXIT_USAGE};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -18,7 +19,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use time::{Duration, OffsetDateTime};
 
 const API_VERSION: &str = "vzctl.dev/v1";
-use crate::exit::{EXIT_INVALID_INPUT, EXIT_SUPERVISOR, EXIT_USAGE};
 
 /// DNS zones the local root may sign for (RFC 5280 NameConstraints, F58).
 pub(crate) const PERMITTED_DNS_ZONES: &[&str] = &["vz.test", "localhost"];

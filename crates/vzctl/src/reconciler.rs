@@ -21,6 +21,11 @@ use services::*;
 use vm::*;
 
 use crate::config::{self, Environment, VmConfig};
+use crate::exit::{
+    EXIT_INCOMPLETE_JOURNAL, EXIT_INVALID_INPUT, EXIT_LEASE_HELD, EXIT_OPERATION, EXIT_SUPERVISOR,
+    EXIT_USAGE,
+};
+use crate::failure::Failure;
 use crate::progress::{
     self, parse_progress_flag, resolve_progress_mode, ProgressMessage, ProgressMode,
     ProgressReporter, APPLY_STEPS, DOWN_STEPS,
@@ -40,11 +45,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const API_VERSION: &str = "vzctl.dev/v1";
-use crate::exit::{
-    EXIT_INCOMPLETE_JOURNAL, EXIT_INVALID_INPUT, EXIT_LEASE_HELD, EXIT_OPERATION, EXIT_SUPERVISOR,
-    EXIT_USAGE,
-};
-use crate::failure::Failure;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Format {

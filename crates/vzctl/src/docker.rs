@@ -1,5 +1,4 @@
 mod bindings;
-mod transport;
 
 use crate::config::ContainerConfig;
 pub(crate) use bindings::for_vm as binding_consumers;
@@ -14,8 +13,12 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const API_VERSION: &str = "vzctl.dev/v1";
+mod cli;
+mod transport;
 
+pub(crate) use cli::command;
+
+const API_VERSION: &str = "vzctl.dev/v1";
 const DOCKER_USER: &str = "vzctl";
 
 /// Resolve the host `docker` CLI. LaunchAgent-spawned apply jobs often inherit a
@@ -515,9 +518,7 @@ fn docker_cli_available_at(docker: &Path) -> bool {
 }
 
 const LABEL_MANAGED: &str = "vzctl.dev/managed";
-
 const LABEL_VM: &str = "vzctl.dev/vm";
-
 const LABEL_HASH: &str = "vzctl.dev/hash";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1094,10 +1095,6 @@ pub(crate) fn container_config_hash(
     let digest = Sha256::digest(&bytes);
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
-
-mod cli;
-
-pub(crate) use cli::command;
 
 fn docker_output(
     context: &str,

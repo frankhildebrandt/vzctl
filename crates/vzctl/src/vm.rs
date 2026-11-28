@@ -19,6 +19,11 @@ use output::*;
 use rpc::*;
 use terminal::*;
 
+use crate::exit::{
+    EXIT_GUEST, EXIT_INVALID_INPUT, EXIT_NETWORK, EXIT_OPERATION, EXIT_SUPERVISOR,
+    EXIT_UNAVAILABLE, EXIT_USAGE, EXIT_VM_DISK,
+};
+use crate::failure::Failure;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -30,11 +35,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const API_VERSION: &str = "vzctl.dev/v1";
-use crate::exit::{
-    EXIT_GUEST, EXIT_INVALID_INPUT, EXIT_NETWORK, EXIT_OPERATION, EXIT_SUPERVISOR,
-    EXIT_UNAVAILABLE, EXIT_USAGE, EXIT_VM_DISK,
-};
-use crate::failure::Failure;
 const TRANSFER_MAX_BYTES: usize = 256 * 1024;
 const DEFAULT_LOG_TAIL: usize = 200;
 
