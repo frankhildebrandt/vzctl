@@ -181,9 +181,13 @@ pub(super) fn ensure_vms(
                     format!("VM {name} mount source {:?} is unknown", mount.source),
                 ));
             };
-            let resolved =
-                crate::config::resolve_volume_path(volume_path, Some(config_dir.as_path()))
-                    .unwrap_or_else(|| PathBuf::from(volume_path));
+            let resolved = crate::config::checked_volume_path(volume_path, config_dir.as_path())
+                .map_err(|message| {
+                    Failure::new(
+                        EXIT_INVALID,
+                        format!("VM {name} mount source {:?}: {message}", mount.source),
+                    )
+                })?;
             let mut flag = format!(
                 "tag={},source={},target={}",
                 mount.source,

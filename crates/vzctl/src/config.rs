@@ -2251,6 +2251,7 @@ fn validate_volume_keys(
     config_dir: Option<&Path>,
     issues: &mut Vec<ValidationIssue>,
 ) {
+    let policy = crate::host_paths::HostPathPolicy::from_env();
     for (name, path) in volumes {
         let base = json_path_key("$.spec.volumes", name);
         if !valid_volume_name(name) {
@@ -2270,25 +2271,22 @@ fn validate_volume_keys(
             ));
             continue;
         }
-        let resolved = resolve_volume_path(path, config_dir);
-        match resolved {
-            None => {
-                // Relative path without config dir (string-only validate): skip existence.
-            }
-            Some(candidate) => {
-                if !candidate.is_dir() {
-                    issues.push(ValidationIssue::new(
-                        base,
-                        format!(
-                            "volume path {:?} is not an existing directory",
-                            candidate.display()
-                        ),
-                        "semantic",
-                    ));
-                }
-            }
+        if config_dir.is_none() && !Path::new(path).is_absolute() {
+            // Relative path without config dir (string-only validate): skip
+            // existence and trust-boundary checks.
+            continue;
+        }
+        if let Err(message) = policy.check_volume(path, config_dir) {
+            issues.push(ValidationIssue::new(base, message, "semantic"));
         }
     }
+}
+
+/// Resolve a `spec.volumes` entry for apply: runs the same trust-boundary
+/// check as validate (symlinks resolved, sensitive paths denied, outside the
+/// stack directory only via host allowlist) and returns the canonical path.
+pub(crate) fn checked_volume_path(path: &str, config_dir: &Path) -> Result<PathBuf, String> {
+    crate::host_paths::HostPathPolicy::from_env().check_volume(path, Some(config_dir))
 }
 
 pub(crate) fn resolve_volume_path(path: &str, config_dir: Option<&Path>) -> Option<PathBuf> {

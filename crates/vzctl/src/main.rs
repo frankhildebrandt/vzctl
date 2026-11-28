@@ -34,6 +34,7 @@ mod dns;
 mod docker;
 mod guest_utils;
 mod help;
+mod host_paths;
 mod hostbin;
 mod image;
 mod ingress;
