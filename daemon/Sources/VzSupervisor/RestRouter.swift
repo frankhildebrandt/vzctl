@@ -594,6 +594,7 @@ final class RestRouter: @unchecked Sendable {
             throw RestRouteError(400, .badRequest, "from required")
         }
         var args = ["vm", "create", id, "--from", from, "--format", "json"]
+        var stdin: Data?
         if case let .number(disk)? = obj["diskGib"] ?? obj["dataDiskGib"] {
             args += ["--disk", String(Int(disk))]
         }
@@ -610,14 +611,16 @@ final class RestRouter: @unchecked Sendable {
             args += ["--project", project]
         }
         if case let .string(password)? = obj["rootPassword"] {
-            args += ["--root-password", password]
+            // Never put the password into argv (visible in `ps`).
+            args += ["--root-password-stdin"]
+            stdin = Data(password.utf8)
         }
         if case let .array(roles)? = obj["roles"] {
             for role in roles {
                 if case let .string(r) = role { args += ["--role", r] }
             }
         }
-        return try workerJSON(args)
+        return try workerJSON(args, stdin: stdin)
     }
 
     private func modifyVM(vmId: String, request: RestHTTPRequest) throws -> RestHTTPResponse {
@@ -1203,8 +1206,8 @@ final class RestRouter: @unchecked Sendable {
         return response.result ?? .null
     }
 
-    private func workerJSON(_ args: [String]) throws -> RestHTTPResponse {
-        let value = try workerResult(args)
+    private func workerJSON(_ args: [String], stdin: Data? = nil) throws -> RestHTTPResponse {
+        let value = try workerResult(args, stdin: stdin)
         return try RestHTTPResponse.jsonValue(200, value)
     }
 
@@ -1326,8 +1329,8 @@ final class RestRouter: @unchecked Sendable {
         return "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    private func workerResult(_ args: [String]) throws -> JSONValue {
-        let result = try jobs.runSync(arguments: args)
+    private func workerResult(_ args: [String], stdin: Data? = nil) throws -> JSONValue {
+        let result = try jobs.runSync(arguments: args, stdin: stdin)
         let trimmed = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         if let data = trimmed.data(using: .utf8),
            let value = try? JSONDecoder().decode(JSONValue.self, from: data)

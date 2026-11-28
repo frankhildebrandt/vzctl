@@ -138,7 +138,13 @@ fn validate_headers(headers: &[(String, String)]) -> Result<Vec<(String, String)
         let lower = name.to_ascii_lowercase();
         if matches!(
             lower.as_str(),
-            "host" | "connection" | "content-length" | "transfer-encoding" | "upgrade" | "te"
+            "host"
+                | "connection"
+                | "content-length"
+                | "transfer-encoding"
+                | "upgrade"
+                | "te"
+                | "authorization"
         ) {
             continue;
         }
@@ -154,17 +160,38 @@ fn host_header(upstream: &Upstream) -> String {
     }
 }
 
+/// TCP mode (`VZCTL_API_LISTEN=tcp:…`) requires `Authorization: Bearer` with
+/// the token the supervisor writes to `$VZCTL_STATE_DIR/api.token` (0600).
+/// The UDS transport authenticates via peer UID and sends no token.
+fn auth_header(upstream: &Upstream) -> Result<String, String> {
+    match upstream {
+        Upstream::Unix(_) => Ok(String::new()),
+        Upstream::Tcp(_) => {
+            let path = crate::terminal::vzctl_state_dir_path().join("api.token");
+            let token = std::fs::read_to_string(&path)
+                .map_err(|e| format!("read api token {}: {e}", path.display()))?;
+            let token = token.trim();
+            if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+                return Err(format!("invalid api token in {}", path.display()));
+            }
+            Ok(format!("Authorization: Bearer {token}\r\n"))
+        }
+    }
+}
+
 fn build_request(
     method: &str,
     path: &str,
     host: &str,
+    auth: &str,
     headers: &[(String, String)],
     body: &[u8],
 ) -> Result<String, String> {
     let method = validate_method(method)?;
     validate_path(path)?;
     let headers = validate_headers(headers)?;
-    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
+    let mut req =
+        format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\n{auth}Connection: close\r\n");
     let mut has_content_type = false;
     for (name, value) in &headers {
         if name.eq_ignore_ascii_case("content-type") {
@@ -195,7 +222,15 @@ pub fn request(
 ) -> Result<ApiResponse, String> {
     let upstream = resolve_upstream()?;
     let body_bytes = body.map(str::as_bytes).unwrap_or(b"");
-    let req = build_request(method, path, &host_header(&upstream), headers, body_bytes)?;
+    let auth = auth_header(&upstream)?;
+    let req = build_request(
+        method,
+        path,
+        &host_header(&upstream),
+        &auth,
+        headers,
+        body_bytes,
+    )?;
     let mut stream = connect_upstream(&upstream)?;
     stream.set_read_timeout(Some(REQUEST_READ_TIMEOUT));
 
@@ -259,9 +294,10 @@ pub fn open_sse(
     let upstream = resolve_upstream()?;
     validate_path(path_and_query)?;
     let host = host_header(&upstream);
+    let auth = auth_header(&upstream)?;
     let mut stream = connect_upstream(&upstream)?;
     let req = format!(
-        "GET {path_and_query} HTTP/1.1\r\nHost: {host}\r\nAccept: text/event-stream\r\nConnection: keep-alive\r\n\r\n"
+        "GET {path_and_query} HTTP/1.1\r\nHost: {host}\r\n{auth}Accept: text/event-stream\r\nConnection: keep-alive\r\n\r\n"
     );
     stream
         .write_all(req.as_bytes())
@@ -528,7 +564,7 @@ mod tests {
 
     #[test]
     fn rejects_crlf_injection_and_foreign_paths() {
-        let ok = build_request("get", "/v1/vms?x=1", "localhost", &[], b"").unwrap();
+        let ok = build_request("get", "/v1/vms?x=1", "localhost", "", &[], b"").unwrap();
         assert!(ok.starts_with("GET /v1/vms?x=1 HTTP/1.1\r\n"));
         for bad in [
             "/v1/vms\r\nX-Evil: 1",
@@ -540,16 +576,16 @@ mod tests {
             "/v1/vms#frag",
         ] {
             assert!(
-                build_request("GET", bad, "localhost", &[], b"").is_err(),
+                build_request("GET", bad, "localhost", "", &[], b"").is_err(),
                 "{bad}"
             );
         }
-        assert!(build_request("GET\r\n", "/v1/vms", "localhost", &[], b"").is_err());
-        assert!(build_request("CONNECT", "/v1/vms", "localhost", &[], b"").is_err());
+        assert!(build_request("GET\r\n", "/v1/vms", "localhost", "", &[], b"").is_err());
+        assert!(build_request("CONNECT", "/v1/vms", "localhost", "", &[], b"").is_err());
         let evil_value = vec![("X-A".to_string(), "1\r\nX-B: 2".to_string())];
-        assert!(build_request("GET", "/v1/vms", "localhost", &evil_value, b"").is_err());
+        assert!(build_request("GET", "/v1/vms", "localhost", "", &evil_value, b"").is_err());
         let evil_name = vec![("X A".to_string(), "1".to_string())];
-        assert!(build_request("GET", "/v1/vms", "localhost", &evil_name, b"").is_err());
+        assert!(build_request("GET", "/v1/vms", "localhost", "", &evil_name, b"").is_err());
     }
 
     #[test]
@@ -559,7 +595,8 @@ mod tests {
             ("Transfer-Encoding".to_string(), "chunked".to_string()),
             ("Content-Type".to_string(), "text/yaml".to_string()),
         ];
-        let req = build_request("PUT", "/v1/oidc/uplink", "localhost", &headers, b"abc").unwrap();
+        let req =
+            build_request("PUT", "/v1/oidc/uplink", "localhost", "", &headers, b"abc").unwrap();
         assert!(req.contains("Content-Length: 3\r\n"));
         assert!(!req.contains("999"));
         assert!(!req.to_ascii_lowercase().contains("transfer-encoding"));

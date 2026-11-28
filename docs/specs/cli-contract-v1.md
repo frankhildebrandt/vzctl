@@ -181,6 +181,15 @@ YAML-Dokument und bekannte Eingabedateien ab. Ein unabhängiger Heartbeat erhäl
 300s-Lease während langer Schritte; Erneuerungsverlust liefert Exit `6` spätestens
 an der nächsten Step-Grenze. Details und Snapshot-Grenzen: [ADR 0003](../adr/0003-apply-state.md).
 
+Jeder Reconciler-Step hat eine Deadline (Default 10 min, längere Steps 20–45 min,
+`ensure_images` 120 min). `VZCTL_STEP_TIMEOUT=<sekunden>` überschreibt alle Steps,
+`VZCTL_STEP_TIMEOUT_<STEP>` (z. B. `VZCTL_STEP_TIMEOUT_ENSURE_IMAGES`) einen einzelnen;
+`0` schaltet die Deadline ab. Bei Ablauf wird der Step-Prozess beendet (SIGTERM,
+dann SIGKILL), der Step bleibt `failed`/resumierbar (Exit `24`), und der Heartbeat
+erneuert die Lease nicht über Deadline + 60 s hinaus. Ein Journal-Step, den die
+aktuelle Version nicht kennt, wird bei `--resume` mit Exit `5` abgelehnt
+(`--abort` verwenden).
+
 Ein incomplete Journal blockiert neue Operationen mit Exit `5`.
 `apply --resume` setzt beim gespeicherten Step und derselben Desired-Generation
 fort; `apply --abort` markiert die Operation als abgebrochen und gibt nur die
@@ -234,7 +243,12 @@ bleibt die Datei unverändert. `stack init` ohne `--force` scheitert, wenn die
 Config bereits existiert.
 
 Mutationen laden die Config, ändern sie in-memory und schreiben atomisch nur bei
-validem Ergebnis. `stack vm add` vergibt ohne `--ip` die nächste freie Gast-IP
+validem Ergebnis. Geschrieben wird nur die Differenz: unveränderte Abschnitte,
+Kommentare, Flow-Stil und unbekannte bzw. neuere Felder bleiben erhalten.
+Load → Mutate → Write läuft unter `flock` auf `.hypernetwork.config.yaml.lock`
+im Stack-Verzeichnis (Timeout 10 s); geschrieben wird über eine eindeutige
+Temp-Datei mit fsync auf Datei und Verzeichnis. Die Lock-Datei gehört nicht ins
+Repo (`.gitignore`-Eintrag `.hypernetwork.config.yaml.lock`). `stack vm add` vergibt ohne `--ip` die nächste freie Gast-IP
 (`.10+`, docker-backend `.2`) und lehnt `--memory` unter 256 MiB ab.
 Volume-Pfade müssen existierende Verzeichnisse sein (relativ zur Config oder
 absolut).

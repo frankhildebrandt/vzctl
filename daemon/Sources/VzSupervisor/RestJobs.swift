@@ -92,11 +92,13 @@ final class RestJobRunner: @unchecked Sendable {
         return id
     }
 
-    func runSync(arguments: [String], environment: [String: String] = [:]) throws -> (exitCode: Int32, stdout: String, stderr: String) {
+    func runSync(
+        arguments: [String], environment: [String: String] = [:], stdin: Data? = nil
+    ) throws -> (exitCode: Int32, stdout: String, stderr: String) {
         try JobProcessRunner.run(
             executable: resolveVzctl(), arguments: arguments,
             environment: Self.jobEnvironment(stateDirectory: stateDirectory, overrides: environment),
-            timeout: limits.syncTimeout
+            timeout: limits.syncTimeout, stdin: stdin
         )
     }
 
