@@ -1,4 +1,5 @@
 import type { Environment } from "@/domain/hypernetwork/schema";
+import { getT } from "@/lib/i18n";
 import {
   cidrsOverlap,
   parseCidr,
@@ -27,7 +28,7 @@ export function suggestReplacementCidr(
 ): string {
   const parsed = parseCidr(orphaned);
   if (!parsed) {
-    throw new Error(`Ungültiges verwaiste CIDR: ${orphaned}`);
+    throw new Error(getT()("vmnet.orphan.invalidCidr", { cidr: orphaned }));
   }
   const usedList = [...used];
   // Prefer bumping the third octet for /24-style nets.
@@ -40,7 +41,7 @@ export function suggestReplacementCidr(
     }
     return candidate;
   }
-  throw new Error(`Keine freie Ersatz-CIDR für ${orphaned}`);
+  throw new Error(getT()("vmnet.orphan.noReplacement", { cidr: orphaned }));
 }
 
 /** Remap network CIDR and keep host offsets for NIC IPs in that net. */
@@ -51,16 +52,16 @@ export function remapNetworkCidr(
 ): Environment {
   const next = structuredClone(env);
   const net = next.spec.networks[networkName];
-  if (!net) throw new Error(`Netz ${networkName} fehlt`);
+  if (!net) throw new Error(getT()("vmnet.orphan.networkMissing", { name: networkName }));
   const oldCidr = net.cidr;
   const oldParsed = parseCidr(oldCidr);
   const newParsed = parseCidr(newCidr);
   if (!oldParsed || !newParsed) {
-    throw new Error(`Ungültiges CIDR-Remap ${oldCidr} → ${newCidr}`);
+    throw new Error(getT()("vmnet.orphan.invalidRemap", { from: oldCidr, to: newCidr }));
   }
   if (oldParsed.prefix !== newParsed.prefix) {
     throw new Error(
-      `Prefix muss gleich bleiben (${oldParsed.prefix} → ${newParsed.prefix})`,
+      getT()("vmnet.orphan.prefixMismatch", { from: oldParsed.prefix, to: newParsed.prefix }),
     );
   }
   net.cidr = newCidr;

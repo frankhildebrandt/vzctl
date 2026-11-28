@@ -1,3 +1,4 @@
+import { useT } from "@/lib/i18n";
 import type { ReactNode } from "react";
 
 type IconProps = {
@@ -136,14 +137,15 @@ export function PaletteKindIcon({
   kind: PaletteKind;
   size?: number;
 }) {
+  const t = useT();
   switch (kind) {
     case "network":
-      return <IconNetwork size={size} title="Netzwerk" />;
+      return <IconNetwork size={size} title={t("topo.palette.network")} />;
     case "router":
-      return <IconRouter size={size} title="Router" />;
+      return <IconRouter size={size} title={t("topo.palette.router")} />;
     case "docker":
-      return <IconDocker size={size} title="Docker" />;
+      return <IconDocker size={size} title={t("topo.palette.docker")} />;
     default:
-      return <IconVm size={size} title="Host" />;
+      return <IconVm size={size} title={t("topo.palette.vm")} />;
   }
 }

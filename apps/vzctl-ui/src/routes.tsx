@@ -653,6 +653,7 @@ function ProjectDetailPage() {
     statusQuery.error,
     statusQuery.data,
     statusQuery.dataUpdatedAt,
+    t,
   ]);
 
   const suggestedCidr = useMemo(() => {

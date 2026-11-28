@@ -1,14 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "identifier": "default",
-  "description": "Default vzctl-ui capabilities",
+  "description": "Minimal vzctl-ui capabilities: event listen/unlisten (backend → UI only), window dragging, folder picker. App commands (api_request, terminal_*, …) are registered explicitly in lib.rs.",
   "windows": ["main"],
   "permissions": [
-    "core:default",
     "core:event:allow-listen",
-    "core:event:allow-emit",
+    "core:event:allow-unlisten",
     "core:window:allow-start-dragging",
-    "dialog:default",
     "dialog:allow-open"
   ]
 }

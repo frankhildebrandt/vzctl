@@ -13,7 +13,7 @@ import { layoutByNetwork } from "@/diagram/projections/layout";
 
 describe("firewall / policy validation", () => {
   it("requires ports for tcp", () => {
-    let env = scaffoldEnvironment({ name: "fw" });
+    const env = scaffoldEnvironment({ name: "fw" });
     env.spec.networks.dmz = {
       cidr: "10.90.0.0/24",
       mode: "shared",
@@ -31,7 +31,7 @@ describe("firewall / policy validation", () => {
   });
 
   it("rejects icmp with ports", () => {
-    let env = scaffoldEnvironment({ name: "fw" });
+    const env = scaffoldEnvironment({ name: "fw" });
     env.spec.networks.dmz = {
       cidr: "10.90.0.0/24",
       mode: "shared",
@@ -49,7 +49,7 @@ describe("firewall / policy validation", () => {
   });
 
   it("accepts to:internet when router has natEgress uplink", () => {
-    let env = scaffoldEnvironment({ name: "fw" });
+    const env = scaffoldEnvironment({ name: "fw" });
     env.spec.networks.dmz = {
       cidr: "10.90.0.0/24",
       mode: "shared",
@@ -83,7 +83,7 @@ describe("firewall / policy validation", () => {
   });
 
   it("disabling natEgress creates deny-all policy and drops igw layout", () => {
-    let env = scaffoldEnvironment({ name: "iso" });
+    const env = scaffoldEnvironment({ name: "iso" });
     env.spec.networks.dmz = {
       cidr: "10.90.0.0/24",
       mode: "shared",

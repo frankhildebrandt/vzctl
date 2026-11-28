@@ -1,13 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { cx } from "@/components/ui/cx";
 
+// Runtime booleans (not literals) so the conditional class expressions are realistic.
+const on = Boolean(1);
+const off = Boolean(0);
+
 describe("ui/cx", () => {
   it("joins truthy class names", () => {
     expect(cx("a", "b")).toBe("a b");
   });
 
   it("skips falsy values", () => {
-    expect(cx("card", false && "error-card", null, undefined, "ok")).toBe(
+    expect(cx("card", off && "error-card", null, undefined, "ok")).toBe(
       "card ok",
     );
   });
@@ -43,8 +47,8 @@ describe("ui kit design tokens (class contracts)", () => {
   });
 
   it("keeps card tone class names stable", () => {
-    expect(cx("card", true && "error-card")).toBe("card error-card");
-    expect(cx("card", true && "summary-card")).toBe("card summary-card");
+    expect(cx("card", on && "error-card")).toBe("card error-card");
+    expect(cx("card", on && "summary-card")).toBe("card summary-card");
   });
 
   it("keeps status pill class names stable", () => {

@@ -8,11 +8,16 @@ import (
 	"github.com/frankhildebrandt/vzctl/guest-agent/systemd"
 )
 
+// systemdManager returns the shared manager. Initialisation is guarded by a
+// sync.Once (main calls it before serving) so concurrent workers never race
+// on the lazy field.
 func (s *server) systemdManager() *systemd.Manager {
-	if s.systemd == nil {
-		s.systemd = systemd.NewManager()
+	s.systemdOnce.Do(func() {
+		if s.systemd == nil {
+			s.systemd = systemd.NewManager()
+		}
 		s.systemd.EnsureWatcher(context.Background())
-	}
+	})
 	return s.systemd
 }
 

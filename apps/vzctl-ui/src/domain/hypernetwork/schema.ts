@@ -1,8 +1,11 @@
 import { z } from "zod";
 
+// Custom issue messages are i18n keys (`schema.*`); parseEnvironmentYaml
+// translates them for the active locale.
+
 const nameId = z
   .string()
-  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/, "ungültiger Name");
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/, "schema.invalidName");
 
 export const NetworkModeSchema = z.enum(["shared", "host"]);
 
@@ -129,7 +132,7 @@ export const EgressProbeSchema = z
           parsed.username === "" &&
           parsed.password === ""
         );
-      }, "Probe-URL muss HTTP(S) sein und darf keine Zugangsdaten enthalten"),
+      }, "schema.probeUrlInvalid"),
   })
   .strict();
 
@@ -261,7 +264,7 @@ export const OidcConfigSchema = z
 const kubernetesName = z.string().max(63).regex(/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/);
 const kubernetesResourceName = z.string().max(253).refine(
   (value) => value.split(".").every((label) => kubernetesName.safeParse(label).success),
-  "Ungültiger Kubernetes-Ressourcenname",
+  "schema.invalidKubernetesName",
 );
 export const KubernetesClusterSchema = z.object({
   version: z.string().regex(/^v[0-9]+\.[0-9]+\.[0-9]+\+k3s[0-9]+$/),
@@ -324,13 +327,13 @@ export const ServiceClaimSchema = z.preprocess((value) => {
   backend: ServiceBackendSchema.optional(), consumers: z.array(ServiceConsumerSchema).default([]),
 }).strict().superRefine((claim, ctx) => {
   const field = { postgres: "database", s3: "bucket", oidc: "clientID", ingress: "host" }[claim.kind] as "database" | "bucket" | "clientID" | "host";
-  if (!claim[field]) ctx.addIssue({ code: "custom", path: [field], message: "Dienstname fehlt" });
-  if (claim.kind === "ingress" && !claim.backend) ctx.addIssue({ code: "custom", path: ["backend"], message: "Ingress-Backend fehlt" });
+  if (!claim[field]) ctx.addIssue({ code: "custom", path: [field], message: "schema.serviceNameMissing" });
+  if (claim.kind === "ingress" && !claim.backend) ctx.addIssue({ code: "custom", path: ["backend"], message: "schema.ingressBackendMissing" });
 }));
 
 export const SpecSchema = z.object({
   project: nameId,
-  domain: z.string().regex(/\.vz\.test$/, "domain muss auf .vz.test enden"),
+  domain: z.string().regex(/\.vz\.test$/, "schema.domainSuffix"),
   dns: DnsConfigSchema,
   images: z.record(z.string(), ImageConfigSchema),
   networks: z.record(z.string(), NetworkConfigSchema),

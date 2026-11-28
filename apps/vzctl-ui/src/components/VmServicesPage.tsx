@@ -137,7 +137,7 @@ export function VmServicesPage({ vmId }: { vmId: string }) {
     onSettled: () => setBusyUnit(null),
   });
 
-  const units = unitsQuery.data ?? [];
+  const units = useMemo(() => unitsQuery.data ?? [], [unitsQuery.data]);
   const filteredUnits = useMemo(
     () => filterUnits(units, query, stateFilter),
     [units, query, stateFilter],

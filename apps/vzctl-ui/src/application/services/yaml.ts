@@ -1,4 +1,12 @@
-import { parse, stringify } from "yaml";
+import {
+  isMap,
+  isScalar,
+  isSeq,
+  parse,
+  parseDocument,
+  stringify,
+  type Document,
+} from "yaml";
 import {
   EnvironmentSchema,
   type Environment,
@@ -8,23 +16,29 @@ import {
   emptyDiagramState,
   type DiagramState,
 } from "@/domain/diagram/types";
+import { getT, type MessageKey } from "@/lib/i18n";
+import { catalogs } from "@/lib/i18n/messages";
+
+function localizeIssue(message: string): string {
+  return message in catalogs.enUS ? getT()(message as MessageKey) : message;
+}
 
 export function parseEnvironmentYaml(raw: string): Environment {
   const data = parse(raw) as unknown;
   const result = EnvironmentSchema.safeParse(data);
   if (!result.success) {
-    const msg = result.error.issues
+    const details = result.error.issues
       .slice(0, 5)
-      .map((i) => `${i.path.join(".")}: ${i.message}`)
+      .map((i) => `${i.path.join(".")}: ${localizeIssue(i.message)}`)
       .join("; ");
-    throw new Error(`Ungültige hypernetwork.config.yaml: ${msg}`);
+    throw new Error(getT()("yaml.invalidConfig", { details }));
   }
   return result.data;
 }
 
-/** Stable key order for readable diffs. */
-export function serializeEnvironmentYaml(env: Environment): string {
-  const ordered = {
+/** Canonical object shape (stable key order, empty optionals omitted). */
+function orderedEnvironment(env: Environment): Record<string, unknown> {
+  return {
     apiVersion: env.apiVersion,
     kind: env.kind,
     metadata: { name: env.metadata.name },
@@ -57,9 +71,105 @@ export function serializeEnvironmentYaml(env: Environment): string {
       vms: env.spec.vms,
     },
   };
-  return stringify(ordered, {
+}
+
+/**
+ * Serializes an environment. With `source` (the YAML text the environment was
+ * loaded from), the change is applied to the parsed YAML Document instead:
+ * comments, formatting, key order and keys the schema does not know survive
+ * the round trip. Without `source` (or if it cannot be parsed) a canonical
+ * document with stable key order is written.
+ */
+export function serializeEnvironmentYaml(env: Environment, source?: string): string {
+  const next = orderedEnvironment(env);
+  if (source !== undefined) {
+    const preserved = applyToSource(source, next);
+    if (preserved !== null) return preserved;
+  }
+  return stringify(next, {
     lineWidth: 100,
   });
+}
+
+function applyToSource(source: string, next: Record<string, unknown>): string | null {
+  const doc = parseDocument(source);
+  if (doc.errors.length > 0 || !isMap(doc.contents)) return null;
+  let base: Record<string, unknown>;
+  try {
+    // Baseline = what the editor saw for this source. Keys present in the
+    // baseline but missing in `next` were removed by the user; keys absent
+    // from the baseline (unknown to the schema) are left untouched.
+    base = orderedEnvironment(EnvironmentSchema.parse(doc.toJS()));
+  } catch {
+    return null;
+  }
+  mergeInto(doc, [], base, next);
+  return doc.toString({ lineWidth: 100 });
+}
+
+type PathKey = string | number;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((item, index) => deepEqual(item, b[index]));
+  }
+  if (isPlainObject(a) && isPlainObject(b)) {
+    const aKeys = Object.keys(a).filter((key) => a[key] !== undefined);
+    const bKeys = Object.keys(b).filter((key) => b[key] !== undefined);
+    return aKeys.length === bKeys.length && aKeys.every((key) => deepEqual(a[key], b[key]));
+  }
+  return false;
+}
+
+function mergeInto(doc: Document, path: PathKey[], base: unknown, next: unknown): void {
+  if (deepEqual(base, next)) return;
+  const node = path.length === 0 ? doc.contents : doc.getIn(path, true);
+  if (isPlainObject(next) && isMap(node)) {
+    const baseObject = isPlainObject(base) ? base : {};
+    for (const [key, value] of Object.entries(next)) {
+      if (value === undefined) continue;
+      if (!node.has(key)) {
+        doc.setIn([...path, key], doc.createNode(value));
+        continue;
+      }
+      mergeInto(doc, [...path, key], baseObject[key], value);
+    }
+    for (const key of Object.keys(baseObject)) {
+      if (baseObject[key] !== undefined && (next[key] === undefined || !(key in next))) {
+        doc.deleteIn([...path, key]);
+      }
+    }
+    return;
+  }
+  if (Array.isArray(next) && isSeq(node)) {
+    const baseArray = Array.isArray(base) ? base : [];
+    const shared = Math.min(next.length, node.items.length);
+    for (let index = 0; index < shared; index += 1) {
+      mergeInto(doc, [...path, index], baseArray[index], next[index]);
+    }
+    for (let index = shared; index < next.length; index += 1) {
+      node.add(doc.createNode(next[index]));
+    }
+    for (let index = node.items.length - 1; index >= next.length; index -= 1) {
+      node.delete(index);
+    }
+    return;
+  }
+  if (
+    isScalar(node)
+    && (next === null || typeof next !== "object")
+    && typeof node.value === typeof next
+  ) {
+    // Same scalar kind: keep the node (comments, quoting); replace the value.
+    node.value = next;
+    return;
+  }
+  doc.setIn(path, doc.createNode(next));
 }
 
 export function parseDiagramState(raw: string | null): DiagramState {

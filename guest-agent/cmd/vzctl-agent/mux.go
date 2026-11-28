@@ -21,14 +21,10 @@ func writeMuxFrame(w io.Writer, frameType byte, payload []byte) error {
 	}
 	header := [5]byte{frameType}
 	binary.LittleEndian.PutUint32(header[1:], uint32(len(payload)))
-	if _, err := w.Write(header[:]); err != nil {
+	if err := writeAll(w, header[:]); err != nil {
 		return err
 	}
-	if len(payload) == 0 {
-		return nil
-	}
-	_, err := w.Write(payload)
-	return err
+	return writeAll(w, payload)
 }
 
 func readMuxFrame(r io.Reader) (byte, []byte, error) {

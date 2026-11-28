@@ -18,6 +18,7 @@ const MUX_RESIZE: u8 = 0x04;
 const MUX_EXIT: u8 = 0x05;
 const MUX_STDIN_EOF: u8 = 0x06;
 
+#[derive(Clone, Copy)]
 enum SessionKind {
     Attach,
     Exec,
@@ -63,20 +64,25 @@ struct TerminalExitPayload {
     message: Option<String>,
 }
 
+/// Async + `spawn_blocking`: socket connects and the supervisor RPC (up to
+/// 5 s) must not block the Tauri main thread.
 #[tauri::command]
-pub fn terminal_open_attach(
+pub async fn terminal_open_attach(
     app: AppHandle,
     state: State<'_, TerminalState>,
     vm_id: String,
 ) -> Result<String, String> {
-    let path = console_socket_path(&vm_id);
-    let stream = UnixStream::connect(&path)
-        .map_err(|e| format!("console socket {}: {e}", path.display()))?;
+    let stream = tauri::async_runtime::spawn_blocking(move || {
+        let path = console_socket_path(&vm_id);
+        UnixStream::connect(&path).map_err(|e| format!("console socket {}: {e}", path.display()))
+    })
+    .await
+    .map_err(|e| format!("terminal attach task failed: {e}"))??;
     open_session(app, &state, SessionKind::Attach, stream)
 }
 
 #[tauri::command]
-pub fn terminal_open_exec(
+pub async fn terminal_open_exec(
     app: AppHandle,
     state: State<'_, TerminalState>,
     vm_id: String,
@@ -87,24 +93,29 @@ pub fn terminal_open_exec(
     if cmd.is_empty() {
         return Err("exec cmd is empty".into());
     }
-    let socket = supervisor_socket_path();
-    let result = supervisor_rpc(
-        &socket,
-        "vm.exec_tty",
-        json!({
-            "vm_id": vm_id,
-            "cmd": cmd,
-            "cols": cols,
-            "rows": rows,
-            "env": { "TERM": "xterm-256color" },
-        }),
-    )?;
-    let path = result["socket"]
-        .as_str()
-        .ok_or_else(|| "vm.exec_tty missing socket path".to_string())?;
-    let mut stream = UnixStream::connect(path)
-        .map_err(|e| format!("exec tty socket {path}: {e}"))?;
-    write_mux_frame(&mut stream, MUX_RESIZE, &resize_payload(cols, rows))?;
+    let stream = tauri::async_runtime::spawn_blocking(move || {
+        let socket = supervisor_socket_path();
+        let result = supervisor_rpc(
+            &socket,
+            "vm.exec_tty",
+            json!({
+                "vm_id": vm_id,
+                "cmd": cmd,
+                "cols": cols,
+                "rows": rows,
+                "env": { "TERM": "xterm-256color" },
+            }),
+        )?;
+        let path = result["socket"]
+            .as_str()
+            .ok_or_else(|| "vm.exec_tty missing socket path".to_string())?;
+        let mut stream =
+            UnixStream::connect(path).map_err(|e| format!("exec tty socket {path}: {e}"))?;
+        write_mux_frame(&mut stream, MUX_RESIZE, &resize_payload(cols, rows))?;
+        Ok::<_, String>(stream)
+    })
+    .await
+    .map_err(|e| format!("terminal exec task failed: {e}"))??;
     open_session(app, &state, SessionKind::Exec, stream)
 }
 
@@ -151,10 +162,7 @@ pub fn terminal_resize(
 }
 
 #[tauri::command]
-pub fn terminal_close(
-    state: State<'_, TerminalState>,
-    session_id: String,
-) -> Result<(), String> {
+pub fn terminal_close(state: State<'_, TerminalState>, session_id: String) -> Result<(), String> {
     let mut sessions = state
         .sessions
         .lock()
@@ -183,22 +191,10 @@ fn open_session(
             .sessions
             .lock()
             .map_err(|_| "terminal sessions lock poisoned".to_string())?;
-        sessions.insert(
-            session_id.clone(),
-            Session {
-                kind: match kind {
-                    SessionKind::Attach => SessionKind::Attach,
-                    SessionKind::Exec => SessionKind::Exec,
-                },
-                writer: tx,
-            },
-        );
+        sessions.insert(session_id.clone(), Session { kind, writer: tx });
     }
 
-    let write_kind = match kind {
-        SessionKind::Attach => SessionKind::Attach,
-        SessionKind::Exec => SessionKind::Exec,
-    };
+    let write_kind = kind;
     thread::spawn(move || {
         let mut stream = write_stream;
         while let Ok(msg) = rx.recv() {
@@ -235,10 +231,7 @@ fn open_session(
 
     let read_app = app.clone();
     let read_session = session_id.clone();
-    let read_kind = match kind {
-        SessionKind::Attach => SessionKind::Attach,
-        SessionKind::Exec => SessionKind::Exec,
-    };
+    let read_kind = kind;
     thread::spawn(move || {
         let mut stream = read_stream;
         let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
@@ -394,8 +387,8 @@ fn supervisor_rpc(socket_path: &Path, method: &str, params: Value) -> Result<Val
     BufReader::new(stream)
         .read_line(&mut line)
         .map_err(|e| format!("supervisor response: {e}"))?;
-    let response: Value = serde_json::from_str(&line)
-        .map_err(|e| format!("invalid supervisor response: {e}"))?;
+    let response: Value =
+        serde_json::from_str(&line).map_err(|e| format!("invalid supervisor response: {e}"))?;
     if let Some(error) = response.get("error") {
         return Err(error["message"]
             .as_str()

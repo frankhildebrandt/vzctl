@@ -15,6 +15,13 @@ import { ensureStackId } from "@/lib/vzctl";
 
 const MEMORY_KEY = "vzctl.ui.topology.memory.v1";
 
+/**
+ * Last YAML text loaded from / written to each stack. Saves are applied to
+ * this source (YAML Document API) so comments and keys unknown to the UI
+ * schema survive an editor save.
+ */
+const configSources = new Map<string, string>();
+
 type MemoryEntry = { env: Environment; diagram: DiagramState };
 
 function readMemory(): Map<string, MemoryEntry> {
@@ -48,6 +55,7 @@ export async function loadProject(projectDir: string): Promise<{
   const stackId = await ensureStackId(projectDir);
   const yaml = await api.getText(`/v1/stacks/${encodeId(stackId)}/config`);
   const env = parseEnvironmentYaml(yaml);
+  configSources.set(projectDir, yaml);
   let diagramRaw: string | null = null;
   try {
     diagramRaw = await api.getText(`/v1/stacks/${encodeId(stackId)}/diagram`);
@@ -74,11 +82,13 @@ export async function saveProject(
     return;
   }
   const stackId = await ensureStackId(projectDir);
+  const yaml = serializeEnvironmentYaml(env, configSources.get(projectDir));
   await api.putText(
     `/v1/stacks/${encodeId(stackId)}/config`,
-    serializeEnvironmentYaml(env),
+    yaml,
     "text/yaml; charset=utf-8",
   );
+  configSources.set(projectDir, yaml);
   await api.putText(
     `/v1/stacks/${encodeId(stackId)}/diagram`,
     serializeDiagramState(diagram),
