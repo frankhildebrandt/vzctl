@@ -223,22 +223,11 @@ final class VirtualMachineRuntime: NSObject, VZVirtualMachineDelegate, @unchecke
         }
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw HelperError.system("console socket", errno) }
-        var address = sockaddr_un()
-        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
-        address.sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(path.utf8)
-        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else {
+        guard let bound = SocketIO.withUnixAddress(path: path, {
+            Darwin.bind(fd, $0, $1)
+        }) else {
             Darwin.close(fd)
             throw HelperError.invalid("console socket path is too long")
-        }
-        withUnsafeMutableBytes(of: &address.sun_path) { raw in
-            raw.copyBytes(from: bytes)
-            raw[bytes.count] = 0
-        }
-        let bound = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
         }
         guard bound == 0 else {
             let code = errno
@@ -308,7 +297,7 @@ final class VirtualMachineRuntime: NSObject, VZVirtualMachineDelegate, @unchecke
         let failed = consoleLock.withLock { () -> [Int32] in
             var failed: [Int32] = []
             for fd in consoleClients {
-                if !Self.writeAll(data, to: fd) {
+                if !SocketIO.writeAll(data, to: fd) {
                     failed.append(fd)
                 }
             }
@@ -329,7 +318,7 @@ final class VirtualMachineRuntime: NSObject, VZVirtualMachineDelegate, @unchecke
                 if errno == EINTR { continue }
                 return
             }
-            guard peerUID(client) == geteuid() else {
+            guard SocketIO.peerUID(client) == geteuid() else {
                 Darwin.close(client)
                 continue
             }
@@ -353,28 +342,6 @@ final class VirtualMachineRuntime: NSObject, VZVirtualMachineDelegate, @unchecke
             consoleClients.removeAll { $0 == fd }
         }
         Darwin.close(fd)
-    }
-
-    private func peerUID(_ fd: Int32) -> uid_t? {
-        var credentials = xucred()
-        var length = socklen_t(MemoryLayout<xucred>.size)
-        let result = withUnsafeMutablePointer(to: &credentials) {
-            getsockopt(fd, SOL_LOCAL, LOCAL_PEERCRED, $0, &length)
-        }
-        return result == 0 ? credentials.cr_uid : nil
-    }
-
-    private static func writeAll(_ data: Data, to fd: Int32) -> Bool {
-        data.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return true }
-            var offset = 0
-            while offset < raw.count {
-                let count = Darwin.write(fd, base.advanced(by: offset), raw.count - offset)
-                if count <= 0 { return false }
-                offset += count
-            }
-            return true
-        }
     }
 
     private static func makeConfiguration(

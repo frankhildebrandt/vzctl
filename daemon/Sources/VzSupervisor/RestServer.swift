@@ -173,11 +173,11 @@ final class RestServer: @unchecked Sendable {
         }
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw SupervisorError.system("rest unix socket", errno) }
-        var address = try unixAddress(path: path)
-        let bindResult = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
+        guard let bindResult = SocketIO.withUnixAddress(path: path, {
+            Darwin.bind(fd, $0, $1)
+        }) else {
+            Darwin.close(fd)
+            throw SupervisorError.socketPathTooLong
         }
         guard bindResult == 0 else {
             Darwin.close(fd)
@@ -268,22 +268,4 @@ final class RestServer: @unchecked Sendable {
         }
         lock.withLock { listenerFD = fd }
     }
-
-    private func unixAddress(path: String) throws -> sockaddr_un {
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        let maxLength = MemoryLayout.size(ofValue: address.sun_path) - 1
-        let pathBytes = Array(path.utf8)
-        guard pathBytes.count <= maxLength else { throw SupervisorError.socketPathTooLong }
-        withUnsafeMutablePointer(to: &address.sun_path) { ptr in
-            ptr.withMemoryRebound(to: CChar.self, capacity: maxLength + 1) { dest in
-                for (i, byte) in pathBytes.enumerated() {
-                    dest[i] = CChar(bitPattern: byte)
-                }
-                dest[pathBytes.count] = 0
-            }
-        }
-        return address
-    }
-
 }

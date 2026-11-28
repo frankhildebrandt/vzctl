@@ -115,21 +115,10 @@ enum VzDnsBindMain {
         guard listener >= 0 else { throw ServeError.system("socket", errno) }
         defer { Darwin.close(listener) }
 
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        let pathBytes = options.socketPath.utf8CString
-        guard pathBytes.count <= MemoryLayout.size(ofValue: address.sun_path) else {
+        guard let bindResult = SocketIO.withUnixAddress(path: options.socketPath, {
+            Darwin.bind(listener, $0, $1)
+        }) else {
             throw ServeError.usage("socket path too long")
-        }
-        withUnsafeMutableBytes(of: &address.sun_path) { buffer in
-            pathBytes.withUnsafeBytes { source in
-                buffer.copyMemory(from: source)
-            }
-        }
-        let bindResult = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
         }
         guard bindResult == 0 else {
             throw ServeError.system("bind \(options.socketPath)", errno)

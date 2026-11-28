@@ -945,18 +945,18 @@ final class RestRouter: @unchecked Sendable {
         guard let server else {
             let response = (try? RestHTTPResponse.error(500, code: .internalError, message: "no server"))
                 ?? RestHTTPResponse.text(500, "no server")
-            _ = writeData(RestHTTP.encodeResponse(response), to: client)
+            _ = SocketIO.writeAll(RestHTTP.encodeResponse(response), to: client)
             return
         }
         let filterExpr = request.query["filter"]
         guard let filter = try? EventFilter(filterExpr) else {
             let response = (try? RestHTTPResponse.error(400, code: .badRequest, message: "invalid filter"))
                 ?? RestHTTPResponse.text(400, "invalid filter")
-            _ = writeData(RestHTTP.encodeResponse(response), to: client)
+            _ = SocketIO.writeAll(RestHTTP.encodeResponse(response), to: client)
             return
         }
 
-        guard writeData(Self.ssePreamble, to: client) else { return }
+        guard SocketIO.writeAll(Self.ssePreamble, to: client) else { return }
         // Long-lived stream: no request read timeout; bounded writes.
         SocketIO.setReceiveTimeout(client, seconds: 0)
         SocketIO.setSendTimeout(client, seconds: 5)
@@ -972,12 +972,12 @@ final class RestRouter: @unchecked Sendable {
                       let line = String(data: encoded, encoding: .utf8)
                 else { return true }
                 let frame = Data("data: \(line)\n\n".utf8)
-                return writeLock.withLock { writeData(frame, to: client) }
+                return writeLock.withLock { SocketIO.writeAll(frame, to: client) }
             }
         )
         defer { server.events.remove(handlerId) }
         Self.waitForHangup(client, heartbeat: Self.sseHeartbeatInterval) {
-            writeLock.withLock { writeData(Self.sseHeartbeat, to: client) }
+            writeLock.withLock { SocketIO.writeAll(Self.sseHeartbeat, to: client) }
         }
     }
 
@@ -1017,7 +1017,7 @@ final class RestRouter: @unchecked Sendable {
     }
 
     private func streamJobLog(jobId: String, client: Int32) {
-        guard writeData(Self.ssePreamble, to: client) else { return }
+        guard SocketIO.writeAll(Self.ssePreamble, to: client) else { return }
         SocketIO.setSendTimeout(client, seconds: 5)
 
         var sent = 0
@@ -1027,7 +1027,7 @@ final class RestRouter: @unchecked Sendable {
             if sent < lines.count {
                 for line in lines[sent...] {
                     let frame = Data("data: \(line)\n\n".utf8)
-                    guard writeData(frame, to: client) else { return }
+                    guard SocketIO.writeAll(frame, to: client) else { return }
                 }
                 sent = lines.count
                 lastWrite = Date()
@@ -1036,11 +1036,11 @@ final class RestRouter: @unchecked Sendable {
                job.status == .succeeded || job.status == .failed
             {
                 let done = Data("event: done\ndata: \(job.status.rawValue)\n\n".utf8)
-                _ = writeData(done, to: client)
+                _ = SocketIO.writeAll(done, to: client)
                 return
             }
             if Date().timeIntervalSince(lastWrite) >= Self.sseHeartbeatInterval {
-                guard writeData(Self.sseHeartbeat, to: client) else { return }
+                guard SocketIO.writeAll(Self.sseHeartbeat, to: client) else { return }
                 lastWrite = Date()
             }
             if SocketIO.peerClosed(client) { return }
@@ -1117,7 +1117,7 @@ final class RestRouter: @unchecked Sendable {
                 code: .internalError,
                 message: String(describing: error)
             )) ?? RestHTTPResponse.text(502, String(describing: error))
-            _ = writeData(RestHTTP.encodeResponse(response), to: client)
+            _ = SocketIO.writeAll(RestHTTP.encodeResponse(response), to: client)
             return
         }
         guard case let .object(obj) = result, case let .string(socket)? = obj["socket"] else {
@@ -1126,7 +1126,7 @@ final class RestRouter: @unchecked Sendable {
                 code: .internalError,
                 message: "guest service stream missing socket"
             )) ?? RestHTTPResponse.text(502, "guest service stream missing socket")
-            _ = writeData(RestHTTP.encodeResponse(response), to: client)
+            _ = SocketIO.writeAll(RestHTTP.encodeResponse(response), to: client)
             return
         }
         var contentType = "text/event-stream"
@@ -1143,7 +1143,7 @@ final class RestRouter: @unchecked Sendable {
 
             """.utf8
         )
-        guard writeData(preamble, to: client) else { return }
+        guard SocketIO.writeAll(preamble, to: client) else { return }
         copyUnixSocket(path: socket, to: client)
     }
 
@@ -1164,27 +1164,16 @@ final class RestRouter: @unchecked Sendable {
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return }
         defer { Darwin.close(fd) }
-        var address = sockaddr_un()
-        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
-        address.sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(path.utf8)
-        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return }
-        withUnsafeMutableBytes(of: &address.sun_path) { raw in
-            raw.copyBytes(from: bytes)
-            raw[bytes.count] = 0
-        }
-        let connected = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
-        }
+        guard let connected = SocketIO.withUnixAddress(path: path, {
+            Darwin.connect(fd, $0, $1)
+        }) else { return }
         guard connected == 0 else { return }
         var buffer = [UInt8](repeating: 0, count: 32_768)
         while true {
             let count = Darwin.read(fd, &buffer, buffer.count)
             if count <= 0 { return }
             let chunk = Data(buffer[0..<count])
-            guard writeData(chunk, to: client) else { return }
+            guard SocketIO.writeAll(chunk, to: client) else { return }
         }
     }
 
@@ -1394,9 +1383,4 @@ struct RestRouteError: Error {
         self.message = message
         self.details = details
     }
-}
-
-@discardableResult
-private func writeData(_ data: Data, to fd: Int32) -> Bool {
-    SocketIO.writeAll(data, to: fd)
 }

@@ -265,6 +265,20 @@ struct ProcessIdentityTests {
         #expect(getrlimit(RLIMIT_NOFILE, &after) == 0)
         #expect(after.rlim_cur == raised)
     }
+
+    @Test func unixAddressHelperRejectsPathsThatDoNotFitSunPath() {
+        let capacity = MemoryLayout.size(ofValue: sockaddr_un().sun_path)
+        let fits = "/" + String(repeating: "a", count: capacity - 2)
+        let tooLong = fits + "b"
+        var lengths: [socklen_t] = []
+        #expect(SocketIO.withUnixAddress(path: fits) { address, length -> Bool in
+            lengths.append(length)
+            return address.pointee.sa_family == sa_family_t(AF_UNIX)
+        } == true)
+        #expect(lengths == [socklen_t(MemoryLayout<sockaddr_un>.size)])
+        #expect(SocketIO.withUnixAddress(path: tooLong) { _, _ in true } == nil)
+        #expect(SocketIO.unixAddress(path: tooLong) == nil)
+    }
 }
 
 // MARK: - vz-dns-bind allowlist (F82)

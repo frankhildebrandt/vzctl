@@ -76,6 +76,22 @@ public enum SocketIO {
         return address
     }
 
+    /// Runs `body` with a `sockaddr_un` for `path` as `(sockaddr*, length)`, e.g.
+    /// `SocketIO.withUnixAddress(path: p) { Darwin.connect(fd, $0, $1) }`.
+    /// Returns nil (without calling `body`) when the path does not fit `sun_path`.
+    /// `errno` set by `body` is preserved for the caller.
+    public static func withUnixAddress<Result>(
+        path: String,
+        _ body: (UnsafePointer<sockaddr>, socklen_t) throws -> Result
+    ) rethrows -> Result? {
+        guard var address = unixAddress(path: path) else { return nil }
+        return try withUnsafePointer(to: &address) {
+            try $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                try body($0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+    }
+
     /// Raises the soft `RLIMIT_NOFILE` towards the hard limit (capped at `target`).
     /// launchd starts agents with a soft limit of 256, which proxies and SSE
     /// subscribers exhaust quickly. Returns the resulting soft limit.

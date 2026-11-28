@@ -265,22 +265,11 @@ enum DnsBindClient {
             socklen_t(MemoryLayout<timeval>.size)
         )
 
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        let pathBytes = socketPath.utf8CString
-        guard pathBytes.count <= MemoryLayout.size(ofValue: addr.sun_path) else {
+        guard let connected = SocketIO.withUnixAddress(path: socketPath, {
+            Darwin.connect(client, $0, $1)
+        }) else {
             Darwin.close(client)
             throw Error.connect("socket path too long")
-        }
-        withUnsafeMutableBytes(of: &addr.sun_path) { buffer in
-            pathBytes.withUnsafeBytes { source in
-                buffer.copyMemory(from: source)
-            }
-        }
-        let connected = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(client, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
         }
         guard connected == 0 else {
             let code = errno
