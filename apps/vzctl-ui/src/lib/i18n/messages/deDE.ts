@@ -982,6 +982,18 @@ export const deDE = {
     "Name: 1–63 Zeichen, startet alphanumerisch ([A-Za-z0-9._-])",
   "topo.mutation.vmExistsRename": "VM {name} existiert bereits",
   "topo.mutation.netExistsRename": "Netz {name} existiert bereits",
+  "vmnet.orphan.invalidCidr": "Ungültiges verwaistes CIDR: {cidr}",
+  "vmnet.orphan.noReplacement": "Keine freie Ersatz-CIDR für {cidr}",
+  "vmnet.orphan.networkMissing": "Netz {name} fehlt",
+  "vmnet.orphan.invalidRemap": "Ungültiges CIDR-Remap {from} → {to}",
+  "vmnet.orphan.prefixMismatch": "Prefix muss gleich bleiben ({from} → {to})",
+  "yaml.invalidConfig": "Ungültige hypernetwork.config.yaml: {details}",
+  "schema.invalidName": "ungültiger Name",
+  "schema.probeUrlInvalid": "Probe-URL muss HTTP(S) sein und darf keine Zugangsdaten enthalten",
+  "schema.invalidKubernetesName": "Ungültiger Kubernetes-Ressourcenname",
+  "schema.serviceNameMissing": "Dienstname fehlt",
+  "schema.ingressBackendMissing": "Ingress-Backend fehlt",
+  "schema.domainSuffix": "domain muss auf .vz.test enden",
 } as const;
 
 export type MessageKey = keyof typeof deDE;

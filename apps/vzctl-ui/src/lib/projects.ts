@@ -2,7 +2,7 @@ import { api, encodeId } from "@/lib/api";
 import { localeToBcp47 } from "@/lib/i18n/detect";
 import type { LocaleId } from "@/lib/i18n/types";
 import { useSettingsStore } from "@/store/settingsStore";
-import { basename } from "@/lib/vzctl";
+import { basename, invalidateStackId } from "@/lib/vzctl";
 
 const STORAGE_KEY = "vzctl.ui.projects.v1";
 
@@ -87,6 +87,7 @@ export async function rememberProject(path: string, name?: string): Promise<Proj
 }
 
 export async function forgetProject(path: string): Promise<Project[]> {
+  invalidateStackId(path);
   const local = readLocal();
   const match = local.find((p) => p.path === path);
   if (match?.id) {
