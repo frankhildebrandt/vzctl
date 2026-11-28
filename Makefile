@@ -56,7 +56,10 @@ ui-check: ## UI installieren, Typen/Unit/E2E und Tauri prüfen
 	$(NPM) --prefix apps/vzctl-ui ci
 	$(NPM) --prefix apps/vzctl-ui test
 	$(NPM) --prefix apps/vzctl-ui run build
-	cd apps/vzctl-ui && npx --no-install playwright install chromium webkit
+	cd apps/vzctl-ui && for attempt in 1 2 3; do \
+		npx --no-install playwright install chromium webkit && exit 0; \
+		echo "playwright install failed (attempt $$attempt), retrying" >&2; sleep $$((attempt * 10)); \
+	done; exit 1
 	$(NPM) --prefix apps/vzctl-ui run test:e2e
 	$(NPM) --prefix apps/vzctl-ui run test:e2e:bundle
 	$(CARGO) check --manifest-path apps/vzctl-ui/src-tauri/Cargo.toml
@@ -172,9 +175,11 @@ test-tauri: ## Tauri-Crate-Tests ausführen
 lint: clippy clippy-tauri vet-agent ## clippy (Workspace + Tauri), go vet und UI-ESLint
 	$(NPM) --prefix apps/vzctl-ui run lint
 
-audit: ## cargo audit (Workspace + Tauri), npm audit (UI + Docs), govulncheck
+audit: ## cargo audit/deny (Workspace + Tauri), npm audit (UI + Docs), govulncheck
 	cargo audit
-	cd apps/vzctl-ui/src-tauri && cargo audit
+	cargo audit --file apps/vzctl-ui/src-tauri/Cargo.lock
+	cargo deny --locked check
+	cargo deny --locked --manifest-path apps/vzctl-ui/src-tauri/Cargo.toml --config deny.toml check
 	$(NPM) --prefix apps/vzctl-ui audit --audit-level=moderate
 	$(NPM) --prefix apps/docs audit --audit-level=moderate
 	cd guest-agent && GOOS=linux govulncheck ./...

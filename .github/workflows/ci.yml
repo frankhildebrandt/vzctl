@@ -5,57 +5,85 @@ on:
     branches:
       - "**"
   pull_request:
+  schedule:
+    # Weekly audit run so newly published advisories surface without a push.
+    - cron: "17 5 * * 1"
 
-permissions:
-  contents: read
+# Least privilege: jobs opt into what they need.
+permissions: {}
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+  HOMEBREW_NO_ENV_HINTS: "1"
+  CARGO_TERM_COLOR: always
+
 jobs:
   build:
-    name: Build and test
+    name: Build and test (macOS)
+    if: github.event_name != 'schedule'
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 60
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           # macOS 26 dyld requires LC_UUID; Go <1.24 omits it → abort trap in tests.
+          # Keep in sync with guest-agent/go.mod.
           go-version: "1.26.x"
           cache: false
 
       - name: Setup Node
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: apps/vzctl-ui/package-lock.json
 
-      - name: Tool versions
+      - name: Rust toolchain (rust-toolchain.toml)
         run: |
+          rustup show active-toolchain || rustup toolchain install
           rustc --version
           cargo --version
+          cargo clippy --version
           swift --version
           go version
 
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            . -> target
+            apps/vzctl-ui/src-tauri -> target
+
       - name: Prepare strict X.509 verification
         run: |
-          brew install openssl@3
+          brew list --versions openssl@3 >/dev/null 2>&1 || brew install openssl@3
           openssl_prefix="$(brew --prefix openssl@3)"
           "${openssl_prefix}/bin/openssl" version
           printf 'VZCTL_TEST_OPENSSL=%s/bin/openssl\n' "${openssl_prefix}" >> "$GITHUB_ENV"
 
       - name: Rust formatting and tests
-        timeout-minutes: 10
+        timeout-minutes: 15
         env:
           RUSTFLAGS: "-D warnings"
         run: make fmt-check test-cli
+
+      - name: Clippy (workspace)
+        timeout-minutes: 10
+        run: make clippy
 
       - name: Swift and daemon script tests
         timeout-minutes: 5
@@ -66,11 +94,23 @@ jobs:
         run: make test-daemon
 
       - name: Remaining CI contracts, builds and UI
-        timeout-minutes: 15
+        timeout-minutes: 20
         env:
           RUSTFLAGS: "-D warnings"
           SWIFT_FLAGS: "-Xswiftc -warnings-as-errors"
         run: make test-agent test-packaging build validate ui-check
+
+      - name: UI lint
+        run: npm --prefix apps/vzctl-ui run lint
+
+      - name: Tauri clippy and tests
+        timeout-minutes: 15
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: make clippy-tauri test-tauri
+
+      - name: Third-party license metadata
+        run: make check-third-party-licenses
 
       - name: Validate and diff edge-dmz reference environment
         shell: bash
@@ -105,3 +145,80 @@ jobs:
             target/debug/vzctl plan -C examples/edge-dmz --format json
           VZCTL_STATE_DIR="${state_dir}" \
             target/debug/vzctl diff -C examples/edge-dmz --format json
+
+  guest-agent:
+    name: Guest agent (Linux, -race)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: guest-agent/go.sum
+
+      - name: go vet
+        run: make vet-agent
+
+      - name: go test -race
+        env:
+          GO_TEST_FLAGS: "-race"
+        run: make test-agent
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: guest-agent/go.sum
+
+      - name: Setup Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+
+      - name: Install cargo-audit, cargo-deny
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-audit@0.23,cargo-deny@0.22
+
+      - name: cargo audit (workspace + Tauri)
+        run: |
+          cargo audit
+          cargo audit --file apps/vzctl-ui/src-tauri/Cargo.lock
+
+      - name: cargo deny (workspace + Tauri)
+        run: |
+          cargo deny --locked check
+          cargo deny --locked --manifest-path apps/vzctl-ui/src-tauri/Cargo.toml --config deny.toml check
+
+      - name: npm audit (UI + docs)
+        run: |
+          npm --prefix apps/vzctl-ui audit --audit-level=moderate
+          npm --prefix apps/docs audit --audit-level=moderate
+
+      - name: govulncheck (guest agent)
+        working-directory: guest-agent
+        run: |
+          go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
