@@ -88,6 +88,20 @@ fn conditions(value: &Value) -> Value {
         .collect::<Vec<_>>())
 }
 
+/// Kubernetes issue codes passed through verbatim; anything else is reported
+/// as `UnknownKubernetesIssue`.
+const KNOWN_KUBERNETES_ISSUE_CODES: &[&str] = &[
+    "NodeInventoryUnavailable",
+    "InvalidNodeInventory",
+    "ResourceReadFailed",
+    "InvalidResourceInventory",
+    "ManifestReadFailed",
+    "NodesNotReadyAtPinnedVersion",
+    "ResourceMissing",
+    "OwnershipConflict",
+    "ResourceDrift",
+];
+
 pub(super) fn project(envelope: &Value, group: &str) -> Value {
     let data = &envelope["data"];
     let mut result = selected(data, &["project", "source", "observedAt"]);
@@ -172,20 +186,10 @@ pub(super) fn project(envelope: &Value, group: &str) -> Value {
                     .map(|issue| {
                         let mut item =
                             selected(issue, &["operation", "file", "kind", "name", "namespace"]);
-                        item["code"] = json!(match issue["code"].as_str() {
-                            Some(
-                                code @ ("NodeInventoryUnavailable"
-                                | "InvalidNodeInventory"
-                                | "ResourceReadFailed"
-                                | "InvalidResourceInventory"
-                                | "ManifestReadFailed"
-                                | "NodesNotReadyAtPinnedVersion"
-                                | "ResourceMissing"
-                                | "OwnershipConflict"
-                                | "ResourceDrift"),
-                            ) => code,
-                            _ => "UnknownKubernetesIssue",
-                        });
+                        item["code"] = json!(issue["code"]
+                            .as_str()
+                            .filter(|code| KNOWN_KUBERNETES_ISSUE_CODES.contains(code))
+                            .unwrap_or("UnknownKubernetesIssue"));
                         item
                     })
                     .collect::<Vec<_>>());

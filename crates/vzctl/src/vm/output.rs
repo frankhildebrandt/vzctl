@@ -8,8 +8,8 @@ pub(super) fn print_human(command: &str, envelope: &Value) {
                 println!("no VMs");
             } else {
                 println!(
-                    "{:<16} {:<10} {:<8} {:<18} {}",
-                    "ID", "STATE", "PID", "IPS", "BUNDLE"
+                    "{:<16} {:<10} {:<8} {:<18} BUNDLE",
+                    "ID", "STATE", "PID", "IPS"
                 );
                 for vm in vms {
                     let id = vm["id"].as_str().unwrap_or("?");
@@ -53,7 +53,7 @@ pub(super) fn print_human(command: &str, envelope: &Value) {
             if mounts.is_empty() {
                 println!("no mounts");
             } else {
-                println!("{:<16} {:<8} {}", "NAME", "MODE", "TARGET");
+                println!("{:<16} {:<8} TARGET", "NAME", "MODE");
                 for mount in mounts {
                     println!(
                         "{:<16} {:<8} {} ← {}",
@@ -138,8 +138,8 @@ pub(super) fn print_human(command: &str, envelope: &Value) {
         "vm.services" => {
             if let Some(units) = envelope["units"].as_array() {
                 println!(
-                    "{:<36} {:<10} {:<10} {:<12} {}",
-                    "UNIT", "LOAD", "ACTIVE", "SUB", "DESCRIPTION"
+                    "{:<36} {:<10} {:<10} {:<12} DESCRIPTION",
+                    "UNIT", "LOAD", "ACTIVE", "SUB"
                 );
                 for unit in units {
                     println!(
@@ -209,8 +209,8 @@ pub(super) fn print_human(command: &str, envelope: &Value) {
         "vm.ps" => {
             if let Some(processes) = envelope["processes"].as_array() {
                 println!(
-                    "{:<8} {:<12} {:<6} {:<6} {}",
-                    "PID", "USER", "%CPU", "%MEM", "ARGS"
+                    "{:<8} {:<12} {:<6} {:<6} ARGS",
+                    "PID", "USER", "%CPU", "%MEM"
                 );
                 for process in processes {
                     if let Some(raw) = process["raw"].as_str() {

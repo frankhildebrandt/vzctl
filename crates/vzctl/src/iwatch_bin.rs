@@ -166,7 +166,7 @@ fn stage_release(
     dest: &Path,
     fetch: &mut impl FnMut(&str, &str, &Path) -> Result<(), GuestUtilsError>,
 ) -> Result<String, GuestUtilsError> {
-    let archive_name = iwatch_archive_name(&version);
+    let archive_name = iwatch_archive_name(version);
     let work = dest.parent().unwrap_or(dest).join("iwatch-download");
     fs::create_dir_all(&work)
         .map_err(|error| GuestUtilsError::new(format!("iwatch work dir: {error}")))?;

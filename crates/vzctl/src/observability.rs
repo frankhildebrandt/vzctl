@@ -353,6 +353,8 @@ fn collect_status_from(
     })
 }
 
+// Flat CLI-option plumbing; bundling into a struct is phase-2 refactoring (#87).
+#[allow(clippy::too_many_arguments)]
 fn inspect_declared_vm(
     environment: &Environment,
     name: &str,
@@ -539,6 +541,8 @@ fn attachment_ips(nets: &Value, vm_id: &str) -> Vec<String> {
         .collect()
 }
 
+// Flat CLI-option plumbing; bundling into a struct is phase-2 refactoring (#87).
+#[allow(clippy::too_many_arguments)]
 fn builtin_peer_probes(
     environment: &Environment,
     name: &str,
@@ -982,7 +986,7 @@ fn ingress_snapshot(
                     .and_then(Value::as_array)
                     .map(|items| items.iter().filter_map(Value::as_str).collect::<Vec<_>>())
                     .unwrap_or_default();
-                let route_ok = host_ips.iter().any(|ip| *ip == "127.0.0.1");
+                let route_ok = host_ips.contains(&"127.0.0.1");
                 dns_ok &= route_ok;
                 dns_hosts.insert(route.host.clone(), json!(host_ips));
             }
@@ -1154,7 +1158,7 @@ fn print_human(envelope: &Value) {
 pub(crate) fn doctor_stack_checks(directory: &Path, socket_path: &Path) -> Vec<crate::Check> {
     match collect_status(directory, socket_path) {
         Ok(report) if report.warnings.is_empty() => vec![crate::Check {
-            id: "stack.status".into(),
+            id: "stack.status",
             status: crate::CheckStatus::Ok,
             message: if report.stack["checks"] == "skipped" {
                 format!("stack {} stopped; dependent checks skipped", report.project)
@@ -1192,7 +1196,7 @@ pub(crate) fn doctor_stack_checks(directory: &Path, socket_path: &Path) -> Vec<c
             })
             .collect(),
         Err((message, _)) => vec![crate::Check {
-            id: "stack.status".into(),
+            id: "stack.status",
             status: crate::CheckStatus::Fail,
             message,
             details: json!({}),

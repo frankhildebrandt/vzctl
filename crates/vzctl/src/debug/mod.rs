@@ -252,6 +252,8 @@ fn doctor(stack: &sources::LoadedStack, socket_path: &Path, format: Format) -> E
     }
 }
 
+// Flat CLI-option plumbing; bundling into a struct is phase-2 refactoring (#87).
+#[allow(clippy::too_many_arguments)]
 fn sql_query(
     stack: &sources::LoadedStack,
     source_type: SourceType,
@@ -538,7 +540,7 @@ fn parse_ndjson_or_lines(stdout: &str) -> Value {
     let lines: Vec<Value> = stdout
         .lines()
         .filter(|line| !line.trim().is_empty())
-        .map(|line| parse_json_or_text(line))
+        .map(parse_json_or_text)
         .collect();
     json!(lines)
 }

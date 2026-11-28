@@ -662,21 +662,20 @@ where
 {
     let deadline = Instant::now() + Duration::from_secs(AGENT_RESTART_POLL_SECS);
     loop {
-        match call(
+        if call(
             "vm.agent.health",
             json!({ "vm_id": vm_id, "timeout_ms": 5_000 }),
-        ) {
-            Ok(_) => {
-                if let Ok(version) = call(
-                    "vm.agent.version",
-                    json!({ "vm_id": vm_id, "timeout_ms": 5_000 }),
-                ) {
-                    if version["agent_version"].as_str() == Some(expected_version) {
-                        return Ok(());
-                    }
+        )
+        .is_ok()
+        {
+            if let Ok(version) = call(
+                "vm.agent.version",
+                json!({ "vm_id": vm_id, "timeout_ms": 5_000 }),
+            ) {
+                if version["agent_version"].as_str() == Some(expected_version) {
+                    return Ok(());
                 }
             }
-            Err(_) => {}
         }
         if Instant::now() >= deadline {
             return Err(GuestUtilsError::new(format!(

@@ -303,7 +303,7 @@ pub fn parse_builder_result_line(line: &str) -> Option<BuilderResult> {
 pub fn find_builder_result(serial_log: &Path) -> Option<BuilderResult> {
     let file = File::open(serial_log).ok()?;
     let mut last = None;
-    for line in BufReader::new(file).lines().flatten() {
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
         if let Some(result) = parse_builder_result_line(&line) {
             last = Some(result);
         }
@@ -853,7 +853,7 @@ fn parse_serial_path(stdout: &str) -> Option<PathBuf> {
     for token in stdout.split_whitespace() {
         if let Some(path) = token.strip_prefix("serial=") {
             let path = PathBuf::from(path);
-            if path.as_os_str().len() > 0 {
+            if !path.as_os_str().is_empty() {
                 return Some(path);
             }
         }
@@ -877,7 +877,7 @@ fn find_serial_log(vm_id: &str) -> Option<PathBuf> {
             .metadata()
             .and_then(|meta| meta.modified())
             .unwrap_or(std::time::UNIX_EPOCH);
-        if best.as_ref().map_or(true, |(stamp, _)| modified >= *stamp) {
+        if best.as_ref().is_none_or(|(stamp, _)| modified >= *stamp) {
             best = Some((modified, path));
         }
     }

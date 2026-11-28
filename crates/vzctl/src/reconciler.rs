@@ -265,13 +265,7 @@ fn run(
         return Ok(output);
     }
     if options.mode == Mode::Adopt {
-        return Ok(adopt_report(
-            &stack_id,
-            &environment,
-            &desired,
-            &actual,
-            socket_path,
-        )?);
+        return adopt_report(&stack_id, &environment, &desired, &actual, socket_path);
     }
 
     let plan = build_plan(effective_mode, desired, actual);

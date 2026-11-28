@@ -321,9 +321,11 @@ mod tests {
             Ok("retained-app-secret".into())
         }
     }
+    /// (argv, env, stdin) of one guest exec.
+    type GuestCall = (Vec<String>, BTreeMap<String, String>, String);
     struct Guest {
         results: RefCell<VecDeque<ExecOutput>>,
-        calls: RefCell<Vec<(Vec<String>, BTreeMap<String, String>, String)>>,
+        calls: RefCell<Vec<GuestCall>>,
     }
     impl GuestExec for Guest {
         fn run(

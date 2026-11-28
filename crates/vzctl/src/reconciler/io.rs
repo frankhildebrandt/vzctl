@@ -148,10 +148,8 @@ pub(super) fn rpc_timeout_secs(method: &str, params: &Value) -> u64 {
             .and_then(Value::as_u64)
             .map(|ms| (ms / 1000).saturating_add(10).max(15))
             .unwrap_or(40)
-    } else if let Some(timeout) = edge_reconcile_rpc_timeout_secs(method) {
-        timeout
     } else {
-        10
+        edge_reconcile_rpc_timeout_secs(method).unwrap_or(10)
     }
 }
 

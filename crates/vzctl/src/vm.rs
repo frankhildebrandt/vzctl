@@ -312,10 +312,11 @@ fn execute(options: &Options, socket_path: &Path) -> Result<Value, Failure> {
             timeout_ms,
             interactive: false,
             tty: false,
-        } => exec_vm(id, cmd, cwd.as_deref(), env, *timeout_ms, socket_path).or_else(|failure| {
-            maybe_hint_agent_timeout(id, socket_path, &failure);
-            Err(failure)
-        }),
+        } => {
+            exec_vm(id, cmd, cwd.as_deref(), env, *timeout_ms, socket_path).inspect_err(|failure| {
+                maybe_hint_agent_timeout(id, socket_path, failure);
+            })
+        }
         Operation::Exec { .. } => Err(Failure::new(
             EXIT_INVALID,
             "vm exec interactive tty requires both -i/--interactive and -t/--tty (use -it)",

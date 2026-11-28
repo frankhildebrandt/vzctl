@@ -217,22 +217,13 @@ pub(crate) struct ResilienceConfig {
     pub(crate) network: NetworkResilienceConfig,
 }
 
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NetworkResilienceConfig {
     #[serde(default, rename = "egressProbe")]
     pub(crate) egress_probe: EgressProbeConfig,
     #[serde(default, rename = "restartVMsOnStuckEgress")]
     pub(crate) restart_vms_on_stuck_egress: bool,
-}
-
-impl Default for NetworkResilienceConfig {
-    fn default() -> Self {
-        Self {
-            egress_probe: EgressProbeConfig::default(),
-            restart_vms_on_stuck_egress: false,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
@@ -2281,18 +2272,17 @@ fn validate_volume_keys(
             None => {
                 // Relative path without config dir (string-only validate): skip existence.
             }
-            Some(candidate) => {
-                if !candidate.is_dir() {
-                    issues.push(ValidationIssue::new(
-                        base,
-                        format!(
-                            "volume path {:?} is not an existing directory",
-                            candidate.display()
-                        ),
-                        "semantic",
-                    ));
-                }
+            Some(candidate) if !candidate.is_dir() => {
+                issues.push(ValidationIssue::new(
+                    base,
+                    format!(
+                        "volume path {:?} is not an existing directory",
+                        candidate.display()
+                    ),
+                    "semantic",
+                ));
             }
+            Some(_) => {}
         }
     }
 }

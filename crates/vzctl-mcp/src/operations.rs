@@ -203,6 +203,20 @@ fn public_url(value: &str) -> Value {
     json!(value)
 }
 
+/// Kubernetes issue codes passed through verbatim; anything else is reported
+/// as `UnknownKubernetesIssue`.
+const KNOWN_KUBERNETES_ISSUE_CODES: &[&str] = &[
+    "NodeInventoryUnavailable",
+    "InvalidNodeInventory",
+    "ResourceReadFailed",
+    "InvalidResourceInventory",
+    "ManifestReadFailed",
+    "NodesNotReadyAtPinnedVersion",
+    "ResourceMissing",
+    "OwnershipConflict",
+    "ResourceDrift",
+];
+
 fn kubernetes_issues(value: &Value) -> Value {
     json!(value
         .as_array()
@@ -211,20 +225,10 @@ fn kubernetes_issues(value: &Value) -> Value {
         .take(256)
         .map(|issue| {
             let mut result = select(issue, &["operation", "file", "kind", "name", "namespace"]);
-            result["code"] = json!(match issue["code"].as_str() {
-                Some(
-                    code @ ("NodeInventoryUnavailable"
-                    | "InvalidNodeInventory"
-                    | "ResourceReadFailed"
-                    | "InvalidResourceInventory"
-                    | "ManifestReadFailed"
-                    | "NodesNotReadyAtPinnedVersion"
-                    | "ResourceMissing"
-                    | "OwnershipConflict"
-                    | "ResourceDrift"),
-                ) => code,
-                _ => "UnknownKubernetesIssue",
-            });
+            result["code"] = json!(issue["code"]
+                .as_str()
+                .filter(|code| KNOWN_KUBERNETES_ISSUE_CODES.contains(code))
+                .unwrap_or("UnknownKubernetesIssue"));
             result
         })
         .collect::<Vec<_>>())

@@ -374,7 +374,7 @@ pub(crate) fn load_user_cloud_init(path: &Path) -> Result<YamlValue, String> {
     let trimmed = source
         .strip_prefix("#cloud-config")
         .unwrap_or(&source)
-        .trim_start_matches(|c: char| c == '\n' || c == '\r');
+        .trim_start_matches(['\n', '\r']);
     serde_yaml::from_str(trimmed)
         .map_err(|error| format!("invalid cloud-init YAML {}: {error}", path.display()))
 }
@@ -1143,9 +1143,9 @@ fn parse_docker_args(args: Vec<String>) -> Result<ParsedDockerArgs, String> {
     let (project, args) = extract_project_flag(args)?;
 
     let mut rest = Vec::new();
-    let mut iter = args.into_iter().peekable();
+    let mut iter = args.into_iter();
 
-    while let Some(arg) = iter.next() {
+    if let Some(arg) = iter.next() {
         match arg.as_str() {
             "-h" | "--help" => {
                 return Err("help".into());
@@ -1158,7 +1158,7 @@ fn parse_docker_args(args: Vec<String>) -> Result<ParsedDockerArgs, String> {
                     op: DockerOp::Passthrough(rest),
                 });
             }
-            other if other.starts_with('-') && rest.is_empty() => {
+            other if other.starts_with('-') => {
                 // Global-looking flags already handled; remaining dash args before a
                 // verb are passthrough (legacy `vzctl docker -a` / compose flags).
                 rest.push(arg);
@@ -1172,7 +1172,6 @@ fn parse_docker_args(args: Vec<String>) -> Result<ParsedDockerArgs, String> {
             _ => {
                 rest.push(arg);
                 rest.extend(iter);
-                break;
             }
         }
     }
@@ -1714,8 +1713,8 @@ fn run_structured_op(
                     return;
                 }
                 println!(
-                    "{:<14} {:<20} {:<24} {:<16} {}",
-                    "ID", "NAMES", "IMAGE", "IP", "STATUS"
+                    "{:<14} {:<20} {:<24} {:<16} STATUS",
+                    "ID", "NAMES", "IMAGE", "IP"
                 );
                 for c in &containers {
                     let id = c["id"].as_str().unwrap_or("?");
