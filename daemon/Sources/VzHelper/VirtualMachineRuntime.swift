@@ -83,7 +83,26 @@ final class VirtualMachineRuntime: NSObject, VZVirtualMachineDelegate, @unchecke
         }
     }
 
-    func stop() async {
+    /// Default grace period for a guest shutdown after `requestStop()` (ACPI power
+    /// button). Normal `down` stays graceful; `down --purge` SIGKILLs the helper.
+    /// Stays below the CLI's 30 s `wait_stopped` so the forced stop still lands
+    /// inside that window.
+    static let defaultGracefulStopTimeout: TimeInterval = 25
+
+    /// `VZCTL_HELPER_STOP_TIMEOUT` (seconds, 1…3600) overrides the default.
+    static func gracefulStopTimeout(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> TimeInterval {
+        guard let raw = environment["VZCTL_HELPER_STOP_TIMEOUT"],
+              let value = TimeInterval(raw.trimmingCharacters(in: .whitespaces)),
+              value.isFinite, value >= 1, value <= 3_600
+        else { return defaultGracefulStopTimeout }
+        return value
+    }
+
+    /// Requests a guest shutdown and waits up to `gracefulTimeout` for the VM to
+    /// stop on its own before forcing it off.
+    func stop(gracefulTimeout: TimeInterval = VirtualMachineRuntime.gracefulStopTimeout()) async {
         stopConsoleServer()
         let requested = await withCheckedContinuation { continuation in
             queue.async { [self] in
@@ -100,7 +119,11 @@ final class VirtualMachineRuntime: NSObject, VZVirtualMachineDelegate, @unchecke
             }
         }
         if requested {
-            try? await Task.sleep(for: .seconds(5))
+            let deadline = ContinuousClock.now + .milliseconds(Int(gracefulTimeout * 1_000))
+            while ContinuousClock.now < deadline {
+                if await isStopped() { return }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
         }
 
         await withCheckedContinuation { continuation in
@@ -114,14 +137,26 @@ final class VirtualMachineRuntime: NSObject, VZVirtualMachineDelegate, @unchecke
         }
     }
 
+    private func isStopped() async -> Bool {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                let state = virtualMachine.state
+                continuation.resume(returning: state == .stopped || state == .error)
+            }
+        }
+    }
+
     func waitForStop() async -> VirtualMachineEvent {
         var iterator = eventStream.makeAsyncIterator()
         return await iterator.next() ?? .stopped
     }
 
     func connectToGuestAgent(timeout: TimeInterval = 5) async throws -> GuestAgentClient {
-        try await Task.detached { [self] in
-            let waiter = SocketConnectionWaiter()
+        // Continuation + timer instead of a semaphore inside Task.detached: never
+        // blocks a cooperative-pool thread while VZ completes the connect.
+        let fileDescriptor: Int32 = try await withCheckedThrowingContinuation { continuation in
+            let waiter = SocketConnectionWaiter(continuation)
+            queue.asyncAfter(deadline: .now() + timeout) { waiter.expire() }
             queue.async { [self] in
                 guard let socket = virtualMachine.socketDevices.first as? VZVirtioSocketDevice else {
                     waiter.complete(
@@ -133,12 +168,8 @@ final class VirtualMachineRuntime: NSObject, VZVirtualMachineDelegate, @unchecke
                     waiter.complete(result)
                 }
             }
-            guard waiter.wait(timeout: timeout) else {
-                waiter.expire()
-                throw GuestAgentError.timeout("connect")
-            }
-            return try GuestAgentClient(fileDescriptor: waiter.takeFileDescriptor())
-        }.value
+        }
+        return GuestAgentClient(fileDescriptor: fileDescriptor)
     }
 
     func currentMounts() -> [VirtioFSMountSpec] {
@@ -494,58 +525,45 @@ final class VirtualMachineRuntime: NSObject, VZVirtualMachineDelegate, @unchecke
     }
 }
 
-private final class SocketConnectionWaiter: @unchecked Sendable {
-    private let semaphore = DispatchSemaphore(value: 0)
+/// Resumes a continuation exactly once: with the duplicated vsock descriptor, the
+/// connect error or a timeout. A connection completing after expiry is closed.
+final class SocketConnectionWaiter: @unchecked Sendable {
     private let lock = NSLock()
-    private var result: Result<Int32, Error>?
-    private var expired = false
+    private var continuation: CheckedContinuation<Int32, Error>?
+
+    init(_ continuation: CheckedContinuation<Int32, Error>) {
+        self.continuation = continuation
+    }
 
     func complete(_ connectionResult: Result<VZVirtioSocketConnection, Error>) {
-        lock.lock()
-        defer { lock.unlock() }
         switch connectionResult {
         case let .success(connection):
             let duplicated = dup(connection.fileDescriptor)
             connection.close()
-            if expired {
-                if duplicated >= 0 { Darwin.close(duplicated) }
-                return
-            }
             if duplicated < 0 {
-                result = .failure(GuestAgentError.unavailable("cannot duplicate vsock descriptor"))
-            } else {
-                result = .success(duplicated)
+                resume(.failure(GuestAgentError.unavailable("cannot duplicate vsock descriptor")))
+            } else if !resume(.success(duplicated)) {
+                Darwin.close(duplicated)
             }
         case let .failure(error):
-            if expired { return }
-            result = .failure(
-                GuestAgentError.unavailable("connect failed: \(String(describing: error))")
-            )
+            resume(.failure(GuestAgentError.unavailable("connect failed: \(String(describing: error))")))
         }
-        semaphore.signal()
-    }
-
-    func wait(timeout: TimeInterval) -> Bool {
-        semaphore.wait(timeout: .now() + timeout) == .success
     }
 
     func expire() {
-        lock.lock()
-        expired = true
-        if case let .success(fileDescriptor)? = result {
-            Darwin.close(fileDescriptor)
-            result = .failure(GuestAgentError.timeout("connect"))
-        }
-        lock.unlock()
+        resume(.failure(GuestAgentError.timeout("connect")))
     }
 
-    func takeFileDescriptor() throws -> Int32 {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let result else {
-            throw GuestAgentError.unavailable("connect completed without a result")
+    @discardableResult
+    private func resume(_ result: Result<Int32, Error>) -> Bool {
+        let continuation = lock.withLock { () -> CheckedContinuation<Int32, Error>? in
+            let current = self.continuation
+            self.continuation = nil
+            return current
         }
-        return try result.get()
+        guard let continuation else { return false }
+        continuation.resume(with: result)
+        return true
     }
 }
 

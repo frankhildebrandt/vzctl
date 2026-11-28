@@ -9,8 +9,12 @@ final class HelperControlServer: @unchecked Sendable {
     private let agentHandler: @Sendable (String, JSONValue?) async throws -> JSONValue
     private let mountHandler: @Sendable (String, JSONValue?) async throws -> JSONValue
     private let lock = NSLock()
-    private var listener: Int32 = -1
-    private var ownsSocket = false
+    private var server: UDSJSONRPCServer?
+    /// Route/mount mutations stay serialized like the former serial accept loop;
+    /// agent calls run concurrently so a long `agent.exec` no longer blocks health.
+    private let mutationLock = NSLock()
+    /// Upper bound for one control request; the client hanging up cancels earlier.
+    static let maxRequestDuration: TimeInterval = 3_600
 
     init(
         vmID: String,
@@ -29,174 +33,123 @@ final class HelperControlServer: @unchecked Sendable {
     }
 
     func start() throws {
-        if FileManager.default.fileExists(atPath: socketPath) {
-            guard Darwin.unlink(socketPath) == 0 else {
-                throw HelperError.system("unlink stale helper control socket", errno)
-            }
+        let server = UDSJSONRPCServer(
+            socketPath: socketPath,
+            options: .init(
+                maxLineBytes: 1_048_576,
+                readTimeout: 30,
+                maxConnections: 64,
+                singleRequest: true,
+                listenBacklog: 16,
+                probeExistingSocket: false
+            )
+        ) { [weak self] line, connection in
+            guard let self else { return .close }
+            return .respond(self.response(for: line, connection: connection))
         }
-        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw HelperError.system("helper control socket", errno) }
-        var address = sockaddr_un()
-        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
-        address.sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(socketPath.utf8)
-        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else {
-            Darwin.close(fd)
+        do {
+            try server.start()
+        } catch let UDSJSONRPCServerError.system(operation, code) {
+            throw HelperError.system(operation, code)
+        } catch UDSJSONRPCServerError.socketPathTooLong {
             throw HelperError.invalid("helper control socket path is too long")
         }
-        withUnsafeMutableBytes(of: &address.sun_path) { raw in
-            raw.copyBytes(from: bytes)
-            raw[bytes.count] = 0
-        }
-        let bound = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
-        }
-        guard bound == 0 else {
-            let code = errno
-            Darwin.close(fd)
-            throw HelperError.system("bind helper control socket", code)
-        }
-        guard chmod(socketPath, 0o600) == 0, Darwin.listen(fd, 4) == 0 else {
-            let code = errno
-            Darwin.close(fd)
-            Darwin.unlink(socketPath)
-            throw HelperError.system("listen helper control socket", code)
-        }
-        lock.withLock {
-            listener = fd
-            ownsSocket = true
-        }
-        DispatchQueue.global().async { [weak self] in self?.acceptLoop(fd) }
+        lock.withLock { self.server = server }
     }
 
     func stop() {
-        let state = lock.withLock { () -> (Int32, Bool) in
-            let state = (listener, ownsSocket)
-            listener = -1
-            ownsSocket = false
-            return state
+        let server = lock.withLock { () -> UDSJSONRPCServer? in
+            let server = self.server
+            self.server = nil
+            return server
         }
-        if state.0 >= 0 {
-            Darwin.shutdown(state.0, SHUT_RDWR)
-            Darwin.close(state.0)
-        }
-        if state.1 { Darwin.unlink(socketPath) }
+        server?.stop()
     }
 
     deinit {
         stop()
     }
 
-    private func acceptLoop(_ fd: Int32) {
-        while lock.withLock({ listener == fd }) {
-            let client = Darwin.accept(fd, nil, nil)
-            if client < 0 {
-                if errno == EINTR { continue }
-                return
-            }
-            handle(client)
-            Darwin.close(client)
-        }
-    }
-
-    private func handle(_ fd: Int32) {
-        guard peerUID(fd) == geteuid(), let data = readLine(fd) else { return }
-        let response: JSONRPCResponse
+    private func response(for data: Data, connection: UDSJSONRPCServer.Connection) -> JSONRPCResponse {
+        let request: JSONRPCRequest
         do {
-            let request = try JSONRPCFraming.decode(JSONRPCRequest.self, from: data)
-            let box = AsyncResultBox()
-            if request.method.hasPrefix("route.") {
-                guard let operation = RouterOperation(
-                    rawValue: String(request.method.dropFirst("route.".count))
-                ) else {
-                    write(
-                        JSONRPCResponse(
-                            error: JSONRPCError(code: -32601, message: "Method not found"),
-                            id: request.id ?? .null
-                        ),
-                        to: fd
-                    )
-                    return
-                }
-                let plan = try Self.plan(from: request.params)
-                Task {
-                    do {
-                        box.finish(.success(try await routeHandler(operation, plan)))
-                    } catch {
-                        box.finish(.failure(error))
-                    }
-                }
-            } else if request.method.hasPrefix("agent.") {
-                guard HelperAgentProxy.methods.contains(request.method) else {
-                    write(
-                        JSONRPCResponse(
-                            error: JSONRPCError(code: -32601, message: "Method not found"),
-                            id: request.id ?? .null
-                        ),
-                        to: fd
-                    )
-                    return
-                }
-                Task {
-                    do {
-                        box.finish(
-                            .success(try await agentHandler(request.method, request.params))
-                        )
-                    } catch {
-                        box.finish(.failure(error))
-                    }
-                }
-            } else if request.method.hasPrefix("mount.") {
-                guard ["mount.list", "mount.add", "mount.remove"].contains(request.method) else {
-                    write(
-                        JSONRPCResponse(
-                            error: JSONRPCError(code: -32601, message: "Method not found"),
-                            id: request.id ?? .null
-                        ),
-                        to: fd
-                    )
-                    return
-                }
-                Task {
-                    do {
-                        box.finish(
-                            .success(try await mountHandler(request.method, request.params))
-                        )
-                    } catch {
-                        box.finish(.failure(error))
-                    }
-                }
-            } else {
-                write(
-                    JSONRPCResponse(
-                        error: JSONRPCError(code: -32601, message: "Method not found"),
-                        id: request.id ?? .null
-                    ),
-                    to: fd
-                )
-                return
-            }
-            switch box.wait() {
-            case let .success(result):
-                response = JSONRPCResponse(
-                    result: result,
-                    id: request.id ?? .null
-                )
-            case let .failure(error):
-                response = JSONRPCResponse(
-                    error: Self.rpcError(from: error),
-                    id: request.id ?? .null
-                )
-            }
+            request = try JSONRPCFraming.decode(JSONRPCRequest.self, from: data)
         } catch {
-            response = JSONRPCResponse(
+            return JSONRPCResponse(
                 error: JSONRPCError(code: -32602, message: String(describing: error)),
                 id: .null
             )
         }
-        write(response, to: fd)
+        let id = request.id ?? .null
+        let notFound = JSONRPCResponse(
+            error: JSONRPCError(code: -32601, message: "Method not found"), id: id
+        )
+        let work: @Sendable () async throws -> JSONValue
+        let serialized: Bool
+        if request.method.hasPrefix("route.") {
+            guard let operation = RouterOperation(
+                rawValue: String(request.method.dropFirst("route.".count))
+            ) else { return notFound }
+            let plan: RouterPlan
+            do {
+                plan = try Self.plan(from: request.params)
+            } catch {
+                return JSONRPCResponse(
+                    error: JSONRPCError(code: -32602, message: String(describing: error)),
+                    id: .null
+                )
+            }
+            let handler = routeHandler
+            work = { try await handler(operation, plan) }
+            serialized = operation != .status && operation != .plan
+        } else if request.method.hasPrefix("agent.") {
+            guard HelperAgentProxy.methods.contains(request.method) else { return notFound }
+            let handler = agentHandler
+            let method = request.method
+            let params = request.params
+            work = { try await handler(method, params) }
+            serialized = false
+        } else if request.method.hasPrefix("mount.") {
+            guard ["mount.list", "mount.add", "mount.remove"].contains(request.method) else {
+                return notFound
+            }
+            let handler = mountHandler
+            let method = request.method
+            let params = request.params
+            work = { try await handler(method, params) }
+            serialized = method != "mount.list"
+        } else {
+            return notFound
+        }
+
+        if serialized { mutationLock.lock() }
+        defer { if serialized { mutationLock.unlock() } }
+        let box = AsyncResultBox()
+        let task = Task {
+            do {
+                box.finish(.success(try await work()))
+            } catch {
+                box.finish(.failure(error))
+            }
+        }
+        // Blocks this dispatch worker (never a cooperative-pool thread) while
+        // watching for client hangup, so abandoned requests get cancelled.
+        guard let result = box.wait(
+            timeout: Self.maxRequestDuration,
+            abandoned: { SocketIO.peerClosed(connection.fd) }
+        ) else {
+            task.cancel()
+            return JSONRPCResponse(
+                error: JSONRPCError(code: -32019, message: "helper request cancelled or timed out"),
+                id: id
+            )
+        }
+        switch result {
+        case let .success(value):
+            return JSONRPCResponse(result: value, id: id)
+        case let .failure(error):
+            return JSONRPCResponse(error: Self.rpcError(from: error), id: id)
+        }
     }
 
     private static func rpcError(from error: Error) -> JSONRPCError {
@@ -282,54 +235,37 @@ final class HelperControlServer: @unchecked Sendable {
         }
         return try RouterPlan(vmID: vmID, networks: networks, policies: policies)
     }
-
-    private func peerUID(_ fd: Int32) -> uid_t? {
-        var credentials = xucred()
-        var length = socklen_t(MemoryLayout<xucred>.size)
-        let result = withUnsafeMutablePointer(to: &credentials) {
-            getsockopt(fd, SOL_LOCAL, LOCAL_PEERCRED, $0, &length)
-        }
-        return result == 0 ? credentials.cr_uid : nil
-    }
-
-    private func readLine(_ fd: Int32) -> Data? {
-        var data = Data()
-        var byte: UInt8 = 0
-        while Darwin.read(fd, &byte, 1) == 1 {
-            data.append(byte)
-            if byte == 0x0A { return data }
-            if data.count > 1_048_576 { return nil }
-        }
-        return nil
-    }
-
-    private func write(_ response: JSONRPCResponse, to fd: Int32) {
-        guard let data = try? JSONRPCFraming.encode(response) else { return }
-        data.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return }
-            var offset = 0
-            while offset < raw.count {
-                let count = Darwin.write(fd, base.advanced(by: offset), raw.count - offset)
-                if count <= 0 { return }
-                offset += count
-            }
-        }
-    }
 }
 
-private final class AsyncResultBox: @unchecked Sendable {
+final class AsyncResultBox: @unchecked Sendable {
     private let lock = NSLock()
     private let semaphore = DispatchSemaphore(value: 0)
     private var result: Result<JSONValue, Error>?
 
     func finish(_ value: Result<JSONValue, Error>) {
-        lock.withLock { result = value }
-        semaphore.signal()
+        let first = lock.withLock { () -> Bool in
+            guard result == nil else { return false }
+            result = value
+            return true
+        }
+        if first { semaphore.signal() }
     }
 
-    func wait() -> Result<JSONValue, Error> {
-        semaphore.wait()
-        return lock.withLock { result! }
+    /// Waits on a dispatch thread; nil on timeout or when `abandoned()` turns true.
+    func wait(
+        timeout: TimeInterval,
+        pollInterval: TimeInterval = 1,
+        abandoned: () -> Bool = { false }
+    ) -> Result<JSONValue, Error>? {
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            let remaining = deadline.timeIntervalSinceNow
+            guard remaining > 0 else { return nil }
+            if semaphore.wait(timeout: .now() + min(pollInterval, remaining)) == .success {
+                return lock.withLock { result }
+            }
+            if abandoned() { return nil }
+        }
     }
 }
 

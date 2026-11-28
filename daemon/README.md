@@ -94,7 +94,10 @@ daemon/.build/debug/vz-helper run --vm-id demo/web --bundle /path/to/vm.bundle
 ```
 
 Serial output is appended to `~/Library/Logs/vzctl/<safe-vm-id>.serial.log`.
-`SIGTERM` requests a clean VM stop before the helper exits. A UDS disconnect
+`SIGTERM` requests a clean VM stop before the helper exits: the guest gets
+`VZCTL_HELPER_STOP_TIMEOUT` seconds (default 25, 1…3600) to power off before
+the helper forces the VM off. `vm.purge` / `down --purge` SIGKILLs the helper
+instead (no grace). A UDS disconnect
 only logs once per error and the five-second heartbeat keeps retrying.
 
 The per-VM lock is an advisory `flock` under
