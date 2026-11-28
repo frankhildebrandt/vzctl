@@ -1,366 +1,37 @@
-import { Link, useNavigate } from "@tanstack/react-router";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { ApplyJournalPanel } from "@/components/ApplyJournalPanel";
-import { ApplyProgress, ConsoleLog, useApplyProgress } from "@/components/ApplyProgress";
+import { Link } from "@tanstack/react-router";
+import { useState } from "react";
 import { Breadcrumbs } from "@/components/Breadcrumbs";
 import { ChromeCrumbs } from "@/components/Chrome";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import {
-  IconApply,
-  IconButton,
-  IconDiff,
-  IconPlay,
-  IconPurge,
-  IconStatus,
-  IconStop,
-  IconTrash,
-} from "@/components/IconButton";
-import { IngressLinksCard } from "@/components/IngressLinks";
-import { ProjectOidcUplinkSection } from "@/components/ProjectOidcUplinkSection";
-import { ResultPanel, type ResultModel } from "@/components/ResultPanel";
-import { StackStatusCard } from "@/components/StackStatus";
 import { StackDebugPage } from "@/components/stack-debug/StackDebugPage";
-import { Alert, Button, PageHeader } from "@/components/ui";
-import {
-  VmnetOrphanDialog,
-  type VmnetOrphanChoice,
-} from "@/components/VmnetOrphanDialog";
-import { loadProjectFlexible } from "@/features/persistence/projectIo";
+import { VmnetOrphanDialog } from "@/components/VmnetOrphanDialog";
 import { useT } from "@/lib/i18n";
-import { parseIngressInfo } from "@/lib/ingress";
-import {
-  forgetProject,
-  formatOpenedAt,
-  getProject,
-  listProjects,
-  projectKeys,
-  rememberProject,
-} from "@/lib/projects";
-import { deriveStackStatus, parseStackInventory } from "@/lib/stackStatus";
-import {
-  parseVmnetOrphanError,
-  suggestReplacementCidr,
-  type VmnetOrphanInfo,
-} from "@/lib/vmnetOrphan";
-import {
-  recoverOrphanByCidrChange,
-  requestHostReboot,
-} from "@/lib/vmnetOrphanRecovery";
-import { basename, queryKeys, runVzctl, type VzctlCommand } from "@/lib/vzctl";
-import { useEditorStore } from "@/store/editorStore";
+import { ProjectConfigPanel } from "./ProjectConfigPanel";
+import { ProjectDetailHeading } from "./ProjectDetailHeading";
+import { ProjectDetailToolbar } from "./ProjectDetailToolbar";
+import { ProjectTopologyPanel } from "./ProjectTopologyPanel";
+import { StackOpsPanel } from "./StackOpsPanel";
+import { stackConfirmCopy } from "./stackConfirmCopy";
+import type { ProjectTab } from "./types";
+import { useProjectEntry } from "./useProjectEntry";
+import { useStackConfirm } from "./useStackConfirm";
+import { useStackOperations } from "./useStackOperations";
+import { useTopologyLoad } from "./useTopologyLoad";
 
-const TopologyEditor = lazy(() => import("@/features/topology-editor/TopologyEditor").then((module) => ({ default: module.TopologyEditor })));
+export type { ProjectTab } from "./types";
 
-export type ProjectTab = "topology" | "ops" | "config" | "debug";
-
+/** Stack detail page (`/env?path=…&tab=…`). */
 export function ProjectDetailPage({ path, tab }: { path: string; tab: ProjectTab }) {
   const t = useT();
-  const navigate = useNavigate({ from: "/env" });
-  const queryClient = useQueryClient();
-  const [result, setResult] = useState<ResultModel>({ kind: "idle", raw: "" });
-  const [busyLabel, setBusyLabel] = useState<string | null>(null);
-  const progress = useApplyProgress(true);
-  const [logOpen, setLogOpen] = useState(false);
-  const [confirm, setConfirm] = useState<
-    null | "up" | "apply" | "down" | "purge" | "remove"
-  >(null);
-  const [orphan, setOrphan] = useState<VmnetOrphanInfo | null>(null);
-  const [orphanBusy, setOrphanBusy] = useState(false);
-  const [orphanError, setOrphanError] = useState<string | null>(null);
-  const [topologyError, setTopologyError] = useState<string | null>(null);
+  const { project, title } = useProjectEntry(path);
+  const ops = useStackOperations(path);
+  const topologyError = useTopologyLoad(path);
+  const confirm = useStackConfirm(path, ops.run);
   const [topologyToolbarHost, setTopologyToolbarHost] =
     useState<HTMLDivElement | null>(null);
-  const loadEditor = useEditorStore((s) => s.load);
-  const resetEditor = useEditorStore((s) => s.reset);
 
-  const projectsQuery = useQuery({
-    queryKey: projectKeys.all,
-    queryFn: listProjects,
-  });
-  const project =
-    projectsQuery.data?.find((entry) => entry.path === path) ??
-    getProject(path);
-  const title = project?.name ?? basename(path);
-
-  useEffect(() => {
-    rememberProject(path);
-    void queryClient.invalidateQueries({ queryKey: projectKeys.all });
-    setResult({ kind: "idle", raw: "" });
-    setBusyLabel(t("stack.statusLoading"));
-    setLogOpen(false);
-    progress.reset();
-    setTopologyError(null);
-    let cancelled = false;
-    void (async () => {
-      try {
-        const { env, diagram } = await loadProjectFlexible(path);
-        if (!cancelled) loadEditor(path, env, diagram);
-      } catch (err) {
-        if (!cancelled) {
-          setTopologyError(String(err instanceof Error ? err.message : err));
-          resetEditor();
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-    // progress.reset is stable enough for path switches; omit from deps.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, queryClient, loadEditor, resetEditor]);
-
-  const statusQuery = useQuery({
-    queryKey: queryKeys.status(path),
-    queryFn: () => runVzctl(path, "status"),
-    enabled: Boolean(path),
-    refetchInterval: progress.state.active ? 4000 : 8000,
-  });
-
-  const inventory = useMemo(
-    () => parseStackInventory(statusQuery.data ?? (result.kind === "status" ? result.raw : null)),
-    [statusQuery.data, result.kind, result.raw],
-  );
-
-  const ingress = useMemo(
-    () => parseIngressInfo(statusQuery.data ?? (result.kind === "status" ? result.raw : null)),
-    [statusQuery.data, result.kind, result.raw],
-  );
-
-  const stack = useMemo(
-    () =>
-      deriveStackStatus({
-        inventory,
-        applyActive: progress.state.active,
-        applyMode: progress.state.mode,
-        applyFailed: Boolean(progress.state.finished && progress.state.error),
-        t,
-      }),
-    [
-      inventory,
-      progress.state.active,
-      progress.state.mode,
-      progress.state.finished,
-      progress.state.error,
-      t,
-    ],
-  );
-
-  const diffQuery = useQuery({
-    queryKey: queryKeys.diff(path),
-    queryFn: () => runVzctl(path, "diff"),
-    enabled: false,
-  });
-
-  useEffect(() => {
-    if (statusQuery.isLoading) {
-      setBusyLabel(t("stack.statusLoading"));
-      return;
-    }
-    if (statusQuery.isError) {
-      setBusyLabel(null);
-      setResult((previous) => previous.sticky ? previous : { kind: "error", raw: String(statusQuery.error) });
-      return;
-    }
-    if (statusQuery.data) {
-      setBusyLabel(null);
-      setResult((previous) => previous.sticky ? previous : { kind: "status", raw: statusQuery.data });
-    }
-  }, [
-    statusQuery.isLoading,
-    statusQuery.isError,
-    statusQuery.error,
-    statusQuery.data,
-    statusQuery.dataUpdatedAt,
-    t,
-  ]);
-
-  const suggestedCidr = useMemo(() => {
-    if (!orphan) return "";
-    try {
-      return suggestReplacementCidr(orphan.cidr, [orphan.cidr]);
-    } catch {
-      return "10.78.0.0/24";
-    }
-  }, [orphan]);
-
-  const mutate = useMutation({
-    mutationFn: ({
-      command,
-      force,
-      purge,
-    }: {
-      command: VzctlCommand;
-      force?: boolean;
-      purge?: boolean;
-    }) => runVzctl(path, command, { force, purge }),
-    onMutate: ({ command, purge }) => {
-      setResult({ kind: "idle", raw: "" });
-      setBusyLabel(purge ? t("apply.busy.down") : t("apply.busy.mode", { mode: command }));
-      setOrphan(null);
-      setOrphanError(null);
-      if (command === "up" || command === "apply" || command === "down") {
-        setLogOpen(true);
-        progress.begin(command);
-      }
-    },
-    onSuccess: (_data, { command }) => {
-      setBusyLabel(null);
-      rememberProject(path);
-      if (command === "up" || command === "apply" || command === "down") {
-        progress.end(true);
-        setLogOpen(false);
-        void queryClient.invalidateQueries({ queryKey: queryKeys.diff(path) });
-        void queryClient.invalidateQueries({
-          queryKey: queryKeys.status(path),
-        });
-      }
-    },
-    onError: (err, { command }) => {
-      setBusyLabel(null);
-      const info = parseVmnetOrphanError(err);
-      if (info && (command === "up" || command === "apply")) {
-        setOrphan(info);
-        setResult({ kind: "error", raw: String(err), sticky: true });
-        progress.end(false);
-        setLogOpen(true);
-        return;
-      }
-      setResult({ kind: "error", raw: String(err), sticky: true });
-      if (command === "up" || command === "apply" || command === "down") {
-        progress.end(false);
-        // Keep log open on failure so the error stays visible.
-        setLogOpen(true);
-      }
-    },
-  });
-
-  const removeMutation = useMutation({
-    mutationFn: async () => forgetProject(path),
-    onSuccess: async () => {
-      setConfirm(null);
-      await queryClient.invalidateQueries({ queryKey: projectKeys.all });
-      await navigate({ to: "/projects" });
-    },
-  });
-
-  const busy =
-    mutate.isPending ||
-    statusQuery.isFetching ||
-    diffQuery.isFetching ||
-    removeMutation.isPending ||
-    orphanBusy;
-
-  async function runStatus() {
-    setBusyLabel(t("stack.statusLoading"));
-    try {
-      const response = await statusQuery.refetch();
-      if (response.error) throw response.error;
-      setResult({ kind: "status", raw: response.data ?? "" });
-      rememberProject(path);
-    } catch (err) {
-      setResult({ kind: "error", raw: String(err), sticky: true });
-    } finally {
-      setBusyLabel(null);
-    }
-  }
-
-  async function runDiff() {
-    setBusyLabel(t("stack.diffLoading"));
-    try {
-      const response = await diffQuery.refetch();
-      if (response.error) throw response.error;
-      setResult({ kind: "diff", raw: response.data ?? "" });
-      rememberProject(path);
-    } catch (err) {
-      setResult({ kind: "error", raw: String(err), sticky: true });
-    } finally {
-      setBusyLabel(null);
-    }
-  }
-
-  function confirmCopy(): {
-    title: string;
-    message: string;
-    confirmLabel: string;
-    tone: "danger" | "default";
-  } {
-    switch (confirm) {
-      case "up":
-        return {
-          title: t("stack.confirmUpTitle"),
-          message: t("stack.confirmUpMessage"),
-          confirmLabel: t("stack.confirmUpLabel"),
-          tone: "default",
-        };
-      case "apply":
-        return {
-          title: t("stack.confirmApplyTitle"),
-          message: t("stack.confirmApplyMessage"),
-          confirmLabel: t("stack.confirmApplyLabel"),
-          tone: "default",
-        };
-      case "down":
-        return {
-          title: t("stack.confirmDownTitle"),
-          message: t("stack.confirmDownMessage"),
-          confirmLabel: t("stack.confirmDownLabel"),
-          tone: "danger",
-        };
-      case "purge":
-        return {
-          title: t("stack.confirmPurgeTitle"),
-          message: t("stack.confirmPurgeMessage"),
-          confirmLabel: t("stack.confirmPurgeLabel"),
-          tone: "danger",
-        };
-      case "remove":
-      default:
-        return {
-          title: t("stack.confirmRemoveTitle"),
-          message: t("stack.confirmRemoveMessage", { name: title }),
-          confirmLabel: t("stack.confirmRemoveLabel"),
-          tone: "danger",
-        };
-    }
-  }
-
-  function runConfirmed() {
-    if (confirm === "up") mutate.mutate({ command: "up", force: true });
-    else if (confirm === "apply") mutate.mutate({ command: "apply", force: true });
-    else if (confirm === "down") mutate.mutate({ command: "down" });
-    else if (confirm === "purge") mutate.mutate({ command: "down", purge: true });
-    else if (confirm === "remove") removeMutation.mutate();
-    if (confirm !== "remove") setConfirm(null);
-  }
-
-  async function handleOrphanChoice(choice: VmnetOrphanChoice) {
-    if (!orphan) return;
-    setOrphanBusy(true);
-    setOrphanError(null);
-    try {
-      if (choice === "reboot") {
-        await requestHostReboot();
-        setOrphan(null);
-        return;
-      }
-      const result = await recoverOrphanByCidrChange(path, orphan, suggestedCidr);
-      setOrphan(null);
-      setResult({
-        kind: "text",
-        raw: t("stack.orphanRecovery", {
-          old: orphan.cidr,
-          new: result.newCidr,
-          nets: result.networkNames.join(", "),
-        }),
-      });
-      mutate.mutate({ command: "up", force: true });
-    } catch (err) {
-      setOrphanError(String(err));
-    } finally {
-      setOrphanBusy(false);
-    }
-  }
+  const busy = ops.busy || confirm.removePending;
+  const copy = stackConfirmCopy(confirm.kind, title, t);
 
   return (
     <section className={`detail${tab === "topology" ? " detail-topology" : ""}`}>
@@ -381,273 +52,66 @@ export function ProjectDetailPage({ path, tab }: { path: string; tab: ProjectTab
       </ChromeCrumbs>
       <header className="detail-header">
         <div className="detail-heading">
-          {tab === "topology" ? (
-            <>
-              <h2 className="detail-title">{title}</h2>
-              <p className="path detail-path">{path}</p>
-              {project ? (
-                <p className="muted detail-meta">
-                  {t("stack.lastOpened", { date: formatOpenedAt(project.openedAt) })}
-                </p>
-              ) : null}
-            </>
-          ) : tab === "config" ? (
-            <>
-              <h2 className="detail-title">{title}</h2>
-              <p className="path detail-path">{path}</p>
-              <p className="muted detail-meta">{t("stack.configMeta")}</p>
-            </>
-          ) : null}
+          <ProjectDetailHeading
+            tab={tab}
+            title={title}
+            path={path}
+            openedAt={project?.openedAt}
+          />
         </div>
 
         <div className="detail-actions">
-          {tab === "ops" ? (
-            <div
-              className="detail-toolbar"
-              role="toolbar"
-              aria-label={t("stack.toolbarAria")}
-            >
-              <IconButton
-                label={t("stack.diff")}
-                showLabel
-                disabled={busy}
-                tone="quiet"
-                onClick={() => void runDiff()}
-              >
-                <IconDiff />
-              </IconButton>
-              <IconButton
-                label={t("stack.up")}
-                showLabel
-                disabled={busy}
-                tone="quiet"
-                onClick={() => setConfirm("up")}
-              >
-                <IconPlay />
-              </IconButton>
-              <IconButton
-                label={t("stack.apply")}
-                showLabel
-                disabled={busy}
-                tone="primary"
-                onClick={() => setConfirm("apply")}
-              >
-                <IconApply />
-              </IconButton>
-              <IconButton
-                label={t("stack.down")}
-                showLabel
-                disabled={busy}
-                tone="danger"
-                onClick={() => setConfirm("down")}
-              >
-                <IconStop />
-              </IconButton>
-              <IconButton
-                label={t("stack.remove")}
-                showLabel
-                disabled={busy}
-                tone="danger"
-                onClick={() => setConfirm("purge")}
-              >
-                <IconPurge />
-              </IconButton>
-              <IconButton
-                label={t("stack.statusBtn")}
-                disabled={busy}
-                tone="quiet"
-                onClick={() => void runStatus()}
-              >
-                <IconStatus />
-              </IconButton>
-              <span className="toolbar-sep" aria-hidden />
-              <IconButton
-                label={t("stack.removeFromList")}
-                disabled={busy}
-                tone="quiet"
-                onClick={() => setConfirm("remove")}
-              >
-                <IconTrash />
-              </IconButton>
-            </div>
-          ) : tab === "config" ? (
-            <div
-              className="detail-toolbar"
-              role="toolbar"
-              aria-label={t("stack.configToolbarAria")}
-            >
-              <IconButton
-                label={t("stack.removeFromList")}
-                disabled={busy}
-                tone="quiet"
-                onClick={() => setConfirm("remove")}
-              >
-                <IconTrash />
-              </IconButton>
-            </div>
-          ) : (
-            <div
-              className="detail-toolbar"
-              role="toolbar"
-              aria-label={t("stack.topologyToolbarAria")}
-            >
-              <div
-                className="detail-toolbar-slot"
-                ref={setTopologyToolbarHost}
-              />
-              <span className="toolbar-sep" aria-hidden />
-              <IconButton
-                label={t("stack.removeFromList")}
-                disabled={busy}
-                tone="quiet"
-                onClick={() => setConfirm("remove")}
-              >
-                <IconTrash />
-              </IconButton>
-            </div>
-          )}
+          <ProjectDetailToolbar
+            tab={tab}
+            busy={busy}
+            onDiff={() => void ops.runDiff()}
+            onStatus={() => void ops.runStatus()}
+            onConfirm={confirm.request}
+            topologyToolbarRef={setTopologyToolbarHost}
+          />
         </div>
       </header>
 
       {tab === "topology" ? (
-        topologyError ? (
-          <Alert title={t("stack.topologyLoadFail")}>{topologyError}</Alert>
-        ) : (
-          <Suspense fallback={<p>{t("common.loading")}</p>}>
-            <TopologyEditor
-              projectPath={path}
-              toolbarHost={topologyToolbarHost}
-            />
-          </Suspense>
-        )
+        <ProjectTopologyPanel
+          path={path}
+          loadError={topologyError}
+          toolbarHost={topologyToolbarHost}
+        />
       ) : tab === "config" ? (
-        <section>
-          <PageHeader
-            layout="detail"
-            title={t("stack.configTitle")}
-            subtitle={t("stack.configSubtitle")}
-          />
-          <ProjectOidcUplinkSection projectPath={path} />
-        </section>
+        <ProjectConfigPanel path={path} />
       ) : tab === "debug" ? (
         <StackDebugPage stackPath={path} />
       ) : (
-        <>
-      <StackStatusCard
-        title={title}
-        path={path}
-        openedAt={project?.openedAt ?? null}
-        phase={stack.phase}
-        label={stack.label}
-        inventory={stack.inventory}
-        loading={statusQuery.isFetching && !stack.inventory}
-      />
-
-      <ApplyJournalPanel raw={statusQuery.data} path={path} disabled={progress.state.active}
-        onDone={() => {
-          void queryClient.invalidateQueries({ queryKey: queryKeys.diff(path) });
-          void queryClient.invalidateQueries({ queryKey: queryKeys.status(path) });
-          setResult({ kind: "idle", raw: "" });
-        }} />
-
-      <IngressLinksCard
-        ingress={ingress}
-        loading={statusQuery.isLoading && !ingress}
-      />
-
-      {progress.state.active ? (
-        <ApplyProgress
-          visible
-          ordered={progress.ordered}
-          percent={progress.percent}
-          mode={progress.state.mode}
-          error={progress.state.error}
+        <StackOpsPanel
+          title={title}
+          path={path}
+          openedAt={project?.openedAt ?? null}
+          ops={ops}
         />
-      ) : null}
-
-      {progress.state.finished && !progress.state.active ? (
-        <div className="apply-banner" role="status">
-          <span>
-            {progress.state.error
-              ? t("apply.finished.fail", {
-                  mode: progress.state.mode ?? t("apply.modeDefault"),
-                })
-              : t("apply.finished.ok", {
-                  mode: progress.state.mode ?? t("apply.modeDefault"),
-                })}
-          </span>
-          <div className="apply-banner-actions">
-            <Button
-              tone="secondary"
-              className="debug-btn"
-              onClick={() => setLogOpen((open) => !open)}
-            >
-              {logOpen ? t("apply.logOff") : t("apply.logOn")}
-            </Button>
-            <Button
-              tone="secondary"
-              className="debug-btn"
-              onClick={() => {
-                progress.reset();
-                setLogOpen(false);
-              }}
-            >
-              {t("apply.close")}
-            </Button>
-          </div>
-        </div>
-      ) : null}
-
-      {progress.state.active || logOpen ? (
-        <ConsoleLog
-          visible
-          lines={progress.state.lines}
-        />
-      ) : null}
-
-      {!progress.state.active || result.sticky ? (
-        <ResultPanel
-          result={result}
-          busyLabel={busyLabel}
-          stackPath={path}
-          onJournalRecovered={() => {
-            void queryClient.invalidateQueries({ queryKey: queryKeys.diff(path) });
-            void queryClient.invalidateQueries({
-              queryKey: queryKeys.status(path),
-            });
-            setResult({ kind: "idle", raw: "" });
-          }}
-        />
-      ) : null}
-        </>
       )}
 
       <ConfirmDialog
-        open={confirm != null}
-        title={confirmCopy().title}
-        message={confirmCopy().message}
-        confirmLabel={confirmCopy().confirmLabel}
-        tone={confirmCopy().tone}
-        busy={confirm === "remove" ? removeMutation.isPending : mutate.isPending}
+        open={confirm.kind != null}
+        title={copy.title}
+        message={copy.message}
+        confirmLabel={copy.confirmLabel}
+        tone={copy.tone}
+        busy={confirm.kind === "remove" ? confirm.removePending : ops.runPending}
         onCancel={() => {
-          if (!busy) setConfirm(null);
+          if (!busy) confirm.cancel();
         }}
-        onConfirm={runConfirmed}
+        onConfirm={confirm.confirm}
       />
 
       <VmnetOrphanDialog
-        open={orphan != null}
-        orphanedCidr={orphan?.cidr ?? ""}
-        suggestedCidr={suggestedCidr}
-        busy={orphanBusy || mutate.isPending}
-        error={orphanError}
-        onCancel={() => {
-          if (!orphanBusy && !mutate.isPending) {
-            setOrphan(null);
-            setOrphanError(null);
-          }
-        }}
-        onChoose={(choice) => void handleOrphanChoice(choice)}
+        open={ops.orphan.info != null}
+        orphanedCidr={ops.orphan.info?.cidr ?? ""}
+        suggestedCidr={ops.orphan.suggestedCidr}
+        busy={ops.orphan.busy || ops.runPending}
+        error={ops.orphan.error}
+        onCancel={ops.orphan.dismiss}
+        onChoose={(choice) => void ops.orphan.choose(choice)}
       />
     </section>
   );
