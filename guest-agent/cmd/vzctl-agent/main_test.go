@@ -49,8 +49,11 @@ func TestHelloPingVersionHealthExecAndReportIP(t *testing.T) {
 	assertOK(t, hello)
 	result := hello["result"].(map[string]any)
 	caps := result["capabilities"].([]any)
-	if len(caps) != 12 {
-		t.Fatalf("capabilities = %#v", caps)
+	// "systemd" is only advertised when the host runs systemd as PID 1
+	// (e.g. Linux CI runners), so it is excluded from the fixed base set.
+	want := 12 + len(systemdCapabilities())
+	if len(caps) != want {
+		t.Fatalf("capabilities = %#v, want %d entries", caps, want)
 	}
 
 	ping := exchange(t, client, map[string]any{

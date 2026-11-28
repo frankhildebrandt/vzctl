@@ -185,7 +185,7 @@ audit: ## cargo audit/deny (Workspace + Tauri), npm audit (UI + Docs), govulnche
 	$(NPM) --prefix apps/docs audit --audit-level=moderate
 	cd guest-agent && GOOS=linux govulncheck ./...
 
-GO_LINUX_IMAGE ?= golang:1.23
+GO_LINUX_IMAGE ?= golang:1.26
 
 test-agent-linux: ## Guest-Agent-Tests unter Linux mit -race (Docker, Image GO_LINUX_IMAGE)
 	docker run --rm -v "$(CURDIR)/guest-agent:/src" -w /src $(GO_LINUX_IMAGE) go test -race ./...
