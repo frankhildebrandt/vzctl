@@ -498,7 +498,7 @@ fn force_delete_cleans_orphan_without_bundle() {
     std::env::set_var("VZCTL_STATE_DIR", &state);
     assert!(!state.join("vms/mos").exists());
     let missing = delete_vm("mos", false, &socket).unwrap_err();
-    assert_eq!(missing.code, EXIT_INVALID);
+    assert_eq!(missing.code, EXIT_INVALID_INPUT);
 
     let deleted = delete_vm("mos", true, &socket).unwrap();
     assert_eq!(deleted["vm"]["deleted"], true);
@@ -584,7 +584,7 @@ fn exec_parses_interactive_tty_flags() {
         false,
     )
     .unwrap_err();
-    assert_eq!(err.code, EXIT_INVALID);
+    assert_eq!(err.code, EXIT_INVALID_INPUT);
 }
 
 #[test]
@@ -642,7 +642,7 @@ fn parse_logs_and_redact() {
         false,
     )
     .unwrap_err();
-    assert_eq!(err.code, EXIT_INVALID);
+    assert_eq!(err.code, EXIT_INVALID_INPUT);
 
     let filtered = parse(
         [
@@ -675,7 +675,7 @@ fn parse_logs_and_redact() {
         false,
     )
     .unwrap_err();
-    assert_eq!(serial_filter.code, EXIT_INVALID);
+    assert_eq!(serial_filter.code, EXIT_INVALID_INPUT);
 
     let listed = parse(
         ["logs".into(), "web".into(), "--list-sources".into()].into_iter(),
@@ -716,7 +716,7 @@ fn parse_logs_and_redact() {
         false,
     )
     .unwrap_err();
-    assert_eq!(serial_restart.code, EXIT_INVALID);
+    assert_eq!(serial_restart.code, EXIT_INVALID_INPUT);
 
     assert_eq!(redact_log_line("boot ok"), ("boot ok".into(), false));
     assert_eq!(
@@ -727,18 +727,26 @@ fn parse_logs_and_redact() {
         redact_log_line("chpasswd: list"),
         ("[redacted]".into(), true)
     );
+    let filters = [("msg".to_string(), "fail".to_string())];
     assert!(iwatch_logs_path(
         false,
-        50,
-        Some("error"),
-        Some("warn"),
-        None,
-        None,
-        &[("msg".into(), "fail".into())],
+        &LogQuery {
+            tail: 50,
+            q: Some("error"),
+            min_level: Some("warn"),
+            filters: &filters,
+            ..LogQuery::default()
+        },
     )
     .starts_with("/api/logs?limit=50&q=error&minLevel=warn&filter.msg=fail"));
-    assert!(iwatch_logs_path(true, 400, None, None, None, None, &[])
-        .starts_with("/api/logs/sse?tail=400"));
+    assert!(iwatch_logs_path(
+        true,
+        &LogQuery {
+            tail: 400,
+            ..LogQuery::default()
+        }
+    )
+    .starts_with("/api/logs/sse?tail=400"));
 }
 
 #[test]
@@ -754,17 +762,17 @@ fn logs_reads_serial_tail() {
     std::env::set_var("VZCTL_STATE_DIR", &state);
     std::env::set_var("VZCTL_LOGS_DIR", &logs);
     let envelope = logs_vm(
-        "web",
-        false,
-        3,
-        "serial",
-        false,
-        None,
-        None,
-        None,
-        None,
-        &[],
-        false,
+        &LogsRequest {
+            id: "web",
+            source: "serial",
+            follow: false,
+            list_sources: false,
+            restart: false,
+            query: LogQuery {
+                tail: 3,
+                ..LogQuery::default()
+            },
+        },
         Path::new("/tmp/vzctl-missing.sock"),
     )
     .unwrap();

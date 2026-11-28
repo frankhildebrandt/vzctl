@@ -1,4 +1,22 @@
 use super::*;
+use crate::cloud_init::{
+    append_ca_inject_files, append_ca_trust_update_command, base64url_unpadded, cloud_init_fqdn,
+    render_cloud_init_network_config, summarize_cloud_init,
+};
+use crate::doctor::{
+    doctor_json, filesystem_for_mount_point, filesystem_type, has_virtualization_entitlement,
+    parse_df_available_kib, parse_doctor_options, resilience_doctor_status, resolver_points_to,
+    supervisor_edge_remediation,
+};
+use crate::events::{parse_events_options, valid_event_filter};
+use crate::image_cli::{
+    image_pull_json, image_seal_json, parse_image_pull_options, parse_image_seal_options,
+    resolve_image_input, seal_image_in_dir,
+};
+use crate::vm_create::{
+    create_vm_bundle_in_dirs, parse_memory_mib, parse_vm_create_options, resolve_create_vm_id,
+    valid_vm_id, vm_create_json, vm_id_basename,
+};
 
 #[test]
 fn ca_nocloud_assets_include_privileged_installer_and_trust_update() {
@@ -112,22 +130,22 @@ fn doctor_warns_for_external_network_state_but_fails_internal_dataplane() {
 fn stable_exit_code_mapping_matches_cli_contract() {
     assert_eq!(EXIT_USAGE, 2);
     assert_eq!(EXIT_INVALID_INPUT, 3);
-    assert_eq!(EXIT_INCOMPLETE_JOURNAL, 5);
-    assert_eq!(EXIT_LEASE_HELD, 6);
-    assert_eq!(EXIT_SUPERVISOR_UNHEALTHY, 10);
+    assert_eq!(crate::exit::EXIT_INCOMPLETE_JOURNAL, 5);
+    assert_eq!(crate::exit::EXIT_LEASE_HELD, 6);
+    assert_eq!(EXIT_SUPERVISOR, 10);
     assert_eq!(EXIT_HOST_UNSUPPORTED, 11);
     assert_eq!(EXIT_UNAVAILABLE, 12);
-    assert_eq!(EXIT_IMAGE_CUSTOMIZE_FAILED, 13);
-    assert_eq!(EXIT_IMAGE_INVARIANT_FAILED, 14);
-    assert_eq!(EXIT_IMAGE_STATE_FAILED, 15);
-    assert_eq!(EXIT_VM_DISK_PREP_FAILED, 16);
-    assert_eq!(network::EXIT_NETWORK, 17);
-    assert_eq!(route::EXIT_ROUTE, 18);
-    assert_eq!(dns::EXIT_RESOLVER, 19);
-    assert_eq!(dns::EXIT_DNS_QUERY, 20);
-    assert_eq!(image::EXIT_IMAGE_NETWORK, 21);
-    assert_eq!(image::EXIT_IMAGE_CHECKSUM, 22);
-    assert_eq!(image::EXIT_IMAGE_ARCH, 23);
+    assert_eq!(EXIT_IMAGE_CUSTOMIZE, 13);
+    assert_eq!(EXIT_IMAGE_INVARIANT, 14);
+    assert_eq!(EXIT_IMAGE_STATE, 15);
+    assert_eq!(EXIT_VM_DISK, 16);
+    assert_eq!(crate::exit::EXIT_NETWORK, 17);
+    assert_eq!(crate::exit::EXIT_ROUTE, 18);
+    assert_eq!(crate::exit::EXIT_RESOLVER, 19);
+    assert_eq!(crate::exit::EXIT_DNS_QUERY, 20);
+    assert_eq!(crate::exit::EXIT_IMAGE_NETWORK, 21);
+    assert_eq!(crate::exit::EXIT_IMAGE_CHECKSUM, 22);
+    assert_eq!(crate::exit::EXIT_IMAGE_ARCH, 23);
 }
 
 #[test]
@@ -981,7 +999,7 @@ fn non_apfs_refuses_to_copy_the_shared_base_image() {
     )
     .unwrap_err();
 
-    assert_eq!(failure.code, EXIT_VM_DISK_PREP_FAILED);
+    assert_eq!(failure.code, EXIT_VM_DISK);
     assert!(failure.message.contains("APFS"));
     assert!(backend.calls().is_empty());
     fs::remove_dir_all(directory).unwrap();
@@ -1110,7 +1128,7 @@ fn clonefile_failure_is_exit_16_and_removes_partial_bundle() {
     )
     .unwrap_err();
 
-    assert_eq!(failure.code, EXIT_VM_DISK_PREP_FAILED);
+    assert_eq!(failure.code, EXIT_VM_DISK);
     assert!(failure.message.contains("clonefile failed"));
     assert!(!vms_directory.join("web").exists());
     assert_eq!(
@@ -1471,22 +1489,22 @@ impl RecordingSealBackend {
 }
 
 impl ImageSealBackend for RecordingSealBackend {
-    fn inspect_format(&self, _path: &Path) -> Result<String, SealFailure> {
+    fn inspect_format(&self, _path: &Path) -> Result<String, Failure> {
         self.calls.borrow_mut().push("inspect");
         Ok(self.image_format.clone())
     }
 
-    fn verify_preserved(&self, _path: &Path, _image_format: &str) -> Result<(), SealFailure> {
+    fn verify_preserved(&self, _path: &Path, _image_format: &str) -> Result<(), Failure> {
         self.calls.borrow_mut().push("preserved");
         Ok(())
     }
 
-    fn customize(&self, _path: &Path, _image_format: &str) -> Result<(), SealFailure> {
+    fn customize(&self, _path: &Path, _image_format: &str) -> Result<(), Failure> {
         self.calls.borrow_mut().push("customize");
         Ok(())
     }
 
-    fn verify_clone_safe(&self, _path: &Path, _image_format: &str) -> Result<(), SealFailure> {
+    fn verify_clone_safe(&self, _path: &Path, _image_format: &str) -> Result<(), Failure> {
         self.calls.borrow_mut().push("clone-safe");
         Ok(())
     }

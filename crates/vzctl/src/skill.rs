@@ -3,8 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const EXIT_USAGE: u8 = 2;
-const EXIT_INVALID: u8 = 3;
+use crate::exit::{EXIT_INVALID_INPUT, EXIT_USAGE};
 
 const SKILL_DIR_NAME: &str = "vzctl";
 const FILES: &[(&str, &str)] = &[
@@ -38,7 +37,7 @@ pub(crate) fn command(args: impl Iterator<Item = String>) -> ExitCode {
             Ok(path) => install(&path),
             Err(message) => {
                 eprintln!("{message}");
-                ExitCode::from(EXIT_INVALID)
+                ExitCode::from(EXIT_INVALID_INPUT)
             }
         },
         Err(message) => {
@@ -99,13 +98,13 @@ fn global_skill_dir() -> Result<PathBuf, String> {
 fn install(dir: &Path) -> ExitCode {
     if let Err(error) = fs::create_dir_all(dir) {
         eprintln!("cannot create {}: {error}", dir.display());
-        return ExitCode::from(EXIT_INVALID);
+        return ExitCode::from(EXIT_INVALID_INPUT);
     }
     for (name, body) in FILES {
         let path = dir.join(name);
         if let Err(error) = fs::write(&path, body) {
             eprintln!("cannot write {}: {error}", path.display());
-            return ExitCode::from(EXIT_INVALID);
+            return ExitCode::from(EXIT_INVALID_INPUT);
         }
     }
     let names: Vec<&str> = FILES.iter().map(|(name, _)| *name).collect();

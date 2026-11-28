@@ -1,17 +1,13 @@
+use crate::exit::{EXIT_INVALID_INPUT, EXIT_NETWORK, EXIT_SUPERVISOR, EXIT_USAGE};
+use crate::failure::Failure;
+use crate::supervisor_rpc::{self, ExitPolicy, Timeouts};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
 use std::net::Ipv4Addr;
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Duration;
 
 const API_VERSION: &str = "vzctl.dev/v1";
-const EXIT_USAGE: u8 = 2;
-const EXIT_INVALID: u8 = 3;
-const EXIT_SUPERVISOR: u8 = 10;
-pub(crate) const EXIT_NETWORK: u8 = 17;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Format {
@@ -62,12 +58,6 @@ struct Metadata {
 struct Options {
     operation: Operation,
     format: Format,
-}
-
-#[derive(Debug)]
-pub(crate) struct Failure {
-    pub(crate) code: u8,
-    pub(crate) message: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -435,58 +425,12 @@ fn requested_format(args: &[String]) -> Format {
         .unwrap_or(Format::Human)
 }
 
+const NETWORK_RPC: ExitPolicy =
+    ExitPolicy::domain(EXIT_SUPERVISOR, EXIT_NETWORK, "network operation failed");
+
 fn rpc(socket_path: &Path, method: &str, params: Value) -> Result<Value, Failure> {
-    let mut stream = UnixStream::connect(socket_path).map_err(|error| Failure {
-        code: EXIT_SUPERVISOR,
-        message: format!("supervisor socket {}: {error}", socket_path.display()),
-    })?;
-    let timeout = Some(Duration::from_secs(5));
-    stream
-        .set_read_timeout(timeout)
-        .and_then(|_| stream.set_write_timeout(timeout))
-        .map_err(|error| Failure {
-            code: EXIT_SUPERVISOR,
-            message: format!("supervisor timeout setup: {error}"),
-        })?;
-    let request = json!({
-        "jsonrpc": "2.0",
-        "method": method,
-        "params": params,
-        "id": 1,
-    });
-    writeln!(stream, "{request}").map_err(|error| Failure {
-        code: EXIT_SUPERVISOR,
-        message: format!("supervisor request: {error}"),
-    })?;
-    let mut line = String::new();
-    BufReader::new(stream)
-        .read_line(&mut line)
-        .map_err(|error| Failure {
-            code: EXIT_SUPERVISOR,
-            message: format!("supervisor response: {error}"),
-        })?;
-    let response: Value = serde_json::from_str(&line).map_err(|error| Failure {
-        code: EXIT_SUPERVISOR,
-        message: format!("invalid supervisor response: {error}"),
-    })?;
-    if let Some(error) = response.get("error") {
-        let rpc_code = error["code"].as_i64().unwrap_or(-32031);
-        return Err(Failure {
-            code: if rpc_code == -32602 {
-                EXIT_INVALID
-            } else {
-                EXIT_NETWORK
-            },
-            message: error["message"]
-                .as_str()
-                .unwrap_or("network operation failed")
-                .to_string(),
-        });
-    }
-    response.get("result").cloned().ok_or_else(|| Failure {
-        code: EXIT_SUPERVISOR,
-        message: "supervisor response has no result".to_string(),
-    })
+    supervisor_rpc::call(socket_path, method, params, Timeouts::secs(5))
+        .map_err(|error| error.into_failure(&NETWORK_RPC))
 }
 
 pub(crate) fn ensure_vm_network(
@@ -813,7 +757,7 @@ fn usage(message: impl Into<String>) -> Failure {
 
 fn invalid(message: impl Into<String>) -> Failure {
     Failure {
-        code: EXIT_INVALID,
+        code: EXIT_INVALID_INPUT,
         message: message.into(),
     }
 }
@@ -1002,7 +946,7 @@ mod tests {
         ]
         .into_iter()
         .map(str::to_string);
-        assert_eq!(parse(bridged).unwrap_err().code, EXIT_INVALID);
+        assert_eq!(parse(bridged).unwrap_err().code, EXIT_INVALID_INPUT);
         let bad_label = [
             "attach",
             "web",
@@ -1015,15 +959,15 @@ mod tests {
         ]
         .into_iter()
         .map(str::to_string);
-        assert_eq!(parse(bad_label).unwrap_err().code, EXIT_INVALID);
+        assert_eq!(parse(bad_label).unwrap_err().code, EXIT_INVALID_INPUT);
         let noncanonical = ["create", "dmz", "--cidr", "10.80.0.1/24"]
             .into_iter()
             .map(str::to_string);
-        assert_eq!(parse(noncanonical).unwrap_err().code, EXIT_INVALID);
+        assert_eq!(parse(noncanonical).unwrap_err().code, EXIT_INVALID_INPUT);
         let invalid_ip = ["attach", "web", "--network", "dmz", "--ip", "not-an-ip"]
             .into_iter()
             .map(str::to_string);
-        assert_eq!(parse(invalid_ip).unwrap_err().code, EXIT_INVALID);
+        assert_eq!(parse(invalid_ip).unwrap_err().code, EXIT_INVALID_INPUT);
     }
 
     #[test]

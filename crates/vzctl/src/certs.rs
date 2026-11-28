@@ -7,6 +7,7 @@ use rcgen::{
 
 mod profile;
 mod upgrade;
+use crate::exit::{EXIT_INVALID_INPUT, EXIT_SUPERVISOR, EXIT_USAGE};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -18,9 +19,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use time::{Duration, OffsetDateTime};
 
 const API_VERSION: &str = "vzctl.dev/v1";
-const EXIT_USAGE: u8 = 2;
-const EXIT_INVALID: u8 = 3;
-const EXIT_FAILED: u8 = 10;
 
 /// DNS zones the local root may sign for (RFC 5280 NameConstraints, F58).
 pub(crate) const PERMITTED_DNS_ZONES: &[&str] = &["vz.test", "localhost"];
@@ -101,7 +99,7 @@ pub(crate) fn command(args: impl Iterator<Item = String>, state_dir: &Path) -> E
                     emit_ok(format, "certs.mint", info);
                     ExitCode::SUCCESS
                 }
-                Err(message) => fail(format, "certs.mint", EXIT_FAILED, message),
+                Err(message) => fail(format, "certs.mint", EXIT_SUPERVISOR, message),
             },
             Err(message) => fail(requested, "certs.mint", EXIT_USAGE, message),
         },
@@ -116,7 +114,7 @@ pub(crate) fn command(args: impl Iterator<Item = String>, state_dir: &Path) -> E
                     emit_ok(format, "certs.fingerprint", info);
                     ExitCode::SUCCESS
                 }
-                Err(message) => fail(format, "certs.fingerprint", EXIT_INVALID, message),
+                Err(message) => fail(format, "certs.fingerprint", EXIT_INVALID_INPUT, message),
             },
             Err(message) => fail(requested, "certs.fingerprint", EXIT_USAGE, message),
         },
@@ -165,7 +163,7 @@ fn ca_command(args: impl Iterator<Item = String>, state_dir: &Path) -> ExitCode 
                     emit_ok(format, "certs.ca.init", info);
                     ExitCode::SUCCESS
                 }
-                Err(message) => fail(format, "certs.ca.init", EXIT_FAILED, message),
+                Err(message) => fail(format, "certs.ca.init", EXIT_SUPERVISOR, message),
             },
             Err(message) => fail(requested, "certs.ca.init", EXIT_USAGE, message),
         },
@@ -202,7 +200,7 @@ fn ca_command(args: impl Iterator<Item = String>, state_dir: &Path) -> ExitCode 
                         emit_ok(format, "certs.ca.upgrade", info);
                         ExitCode::SUCCESS
                     }
-                    Err(message) => fail(format, "certs.ca.upgrade", EXIT_FAILED, message),
+                    Err(message) => fail(format, "certs.ca.upgrade", EXIT_SUPERVISOR, message),
                 },
                 Err(message) => fail(requested, "certs.ca.upgrade", EXIT_USAGE, message),
             }
@@ -213,7 +211,7 @@ fn ca_command(args: impl Iterator<Item = String>, state_dir: &Path) -> ExitCode 
                     emit_ok(format, "certs.ca.install", info);
                     ExitCode::SUCCESS
                 }
-                Err(message) => fail(format, "certs.ca.install", EXIT_FAILED, message),
+                Err(message) => fail(format, "certs.ca.install", EXIT_SUPERVISOR, message),
             },
             Err(message) => fail(requested, "certs.ca.install", EXIT_USAGE, message),
         },

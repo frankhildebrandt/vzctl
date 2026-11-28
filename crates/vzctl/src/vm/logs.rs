@@ -1,40 +1,35 @@
 use super::*;
 
-// Flat CLI-option plumbing; bundling into a struct is phase-2 refactoring (#87).
-#[allow(clippy::too_many_arguments)]
-pub(super) fn logs_vm(
-    id: &str,
-    follow: bool,
-    tail: usize,
-    source: &str,
-    list_sources: bool,
-    q: Option<&str>,
-    min_level: Option<&str>,
-    group_field: Option<&str>,
-    group_value: Option<&str>,
-    filters: &[(String, String)],
-    restart: bool,
-    socket_path: &Path,
-) -> Result<Value, Failure> {
-    if list_sources {
-        return list_log_sources(id, socket_path);
+/// Guest log filters, mapped onto iwatch `/api/logs` query parameters.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct LogQuery<'a> {
+    pub(super) tail: usize,
+    pub(super) q: Option<&'a str>,
+    pub(super) min_level: Option<&'a str>,
+    pub(super) group_field: Option<&'a str>,
+    pub(super) group_value: Option<&'a str>,
+    pub(super) filters: &'a [(String, String)],
+}
+
+/// One `vzctl vm logs` invocation.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LogsRequest<'a> {
+    pub(super) id: &'a str,
+    pub(super) source: &'a str,
+    pub(super) follow: bool,
+    pub(super) list_sources: bool,
+    pub(super) restart: bool,
+    pub(super) query: LogQuery<'a>,
+}
+
+pub(super) fn logs_vm(request: &LogsRequest<'_>, socket_path: &Path) -> Result<Value, Failure> {
+    if request.list_sources {
+        return list_log_sources(request.id, socket_path);
     }
-    if source != "serial" {
-        return guest_logs_vm(
-            id,
-            source,
-            follow,
-            tail,
-            q,
-            min_level,
-            group_field,
-            group_value,
-            filters,
-            restart,
-            socket_path,
-        );
+    if request.source != "serial" {
+        return guest_logs_vm(request, socket_path);
     }
-    logs_serial_vm(id, follow, tail)
+    logs_serial_vm(request.id, request.follow, request.query.tail)
 }
 
 pub(super) fn logs_serial_vm(id: &str, follow: bool, tail: usize) -> Result<Value, Failure> {
@@ -42,7 +37,7 @@ pub(super) fn logs_serial_vm(id: &str, follow: bool, tail: usize) -> Result<Valu
     let bundle = bundle_path(id);
     if !bundle.join("vm.json").is_file() {
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("VM bundle not found: {}", bundle.display()),
         ));
     }
@@ -318,26 +313,23 @@ pub(super) fn restart_guest_log_source(
     Ok(())
 }
 
-// Flat CLI-option plumbing; bundling into a struct is phase-2 refactoring (#87).
-#[allow(clippy::too_many_arguments)]
 pub(super) fn guest_logs_vm(
-    id: &str,
-    source: &str,
-    follow: bool,
-    tail: usize,
-    q: Option<&str>,
-    min_level: Option<&str>,
-    group_field: Option<&str>,
-    group_value: Option<&str>,
-    filters: &[(String, String)],
-    restart: bool,
+    request: &LogsRequest<'_>,
     socket_path: &Path,
 ) -> Result<Value, Failure> {
+    let LogsRequest {
+        id,
+        source,
+        follow,
+        restart,
+        query,
+        ..
+    } = *request;
     validate_vm_id(id)?;
     if restart {
         if log_source_kind(id, source, socket_path).as_deref() == Some("journald") {
             return Err(Failure::new(
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
                 format!("cannot restart journald source {source}"),
             ));
         }
@@ -360,17 +352,7 @@ pub(super) fn guest_logs_vm(
         }
     }
     if follow {
-        follow_guest_logs(
-            id,
-            source,
-            tail,
-            q,
-            min_level,
-            group_field,
-            group_value,
-            filters,
-            socket_path,
-        )?;
+        follow_guest_logs(id, source, &query, socket_path)?;
         return Ok(json!({
             "apiVersion": API_VERSION,
             "command": "vm.logs",
@@ -384,7 +366,7 @@ pub(super) fn guest_logs_vm(
         }));
     }
 
-    let path = iwatch_logs_path(false, tail, q, min_level, group_field, group_value, filters);
+    let path = iwatch_logs_path(false, &query);
     let result = rpc(
         socket_path,
         "vm.agent.services.http",
@@ -424,20 +406,13 @@ pub(super) fn guest_logs_vm(
     }))
 }
 
-// Flat CLI-option plumbing; bundling into a struct is phase-2 refactoring (#87).
-#[allow(clippy::too_many_arguments)]
 pub(super) fn follow_guest_logs(
     id: &str,
     source: &str,
-    tail: usize,
-    q: Option<&str>,
-    min_level: Option<&str>,
-    group_field: Option<&str>,
-    group_value: Option<&str>,
-    filters: &[(String, String)],
+    query: &LogQuery<'_>,
     socket_path: &Path,
 ) -> Result<(), Failure> {
-    let path = iwatch_logs_path(true, tail, q, min_level, group_field, group_value, filters);
+    let path = iwatch_logs_path(true, query);
     let result = rpc(
         socket_path,
         "vm.agent.services.stream",
@@ -521,15 +496,15 @@ pub(super) fn decode_services_body(result: &Value) -> Result<Vec<u8>, Failure> {
         .map_err(|error| Failure::new(EXIT_GUEST, format!("invalid guest log body: {error}")))
 }
 
-pub(super) fn iwatch_logs_path(
-    sse: bool,
-    tail: usize,
-    q: Option<&str>,
-    min_level: Option<&str>,
-    group_field: Option<&str>,
-    group_value: Option<&str>,
-    filters: &[(String, String)],
-) -> String {
+pub(super) fn iwatch_logs_path(sse: bool, query: &LogQuery<'_>) -> String {
+    let LogQuery {
+        tail,
+        q,
+        min_level,
+        group_field,
+        group_value,
+        filters,
+    } = *query;
     let mut path = if sse {
         "/api/logs/sse".to_string()
     } else {

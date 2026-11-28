@@ -1,23 +1,28 @@
 use serde_json::{json, Value};
 use serde_yaml::Value as YamlValue;
 use std::collections::BTreeSet;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::fs;
+use std::io;
+use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+
+mod bind_helper;
+mod resolver;
+mod wire;
+
+use crate::exit::{EXIT_DNS_QUERY, EXIT_INVALID_INPUT, EXIT_RESOLVER, EXIT_SUPERVISOR, EXIT_USAGE};
+use crate::failure::Failure;
+use crate::supervisor_rpc::{self, ExitPolicy, Timeouts};
+use bind_helper::{install_bind_helper, uninstall_bind_helper};
+use resolver::{install, uninstall};
+use wire::{build_query, execute_query, rcode_name, transaction_id, QueryResponse, QueryType};
 
 const API_VERSION: &str = "vzctl.dev/v1";
 const DEFAULT_CONFIG: &str = "hypernetwork.config.yaml";
 const DEFAULT_DNS_PORT: u16 = 15353;
-const EXIT_USAGE: u8 = 2;
-const EXIT_INVALID: u8 = 3;
-const EXIT_SUPERVISOR: u8 = 10;
-pub(crate) const EXIT_RESOLVER: u8 = 19;
-pub(crate) const EXIT_DNS_QUERY: u8 = 20;
 pub(crate) const BIND_HELPER_LABEL: &str = "com.vzctl.dns-bind";
 pub(crate) const BIND_HELPER_LIBEXEC: &str = "/usr/local/libexec/vzctl/vz-dns-bind";
 pub(crate) const BIND_HELPER_MARKER: &str = "/usr/local/libexec/vzctl/dns-bind.managed";
@@ -71,31 +76,6 @@ impl Action {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum QueryType {
-    A,
-    Aaaa,
-    Ptr,
-}
-
-impl QueryType {
-    fn code(self) -> u16 {
-        match self {
-            Self::A => 1,
-            Self::Aaaa => 28,
-            Self::Ptr => 12,
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::A => "A",
-            Self::Aaaa => "AAAA",
-            Self::Ptr => "PTR",
-        }
-    }
-}
-
 #[derive(Debug, Eq, PartialEq)]
 struct Options {
     action: Action,
@@ -134,21 +114,6 @@ impl Change {
             Self::Unchanged => "unchanged",
             Self::Removed => "removed",
             Self::Absent => "absent",
-        }
-    }
-}
-
-#[derive(Debug)]
-struct Failure {
-    code: u8,
-    message: String,
-}
-
-impl Failure {
-    fn new(code: u8, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
         }
     }
 }
@@ -309,7 +274,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, Failure> {
                 }
                 let value = next_value(&mut args, "--allow-uid requires a numeric uid")?;
                 let parsed = value.parse::<u32>().map_err(|_| {
-                    Failure::new(EXIT_INVALID, format!("invalid --allow-uid: {value}"))
+                    Failure::new(EXIT_INVALID_INPUT, format!("invalid --allow-uid: {value}"))
                 })?;
                 if allow_uid.replace(parsed).is_some() {
                     return Err(Failure::new(
@@ -332,7 +297,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, Failure> {
                     "PTR" => QueryType::Ptr,
                     _ => {
                         return Err(Failure::new(
-                            EXIT_INVALID,
+                            EXIT_INVALID_INPUT,
                             format!("unsupported DNS query type: {value}"),
                         ))
                     }
@@ -395,7 +360,7 @@ fn resolve_scope(options: &Options) -> Result<Scope, Failure> {
     let config_exists = config.is_file();
     if options.config_explicit && !config_exists {
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("config does not exist: {}", options.config.display()),
         ));
     }
@@ -407,7 +372,7 @@ fn resolve_scope(options: &Options) -> Result<Scope, Failure> {
     if let (Some(explicit), Some(configured)) = (&options.project, &config_project) {
         if explicit != configured {
             return Err(Failure::new(
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
                 format!(
                     "--project {explicit} does not match spec.project {configured} in {}",
                     config.display()
@@ -417,7 +382,7 @@ fn resolve_scope(options: &Options) -> Result<Scope, Failure> {
     }
     let project = options.project.clone().or(config_project).ok_or_else(|| {
         Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("no --project and no {DEFAULT_CONFIG}"),
         )
     })?;
@@ -425,7 +390,7 @@ fn resolve_scope(options: &Options) -> Result<Scope, Failure> {
     let owner = if config_exists {
         let canonical = fs::canonicalize(&config).map_err(|error| {
             Failure::new(
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
                 format!("cannot resolve config {}: {error}", config.display()),
             )
         })?;
@@ -442,13 +407,13 @@ fn resolve_scope(options: &Options) -> Result<Scope, Failure> {
 fn project_from_config(path: &Path) -> Result<String, Failure> {
     let text = fs::read_to_string(path).map_err(|error| {
         Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("cannot read config {}: {error}", path.display()),
         )
     })?;
     let document: YamlValue = serde_yaml::from_str(&text).map_err(|error| {
         Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("cannot parse config {}: {error}", path.display()),
         )
     })?;
@@ -460,7 +425,7 @@ fn project_from_config(path: &Path) -> Result<String, Failure> {
         .map(str::to_string)
         .ok_or_else(|| {
             Failure::new(
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
                 format!("config {} has no spec.project", path.display()),
             )
         })
@@ -486,13 +451,13 @@ fn resolve_reverse_zones(options: &Options) -> Result<BTreeSet<String>, Failure>
 fn cidrs_from_config(path: &Path) -> Result<Vec<String>, Failure> {
     let text = fs::read_to_string(path).map_err(|error| {
         Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("cannot read config {}: {error}", path.display()),
         )
     })?;
     let document: YamlValue = serde_yaml::from_str(&text).map_err(|error| {
         Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("cannot parse config {}: {error}", path.display()),
         )
     })?;
@@ -519,7 +484,7 @@ fn cidrs_from_config(path: &Path) -> Result<Vec<String>, Failure> {
 fn reverse_zones_for_cidr(cidr: &str) -> Result<Vec<String>, Failure> {
     let invalid = || {
         Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("invalid IPv4 CIDR {cidr}; prefix must be /8 through /30"),
         )
     };
@@ -538,7 +503,7 @@ fn reverse_zones_for_cidr(cidr: &str) -> Result<Vec<String>, Failure> {
     let mask = u32::MAX << (32 - prefix);
     if network & mask != network {
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("CIDR must use its network address: {cidr}"),
         ));
     }
@@ -581,7 +546,7 @@ fn validate_project(project: &str) -> Result<(), Failure> {
         Ok(())
     } else {
         Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             "project must be a lowercase DNS label (a-z, 0-9, hyphen; max 63 characters)",
         ))
     }
@@ -593,33 +558,18 @@ fn dns_port() -> Result<u16, Failure> {
             .parse::<u16>()
             .ok()
             .filter(|port| *port > 0)
-            .ok_or_else(|| Failure::new(EXIT_INVALID, format!("invalid VZCTL_DNS_PORT: {value}"))),
+            .ok_or_else(|| {
+                Failure::new(
+                    EXIT_INVALID_INPUT,
+                    format!("invalid VZCTL_DNS_PORT: {value}"),
+                )
+            }),
         Err(std::env::VarError::NotPresent) => Ok(DEFAULT_DNS_PORT),
         Err(error) => Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("invalid VZCTL_DNS_PORT: {error}"),
         )),
     }
-}
-
-#[derive(Debug, Eq, PartialEq)]
-struct DnsAnswer {
-    name: String,
-    record_type: String,
-    class: String,
-    ttl: u32,
-    data: String,
-}
-
-#[derive(Debug, Eq, PartialEq)]
-struct QueryResponse {
-    name: String,
-    query_type: QueryType,
-    server: String,
-    rcode: u8,
-    authoritative: bool,
-    truncated: bool,
-    answers: Vec<DnsAnswer>,
 }
 
 fn query_command(options: &Options) -> ExitCode {
@@ -730,54 +680,11 @@ fn dns_status(socket_path: &Path) -> Result<Value, Failure> {
     rpc(socket_path, "dns.status", json!({}))
 }
 
+const DNS_RPC: ExitPolicy = ExitPolicy::uniform(EXIT_SUPERVISOR, "supervisor rpc error");
+
 fn rpc(socket_path: &Path, method: &str, params: Value) -> Result<Value, Failure> {
-    let mut stream = UnixStream::connect(socket_path).map_err(|error| {
-        Failure::new(
-            EXIT_SUPERVISOR,
-            format!("supervisor socket {}: {error}", socket_path.display()),
-        )
-    })?;
-    let timeout = Some(Duration::from_secs(5));
-    stream
-        .set_read_timeout(timeout)
-        .and_then(|_| stream.set_write_timeout(timeout))
-        .map_err(|error| {
-            Failure::new(
-                EXIT_SUPERVISOR,
-                format!("supervisor timeout setup: {error}"),
-            )
-        })?;
-    let request = json!({
-        "jsonrpc": "2.0",
-        "method": method,
-        "params": params,
-        "id": 1,
-    });
-    writeln!(stream, "{request}")
-        .map_err(|error| Failure::new(EXIT_SUPERVISOR, format!("supervisor request: {error}")))?;
-    let mut line = String::new();
-    BufReader::new(stream)
-        .read_line(&mut line)
-        .map_err(|error| Failure::new(EXIT_SUPERVISOR, format!("supervisor response: {error}")))?;
-    let response: Value = serde_json::from_str(&line).map_err(|error| {
-        Failure::new(
-            EXIT_SUPERVISOR,
-            format!("invalid supervisor response: {error}"),
-        )
-    })?;
-    if let Some(error) = response.get("error") {
-        return Err(Failure::new(
-            EXIT_SUPERVISOR,
-            error["message"]
-                .as_str()
-                .unwrap_or("supervisor rpc error")
-                .to_string(),
-        ));
-    }
-    response
-        .get("result")
-        .cloned()
-        .ok_or_else(|| Failure::new(EXIT_SUPERVISOR, "supervisor response has no result"))
+    supervisor_rpc::call(socket_path, method, params, Timeouts::secs(5))
+        .map_err(|error| error.into_failure(&DNS_RPC))
 }
 
 /// Resolve A records via the host listener. Empty vec means NXDOMAIN/no answers.
@@ -791,758 +698,6 @@ pub(crate) fn lookup_a_addresses(name: &str) -> Result<Vec<String>, String> {
             .collect()),
         Ok(_) => Err(format!("host DNS lookup for {name} failed")),
         Err(failure) => Err(failure.message),
-    }
-}
-
-fn execute_query(
-    name: &str,
-    query_type: QueryType,
-    server: &str,
-) -> Result<QueryResponse, Failure> {
-    let canonical_name = validate_query_name(name)?;
-    let server_address = server.parse::<SocketAddr>().map_err(|_| {
-        Failure::new(
-            EXIT_INVALID,
-            format!("invalid DNS server {server}; expected IP:port"),
-        )
-    })?;
-    if server_address.port() == 0 {
-        return Err(Failure::new(
-            EXIT_INVALID,
-            format!("invalid DNS server {server}; port must be greater than zero"),
-        ));
-    }
-    let transaction_id = transaction_id();
-    let request = build_query(transaction_id, &canonical_name, query_type);
-    let bind_address = match server_address.ip() {
-        IpAddr::V4(_) => "0.0.0.0:0",
-        IpAddr::V6(_) => "[::]:0",
-    };
-    let socket = UdpSocket::bind(bind_address)
-        .map_err(|error| dns_query_failure(server, "create UDP socket", error))?;
-    socket
-        .set_read_timeout(Some(DNS_TIMEOUT))
-        .map_err(|error| dns_query_failure(server, "set UDP timeout", error))?;
-    socket
-        .connect(server_address)
-        .map_err(|error| dns_query_failure(server, "connect UDP socket", error))?;
-    socket
-        .send(&request)
-        .map_err(|error| dns_query_failure(server, "send UDP query", error))?;
-
-    let mut buffer = [0_u8; u16::MAX as usize];
-    let count = socket
-        .recv(&mut buffer)
-        .map_err(|error| dns_query_failure(server, "receive UDP response", error))?;
-    parse_response(
-        &buffer[..count],
-        transaction_id,
-        &canonical_name,
-        query_type,
-        server,
-    )
-}
-
-fn validate_query_name(name: &str) -> Result<String, Failure> {
-    let canonical = name.trim_end_matches('.').to_ascii_lowercase();
-    let valid = !canonical.is_empty()
-        && canonical.len() <= 253
-        && canonical.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && label
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-        });
-    if valid {
-        Ok(canonical)
-    } else {
-        Err(Failure::new(
-            EXIT_INVALID,
-            "DNS name must contain non-empty ASCII labels of at most 63 characters",
-        ))
-    }
-}
-
-fn transaction_id() -> u16 {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .subsec_nanos();
-    (nanos as u16) ^ (std::process::id() as u16)
-}
-
-fn build_query(transaction_id: u16, name: &str, query_type: QueryType) -> Vec<u8> {
-    let mut packet = Vec::with_capacity(DNS_HEADER_LENGTH + name.len() + 6);
-    append_u16(&mut packet, transaction_id);
-    append_u16(&mut packet, 0x0100);
-    append_u16(&mut packet, 1);
-    append_u16(&mut packet, 0);
-    append_u16(&mut packet, 0);
-    append_u16(&mut packet, 0);
-    for label in name.split('.') {
-        packet.push(label.len() as u8);
-        packet.extend_from_slice(label.as_bytes());
-    }
-    packet.push(0);
-    append_u16(&mut packet, query_type.code());
-    append_u16(&mut packet, 1);
-    packet
-}
-
-fn parse_response(
-    packet: &[u8],
-    transaction_id: u16,
-    query_name: &str,
-    query_type: QueryType,
-    server: &str,
-) -> Result<QueryResponse, Failure> {
-    if packet.len() < DNS_HEADER_LENGTH {
-        return Err(protocol_failure(
-            server,
-            "response is shorter than DNS header",
-        ));
-    }
-    if read_u16(packet, 0) != Some(transaction_id) {
-        return Err(protocol_failure(
-            server,
-            "response transaction ID does not match",
-        ));
-    }
-    let flags = read_u16(packet, 2).expect("header length checked");
-    if flags & 0x8000 == 0 {
-        return Err(protocol_failure(server, "packet is not a DNS response"));
-    }
-    let question_count = read_u16(packet, 4).expect("header length checked") as usize;
-    let answer_count = read_u16(packet, 6).expect("header length checked") as usize;
-    if question_count != 1 {
-        return Err(protocol_failure(
-            server,
-            "response must contain exactly one question",
-        ));
-    }
-    let mut offset = DNS_HEADER_LENGTH;
-    let response_name = decode_name(packet, &mut offset)?;
-    let response_type = read_u16(packet, offset)
-        .ok_or_else(|| protocol_failure(server, "truncated response question type"))?;
-    let response_class = read_u16(packet, offset + 2)
-        .ok_or_else(|| protocol_failure(server, "truncated response question class"))?;
-    checked_advance(packet, &mut offset, 4, server)?;
-    if response_name.to_ascii_lowercase() != query_name
-        || response_type != query_type.code()
-        || response_class != 1
-    {
-        return Err(protocol_failure(
-            server,
-            "response question does not match query",
-        ));
-    }
-
-    let mut answers = Vec::with_capacity(answer_count);
-    for _ in 0..answer_count {
-        let name = decode_name(packet, &mut offset)?;
-        let record_type = read_u16(packet, offset)
-            .ok_or_else(|| protocol_failure(server, "truncated answer type"))?;
-        let class = read_u16(packet, offset + 2)
-            .ok_or_else(|| protocol_failure(server, "truncated answer class"))?;
-        let ttl = read_u32(packet, offset + 4)
-            .ok_or_else(|| protocol_failure(server, "truncated answer TTL"))?;
-        let data_length = read_u16(packet, offset + 8)
-            .ok_or_else(|| protocol_failure(server, "truncated answer length"))?
-            as usize;
-        checked_advance(packet, &mut offset, 10, server)?;
-        let data_offset = offset;
-        checked_advance(packet, &mut offset, data_length, server)?;
-        let data = decode_record_data(packet, data_offset, data_length, record_type, server)?;
-        answers.push(DnsAnswer {
-            name,
-            record_type: record_type_name(record_type),
-            class: if class == 1 {
-                "IN".to_string()
-            } else {
-                class.to_string()
-            },
-            ttl,
-            data,
-        });
-    }
-
-    Ok(QueryResponse {
-        name: query_name.to_string(),
-        query_type,
-        server: server.to_string(),
-        rcode: (flags & 0x000f) as u8,
-        authoritative: flags & 0x0400 != 0,
-        truncated: flags & 0x0200 != 0,
-        answers,
-    })
-}
-
-fn decode_name(packet: &[u8], offset: &mut usize) -> Result<String, Failure> {
-    let mut labels = Vec::new();
-    let mut cursor = *offset;
-    let mut jumped = false;
-    let mut jumps = 0;
-    loop {
-        let length = *packet
-            .get(cursor)
-            .ok_or_else(|| protocol_failure("DNS response", "truncated name"))?;
-        if length == 0 {
-            if !jumped {
-                *offset = cursor + 1;
-            }
-            return Ok(labels.join("."));
-        }
-        if length & 0xc0 == 0xc0 {
-            let next = *packet
-                .get(cursor + 1)
-                .ok_or_else(|| protocol_failure("DNS response", "truncated name pointer"))?;
-            if !jumped {
-                *offset = cursor + 2;
-            }
-            cursor = (usize::from(length & 0x3f) << 8) | usize::from(next);
-            jumped = true;
-            jumps += 1;
-            if jumps > packet.len() {
-                return Err(protocol_failure("DNS response", "name pointer loop"));
-            }
-            continue;
-        }
-        if length & 0xc0 != 0 || length > 63 {
-            return Err(protocol_failure("DNS response", "invalid name label"));
-        }
-        let start = cursor + 1;
-        let end = start + usize::from(length);
-        let label = packet
-            .get(start..end)
-            .and_then(|bytes| std::str::from_utf8(bytes).ok())
-            .ok_or_else(|| protocol_failure("DNS response", "invalid name label data"))?;
-        labels.push(label.to_string());
-        cursor = end;
-        if !jumped {
-            *offset = cursor;
-        }
-    }
-}
-
-fn decode_record_data(
-    packet: &[u8],
-    offset: usize,
-    length: usize,
-    record_type: u16,
-    server: &str,
-) -> Result<String, Failure> {
-    let bytes = packet
-        .get(offset..offset + length)
-        .ok_or_else(|| protocol_failure(server, "truncated answer data"))?;
-    match (record_type, length) {
-        (1, 4) => Ok(Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3]).to_string()),
-        (28, 16) => {
-            let octets: [u8; 16] = bytes
-                .try_into()
-                .map_err(|_| protocol_failure(server, "invalid AAAA answer"))?;
-            Ok(Ipv6Addr::from(octets).to_string())
-        }
-        (2 | 5 | 12, _) => {
-            let mut name_offset = offset;
-            decode_name(packet, &mut name_offset)
-        }
-        _ => Ok(bytes
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<Vec<_>>()
-            .join("")),
-    }
-}
-
-fn checked_advance(
-    packet: &[u8],
-    offset: &mut usize,
-    count: usize,
-    server: &str,
-) -> Result<(), Failure> {
-    let end = offset
-        .checked_add(count)
-        .filter(|end| *end <= packet.len())
-        .ok_or_else(|| protocol_failure(server, "truncated DNS response"))?;
-    *offset = end;
-    Ok(())
-}
-
-fn read_u16(packet: &[u8], offset: usize) -> Option<u16> {
-    Some(u16::from_be_bytes(
-        packet.get(offset..offset + 2)?.try_into().ok()?,
-    ))
-}
-
-fn read_u32(packet: &[u8], offset: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(
-        packet.get(offset..offset + 4)?.try_into().ok()?,
-    ))
-}
-
-fn append_u16(packet: &mut Vec<u8>, value: u16) {
-    packet.extend_from_slice(&value.to_be_bytes());
-}
-
-fn record_type_name(record_type: u16) -> String {
-    match record_type {
-        1 => "A".to_string(),
-        2 => "NS".to_string(),
-        5 => "CNAME".to_string(),
-        12 => "PTR".to_string(),
-        28 => "AAAA".to_string(),
-        value => format!("TYPE{value}"),
-    }
-}
-
-fn rcode_name(rcode: u8) -> &'static str {
-    match rcode {
-        0 => "NOERROR",
-        1 => "FORMERR",
-        2 => "SERVFAIL",
-        3 => "NXDOMAIN",
-        4 => "NOTIMP",
-        5 => "REFUSED",
-        _ => "UNKNOWN",
-    }
-}
-
-fn dns_query_failure(server: &str, operation: &str, error: io::Error) -> Failure {
-    Failure::new(EXIT_DNS_QUERY, format!("{operation} via {server}: {error}"))
-}
-
-fn protocol_failure(server: &str, message: &str) -> Failure {
-    Failure::new(
-        EXIT_DNS_QUERY,
-        format!("invalid DNS response from {server}: {message}"),
-    )
-}
-
-fn install_bind_helper(explicit_uid: Option<u32>) -> Result<(PathBuf, Change), Failure> {
-    let allow_uid = match explicit_uid {
-        Some(uid) => uid,
-        None => allow_uid()?,
-    };
-    if allow_uid == 0 {
-        return Err(Failure::new(
-            EXIT_INVALID,
-            "allow-uid must be a non-root user uid (pass --allow-uid or run via sudo from your account)",
-        ));
-    }
-    let source = bind_helper_source_binary()?;
-    let libexec_dir = Path::new(BIND_HELPER_LIBEXEC)
-        .parent()
-        .ok_or_else(|| Failure::new(EXIT_RESOLVER, "invalid bind-helper libexec path"))?;
-    fs::create_dir_all(libexec_dir)
-        .map_err(|error| io_failure("create directory", libexec_dir, error))?;
-    fs::set_permissions(libexec_dir, fs::Permissions::from_mode(0o755))
-        .map_err(|error| io_failure("set permissions on", libexec_dir, error))?;
-
-    let binary = PathBuf::from(BIND_HELPER_LIBEXEC);
-    let marker = PathBuf::from(BIND_HELPER_MARKER);
-    let plist = PathBuf::from(BIND_HELPER_PLIST);
-    let desired_marker = bind_helper_marker_content(allow_uid);
-    let desired_plist = bind_helper_plist_content(allow_uid)?;
-
-    let change = match read_existing(&marker)? {
-        None => Change::Installed,
-        Some(existing) => {
-            ensure_bind_helper_owned(&marker, &existing)?;
-            let binary_same = binary.is_file()
-                && fs::read(&binary).ok().as_deref() == fs::read(&source).ok().as_deref();
-            let plist_same = read_existing(&plist)?.as_deref() == Some(desired_plist.as_str());
-            if existing == desired_marker && binary_same && plist_same {
-                launchctl_kickstart_bind_helper()?;
-                return Ok((plist, Change::Unchanged));
-            }
-            Change::Updated
-        }
-    };
-
-    let digest = install_bind_helper_binary(&source, &binary, allow_uid)?;
-    eprintln!(
-        "vz-dns-bind installed from {} (sha256 {digest})",
-        source.display()
-    );
-    atomic_write(&marker, desired_marker.as_bytes())
-        .map_err(|error| io_failure("write", &marker, error))?;
-    fs::set_permissions(&marker, fs::Permissions::from_mode(0o644))
-        .map_err(|error| io_failure("set permissions on", &marker, error))?;
-
-    let log_dir = Path::new(BIND_HELPER_LOG_DIR);
-    fs::create_dir_all(log_dir).map_err(|error| io_failure("create directory", log_dir, error))?;
-    atomic_write(&plist, desired_plist.as_bytes())
-        .map_err(|error| io_failure("write", &plist, error))?;
-    fs::set_permissions(&plist, fs::Permissions::from_mode(0o644))
-        .map_err(|error| io_failure("set permissions on", &plist, error))?;
-
-    launchctl_bootout_bind_helper();
-    launchctl_bootstrap_bind_helper(&plist)?;
-    launchctl_kickstart_bind_helper()?;
-    Ok((plist, change))
-}
-
-fn uninstall_bind_helper() -> Result<(PathBuf, Change), Failure> {
-    let plist = PathBuf::from(BIND_HELPER_PLIST);
-    let marker = PathBuf::from(BIND_HELPER_MARKER);
-    let binary = PathBuf::from(BIND_HELPER_LIBEXEC);
-    match read_existing(&marker)? {
-        None if !plist.exists() && !binary.exists() => Ok((plist, Change::Absent)),
-        None => Err(Failure::new(
-            EXIT_RESOLVER,
-            format!(
-                "bind-helper marker missing at {}; refusing to remove unmanaged files",
-                marker.display()
-            ),
-        )),
-        Some(existing) => {
-            ensure_bind_helper_owned(&marker, &existing)?;
-            launchctl_bootout_bind_helper();
-            let cleanup = std::process::Command::new(&binary)
-                .arg("cleanup")
-                .status()
-                .map_err(|error| {
-                    Failure::new(
-                        EXIT_RESOLVER,
-                        format!("bind-helper network cleanup failed: {error}"),
-                    )
-                })?;
-            if !cleanup.success() {
-                return Err(Failure::new(
-                    EXIT_RESOLVER,
-                    "bind-helper network cleanup failed; aliases and PF anchor were not confirmed removed",
-                ));
-            }
-            if plist.exists() {
-                fs::remove_file(&plist).map_err(|error| io_failure("remove", &plist, error))?;
-            }
-            if binary.exists() {
-                fs::remove_file(&binary).map_err(|error| io_failure("remove", &binary, error))?;
-            }
-            fs::remove_file(&marker).map_err(|error| io_failure("remove", &marker, error))?;
-            let _ = fs::remove_file(BIND_HELPER_SOCKET);
-            Ok((plist, Change::Removed))
-        }
-    }
-}
-
-fn allow_uid() -> Result<u32, Failure> {
-    if let Ok(value) = std::env::var("SUDO_UID") {
-        return value
-            .parse::<u32>()
-            .map_err(|_| Failure::new(EXIT_INVALID, format!("invalid SUDO_UID: {value}")));
-    }
-    if let Ok(value) = std::env::var("VZCTL_DNS_BIND_ALLOW_UID") {
-        return value.parse::<u32>().map_err(|_| {
-            Failure::new(
-                EXIT_INVALID,
-                format!("invalid VZCTL_DNS_BIND_ALLOW_UID: {value}"),
-            )
-        });
-    }
-    // SAFETY: getuid/geteuid take no arguments, cannot fail and touch no memory.
-    let uid = unsafe { libc::getuid() };
-    if uid == 0 {
-        return Err(Failure::new(
-            EXIT_INVALID,
-            "cannot infer allow-uid as root; pass --allow-uid <uid> or run via sudo from your user",
-        ));
-    }
-    Ok(uid)
-}
-
-/// Expected locations of `vz-dns-bind` (F67). No CWD-relative or `$HOME`
-/// candidates: this runs as root and must not pick up a binary planted by a
-/// user-level process.
-fn bind_helper_source_candidates() -> Vec<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| fs::canonicalize(exe).ok())
-        .and_then(|exe| exe.parent().map(Path::to_path_buf))
-    {
-        // Installed next to the running vzctl (make install / pkg).
-        candidates.push(dir.join("vz-dns-bind"));
-    }
-    candidates.push(PathBuf::from("/usr/local/bin/vz-dns-bind"));
-    candidates.push(PathBuf::from("/opt/homebrew/bin/vz-dns-bind"));
-    candidates
-}
-
-fn bind_helper_source_binary() -> Result<PathBuf, Failure> {
-    if let Some(path) = std::env::var_os("VZCTL_DNS_BIND_BIN") {
-        let path = PathBuf::from(path);
-        if !path.is_absolute() {
-            return Err(Failure::new(
-                EXIT_INVALID,
-                format!(
-                    "VZCTL_DNS_BIND_BIN must be an absolute path: {}",
-                    path.display()
-                ),
-            ));
-        }
-        if path.is_file() {
-            eprintln!(
-                "warning: installing vz-dns-bind from VZCTL_DNS_BIND_BIN override {}",
-                path.display()
-            );
-            return Ok(path);
-        }
-        return Err(Failure::new(
-            EXIT_INVALID,
-            format!("VZCTL_DNS_BIND_BIN is not a file: {}", path.display()),
-        ));
-    }
-    for path in bind_helper_source_candidates() {
-        if path.is_file() {
-            return Ok(path);
-        }
-    }
-    Err(Failure::new(
-        EXIT_INVALID,
-        "vz-dns-bind binary not found next to vzctl or in /usr/local/bin; run make install or set VZCTL_DNS_BIND_BIN to an absolute path",
-    ))
-}
-
-/// Ownership/permission policy for the source binary and its directory: owned
-/// by root or the allowed user, not writable by group/others (F67).
-fn check_bind_helper_source_permissions(path: &Path, allow_uid: u32) -> Result<PathBuf, Failure> {
-    use std::os::unix::fs::MetadataExt;
-    let canonical = fs::canonicalize(path).map_err(|error| io_failure("resolve", path, error))?;
-    let meta =
-        fs::metadata(&canonical).map_err(|error| io_failure("inspect", &canonical, error))?;
-    if !meta.is_file() {
-        return Err(Failure::new(
-            EXIT_INVALID,
-            format!(
-                "vz-dns-bind source is not a regular file: {}",
-                canonical.display()
-            ),
-        ));
-    }
-    let trusted_owner = |uid: u32| uid == 0 || uid == allow_uid;
-    if !trusted_owner(meta.uid()) || meta.mode() & 0o022 != 0 {
-        return Err(Failure::new(
-            EXIT_INVALID,
-            format!(
-                "refusing vz-dns-bind source {}: must be owned by root or uid {allow_uid} and not group/world-writable",
-                canonical.display()
-            ),
-        ));
-    }
-    if let Some(parent) = canonical.parent() {
-        let dir = fs::metadata(parent).map_err(|error| io_failure("inspect", parent, error))?;
-        if !trusted_owner(dir.uid()) || dir.mode() & 0o022 != 0 {
-            return Err(Failure::new(
-                EXIT_INVALID,
-                format!(
-                    "refusing vz-dns-bind source directory {}: must be owned by root or uid {allow_uid} and not group/world-writable",
-                    parent.display()
-                ),
-            ));
-        }
-    }
-    Ok(canonical)
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
-/// Validate the staged (root-owned) copy: Mach-O, valid code signature with
-/// identifier `vz-dns-bind`, and optional pinned SHA-256.
-fn verify_bind_helper_binary(
-    staged: &Path,
-    bytes: &[u8],
-    expected_sha256: Option<&str>,
-) -> Result<String, Failure> {
-    const MACHO_MAGICS: [[u8; 4]; 4] = [
-        [0xcf, 0xfa, 0xed, 0xfe],
-        [0xce, 0xfa, 0xed, 0xfe],
-        [0xca, 0xfe, 0xba, 0xbe],
-        [0xbe, 0xba, 0xfe, 0xca],
-    ];
-    if bytes.len() < 4 || !MACHO_MAGICS.iter().any(|magic| bytes[..4] == *magic) {
-        return Err(Failure::new(
-            EXIT_INVALID,
-            "vz-dns-bind source is not a Mach-O executable",
-        ));
-    }
-    let digest = sha256_hex(bytes);
-    if let Some(expected) = expected_sha256 {
-        if !expected.eq_ignore_ascii_case(&digest) {
-            return Err(Failure::new(
-                EXIT_INVALID,
-                format!("vz-dns-bind SHA-256 mismatch: expected {expected}, got {digest}"),
-            ));
-        }
-    }
-    let verify = std::process::Command::new("/usr/bin/codesign")
-        .args(["--verify", "--strict"])
-        .arg(staged)
-        .output()
-        .map_err(|error| {
-            Failure::new(
-                EXIT_RESOLVER,
-                format!("cannot run codesign --verify: {error}"),
-            )
-        })?;
-    if !verify.status.success() {
-        return Err(Failure::new(
-            EXIT_INVALID,
-            format!(
-                "vz-dns-bind code signature invalid: {}",
-                String::from_utf8_lossy(&verify.stderr).trim()
-            ),
-        ));
-    }
-    let display = std::process::Command::new("/usr/bin/codesign")
-        .args(["--display", "--verbose=2"])
-        .arg(staged)
-        .output()
-        .map_err(|error| {
-            Failure::new(
-                EXIT_RESOLVER,
-                format!("cannot run codesign --display: {error}"),
-            )
-        })?;
-    let details = String::from_utf8_lossy(&display.stderr);
-    // `codesign --sign -` keeps SwiftPM's linker identifier `vz-dns-bind-<uuid>`.
-    let identifier_ok = details.lines().any(|line| {
-        line.trim()
-            .strip_prefix("Identifier=")
-            .is_some_and(|id| id == "vz-dns-bind" || id.starts_with("vz-dns-bind-"))
-    });
-    if !identifier_ok {
-        return Err(Failure::new(
-            EXIT_INVALID,
-            "vz-dns-bind code signature identifier is not vz-dns-bind",
-        ));
-    }
-    Ok(digest)
-}
-
-/// Read the source once, stage it 0700 inside the root-owned libexec dir,
-/// verify the staged bytes and atomically move them into place. Verification
-/// and install use the same bytes, so the user-writable source cannot be
-/// swapped between check and copy.
-fn install_bind_helper_binary(
-    source: &Path,
-    binary: &Path,
-    allow_uid: u32,
-) -> Result<String, Failure> {
-    use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt;
-    let source = check_bind_helper_source_permissions(source, allow_uid)?;
-    let bytes = fs::read(&source).map_err(|error| io_failure("read", &source, error))?;
-    let staged = binary.with_extension("staged");
-    let _ = fs::remove_file(&staged);
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o700)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&staged)
-        .map_err(|error| io_failure("stage", &staged, error))?;
-    file.write_all(&bytes)
-        .and_then(|_| file.sync_all())
-        .map_err(|error| io_failure("stage", &staged, error))?;
-    drop(file);
-    let expected = std::env::var("VZCTL_DNS_BIND_SHA256").ok();
-    let digest = match verify_bind_helper_binary(&staged, &bytes, expected.as_deref()) {
-        Ok(digest) => digest,
-        Err(failure) => {
-            let _ = fs::remove_file(&staged);
-            return Err(failure);
-        }
-    };
-    fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
-        .map_err(|error| io_failure("set permissions on", &staged, error))?;
-    fs::rename(&staged, binary).map_err(|error| io_failure("install", binary, error))?;
-    Ok(digest)
-}
-
-fn bind_helper_marker_content(allow_uid: u32) -> String {
-    format!("{MANAGED_MARKER}\n# allow-uid: {allow_uid}\n")
-}
-
-fn bind_helper_plist_content(allow_uid: u32) -> Result<String, Failure> {
-    let log = format!("{BIND_HELPER_LOG_DIR}/dns-bind.log");
-    let err = format!("{BIND_HELPER_LOG_DIR}/dns-bind.error.log");
-    Ok(BIND_HELPER_PLIST_TEMPLATE
-        .replace("__BINARY_PATH__", BIND_HELPER_LIBEXEC)
-        .replace("__ALLOW_UID__", &allow_uid.to_string())
-        .replace("__SOCKET_PATH__", BIND_HELPER_SOCKET)
-        .replace("__LOG_PATH__", &log)
-        .replace("__ERROR_LOG_PATH__", &err))
-}
-
-fn ensure_bind_helper_owned(path: &Path, content: &str) -> Result<(), Failure> {
-    if content.lines().any(|line| line == MANAGED_MARKER)
-        && content
-            .lines()
-            .any(|line| line.starts_with("# allow-uid: "))
-    {
-        Ok(())
-    } else {
-        Err(Failure::new(
-            EXIT_RESOLVER,
-            format!(
-                "bind-helper collision at {}; file is not managed by vzctl",
-                path.display()
-            ),
-        ))
-    }
-}
-
-fn launchctl_bootout_bind_helper() {
-    let _ = std::process::Command::new("launchctl")
-        .args(["bootout", &format!("system/{BIND_HELPER_LABEL}")])
-        .status();
-}
-
-fn launchctl_bootstrap_bind_helper(plist: &Path) -> Result<(), Failure> {
-    let status = std::process::Command::new("launchctl")
-        .args(["bootstrap", "system", &plist.display().to_string()])
-        .status()
-        .map_err(|error| {
-            Failure::new(
-                EXIT_RESOLVER,
-                format!("launchctl bootstrap failed: {error}; run this command with sudo"),
-            )
-        })?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(Failure::new(
-            EXIT_RESOLVER,
-            "launchctl bootstrap failed; run this command with sudo",
-        ))
-    }
-}
-
-fn launchctl_kickstart_bind_helper() -> Result<(), Failure> {
-    let status = std::process::Command::new("launchctl")
-        .args(["kickstart", "-k", &format!("system/{BIND_HELPER_LABEL}")])
-        .status()
-        .map_err(|error| {
-            Failure::new(
-                EXIT_RESOLVER,
-                format!("launchctl kickstart failed: {error}"),
-            )
-        })?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(Failure::new(
-            EXIT_RESOLVER,
-            "launchctl kickstart failed; run this command with sudo",
-        ))
     }
 }
 
@@ -1571,317 +726,6 @@ fn emit_bind_helper_success(format: Format, action: Action, path: &Path, change:
             })
         ),
     }
-}
-
-fn install(
-    resolver_dir: &Path,
-    scope: &Scope,
-    port: u16,
-    reverse_zones: &BTreeSet<String>,
-) -> Result<(PathBuf, Change), Failure> {
-    ensure_resolver_dir(resolver_dir)?;
-    let path = resolver_path(resolver_dir, &scope.project);
-    let desired = resolver_content(scope, port);
-    let forward_change = match read_existing(&path)? {
-        None => Change::Installed,
-        Some(existing) => {
-            ensure_owned(&path, &existing, scope)?;
-            if existing == desired {
-                Change::Unchanged
-            } else {
-                Change::Updated
-            }
-        }
-    };
-
-    // Publish the reverse scopes first. An extra forwarding scope is safe if
-    // publishing the project scope fails afterwards; the inverse would make
-    // host PTR lookups silently bypass vz-edge.
-    let reverse_desired = reverse_resolver_content(port);
-    let mut reverse_changed = false;
-    for zone in reverse_zones {
-        let zone_path = resolver_dir.join(zone);
-        match read_existing(&zone_path)? {
-            None => {
-                atomic_write(&zone_path, reverse_desired.as_bytes())
-                    .map_err(|error| io_failure("write", &zone_path, error))?;
-                reverse_changed = true;
-            }
-            Some(existing) => {
-                ensure_reverse_owned(&zone_path, &existing)?;
-                if existing != reverse_desired {
-                    atomic_write(&zone_path, reverse_desired.as_bytes())
-                        .map_err(|error| io_failure("write", &zone_path, error))?;
-                    reverse_changed = true;
-                }
-            }
-        }
-    }
-    // Migrate off the legacy catch-all: it would keep routing external PTR
-    // queries into vz-edge (NXDOMAIN) instead of the regular upstream.
-    if !reverse_zones.is_empty() {
-        let legacy_path = resolver_dir.join(LEGACY_REVERSE_RESOLVER_DOMAIN);
-        if let Some(existing) = read_existing(&legacy_path)? {
-            if is_managed_reverse(&existing) {
-                remove_regular_file(&legacy_path)?;
-                reverse_changed = true;
-            }
-        }
-    }
-
-    if forward_change != Change::Unchanged {
-        atomic_write(&path, desired.as_bytes())
-            .map_err(|error| io_failure("write", &path, error))?;
-    }
-    let change = if forward_change == Change::Unchanged && reverse_changed {
-        Change::Updated
-    } else {
-        forward_change
-    };
-    Ok((path, change))
-}
-
-fn uninstall(resolver_dir: &Path, scope: &Scope) -> Result<(PathBuf, Change), Failure> {
-    let path = resolver_path(resolver_dir, &scope.project);
-    let existing = read_existing(&path)?;
-    if let Some(content) = existing.as_deref() {
-        ensure_owned(&path, content, scope)?;
-    }
-
-    let change = if existing.is_some() {
-        remove_regular_file(&path)?;
-        Change::Removed
-    } else {
-        Change::Absent
-    };
-    // Reverse scopes are shared across projects; drop them (scoped zones and
-    // the legacy catch-all) only when the last managed project resolver is gone.
-    if !has_other_managed_resolver(resolver_dir, &path)? {
-        for zone_path in managed_reverse_resolvers(resolver_dir)? {
-            remove_regular_file(&zone_path)?;
-        }
-    }
-    Ok((path, change))
-}
-
-/// Managed reverse-scope resolver files (scoped zones plus the legacy
-/// catch-all). Foreign files and non-regular entries are never touched.
-fn managed_reverse_resolvers(resolver_dir: &Path) -> Result<Vec<PathBuf>, Failure> {
-    let entries = match fs::read_dir(resolver_dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(io_failure("read directory", resolver_dir, error)),
-    };
-    let mut managed = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|error| io_failure("read directory", resolver_dir, error))?;
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
-            continue;
-        };
-        if name != LEGACY_REVERSE_RESOLVER_DOMAIN
-            && !name.ends_with(&format!(".{LEGACY_REVERSE_RESOLVER_DOMAIN}"))
-        {
-            continue;
-        }
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_file() => {}
-            _ => continue,
-        }
-        if let Some(content) = read_existing(&path)? {
-            if is_managed_reverse(&content) {
-                managed.push(path);
-            }
-        }
-    }
-    managed.sort();
-    Ok(managed)
-}
-
-fn remove_regular_file(path: &Path) -> Result<(), Failure> {
-    let before = fs::symlink_metadata(path).map_err(|error| io_failure("inspect", path, error))?;
-    let after = fs::symlink_metadata(path).map_err(|error| io_failure("inspect", path, error))?;
-    if before.dev() != after.dev() || before.ino() != after.ino() || !after.file_type().is_file() {
-        return Err(Failure::new(
-            EXIT_RESOLVER,
-            format!(
-                "resolver changed during cleanup; refusing to remove {}",
-                path.display()
-            ),
-        ));
-    }
-    fs::remove_file(path).map_err(|error| io_failure("remove", path, error))
-}
-
-fn ensure_resolver_dir(path: &Path) -> Result<(), Failure> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => Err(Failure::new(
-            EXIT_RESOLVER,
-            format!(
-                "resolver directory must not be a symlink: {}",
-                path.display()
-            ),
-        )),
-        Ok(metadata) if !metadata.is_dir() => Err(Failure::new(
-            EXIT_RESOLVER,
-            format!("resolver path is not a directory: {}", path.display()),
-        )),
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir(path).map_err(|error| io_failure("create directory", path, error))?;
-            fs::set_permissions(path, fs::Permissions::from_mode(0o755))
-                .map_err(|error| io_failure("set permissions on", path, error))
-        }
-        Err(error) => Err(io_failure("inspect", path, error)),
-    }
-}
-
-fn read_existing(path: &Path) -> Result<Option<String>, Failure> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(io_failure("inspect", path, error)),
-    };
-    if !metadata.file_type().is_file() {
-        return Err(Failure::new(
-            EXIT_RESOLVER,
-            format!("resolver target is not a regular file: {}", path.display()),
-        ));
-    }
-    fs::read_to_string(path)
-        .map(Some)
-        .map_err(|error| io_failure("read", path, error))
-}
-
-fn ensure_owned(path: &Path, content: &str, scope: &Scope) -> Result<(), Failure> {
-    let project_marker = format!("# project: {}", scope.project);
-    let owner_marker = format!("# owner: {}", scope.owner);
-    if content.lines().any(|line| line == MANAGED_MARKER)
-        && content.lines().any(|line| line == project_marker)
-        && content.lines().any(|line| line == owner_marker)
-    {
-        Ok(())
-    } else {
-        Err(Failure::new(
-            EXIT_RESOLVER,
-            format!(
-                "resolver collision at {}; file is not owned by this project/config",
-                path.display()
-            ),
-        ))
-    }
-}
-
-fn is_managed_reverse(content: &str) -> bool {
-    content.lines().any(|line| line == MANAGED_MARKER)
-        && content.lines().any(|line| line == REVERSE_SCOPE_MARKER)
-}
-
-fn ensure_reverse_owned(path: &Path, content: &str) -> Result<(), Failure> {
-    if is_managed_reverse(content) {
-        Ok(())
-    } else {
-        Err(Failure::new(
-            EXIT_RESOLVER,
-            format!(
-                "resolver collision at {}; reverse scope is not managed by vzctl",
-                path.display()
-            ),
-        ))
-    }
-}
-
-fn has_other_managed_resolver(resolver_dir: &Path, current: &Path) -> Result<bool, Failure> {
-    let entries = match fs::read_dir(resolver_dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(io_failure("read directory", resolver_dir, error)),
-    };
-    for entry in entries {
-        let entry = entry.map_err(|error| io_failure("read directory", resolver_dir, error))?;
-        let path = entry.path();
-        if path == current {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
-            continue;
-        };
-        if !name.ends_with(".vz.test") {
-            continue;
-        }
-        if let Some(content) = read_existing(&path)? {
-            if content.lines().any(|line| line == MANAGED_MARKER)
-                && content.lines().any(|line| line.starts_with("# project: "))
-            {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
-}
-
-fn resolver_path(resolver_dir: &Path, project: &str) -> PathBuf {
-    resolver_dir.join(format!("{project}.vz.test"))
-}
-
-fn resolver_content(scope: &Scope, port: u16) -> String {
-    format!(
-        "{MANAGED_MARKER}\n# project: {}\n# owner: {}\nnameserver 127.0.0.1\nport {port}\n",
-        scope.project, scope.owner
-    )
-}
-
-fn reverse_resolver_content(port: u16) -> String {
-    format!("{MANAGED_MARKER}\n{REVERSE_SCOPE_MARKER}\nnameserver 127.0.0.1\nport {port}\n")
-}
-
-fn atomic_write(path: &Path, content: &[u8]) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "resolver has no parent"))?;
-    let file_name = path
-        .file_name()
-        .and_then(|value| value.to_str())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid resolver filename"))?;
-    let mut last_error = None;
-    for attempt in 0..100 {
-        let temporary = parent.join(format!(".{file_name}.tmp-{}-{attempt}", std::process::id()));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temporary)
-        {
-            Ok(mut file) => {
-                let result = publish_temporary(&mut file, &temporary, path, content);
-                if result.is_err() {
-                    let _ = fs::remove_file(&temporary);
-                }
-                return result;
-            }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => last_error = Some(error),
-            Err(error) => return Err(error),
-        }
-    }
-    Err(last_error.unwrap_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, "no temp name")))
-}
-
-fn publish_temporary(
-    file: &mut File,
-    temporary: &Path,
-    destination: &Path,
-    content: &[u8],
-) -> io::Result<()> {
-    file.write_all(content)?;
-    file.sync_all()?;
-    file.set_permissions(fs::Permissions::from_mode(0o644))?;
-    fs::rename(temporary, destination)?;
-    File::open(
-        destination
-            .parent()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no parent"))?,
-    )?
-    .sync_all()
 }
 
 fn io_failure(operation: &str, path: &Path, error: io::Error) -> Failure {
@@ -2244,10 +1088,21 @@ fn launchctl_bind_helper_loaded() -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::bind_helper::{
+        bind_helper_plist_content, bind_helper_source_candidates,
+        check_bind_helper_source_permissions, sha256_hex, verify_bind_helper_binary,
+    };
+    use super::resolver::{resolver_path, reverse_resolver_content};
+    use super::wire::{append_u16, parse_response, DnsAnswer};
     use super::*;
     use serde_json::Value;
+    use std::io::Write;
+    use std::io::{BufRead, BufReader};
+    use std::net::Ipv6Addr;
     use std::os::unix::fs::symlink;
+    use std::os::unix::fs::PermissionsExt;
     use std::thread;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_dir(name: &str) -> PathBuf {
         static NEXT_FIXTURE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -2388,11 +1243,11 @@ mod tests {
         );
         assert_eq!(
             reverse_zones_for_cidr("10.0.80.1/24").unwrap_err().code,
-            EXIT_INVALID
+            EXIT_INVALID_INPUT
         );
         assert_eq!(
             reverse_zones_for_cidr("nope").unwrap_err().code,
-            EXIT_INVALID
+            EXIT_INVALID_INPUT
         );
     }
 
@@ -2598,7 +1453,10 @@ mod tests {
     fn rejects_noncanonical_project_labels() {
         assert!(validate_project("edge-dmz").is_ok());
         for project in ["Edge", "../edge", "edge.dmz", "-edge", "edge-", ""] {
-            assert_eq!(validate_project(project).unwrap_err().code, EXIT_INVALID);
+            assert_eq!(
+                validate_project(project).unwrap_err().code,
+                EXIT_INVALID_INPUT
+            );
         }
     }
 
@@ -2763,7 +1621,7 @@ mod tests {
                 .map(str::to_string),
         )
         .unwrap_err();
-        assert_eq!(unsupported.code, EXIT_INVALID);
+        assert_eq!(unsupported.code, EXIT_INVALID_INPUT);
     }
 
     #[test]

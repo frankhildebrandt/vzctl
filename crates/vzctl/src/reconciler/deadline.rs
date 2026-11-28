@@ -38,7 +38,7 @@ impl StepDeadline {
 
     pub(super) fn failure(&self) -> Failure {
         Failure::new(
-            EXIT_STEP,
+            EXIT_OPERATION,
             format!(
                 "step {} timed out after {}s (override with {}=<seconds>, 0 disables)",
                 self.step,
@@ -120,7 +120,7 @@ pub(super) fn heartbeat_expired() -> Option<Failure> {
     let deadline = current()?;
     (Instant::now() >= deadline.at + HEARTBEAT_GRACE).then(|| {
         let mut failure = deadline.failure();
-        failure.code = EXIT_LEASE;
+        failure.code = EXIT_LEASE_HELD;
         failure.message = format!("{}; lease no longer renewed", failure.message);
         failure
     })
@@ -136,7 +136,7 @@ pub(super) fn wait_child(
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
             Ok(None) => {}
-            Err(error) => return Err(Failure::new(EXIT_STEP, format!("wait child: {error}"))),
+            Err(error) => return Err(Failure::new(EXIT_OPERATION, format!("wait child: {error}"))),
         }
         if let Some(deadline) = deadline.filter(|deadline| deadline.expired()) {
             terminate(child);
@@ -213,7 +213,7 @@ mod tests {
         deadline.at = Instant::now() - HEARTBEAT_GRACE - Duration::from_secs(1);
         *current_slot() = Some(deadline);
         let failure = heartbeat_expired().expect("lease renewal must stop");
-        assert_eq!(failure.code, EXIT_LEASE);
+        assert_eq!(failure.code, EXIT_LEASE_HELD);
         assert!(failure.message.contains("lease no longer renewed"));
         drop(StepDeadlineGuard);
         assert!(current().is_none());
@@ -227,7 +227,7 @@ mod tests {
         let started = Instant::now();
         let failure = wait_child(&mut child, Some(&deadline)).unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(10));
-        assert_eq!(failure.code, EXIT_STEP);
+        assert_eq!(failure.code, EXIT_OPERATION);
         assert!(failure.message.contains("step ensure_vms timed out"));
         assert!(failure.message.contains("VZCTL_STEP_TIMEOUT_ENSURE_VMS"));
         // Reaped: no zombie left behind.

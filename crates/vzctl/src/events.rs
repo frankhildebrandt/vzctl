@@ -65,18 +65,18 @@ pub(crate) fn events_subscribe(options: EventsOptions) -> ExitCode {
         Ok(stream) => stream,
         Err(error) => {
             eprintln!("supervisor socket {}: {error}", path.display());
-            return ExitCode::from(EXIT_SUPERVISOR_UNHEALTHY);
+            return ExitCode::from(EXIT_SUPERVISOR);
         }
     };
     let timeout = Some(Duration::from_secs(2));
     if let Err(error) = stream.set_write_timeout(timeout) {
         eprintln!("supervisor write timeout setup: {error}");
-        return ExitCode::from(EXIT_SUPERVISOR_UNHEALTHY);
+        return ExitCode::from(EXIT_SUPERVISOR);
     }
 
     if let Err(error) = stream.set_read_timeout(timeout) {
         eprintln!("supervisor handshake timeout setup: {error}");
-        return ExitCode::from(EXIT_SUPERVISOR_UNHEALTHY);
+        return ExitCode::from(EXIT_SUPERVISOR);
     }
 
     let request = json!({
@@ -89,20 +89,20 @@ pub(crate) fn events_subscribe(options: EventsOptions) -> ExitCode {
     });
     if let Err(error) = writeln!(stream, "{request}") {
         eprintln!("subscribe request: {error}");
-        return ExitCode::from(EXIT_SUPERVISOR_UNHEALTHY);
+        return ExitCode::from(EXIT_SUPERVISOR);
     }
 
     let mut reader = BufReader::new(stream);
     let mut response = String::new();
     if let Err(error) = reader.read_line(&mut response) {
         eprintln!("subscribe response: {error}");
-        return ExitCode::from(EXIT_SUPERVISOR_UNHEALTHY);
+        return ExitCode::from(EXIT_SUPERVISOR);
     }
     let response: Value = match serde_json::from_str(&response) {
         Ok(response) => response,
         Err(error) => {
             eprintln!("invalid subscribe response: {error}");
-            return ExitCode::from(EXIT_SUPERVISOR_UNHEALTHY);
+            return ExitCode::from(EXIT_SUPERVISOR);
         }
     };
     if response["result"]["ok"] != true || response["result"]["v"] != 1 {
@@ -115,7 +115,7 @@ pub(crate) fn events_subscribe(options: EventsOptions) -> ExitCode {
         .set_read_timeout(Some(Duration::from_millis(250)))
     {
         eprintln!("supervisor read timeout setup: {error}");
-        return ExitCode::from(EXIT_SUPERVISOR_UNHEALTHY);
+        return ExitCode::from(EXIT_SUPERVISOR);
     }
     let interrupted = Arc::new(AtomicBool::new(false));
     let signal_flag = Arc::clone(&interrupted);
@@ -123,7 +123,7 @@ pub(crate) fn events_subscribe(options: EventsOptions) -> ExitCode {
         signal_flag.store(true, Ordering::SeqCst);
     }) {
         eprintln!("cannot install Ctrl-C handler: {error}");
-        return ExitCode::from(EXIT_SUPERVISOR_UNHEALTHY);
+        return ExitCode::from(EXIT_SUPERVISOR);
     }
 
     let stdout = io::stdout();
@@ -138,18 +138,18 @@ pub(crate) fn events_subscribe(options: EventsOptions) -> ExitCode {
             Ok(0) if interrupted.load(Ordering::SeqCst) => return ExitCode::SUCCESS,
             Ok(0) => {
                 eprintln!("supervisor closed the event stream");
-                return ExitCode::from(EXIT_SUPERVISOR_UNHEALTHY);
+                return ExitCode::from(EXIT_SUPERVISOR);
             }
             Ok(_) => {
                 if !line.ends_with('\n') {
                     eprintln!("incomplete event frame");
-                    return ExitCode::from(EXIT_SUPERVISOR_UNHEALTHY);
+                    return ExitCode::from(EXIT_SUPERVISOR);
                 }
                 let event: Value = match serde_json::from_str(&line) {
                     Ok(event) => event,
                     Err(error) => {
                         eprintln!("invalid event JSON: {error}");
-                        return ExitCode::from(EXIT_SUPERVISOR_UNHEALTHY);
+                        return ExitCode::from(EXIT_SUPERVISOR);
                     }
                 };
                 if event["v"] != 1
@@ -158,14 +158,14 @@ pub(crate) fn events_subscribe(options: EventsOptions) -> ExitCode {
                     || !event["data"].is_object()
                 {
                     eprintln!("invalid event envelope");
-                    return ExitCode::from(EXIT_SUPERVISOR_UNHEALTHY);
+                    return ExitCode::from(EXIT_SUPERVISOR);
                 }
                 if let Err(error) = output
                     .write_all(line.as_bytes())
                     .and_then(|_| output.flush())
                 {
                     eprintln!("event output: {error}");
-                    return ExitCode::from(EXIT_SUPERVISOR_UNHEALTHY);
+                    return ExitCode::from(EXIT_SUPERVISOR);
                 }
                 line.clear();
             }
@@ -178,7 +178,7 @@ pub(crate) fn events_subscribe(options: EventsOptions) -> ExitCode {
                 ) => {}
             Err(error) => {
                 eprintln!("event stream: {error}");
-                return ExitCode::from(EXIT_SUPERVISOR_UNHEALTHY);
+                return ExitCode::from(EXIT_SUPERVISOR);
             }
         }
     }

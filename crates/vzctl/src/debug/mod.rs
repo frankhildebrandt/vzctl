@@ -18,24 +18,16 @@ use self::sources::{
 use self::sql::{
     build_mysql_argv, build_psql_argv, parse_mysql_tsv, parse_psql_tsv, validate_read_only_sql,
 };
+use crate::exit::{EXIT_DEBUG, EXIT_INVALID_INPUT, EXIT_SUPERVISOR, EXIT_USAGE};
+use crate::failure::Failure;
 
 const API_VERSION: &str = "vzctl.dev/v1";
 const DEFAULT_CONFIG: &str = "hypernetwork.config.yaml";
-const EXIT_USAGE: u8 = 2;
-const EXIT_INVALID: u8 = 3;
-const EXIT_SUPERVISOR: u8 = 10;
-pub(crate) const EXIT_DEBUG: u8 = 26;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Format {
     Human,
     Json,
-}
-
-#[derive(Debug)]
-struct Failure {
-    code: u8,
-    message: String,
 }
 
 pub(crate) fn command(args: impl Iterator<Item = String>, socket_path: &Path) -> ExitCode {
@@ -112,9 +104,9 @@ fn run(options: Options, socket_path: &Path) -> ExitCode {
             emit_failure(
                 options.format,
                 command_for_action(&options.action),
-                &Failure::new(EXIT_INVALID, message),
+                &Failure::new(EXIT_INVALID_INPUT, message),
             );
-            return ExitCode::from(EXIT_INVALID);
+            return ExitCode::from(EXIT_INVALID_INPUT);
         }
     };
     if let Err(message) = ensure_data_sources(&stack.environment.spec.observability.data_sources) {
@@ -122,9 +114,9 @@ fn run(options: Options, socket_path: &Path) -> ExitCode {
             emit_failure(
                 options.format,
                 command_for_action(&options.action),
-                &Failure::new(EXIT_INVALID, message),
+                &Failure::new(EXIT_INVALID_INPUT, message),
             );
-            return ExitCode::from(EXIT_INVALID);
+            return ExitCode::from(EXIT_INVALID_INPUT);
         }
     }
 
@@ -138,11 +130,13 @@ fn run(options: Options, socket_path: &Path) -> ExitCode {
             timeout_ms,
         } => sql_query(
             &stack,
-            SourceType::Postgres,
-            source.as_deref(),
-            sql,
-            max_rows,
-            timeout_ms,
+            SqlQuery {
+                source_type: SourceType::Postgres,
+                source_name: source.as_deref(),
+                sql,
+                max_rows,
+                timeout_ms,
+            },
             socket_path,
             options.format,
         ),
@@ -153,11 +147,13 @@ fn run(options: Options, socket_path: &Path) -> ExitCode {
             timeout_ms,
         } => sql_query(
             &stack,
-            SourceType::Mysql,
-            source.as_deref(),
-            sql,
-            max_rows,
-            timeout_ms,
+            SqlQuery {
+                source_type: SourceType::Mysql,
+                source_name: source.as_deref(),
+                sql,
+                max_rows,
+                timeout_ms,
+            },
             socket_path,
             options.format,
         ),
@@ -252,18 +248,28 @@ fn doctor(stack: &sources::LoadedStack, socket_path: &Path, format: Format) -> E
     }
 }
 
-// Flat CLI-option plumbing; bundling into a struct is phase-2 refactoring (#87).
-#[allow(clippy::too_many_arguments)]
-fn sql_query(
-    stack: &sources::LoadedStack,
+/// A read-only SQL query against one declared data source.
+struct SqlQuery<'a> {
     source_type: SourceType,
-    source_name: Option<&str>,
+    source_name: Option<&'a str>,
     sql: String,
     max_rows: u32,
     timeout_ms: u64,
+}
+
+fn sql_query(
+    stack: &sources::LoadedStack,
+    query: SqlQuery<'_>,
     socket_path: &Path,
     format: Format,
 ) -> ExitCode {
+    let SqlQuery {
+        source_type,
+        source_name,
+        sql,
+        max_rows,
+        timeout_ms,
+    } = query;
     let command = match source_type {
         SourceType::Postgres => "debug.postgres.query",
         SourceType::Mysql => "debug.mysql.query",
@@ -272,8 +278,8 @@ fn sql_query(
     let sql = match validate_read_only_sql(&sql) {
         Ok(value) => value,
         Err(message) => {
-            emit_failure(format, command, &Failure::new(EXIT_INVALID, message));
-            return ExitCode::from(EXIT_INVALID);
+            emit_failure(format, command, &Failure::new(EXIT_INVALID_INPUT, message));
+            return ExitCode::from(EXIT_INVALID_INPUT);
         }
     };
     let limited = if sql.to_ascii_uppercase().contains("LIMIT") {
@@ -284,8 +290,8 @@ fn sql_query(
     let resolved = match resolve_sql_source(stack, source_type, source_name) {
         Ok(value) => value,
         Err(message) => {
-            emit_failure(format, command, &Failure::new(EXIT_INVALID, message));
-            return ExitCode::from(EXIT_INVALID);
+            emit_failure(format, command, &Failure::new(EXIT_INVALID_INPUT, message));
+            return ExitCode::from(EXIT_INVALID_INPUT);
         }
     };
     let argv = match source_type {
@@ -483,15 +489,15 @@ fn run_nats(
     let resolved = match resolve_nats_source(stack, source_name) {
         Ok(value) => value,
         Err(message) => {
-            emit_failure(format, command, &Failure::new(EXIT_INVALID, message));
-            return ExitCode::from(EXIT_INVALID);
+            emit_failure(format, command, &Failure::new(EXIT_INVALID_INPUT, message));
+            return ExitCode::from(EXIT_INVALID_INPUT);
         }
     };
     let plan = match plan_nats_exec(&resolved, inner_argv) {
         Ok(value) => value,
         Err(message) => {
-            emit_failure(format, command, &Failure::new(EXIT_INVALID, message));
-            return ExitCode::from(EXIT_INVALID);
+            emit_failure(format, command, &Failure::new(EXIT_INVALID_INPUT, message));
+            return ExitCode::from(EXIT_INVALID_INPUT);
         }
     };
     let (outcome, duration_ms) =
@@ -761,15 +767,6 @@ fn command_for_action(action: &Action) -> &'static str {
         Action::NatsSub { .. } => "debug.nats.sub",
         Action::NatsKvGet { .. } => "debug.nats.kv.get",
         Action::NatsKvWatch { .. } => "debug.nats.kv.watch",
-    }
-}
-
-impl Failure {
-    fn new(code: u8, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
     }
 }
 

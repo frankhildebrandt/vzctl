@@ -37,7 +37,7 @@ pub(super) fn write_mux_frame(
     payload: &[u8],
 ) -> Result<(), Failure> {
     if payload.len() > MUX_MAX_PAYLOAD {
-        return Err(Failure::new(EXIT_VM_OP, "mux frame exceeds 1 MiB"));
+        return Err(Failure::new(EXIT_OPERATION, "mux frame exceeds 1 MiB"));
     }
     let mut frame = Vec::with_capacity(MUX_HEADER_LEN + payload.len());
     frame.push(frame_type);
@@ -109,7 +109,7 @@ impl Framing {
             stdout
                 .write_all(bytes)
                 .and_then(|_| stdout.flush())
-                .map_err(|error| Failure::new(EXIT_VM_OP, error.to_string()))
+                .map_err(|error| Failure::new(EXIT_OPERATION, error.to_string()))
         };
         match self {
             Framing::Raw => write(stdout, bytes).map(|_| None),
@@ -203,7 +203,7 @@ fn enter_raw_mode() -> Result<TerminalRestore, Failure> {
         unsafe { libc::cfmakeraw(&mut raw) };
         // SAFETY: `raw` outlives the call; tcsetattr only reads it.
         if unsafe { libc::tcsetattr(stdin_fd, libc::TCSANOW, &raw) } != 0 {
-            return Err(Failure::new(EXIT_VM_OP, "cannot set raw terminal mode"));
+            return Err(Failure::new(EXIT_OPERATION, "cannot set raw terminal mode"));
         }
     }
     Ok(TerminalRestore(original))
@@ -253,7 +253,7 @@ fn interactive_session(stream: &mut UnixStream, mut framing: Framing) -> Result<
             if error.kind() == std::io::ErrorKind::Interrupted {
                 continue;
             }
-            return Err(Failure::new(EXIT_VM_OP, format!("poll: {error}")));
+            return Err(Failure::new(EXIT_OPERATION, format!("poll: {error}")));
         }
 
         if fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
@@ -308,7 +308,7 @@ fn interactive_session(stream: &mut UnixStream, mut framing: Framing) -> Result<
                     false
                 }
                 Err(error) => {
-                    return Err(Failure::new(EXIT_VM_OP, format!("stdin read: {error}")));
+                    return Err(Failure::new(EXIT_OPERATION, format!("stdin read: {error}")));
                 }
             }
         } else {

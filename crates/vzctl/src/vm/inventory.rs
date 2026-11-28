@@ -518,7 +518,7 @@ pub(super) fn read_manifest(bundle: &Path) -> Result<Value, Failure> {
     let manifest = bundle.join("vm.json");
     if !manifest.is_file() {
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("VM bundle not found: {}", bundle.display()),
         ));
     }

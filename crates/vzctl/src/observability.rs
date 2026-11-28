@@ -7,6 +7,7 @@ use crate::config::{
     config_path, validate_path, Environment, ObservabilityProbe, ProbeExpect, ValidationIssue,
     VmConfig,
 };
+use crate::exit::{EXIT_CRITICAL, EXIT_DEGRADED, EXIT_INVALID_INPUT, EXIT_USAGE};
 use serde_json::{json, Value};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -14,10 +15,6 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 const API_VERSION: &str = "vzctl.dev/v1";
-const EXIT_USAGE: u8 = 2;
-const EXIT_INVALID: u8 = 3;
-const EXIT_DEGRADED: u8 = 1;
-const EXIT_CRITICAL: u8 = 2;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// `stack.status` reads `vz_edge.services` and `ingress_bindings` from this RPC.
 const SUPERVISOR_HEALTH_METHOD: &str = "daemon.health";
@@ -250,7 +247,7 @@ impl StatusReport {
 fn collect_status(directory: &Path, socket_path: &Path) -> Result<StatusReport, (String, u8)> {
     let config_file = config_path(directory);
     let environment = validate_path(&config_file)
-        .map_err(|issues| (format_issues(&config_file, &issues), EXIT_INVALID))?;
+        .map_err(|issues| (format_issues(&config_file, &issues), EXIT_INVALID_INPUT))?;
     collect_status_from(&environment, socket_path)
 }
 
@@ -263,7 +260,7 @@ fn collect_status_from(
         .map_err(|_| {
             (
                 "VM inventory unavailable; stopped state cannot be determined".into(),
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
             )
         })?;
     validate_inventory(&runtime)?;
@@ -294,13 +291,16 @@ fn collect_status_from(
     }
 
     for (name, vm) in &environment.spec.vms {
-        vms.push(inspect_declared_vm(
+        let scope = VmScope {
             environment,
             name,
             vm,
+            socket_path,
+        };
+        vms.push(inspect_declared_vm(
+            &scope,
             &runtime,
             &nets,
-            socket_path,
             &mut warnings,
             &mut health,
         ));
@@ -353,18 +353,27 @@ fn collect_status_from(
     })
 }
 
-// Flat CLI-option plumbing; bundling into a struct is phase-2 refactoring (#87).
-#[allow(clippy::too_many_arguments)]
+/// The declared VM a health check is about.
+struct VmScope<'a> {
+    environment: &'a Environment,
+    name: &'a str,
+    vm: &'a VmConfig,
+    socket_path: &'a Path,
+}
+
 fn inspect_declared_vm(
-    environment: &Environment,
-    name: &str,
-    vm: &VmConfig,
+    scope: &VmScope<'_>,
     runtime: &Value,
     nets: &Value,
-    socket_path: &Path,
     warnings: &mut Vec<Warning>,
     health: &mut Health,
 ) -> Value {
+    let VmScope {
+        environment,
+        name,
+        vm,
+        socket_path,
+    } = *scope;
     let runtime_id = format!("{}/{}", environment.spec.project, name);
     let record = runtime
         .as_array()
@@ -465,11 +474,8 @@ fn inspect_declared_vm(
             )
             .unwrap_or(Value::Null);
             probes.extend(builtin_peer_probes(
-                environment,
-                name,
-                vm,
+                scope,
                 &runtime_id,
-                socket_path,
                 &Activity::new(environment, runtime),
                 warnings,
                 health,
@@ -541,18 +547,19 @@ fn attachment_ips(nets: &Value, vm_id: &str) -> Vec<String> {
         .collect()
 }
 
-// Flat CLI-option plumbing; bundling into a struct is phase-2 refactoring (#87).
-#[allow(clippy::too_many_arguments)]
 fn builtin_peer_probes(
-    environment: &Environment,
-    name: &str,
-    vm: &VmConfig,
+    scope: &VmScope<'_>,
     runtime_id: &str,
-    socket_path: &Path,
     activity: &Activity<'_>,
     warnings: &mut Vec<Warning>,
     health: &mut Health,
 ) -> Vec<Value> {
+    let VmScope {
+        environment,
+        name,
+        vm,
+        socket_path,
+    } = *scope;
     let Some((peer_name, peer_ip, net_name)) = first_peer(environment, name, vm) else {
         return Vec::new();
     };
@@ -1236,7 +1243,7 @@ pub(crate) fn stack_watch_command(args: &[String], socket_path: &Path) -> ExitCo
                     Ok(parsed) if parsed > 0 => interval = parsed,
                     _ => {
                         eprintln!("--interval must be a positive integer");
-                        return ExitCode::from(EXIT_INVALID);
+                        return ExitCode::from(EXIT_INVALID_INPUT);
                     }
                 }
                 index += 2;

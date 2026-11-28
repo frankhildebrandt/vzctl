@@ -1,5 +1,14 @@
 //! VM creation, identity-independent disks and manifest contract.
 
+use crate::cloud_init::{
+    emit_vm_create_failure, ensure_root_disk_min_bytes, new_vm_identity, prepare_cloud_init_seed,
+    CloudInitSeed,
+};
+use crate::doctor::{command_text, filesystem_type};
+use crate::image_cli::{
+    images_dir, read_existing_seal, requested_output_format, resolve_vm_image_input,
+    seal_marker_path,
+};
 use crate::*;
 
 pub(crate) fn vm_command(mut args: impl Iterator<Item = String>) -> ExitCode {
@@ -36,7 +45,6 @@ pub(crate) fn vm_create_command(args: Vec<String>) -> ExitCode {
     ) {
         Ok(selection) => selection,
         Err(failure) => {
-            let failure = VmCreateFailure::new(failure.code, failure.message);
             emit_vm_create_failure(options.format, &failure);
             return ExitCode::from(failure.code);
         }
@@ -48,7 +56,6 @@ pub(crate) fn vm_create_command(args: Vec<String>) -> ExitCode {
         Ok(list) if !list.is_empty() => list,
         Ok(_) => vec![selection.clone()],
         Err(failure) => {
-            let failure = VmCreateFailure::new(failure.code, failure.message);
             emit_vm_create_failure(options.format, &failure);
             return ExitCode::from(failure.code);
         }
@@ -70,21 +77,21 @@ pub(crate) fn vm_create_command(args: Vec<String>) -> ExitCode {
     }
 }
 
-fn set_root_password(slot: &mut Option<String>, value: String) -> Result<(), VmCreateFailure> {
+fn set_root_password(slot: &mut Option<String>, value: String) -> Result<(), Failure> {
     if slot.is_some() {
-        return Err(VmCreateFailure::new(
+        return Err(Failure::new(
             EXIT_USAGE,
             "root password given more than once (--root-password, --root-password-file, --root-password-stdin)",
         ));
     }
     if value.is_empty() {
-        return Err(VmCreateFailure::new(
+        return Err(Failure::new(
             EXIT_INVALID_INPUT,
             "root password must not be empty",
         ));
     }
     if value.contains('\n') || value.contains('\r') {
-        return Err(VmCreateFailure::new(
+        return Err(Failure::new(
             EXIT_INVALID_INPUT,
             "root password must be a single line",
         ));
@@ -104,10 +111,10 @@ fn trim_password_line(mut value: String) -> String {
     value
 }
 
-fn read_password_stdin() -> Result<String, VmCreateFailure> {
+fn read_password_stdin() -> Result<String, Failure> {
     let mut value = String::new();
     std::io::Read::read_to_string(&mut std::io::stdin(), &mut value).map_err(|error| {
-        VmCreateFailure::new(
+        Failure::new(
             EXIT_INVALID_INPUT,
             format!("cannot read root password from stdin: {error}"),
         )
@@ -117,7 +124,7 @@ fn read_password_stdin() -> Result<String, VmCreateFailure> {
 
 pub(crate) fn parse_vm_create_options(
     args: impl Iterator<Item = String>,
-) -> Result<VmCreateOptions, VmCreateFailure> {
+) -> Result<VmCreateOptions, Failure> {
     let mut id = None;
     let mut from = None;
     let mut disk_gib = None;
@@ -135,22 +142,20 @@ pub(crate) fn parse_vm_create_options(
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--from" => {
-                from = Some(args.next().ok_or_else(|| {
-                    VmCreateFailure::new(EXIT_USAGE, "--from requires a sealed image")
-                })?);
+                from =
+                    Some(args.next().ok_or_else(|| {
+                        Failure::new(EXIT_USAGE, "--from requires a sealed image")
+                    })?);
             }
             "--disk" | "--data-disk" => {
-                let value = args.next().ok_or_else(|| {
-                    VmCreateFailure::new(EXIT_USAGE, "--disk requires a GiB size")
-                })?;
+                let value = args
+                    .next()
+                    .ok_or_else(|| Failure::new(EXIT_USAGE, "--disk requires a GiB size"))?;
                 let size = value.parse::<u64>().map_err(|_| {
-                    VmCreateFailure::new(
-                        EXIT_INVALID_INPUT,
-                        format!("invalid VM disk size: {value}"),
-                    )
+                    Failure::new(EXIT_INVALID_INPUT, format!("invalid VM disk size: {value}"))
                 })?;
                 if size == 0 {
-                    return Err(VmCreateFailure::new(
+                    return Err(Failure::new(
                         EXIT_INVALID_INPUT,
                         "VM disk size must be greater than zero",
                     ));
@@ -159,13 +164,13 @@ pub(crate) fn parse_vm_create_options(
             }
             "--cpus" => {
                 let value = args.next().ok_or_else(|| {
-                    VmCreateFailure::new(EXIT_USAGE, "--cpus requires a positive integer")
+                    Failure::new(EXIT_USAGE, "--cpus requires a positive integer")
                 })?;
                 let parsed = value.parse::<u32>().map_err(|_| {
-                    VmCreateFailure::new(EXIT_INVALID_INPUT, format!("invalid --cpus: {value}"))
+                    Failure::new(EXIT_INVALID_INPUT, format!("invalid --cpus: {value}"))
                 })?;
                 if parsed == 0 {
-                    return Err(VmCreateFailure::new(
+                    return Err(Failure::new(
                         EXIT_INVALID_INPUT,
                         "--cpus must be greater than zero",
                     ));
@@ -175,18 +180,18 @@ pub(crate) fn parse_vm_create_options(
             "--memory" => {
                 let value = args
                     .next()
-                    .ok_or_else(|| VmCreateFailure::new(EXIT_USAGE, "--memory requires a size"))?;
+                    .ok_or_else(|| Failure::new(EXIT_USAGE, "--memory requires a size"))?;
                 memory_mib = Some(
                     parse_memory_mib(&value)
-                        .map_err(|message| VmCreateFailure::new(EXIT_INVALID_INPUT, message))?,
+                        .map_err(|message| Failure::new(EXIT_INVALID_INPUT, message))?,
                 );
             }
             "--role" => {
-                let role = args.next().ok_or_else(|| {
-                    VmCreateFailure::new(EXIT_USAGE, "--role requires a role name")
-                })?;
+                let role = args
+                    .next()
+                    .ok_or_else(|| Failure::new(EXIT_USAGE, "--role requires a role name"))?;
                 if role != "router" && role != "docker" {
-                    return Err(VmCreateFailure::new(
+                    return Err(Failure::new(
                         EXIT_INVALID_INPUT,
                         format!("unsupported VM role: {role}"),
                     ));
@@ -196,17 +201,17 @@ pub(crate) fn parse_vm_create_options(
                 }
             }
             "--cloud-init" => {
-                let value = args.next().ok_or_else(|| {
-                    VmCreateFailure::new(EXIT_USAGE, "--cloud-init requires a path")
-                })?;
+                let value = args
+                    .next()
+                    .ok_or_else(|| Failure::new(EXIT_USAGE, "--cloud-init requires a path"))?;
                 cloud_init = Some(PathBuf::from(value));
             }
             "--project" => {
-                let value = args.next().ok_or_else(|| {
-                    VmCreateFailure::new(EXIT_USAGE, "--project requires a project name")
-                })?;
+                let value = args
+                    .next()
+                    .ok_or_else(|| Failure::new(EXIT_USAGE, "--project requires a project name"))?;
                 if value.is_empty() {
-                    return Err(VmCreateFailure::new(
+                    return Err(Failure::new(
                         EXIT_INVALID_INPUT,
                         "--project must not be empty",
                     ));
@@ -215,22 +220,19 @@ pub(crate) fn parse_vm_create_options(
             }
             "--network" => {
                 requested_network = Some(args.next().ok_or_else(|| {
-                    VmCreateFailure::new(EXIT_USAGE, "--network requires a network name")
+                    Failure::new(EXIT_USAGE, "--network requires a network name")
                 })?);
             }
             "--mount" => {
                 let value = args.next().ok_or_else(|| {
-                    VmCreateFailure::new(
-                        EXIT_USAGE,
-                        "--mount requires tag=…,source=…,target=…[,ro]",
-                    )
+                    Failure::new(EXIT_USAGE, "--mount requires tag=…,source=…,target=…[,ro]")
                 })?;
                 let mount = mounts::parse_mount_flag(&value)
-                    .map_err(|message| VmCreateFailure::new(EXIT_INVALID_INPUT, message))?;
+                    .map_err(|message| Failure::new(EXIT_INVALID_INPUT, message))?;
                 if mount_list.iter().any(|existing: &mounts::ResolvedMount| {
                     existing.name == mount.name || existing.target == mount.target
                 }) {
-                    return Err(VmCreateFailure::new(
+                    return Err(Failure::new(
                         EXIT_INVALID_INPUT,
                         format!(
                             "duplicate mount name or target: {} → {}",
@@ -242,7 +244,7 @@ pub(crate) fn parse_vm_create_options(
             }
             "--root-password" => {
                 let value = args.next().ok_or_else(|| {
-                    VmCreateFailure::new(EXIT_USAGE, "--root-password requires a password")
+                    Failure::new(EXIT_USAGE, "--root-password requires a password")
                 })?;
                 eprintln!(
                     "warning: --root-password exposes the password in argv/process listings and is deprecated; use --root-password-file <path> or --root-password-stdin"
@@ -251,13 +253,13 @@ pub(crate) fn parse_vm_create_options(
             }
             "--root-password-file" => {
                 let path = args.next().ok_or_else(|| {
-                    VmCreateFailure::new(EXIT_USAGE, "--root-password-file requires a path")
+                    Failure::new(EXIT_USAGE, "--root-password-file requires a path")
                 })?;
                 let value = if path == "-" {
                     read_password_stdin()?
                 } else {
                     std::fs::read_to_string(&path).map_err(|error| {
-                        VmCreateFailure::new(
+                        Failure::new(
                             EXIT_INVALID_INPUT,
                             format!("cannot read --root-password-file {path}: {error}"),
                         )
@@ -270,14 +272,14 @@ pub(crate) fn parse_vm_create_options(
                 set_root_password(&mut root_password, trim_password_line(value))?;
             }
             "--format" => {
-                let value = args.next().ok_or_else(|| {
-                    VmCreateFailure::new(EXIT_USAGE, "--format requires human or json")
-                })?;
+                let value = args
+                    .next()
+                    .ok_or_else(|| Failure::new(EXIT_USAGE, "--format requires human or json"))?;
                 format = match value.as_str() {
                     "human" => OutputFormat::Human,
                     "json" => OutputFormat::Json,
                     _ => {
-                        return Err(VmCreateFailure::new(
+                        return Err(Failure::new(
                             EXIT_USAGE,
                             format!("unsupported vm create format: {value}"),
                         ))
@@ -285,7 +287,7 @@ pub(crate) fn parse_vm_create_options(
                 };
             }
             "-h" | "--help" => {
-                return Err(VmCreateFailure::new(
+                return Err(Failure::new(
                     EXIT_USAGE,
                     "usage: vzctl vm create <id> --from <sealed> --disk <GiB> \
                      [--cpus N] [--memory <SIZE>] [--network <name>] [--role router|docker] \
@@ -294,14 +296,14 @@ pub(crate) fn parse_vm_create_options(
                 ))
             }
             _ if arg.starts_with('-') => {
-                return Err(VmCreateFailure::new(
+                return Err(Failure::new(
                     EXIT_USAGE,
                     format!("unknown vm create option: {arg}"),
                 ))
             }
             _ if id.is_none() => id = Some(arg),
             _ => {
-                return Err(VmCreateFailure::new(
+                return Err(Failure::new(
                     EXIT_USAGE,
                     format!("unexpected vm create argument: {arg}"),
                 ))
@@ -310,7 +312,7 @@ pub(crate) fn parse_vm_create_options(
     }
 
     let id = id.ok_or_else(|| {
-        VmCreateFailure::new(
+        Failure::new(
             EXIT_USAGE,
             "usage: vzctl vm create <id> --from <sealed> --disk <GiB> \
              [--cpus N] [--memory <SIZE>] [--network <name>] [--role router|docker] \
@@ -319,20 +321,20 @@ pub(crate) fn parse_vm_create_options(
         )
     })?;
     if !valid_vm_id(&id) {
-        return Err(VmCreateFailure::new(
+        return Err(Failure::new(
             EXIT_INVALID_INPUT,
             "vm id must be a flat label (1-63) or project/vm (segments alphanumeric/._-, total ≤127)",
         ));
     }
     let from =
-        from.ok_or_else(|| VmCreateFailure::new(EXIT_USAGE, "vm create requires --from <sealed>"))?;
-    let disk_gib = disk_gib
-        .ok_or_else(|| VmCreateFailure::new(EXIT_USAGE, "vm create requires --disk <GiB>"))?;
+        from.ok_or_else(|| Failure::new(EXIT_USAGE, "vm create requires --from <sealed>"))?;
+    let disk_gib =
+        disk_gib.ok_or_else(|| Failure::new(EXIT_USAGE, "vm create requires --disk <GiB>"))?;
     if roles.iter().any(|role| role == "docker") && project.is_none() {
         project = Some("default".to_string());
     }
     let id = resolve_create_vm_id(&id, project.as_deref())
-        .map_err(|message| VmCreateFailure::new(EXIT_INVALID_INPUT, message))?;
+        .map_err(|message| Failure::new(EXIT_INVALID_INPUT, message))?;
 
     Ok(VmCreateOptions {
         id,
@@ -457,7 +459,7 @@ pub(crate) fn resolve_create_vm_id(id: &str, project: Option<&str>) -> Result<St
 pub(crate) fn create_vm_bundle(
     options: &VmCreateOptions,
     backend: &dyn VmDiskBackend,
-) -> Result<VmCreateResult, VmCreateFailure> {
+) -> Result<VmCreateResult, Failure> {
     create_vm_bundle_in_dirs(options, backend, &images_dir(), &state_dir().join("vms"))
 }
 
@@ -466,19 +468,18 @@ pub(crate) fn create_vm_bundle_in_dirs(
     backend: &dyn VmDiskBackend,
     images_directory: &Path,
     vms_directory: &Path,
-) -> Result<VmCreateResult, VmCreateFailure> {
-    let source_path =
-        resolve_vm_image_input(&options.from, images_directory).map_err(vm_failure_from_seal)?;
+) -> Result<VmCreateResult, Failure> {
+    let source_path = resolve_vm_image_input(&options.from, images_directory)?;
     let source_path = fs::canonicalize(&source_path).map_err(|error| {
-        VmCreateFailure::new(
+        Failure::new(
             EXIT_INVALID_INPUT,
             format!("cannot resolve image {}: {error}", source_path.display()),
         )
     })?;
     let marker_path = seal_marker_path(images_directory, &source_path);
     if !marker_path.is_file() {
-        return Err(VmCreateFailure::new(
-            EXIT_IMAGE_STATE_FAILED,
+        return Err(Failure::new(
+            EXIT_IMAGE_STATE,
             format!(
                 "sealed marker missing for {}; run `vzctl image seal` first",
                 source_path.display()
@@ -490,10 +491,9 @@ pub(crate) fn create_vm_bundle_in_dirs(
         .and_then(|value| value.to_str())
         .unwrap_or("image")
         .to_string();
-    let source =
-        read_existing_seal(&marker_path, &source_path, name).map_err(vm_failure_from_seal)?;
+    let source = read_existing_seal(&marker_path, &source_path, name)?;
     if source.image_format != "raw" {
-        return Err(VmCreateFailure::new(
+        return Err(Failure::new(
             EXIT_INVALID_INPUT,
             format!(
                 "vm create requires a sealed raw image; {} is {}",
@@ -506,13 +506,11 @@ pub(crate) fn create_vm_bundle_in_dirs(
     let size_bytes = options
         .disk_gib
         .checked_mul(1024 * 1024 * 1024)
-        .ok_or_else(|| {
-            VmCreateFailure::new(EXIT_INVALID_INPUT, "VM disk size exceeds u64 bytes")
-        })?;
+        .ok_or_else(|| Failure::new(EXIT_INVALID_INPUT, "VM disk size exceeds u64 bytes"))?;
     let base_bytes = fs::metadata(&source.source_path)
         .map_err(|error| {
-            VmCreateFailure::new(
-                EXIT_IMAGE_STATE_FAILED,
+            Failure::new(
+                EXIT_IMAGE_STATE,
                 format!(
                     "cannot stat sealed base {}: {error}",
                     source.source_path.display()
@@ -522,7 +520,7 @@ pub(crate) fn create_vm_bundle_in_dirs(
         .len();
     if size_bytes < base_bytes {
         let minimum_gib = base_bytes.div_ceil(1024 * 1024 * 1024);
-        return Err(VmCreateFailure::new(
+        return Err(Failure::new(
             EXIT_INVALID_INPUT,
             format!(
                 "VM disk must be at least {minimum_gib} GiB for sealed base {}",
@@ -531,8 +529,8 @@ pub(crate) fn create_vm_bundle_in_dirs(
         ));
     }
     fs::create_dir_all(vms_directory).map_err(|error| {
-        VmCreateFailure::new(
-            EXIT_VM_DISK_PREP_FAILED,
+        Failure::new(
+            EXIT_VM_DISK,
             format!(
                 "cannot create VM directory {}: {error}",
                 vms_directory.display()
@@ -541,29 +539,23 @@ pub(crate) fn create_vm_bundle_in_dirs(
     })?;
     let bundle_path = vms_directory.join(&options.id);
     if bundle_path.exists() {
-        return Err(VmCreateFailure::new(
+        return Err(Failure::new(
             EXIT_INVALID_INPUT,
             format!("VM bundle already exists: {}", bundle_path.display()),
         ));
     }
     fs::create_dir_all(&bundle_path).map_err(|error| {
-        VmCreateFailure::new(
-            EXIT_VM_DISK_PREP_FAILED,
+        Failure::new(
+            EXIT_VM_DISK,
             format!("cannot create VM bundle {}: {error}", bundle_path.display()),
         )
     })?;
 
-    let root_disk_path = bundle_path.join("disk.raw");
-    let cidata_path = bundle_path.join("cidata.iso");
-    let agent_token_path = bundle_path.join("agent.token");
     let result = prepare_vm_disks(
         options,
         backend,
         source,
-        bundle_path,
-        root_disk_path,
-        cidata_path,
-        agent_token_path,
+        VmBundlePaths::new(bundle_path),
         size_bytes,
     );
     if result.is_err() {
@@ -572,23 +564,44 @@ pub(crate) fn create_vm_bundle_in_dirs(
     result
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Files inside one VM bundle directory (`vms/{project}/{vm}/`).
+pub(crate) struct VmBundlePaths {
+    pub(crate) bundle: PathBuf,
+    pub(crate) root_disk: PathBuf,
+    pub(crate) cidata: PathBuf,
+    pub(crate) agent_token: PathBuf,
+}
+
+impl VmBundlePaths {
+    pub(crate) fn new(bundle: PathBuf) -> Self {
+        Self {
+            root_disk: bundle.join("disk.raw"),
+            cidata: bundle.join("cidata.iso"),
+            agent_token: bundle.join("agent.token"),
+            bundle,
+        }
+    }
+}
+
 pub(crate) fn prepare_vm_disks(
     options: &VmCreateOptions,
     backend: &dyn VmDiskBackend,
     source: ImageSealResult,
-    bundle_path: PathBuf,
-    root_disk_path: PathBuf,
-    cidata_path: PathBuf,
-    agent_token_path: PathBuf,
+    paths: VmBundlePaths,
     size_bytes: u64,
-) -> Result<VmCreateResult, VmCreateFailure> {
+) -> Result<VmCreateResult, Failure> {
+    let VmBundlePaths {
+        bundle: bundle_path,
+        root_disk: root_disk_path,
+        cidata: cidata_path,
+        agent_token: agent_token_path,
+    } = paths;
     let filesystem = backend
         .filesystem_type(&bundle_path)
         .unwrap_or_else(|| "unknown".to_string());
     if !filesystem.eq_ignore_ascii_case("apfs") {
-        return Err(VmCreateFailure::new(
-            EXIT_VM_DISK_PREP_FAILED,
+        return Err(Failure::new(
+            EXIT_VM_DISK,
             format!(
                 "VM storage must be on APFS so writable roots share sealed base blocks; {} is on {filesystem}",
                 bundle_path.display()
@@ -598,8 +611,8 @@ pub(crate) fn prepare_vm_disks(
     backend
         .clone_linked(&source.source_path, &root_disk_path)
         .map_err(|error| {
-            VmCreateFailure::new(
-                EXIT_VM_DISK_PREP_FAILED,
+            Failure::new(
+                EXIT_VM_DISK,
                 format!(
                     "clonefile failed for shared base {} -> {}: {error}",
                     source.source_path.display(),
@@ -631,16 +644,18 @@ pub(crate) fn prepare_vm_disks(
     let identity = new_vm_identity(&options.id, nic_count)?;
     let cloud_init_summary = prepare_cloud_init_seed(
         backend,
-        &bundle_path,
-        &cidata_path,
-        &agent_token_path,
-        &identity,
-        &options.roles,
-        &nic_networks,
-        docker_bip.as_deref(),
-        options.root_password.as_deref(),
-        options.cloud_init.as_deref(),
-        options.project.as_deref(),
+        &CloudInitSeed {
+            bundle_path: &bundle_path,
+            cidata_path: &cidata_path,
+            agent_token_path: &agent_token_path,
+            identity: &identity,
+            roles: &options.roles,
+            networks: &nic_networks,
+            docker_bip: docker_bip.as_deref(),
+            root_password: options.root_password.as_deref(),
+            cloud_init: options.cloud_init.as_deref(),
+            project: options.project.as_deref(),
+        },
     )?;
 
     // Identity / manifest NICs must align with helper virtio NICs (vmnet only).
@@ -668,11 +683,7 @@ pub(crate) fn prepare_vm_disks(
     Ok(result)
 }
 
-pub(crate) fn vm_failure_from_seal(failure: SealFailure) -> VmCreateFailure {
-    VmCreateFailure::new(failure.code, failure.message)
-}
-
-pub(crate) fn write_vm_manifest(result: &VmCreateResult) -> Result<(), VmCreateFailure> {
+pub(crate) fn write_vm_manifest(result: &VmCreateResult) -> Result<(), Failure> {
     let manifest_path = result.bundle_path.join("vm.json");
     let manifest = json!({
         "apiVersion": "vzctl.dev/vm-bundle/v1",
@@ -726,8 +737,8 @@ pub(crate) fn write_vm_manifest(result: &VmCreateResult) -> Result<(), VmCreateF
         ),
     )
     .map_err(|error| {
-        VmCreateFailure::new(
-            EXIT_VM_DISK_PREP_FAILED,
+        Failure::new(
+            EXIT_VM_DISK,
             format!(
                 "cannot write VM manifest {}: {error}",
                 manifest_path.display()

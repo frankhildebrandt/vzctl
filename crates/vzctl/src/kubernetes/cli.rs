@@ -1,5 +1,6 @@
 use super::{controller::Guest, manifests, node_ip, ClusterConfig};
 use crate::config::{self, Environment};
+use crate::exit::EXIT_OPERATION;
 use serde_json::{json, Value};
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -24,7 +25,7 @@ pub(crate) fn command(
                 && data["clusters"].as_array().is_some_and(|clusters| {
                     clusters.iter().any(|cluster| cluster["state"] != "ready")
                 });
-            let code = if degraded { 24 } else { 0 };
+            let code = if degraded { EXIT_OPERATION } else { 0 };
             let summary = if args[0] == "status" {
                 let count = data["clusters"].as_array().map_or(0, Vec::len);
                 json!({"message":if degraded {"Kubernetes cluster is degraded"} else {"Kubernetes clusters are ready"},"clusters":count})

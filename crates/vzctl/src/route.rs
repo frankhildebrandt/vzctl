@@ -1,16 +1,12 @@
+use crate::exit::{EXIT_INVALID_INPUT, EXIT_ROUTE, EXIT_SUPERVISOR, EXIT_USAGE};
+use crate::failure::Failure;
+use crate::supervisor_rpc::{self, ExitPolicy, Timeouts};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
 
 const API_VERSION: &str = "vzctl.dev/v1";
-const EXIT_USAGE: u8 = 2;
-const EXIT_INVALID: u8 = 3;
-const EXIT_SUPERVISOR: u8 = 10;
-pub(crate) const EXIT_ROUTE: u8 = 18;
 const DEFAULT_CONFIG: &str = "hypernetwork.config.yaml";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,12 +38,6 @@ struct Options {
     router: Option<String>,
     config: Option<PathBuf>,
     format: Format,
-}
-
-#[derive(Debug)]
-struct Failure {
-    code: u8,
-    message: String,
 }
 
 pub(crate) fn command(args: impl Iterator<Item = String>, socket_path: &Path) -> ExitCode {
@@ -180,7 +170,7 @@ fn request_params(options: &Options) -> Result<Value, Failure> {
     let Some(path) = path else {
         if options.router.is_none() {
             return Err(Failure::new(
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
                 "route plan/apply requires a config with spec.project or explicit --router",
             ));
         }
@@ -188,13 +178,13 @@ fn request_params(options: &Options) -> Result<Value, Failure> {
     };
     let source = fs::read_to_string(path).map_err(|error| {
         Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("read policy config {}: {error}", path.display()),
         )
     })?;
     let root: Value = serde_yaml::from_str(&source).map_err(|error| {
         Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("parse policy config {}: {error}", path.display()),
         )
     })?;
@@ -213,14 +203,14 @@ fn request_params(options: &Options) -> Result<Value, Failure> {
         }
         Some(_) => {
             return Err(Failure::new(
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
                 "invalid spec.project in route config",
             ))
         }
     };
     if project.is_none() && options.router.is_none() {
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             "route config without spec.project requires explicit --router",
         ));
     }
@@ -230,7 +220,7 @@ fn request_params(options: &Options) -> Result<Value, Failure> {
         }
         (Some(project), Some(router)) if !router.starts_with(&format!("{project}/")) => {
             return Err(Failure::new(
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
                 format!("router {router} is outside project {project}"),
             ))
         }
@@ -248,29 +238,32 @@ fn request_params(options: &Options) -> Result<Value, Failure> {
 fn validate_policies(policies: &Value) -> Result<(), Failure> {
     let policies = policies
         .as_array()
-        .ok_or_else(|| Failure::new(EXIT_INVALID, "policies must be an array"))?;
+        .ok_or_else(|| Failure::new(EXIT_INVALID_INPUT, "policies must be an array"))?;
     let mut names = std::collections::BTreeSet::new();
     for policy in policies {
         let policy = policy
             .as_object()
-            .ok_or_else(|| Failure::new(EXIT_INVALID, "each policy must be an object"))?;
+            .ok_or_else(|| Failure::new(EXIT_INVALID_INPUT, "each policy must be an object"))?;
         let name = required_string(policy, "name")?;
         if !name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b".-_".contains(&byte))
         {
             return Err(Failure::new(
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
                 "policy name may only contain letters, digits, dot, dash, and underscore",
             ));
         }
         if !names.insert(name) {
-            return Err(Failure::new(EXIT_INVALID, "policy names must be unique"));
+            return Err(Failure::new(
+                EXIT_INVALID_INPUT,
+                "policy names must be unique",
+            ));
         }
         required_string(policy, "network")?;
         if required_string(policy, "forward")? != "deny-all" {
             return Err(Failure::new(
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
                 format!("policy {name} forward must be deny-all"),
             ));
         }
@@ -281,13 +274,16 @@ fn validate_policies(policies: &Value) -> Result<(), Failure> {
             .unwrap_or_default();
         for allow in allows {
             let allow = allow.as_object().ok_or_else(|| {
-                Failure::new(EXIT_INVALID, format!("invalid allow rule in policy {name}"))
+                Failure::new(
+                    EXIT_INVALID_INPUT,
+                    format!("invalid allow rule in policy {name}"),
+                )
             })?;
             required_string(allow, "to")?;
             let proto = required_string(allow, "proto")?;
             if !["tcp", "udp", "icmp"].contains(&proto) {
                 return Err(Failure::new(
-                    EXIT_INVALID,
+                    EXIT_INVALID_INPUT,
                     format!("policy {name} proto must be tcp, udp, or icmp"),
                 ));
             }
@@ -298,20 +294,20 @@ fn validate_policies(policies: &Value) -> Result<(), Failure> {
                 .unwrap_or_default();
             if proto == "icmp" && !ports.is_empty() {
                 return Err(Failure::new(
-                    EXIT_INVALID,
+                    EXIT_INVALID_INPUT,
                     format!("policy {name} ICMP allow must not declare ports"),
                 ));
             }
             if proto != "icmp" && ports.is_empty() {
                 return Err(Failure::new(
-                    EXIT_INVALID,
+                    EXIT_INVALID_INPUT,
                     format!("policy {name} TCP/UDP allow requires ports"),
                 ));
             }
             for port in ports {
                 if !matches!(port.as_u64(), Some(1..=65_535)) {
                     return Err(Failure::new(
-                        EXIT_INVALID,
+                        EXIT_INVALID_INPUT,
                         format!("policy {name} port must be 1...65535"),
                     ));
                 }
@@ -329,7 +325,7 @@ fn required_string<'a>(
         .get(key)
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| Failure::new(EXIT_INVALID, format!("policy {key} must be a string")))
+        .ok_or_else(|| Failure::new(EXIT_INVALID_INPUT, format!("policy {key} must be a string")))
 }
 
 fn requested_format(args: &[String]) -> Format {
@@ -339,52 +335,12 @@ fn requested_format(args: &[String]) -> Format {
         .unwrap_or(Format::Human)
 }
 
+const ROUTE_RPC: ExitPolicy =
+    ExitPolicy::domain(EXIT_SUPERVISOR, EXIT_ROUTE, "route operation failed");
+
 fn rpc(socket_path: &Path, method: &str, params: Value) -> Result<Value, Failure> {
-    let mut stream = UnixStream::connect(socket_path).map_err(|error| {
-        Failure::new(
-            EXIT_SUPERVISOR,
-            format!("supervisor socket {}: {error}", socket_path.display()),
-        )
-    })?;
-    let timeout = Some(Duration::from_secs(35));
-    stream
-        .set_read_timeout(timeout)
-        .and_then(|_| stream.set_write_timeout(timeout))
-        .map_err(|error| Failure::new(EXIT_SUPERVISOR, format!("supervisor timeout: {error}")))?;
-    let request = json!({
-        "jsonrpc": "2.0",
-        "method": method,
-        "params": params,
-        "id": 1,
-    });
-    writeln!(stream, "{request}")
-        .map_err(|error| Failure::new(EXIT_SUPERVISOR, format!("supervisor write: {error}")))?;
-    let mut response = String::new();
-    BufReader::new(stream)
-        .read_line(&mut response)
-        .map_err(|error| Failure::new(EXIT_SUPERVISOR, format!("supervisor read: {error}")))?;
-    let value: Value = serde_json::from_str(&response).map_err(|error| {
-        Failure::new(EXIT_SUPERVISOR, format!("invalid supervisor JSON: {error}"))
-    })?;
-    if let Some(error) = value["error"].as_object() {
-        let code = error["code"].as_i64().unwrap_or(-32018);
-        let message = error["message"]
-            .as_str()
-            .unwrap_or("route operation failed")
-            .to_string();
-        return Err(Failure::new(
-            if code == -32602 {
-                EXIT_INVALID
-            } else {
-                EXIT_ROUTE
-            },
-            message,
-        ));
-    }
-    value
-        .get("result")
-        .cloned()
-        .ok_or_else(|| Failure::new(EXIT_SUPERVISOR, "supervisor response has no result"))
+    supervisor_rpc::call(socket_path, method, params, Timeouts::secs(35))
+        .map_err(|error| error.into_failure(&ROUTE_RPC))
 }
 
 fn print_human(envelope: &Value) {
@@ -451,15 +407,6 @@ fn emit_failure(format: Format, command: &str, failure: &Failure) {
 
 fn usage() -> &'static str {
     "usage: vzctl route apply|plan [--config <path>] [--router <vm-id>] [--format human|json]\n       vzctl route status [--router <vm-id>] [--format human|json]\nplan/apply requires spec.project in config or explicit --router; status may read all projects"
-}
-
-impl Failure {
-    fn new(code: u8, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -562,7 +509,10 @@ spec:
             "forward": "deny-all",
             "allow": [{ "to": "lan", "proto": "icmp", "ports": [80] }]
         }]);
-        assert_eq!(validate_policies(&policies).unwrap_err().code, EXIT_INVALID);
+        assert_eq!(
+            validate_policies(&policies).unwrap_err().code,
+            EXIT_INVALID_INPUT
+        );
     }
 
     #[test]

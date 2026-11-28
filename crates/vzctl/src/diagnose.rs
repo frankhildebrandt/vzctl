@@ -3,10 +3,11 @@ use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::supervisor_rpc::{self, CallOptions, Timeouts};
 
 const LIMIT: u64 = 64 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(3);
@@ -254,46 +255,14 @@ fn safe_text(value: &str) -> String {
 }
 
 fn rpc(socket: &Path, method: &str) -> Option<Value> {
-    let mut stream = UnixStream::connect(socket).ok()?;
-    stream.set_read_timeout(Some(TIMEOUT)).ok()?;
-    stream.set_write_timeout(Some(TIMEOUT)).ok()?;
-    writeln!(
-        stream,
-        "{}",
-        json!({"jsonrpc":"2.0","method":method,"params":{},"id":1})
-    )
-    .ok()?;
-    stream.set_nonblocking(true).ok()?;
-    let deadline = Instant::now() + TIMEOUT;
-    let mut bytes = Vec::new();
-    let mut chunk = [0u8; 4096];
-    loop {
-        if Instant::now() >= deadline {
-            return None;
-        }
-        match stream.read(&mut chunk) {
-            Ok(0) => return None,
-            Ok(count) => {
-                bytes.extend_from_slice(&chunk[..count]);
-                if bytes.len() as u64 > LIMIT {
-                    return None;
-                }
-                if let Some(end) = bytes.iter().position(|b| *b == b'\n') {
-                    let response: Value = serde_json::from_slice(&bytes[..end]).ok()?;
-                    return response.get("result").cloned();
-                }
-            }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
-                ) =>
-            {
-                std::thread::sleep(Duration::from_millis(10))
-            }
-            Err(_) => return None,
-        }
-    }
+    // Hard total deadline and size cap: diagnose must stay bounded even when
+    // the supervisor trickles or floods its response.
+    let options = CallOptions::new(Timeouts {
+        read: TIMEOUT,
+        write: TIMEOUT,
+    })
+    .bounded(LIMIT as usize);
+    supervisor_rpc::call_with(socket, method, json!({}), options).ok()
 }
 
 fn journal_summary(path: &Path) -> Option<Value> {
