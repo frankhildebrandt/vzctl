@@ -57,7 +57,7 @@ fn step_env_name(step: &str) -> String {
 /// pure control-plane steps should finish in minutes.
 pub(super) fn default_step_timeout(step: &str) -> Duration {
     let minutes = match step {
-        "ensure_images" => 90,
+        "ensure_images" => 120,
         "ensure_vms" | "await_cloud_init" | "ensure_kubernetes" => 45,
         "await_agents"
         | "ensure_guest_utils"
@@ -175,7 +175,7 @@ mod tests {
         let none = |_: &str| None;
         assert_eq!(
             step_timeout("ensure_images", none),
-            Some(Duration::from_secs(90 * 60))
+            Some(Duration::from_secs(120 * 60))
         );
         assert_eq!(
             step_timeout("ensure_dns", none),
