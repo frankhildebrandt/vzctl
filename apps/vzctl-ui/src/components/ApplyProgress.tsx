@@ -193,7 +193,7 @@ function reduceEvent(prev: ProgressState, event: VzctlEvent): ProgressState {
   if (type === "apply.started") {
     const mode = String(data.mode ?? prev.mode ?? "apply");
     const catalog = mode === "down" ? DOWN_STEPS : APPLY_STEPS;
-    let next: ProgressState = {
+    const next: ProgressState = {
       active: true,
       mode,
       invocationId: String(data.invocation_id ?? ""),
@@ -247,7 +247,7 @@ function reduceEvent(prev: ProgressState, event: VzctlEvent): ProgressState {
         : status === "running"
           ? " …"
           : "";
-    let next: ProgressState = {
+    const next: ProgressState = {
       ...prev,
       active: true,
       invocationId:
@@ -270,7 +270,7 @@ function reduceEvent(prev: ProgressState, event: VzctlEvent): ProgressState {
         steps[key] = "done";
       }
     }
-    let next: ProgressState = {
+    const next: ProgressState = {
       ...prev,
       active: true,
       steps,
@@ -285,7 +285,7 @@ function reduceEvent(prev: ProgressState, event: VzctlEvent): ProgressState {
     const steps = { ...prev.steps };
     if (step) steps[step] = "failed";
     const err = String(data.error ?? "apply failed");
-    let next: ProgressState = {
+    const next: ProgressState = {
       ...prev,
       active: true,
       steps,

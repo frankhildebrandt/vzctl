@@ -19,4 +19,6 @@ try {
   document.documentElement.dataset.theme = theme;
   document.documentElement.style.colorScheme =
     theme === "light" || theme === "business-gray" ? "light" : "dark";
-} catch (_) {}
+} catch {
+  // Storage unavailable (private mode): keep the default theme.
+}

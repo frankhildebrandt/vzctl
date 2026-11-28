@@ -43,7 +43,7 @@ export function ImageCatalogPicker({
   }, [groups, value]);
 
   const activeGroup = groups.find((group) => group.distribution === distribution);
-  const versions = activeGroup?.versions ?? [];
+  const versions = useMemo(() => activeGroup?.versions ?? [], [activeGroup?.versions]);
 
   useEffect(() => {
     if (versions.length === 0) return;

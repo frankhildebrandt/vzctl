@@ -49,8 +49,9 @@ build-agent: ## Guest-Agent (Go) bauen
 
 ci: fmt-check test build validate ui-check ## Verträge, Tests, Builds und Schema prüfen
 
-ui-check: ## UI installieren, Typen/Unit/E2E und Tauri prüfen
+ui-check: ## UI installieren, Lint/Typen/Unit/E2E und Tauri prüfen
 	$(NPM) --prefix apps/vzctl-ui ci
+	$(NPM) --prefix apps/vzctl-ui run lint
 	$(NPM) --prefix apps/vzctl-ui test
 	$(NPM) --prefix apps/vzctl-ui run build
 	cd apps/vzctl-ui && npx --no-install playwright install chromium webkit

@@ -97,7 +97,7 @@ export function DoctorPage() {
     },
   });
 
-  const checks = doctorQuery.data?.checks ?? [];
+  const checks = useMemo(() => doctorQuery.data?.checks ?? [], [doctorQuery.data?.checks]);
   const summary = doctorQuery.data?.summary;
   const hostTrust = useMemo(
     () => checks.find((c) => c.id === "certs.host_trust"),
@@ -327,7 +327,7 @@ function DoctorCheckRow({
   const showInstallCa =
     check.id === "certs.host_trust" &&
     Boolean(details?.present) &&
-    !Boolean(details?.trusted);
+    !details?.trusted;
   const showInstallBind =
     check.id === "dns.bind_helper" &&
     Boolean(details?.requires_helper) &&
