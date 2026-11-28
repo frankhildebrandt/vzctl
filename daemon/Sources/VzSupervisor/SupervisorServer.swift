@@ -7,6 +7,8 @@ enum SupervisorError: Error, CustomStringConvertible {
     case socketInUse(String)
     case socketPathTooLong
     case database(String)
+    /// SQLite constraint violation (UNIQUE / FK / CHECK) — a genuine conflict.
+    case databaseConstraint(String)
 
     var description: String {
         switch self {
@@ -16,7 +18,7 @@ enum SupervisorError: Error, CustomStringConvertible {
             return "supervisor already listens at \(path)"
         case .socketPathTooLong:
             return "Unix socket path is too long"
-        case let .database(message):
+        case let .database(message), let .databaseConstraint(message):
             return "SQLite: \(message)"
         }
     }
