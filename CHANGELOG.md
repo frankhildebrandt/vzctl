@@ -37,6 +37,60 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 - `CONTRIBUTING.md` (DCO), `SECURITY.md`, Lizenzfelder für UI, Tauri und
   Guest-Agent; `guest-agent/go.mod` auf Go 1.26 (wie CI).
 
+### Breaking
+
+- Volumes außerhalb des Stack-Verzeichnisses brauchen einen Eintrag in
+  `$VZCTL_STATE_DIR/config/volume-allowlist`; sensible Pfade (`/`, `$HOME`,
+  `~/.ssh`, `~/Library`, State-Dir, `/etc` …) sind immer verboten (#88).
+- Ingress-Hosts müssen `<name>.svc.{domain}` unter `vz.test` sein;
+  `certs mint` signiert nur noch `vz.test`/`localhost` (#88).
+- Dex ohne `passwordFile` erzeugt ein zufälliges Admin-Passwort pro Projekt
+  (`vzctl oidc status --show-password`) statt `admin`/`password` (#88).
+- REST im TCP-Modus verlangt `Authorization: Bearer` aus
+  `$VZCTL_STATE_DIR/api.token`, Loopback-`Host` und kein `Origin` (#89).
+- `--root-password` ist deprecated (`--root-password-file`/`-stdin`);
+  cloud-init erhält nur noch einen SHA-512-crypt-Hash, kein `ssh_pwauth` (#88).
+
+### Fixed
+
+- `stack … add/remove` verliert keine Felder (`kubernetes`,
+  `serviceProviders`, `serviceClaims`) und keine Kommentare mehr; Writes mit
+  `flock`, fsync und eindeutiger Temp-Datei (#87).
+- Reconciler: Deadline pro Step (`VZCTL_STEP_TIMEOUT[_<STEP>]`), unbekannte
+  Resume-Steps → Exit 5; exec/attach-Framing und EOF-Busy-Loop (#87).
+- Supervisor: kein Crash mehr bei negativem `Content-Length`; neuer
+  HTTP-Parser mit Limits (413/431/501), Timeouts, SSE-Heartbeats (#89).
+- vz-edge: Port-Forward-Proxy schließt seine FDs; `RLIMIT_NOFILE` angehoben (#89).
+- SQLite serialisiert mit `withTransaction`, `busy_timeout` und versionierten
+  Migrationen (`user_version`); Event-Fanout mit Queue pro Abonnent (#89).
+- Helper: Graceful-Stop-Timeout 25 s (`VZCTL_HELPER_STOP_TIMEOUT`),
+  PID-Reuse-Schutz, Continuations statt Semaphoren (#89).
+- UI: Topology-Save erhält Kommentare und unbekannte Keys (#90).
+- Guest-Agent 0.1.8: Antworten < 1 MiB mit `truncated`, optional
+  `output_encoding: base64`, non-blocking vsock mit Deadlines, TTY-Drain,
+  `services.stream`-Exit als i32 LE, OpenRC mit `supervise-daemon` (#90).
+
+### Security (Due Diligence 2026-11-28, #86)
+
+- Root-CA mit NameConstraints (`vz.test`, `localhost`, private Netze) und
+  3 Jahren Laufzeit; `certs ca upgrade` für bestehende CAs (#88).
+- Caddy `admin off`; Dex-Config über serde_yaml; MCP-SQL in read-only
+  Transaktionen; OIDC-Secret per stdin statt argv (#88).
+- `vz-dns-bind` nur Ports 53/80/443 auf Loopback/vmnet-Bridges; Install
+  prüft Code-Signatur des Helpers (#88, #89).
+- Tauri: strikte CSP, nur noch genutzte IPC-Commands, API-Proxy mit
+  Pfad-Allowlist und CR/LF-Schutz (#90).
+- Image-Pull: GPG-Prüfung für Ubuntu (`--signature`, `--expect-digest`) (#88).
+
+### Changed
+
+- Refactoring ohne Verhaltensänderung (#92): gemeinsamer Supervisor-RPC-Client,
+  ein `Failure`-Typ, Exit-Codes zentral (gegen CLI-Contract getestet),
+  `lib.rs`, `config.rs`/`dns.rs`/`docker.rs`/`image.rs` aufgeteilt;
+  Swift `RestRouter`/`StateDatabase`/`DNSServer` aufgeteilt, gemeinsame
+  Socket-Helper; UI-Seiten aus `routes.tsx` ausgelagert. Einzige sichtbare
+  Änderung: einheitlicher Text bei Supervisor-Verbindungsfehlern.
+
 ## [0.3.0-alpha4] – 2026-10-20
 
 ### Added
