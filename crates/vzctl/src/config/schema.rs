@@ -1,6 +1,6 @@
 //! `hypernetwork/v1` schema: the serde/JSON-schema types of
 //! `hypernetwork.config.yaml` and the exported JSON schema.
-use schemars::{schema_for, JsonSchema};
+use schemars::{generate::SchemaSettings, JsonSchema};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -629,7 +629,8 @@ pub(crate) struct VmNetwork {
 }
 
 pub(crate) fn json_schema() -> Value {
-    let mut schema = serde_json::to_value(schema_for!(Environment))
+    let generator = SchemaSettings::draft07().into_generator();
+    let mut schema = serde_json::to_value(generator.into_root_schema_for::<Environment>())
         .expect("hypernetwork schema always serializes");
     if let Some(object) = schema.as_object_mut() {
         object.insert(
@@ -641,7 +642,7 @@ pub(crate) fn json_schema() -> Value {
             json!("vzctl hypernetwork/v1 Environment"),
         );
     }
-    // schemars 0.8 ignores serde aliases when generating enum variants.
+    // schemars ignores serde aliases when generating enum variants.
     // Validation and exported schemas must accept the same migration spelling.
     if let Some(values) = schema
         .pointer_mut("/definitions/ProbeExpect/enum")
