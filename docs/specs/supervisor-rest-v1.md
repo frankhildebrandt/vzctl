@@ -18,11 +18,38 @@ Konfiguration:
 
 Sicherheit:
 
-- UDS: Mode `0600`, `LOCAL_PEERCRED` Peer-UID muss `geteuid()` sein
-- TCP: nur Loopback (`127.0.0.1` / `::1`) in v1; keine Tokens
+- UDS (Default): Mode `0600`, `LOCAL_PEERCRED` Peer-UID muss `geteuid()` sein.
+  Keine weiteren Header nötig.
+- TCP: nur Loopback (`127.0.0.1` / `localhost` / `::1`). Weil TCP keine
+  Peer-Credentials hat, gilt für **jeden** Request:
+  - `Authorization: Bearer <token>` ist Pflicht. Der Token liegt in
+    `$VZCTL_STATE_DIR/api.token` (Mode `0600`, Owner = Supervisor-User). Der
+    Supervisor erzeugt ihn beim Start, falls er fehlt; eine Datei mit
+    lockereren Rechten gilt als kompromittiert und wird ersetzt.
+    Fehlt/falsch → `401 unauthorized`.
+  - `Host` muss den Loopback-Listener adressieren (`127.0.0.1[:port]`,
+    `localhost[:port]`, `[::1][:port]`; Port = Listen-Port) → sonst
+    `403 forbidden` (Schutz gegen DNS-Rebinding).
+  - Requests mit `Origin`-Header werden mit `403 forbidden` abgelehnt
+    (keine Browser-/CORS-Zugriffe).
 
-Die Tauri-UI proxyt immer über einen ephemeral Loopback-Listener zur
-Supervisor-REST (WebView kann kein UDS).
+Die Tauri-UI spricht die REST-API aus dem Rust-Backend (`invoke` →
+`api_request`) direkt über den UDS bzw. – bei `VZCTL_API_LISTEN=tcp:…` – über
+TCP; es gibt keinen zusätzlichen Loopback-Proxy-Listener (WKWebView-`fetch`
+wird nicht verwendet).
+
+Robustheit / Limits:
+
+- Request-Head max. 64 KiB (`431`), Body max. 8 MiB (`413`).
+- `Content-Length` muss eine nicht-negative Dezimalzahl sein; mehrere
+  widersprüchliche Werte → `400`. `Transfer-Encoding` (chunked) wird nicht
+  unterstützt → `501`.
+- Lese-Timeout pro Request 30 s; max. 128 gleichzeitige Verbindungen
+  (darüber `503`). Eine Anfrage pro Verbindung (`Connection: close`).
+- SSE-Streams (`/v1/events`, `/v1/jobs/{id}/log`) senden bei Leerlauf alle
+  15 s einen Kommentar-Heartbeat (`: keepalive`), den Clients ignorieren.
+  Langsame Event-Konsumenten werden nach einer begrenzten Queue getrennt,
+  statt den Supervisor zu blockieren.
 
 ## Konventionen
 
@@ -36,7 +63,7 @@ Supervisor-REST (WebView kann kein UDS).
 ```
 
 Stabile Error-Codes: `bad_request`, `not_found`, `conflict`, `unauthorized`,
-`failed_precondition`, `internal`, `not_implemented`.
+`forbidden`, `failed_precondition`, `internal`, `not_implemented`.
 
 - Resource-IDs mit `/` (z. B. `project/vm`) sind URL-encoded (`project%2Fvm`).
 - Long-running Ops antworten mit `202` und `{ "jobId": "…" }`. Status unter
@@ -188,7 +215,7 @@ destruktive Aktionen gesperrt.
 | `DELETE` | `/v1/dns/resolver` | Uninstall resolver (query/body: `config` and/or `project`) |
 | `GET`/`PUT` | `/v1/oidc/uplink` | Host OIDC uplink |
 | `GET` | `/v1/oidc/status` | OIDC status |
-| `PUT` | `/v1/projects/{project}/oidc/secret` | Project OIDC secret |
+| `PUT` | `/v1/projects/{project}/oidc/secret` | Project OIDC secret (`{project}`: `[A-Za-z0-9][A-Za-z0-9._-]{0,62}`, kein `..`; sonst `400`) |
 | `POST` | `/v1/host/reboot` | Request host reboot (osascript) |
 
 ## Compatibility
