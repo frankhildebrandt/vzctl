@@ -140,8 +140,42 @@ fn image_pull_options_accept_alias_and_json_in_any_order() {
         ImagePullOptions {
             alias: "ubuntu-latest".to_string(),
             format: OutputFormat::Json,
+            verification: image::PullVerification {
+                signature: image::SignatureMode::from_env(),
+                expect_digest: None,
+            },
         }
     );
+}
+
+#[test]
+fn image_pull_options_parse_signature_and_expect_digest() {
+    let digest = format!("sha256:{}", "AB".repeat(32));
+    let args = [
+        "ubuntu-latest",
+        "--signature",
+        "require",
+        "--expect-digest",
+        digest.as_str(),
+    ]
+    .into_iter()
+    .map(str::to_string);
+    let options = parse_image_pull_options(args).unwrap();
+    assert_eq!(
+        options.verification.signature,
+        image::SignatureMode::Require
+    );
+    assert_eq!(
+        options.verification.expect_digest,
+        Some(("sha256".to_string(), "ab".repeat(32)))
+    );
+    for bad in [
+        vec!["x", "--signature", "maybe"],
+        vec!["x", "--expect-digest", "md5:abcd"],
+        vec!["x", "--expect-digest", "sha256:abcd"],
+    ] {
+        assert!(parse_image_pull_options(bad.into_iter().map(str::to_string)).is_err());
+    }
 }
 
 #[test]
@@ -164,6 +198,7 @@ fn image_pull_json_exposes_digest_alias_and_unsealed_state() {
             "fedora-coreos-latest".to_string(),
             "coreos-latest".to_string(),
         ],
+        checksum_trust: "unverified: no pinned signing key for this source".to_string(),
     };
     let value = image_pull_json(&result);
     assert_eq!(value["command"], "image.pull");
@@ -458,12 +493,42 @@ fn vm_create_accepts_root_password_flag() {
     .map(str::to_string);
     let options = parse_vm_create_options(args).unwrap();
     assert_eq!(options.root_password.as_deref(), Some("s3cret!"));
-    let snippet = cloud_init_root_password_snippet("s3cret!");
-    assert!(snippet.contains("disable_root: false"));
-    assert!(snippet.contains("ssh_pwauth: true"));
-    assert!(snippet.contains("name: root"));
-    assert!(snippet.contains("type: text"));
-    assert!(snippet.contains("s3cret!"));
+}
+
+#[test]
+fn vm_create_reads_root_password_from_file_and_rejects_duplicates() {
+    let directory = std::env::temp_dir().join(format!(
+        "vzctl-rootpw-file-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&directory).unwrap();
+    let file = directory.join("pw");
+    fs::write(&file, "from-file pw\n").unwrap();
+    let base = ["web", "--from", "ubuntu-base", "--data-disk", "4"];
+    let with_file = base.iter().map(|s| s.to_string()).chain([
+        "--root-password-file".to_string(),
+        file.display().to_string(),
+    ]);
+    let options = parse_vm_create_options(with_file).unwrap();
+    assert_eq!(options.root_password.as_deref(), Some("from-file pw"));
+    let twice = base.iter().map(|s| s.to_string()).chain([
+        "--root-password-file".to_string(),
+        file.display().to_string(),
+        "--root-password".to_string(),
+        "x".to_string(),
+    ]);
+    assert!(parse_vm_create_options(twice).is_err());
+    fs::write(&file, "two\nlines\n").unwrap();
+    let multi = base.iter().map(|s| s.to_string()).chain([
+        "--root-password-file".to_string(),
+        file.display().to_string(),
+    ]);
+    assert!(parse_vm_create_options(multi).is_err());
+    fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]
@@ -659,11 +724,11 @@ fn vm_create_root_password_lands_in_user_data() {
     assert!(user_data.contains("disable_root: false"));
     assert!(user_data.contains("chpasswd:"));
     assert!(user_data.contains("name: root"));
-    assert!(
-        user_data.contains("pass:word")
-            || user_data.contains("'pass:word'")
-            || user_data.contains("\"pass:word\"")
-    );
+    // F64: hashed, never plaintext; no implicit SSH password auth.
+    assert!(!user_data.contains("pass:word"));
+    assert!(user_data.contains("type: hash"));
+    assert!(user_data.contains("$6$"));
+    assert!(!user_data.contains("ssh_pwauth"));
     fs::remove_dir_all(directory).unwrap();
 }
 

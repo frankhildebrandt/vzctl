@@ -179,7 +179,7 @@ pub(crate) fn image_pull_command(args: Vec<String>) -> ExitCode {
             return ExitCode::from(failure.code);
         }
     };
-    match image::pull(&options.alias, &images_dir()) {
+    match image::pull_verified(&options.alias, &images_dir(), &options.verification) {
         Ok(result) => {
             match options.format {
                 OutputFormat::Human => print_image_pull_human(&result),
@@ -199,9 +199,32 @@ pub(crate) fn parse_image_pull_options(
 ) -> Result<ImagePullOptions, image::PullFailure> {
     let mut alias = None;
     let mut format = OutputFormat::Human;
+    let mut verification = image::PullVerification {
+        signature: image::SignatureMode::from_env(),
+        expect_digest: None,
+    };
     let mut args = args.peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--signature" => {
+                let value = args.next().unwrap_or_default();
+                verification.signature =
+                    image::SignatureMode::parse(&value).ok_or_else(|| image::PullFailure {
+                        code: EXIT_USAGE,
+                        message: "--signature requires auto, require or off".to_string(),
+                    })?;
+            }
+            "--expect-digest" => {
+                let value = args.next().unwrap_or_default();
+                verification.expect_digest = Some(
+                    image::PullVerification::parse_expect_digest(&value).map_err(|message| {
+                        image::PullFailure {
+                            code: EXIT_USAGE,
+                            message,
+                        }
+                    })?,
+                );
+            }
             "--format" => {
                 let value = args.next().ok_or_else(|| image::PullFailure {
                     code: EXIT_USAGE,
@@ -221,7 +244,7 @@ pub(crate) fn parse_image_pull_options(
             "-h" | "--help" => {
                 return Err(image::PullFailure {
                     code: EXIT_USAGE,
-                    message: "usage: vzctl image pull <alias> [--format human|json]".to_string(),
+                    message: "usage: vzctl image pull <alias> [--signature auto|require|off] [--expect-digest sha256:<hex>|sha512:<hex>] [--format human|json]".to_string(),
                 })
             }
             _ if arg.starts_with('-') => {
@@ -243,7 +266,11 @@ pub(crate) fn parse_image_pull_options(
         code: EXIT_USAGE,
         message: "usage: vzctl image pull <alias> [--format human|json]".to_string(),
     })?;
-    Ok(ImagePullOptions { alias, format })
+    Ok(ImagePullOptions {
+        alias,
+        format,
+        verification,
+    })
 }
 
 pub(crate) fn print_image_pull_human(result: &image::PullResult) {
@@ -293,6 +320,7 @@ pub(crate) fn image_pull_json(result: &image::PullResult) -> Value {
             "format": result.source_format,
             "algorithm": result.source_algorithm,
             "digest": result.source_digest,
+            "checksum_trust": result.checksum_trust,
         },
     })
 }

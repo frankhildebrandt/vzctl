@@ -655,6 +655,22 @@ rollout). There is no auto-rollout on `vm start` in v1.
   root and without `CAP_SYS_ADMIN`. Passwordless `sudo` is granted for agent
   helpers and interactive `vm exec`; the unit must not set hardening options
   that imply `no_new_privs` (they override `NoNewPrivileges=no`).
+- **Privilege model (F66, reviewed 2026-11-28):** `vzctl-agent ALL=(ALL)
+  NOPASSWD:ALL` is kept deliberately. The host control plane relies on it for
+  arbitrary root work that cannot be narrowed to fixed binaries: guest-utils
+  rollout (`sudo -n sh -c <install script>`), K3s/controllers
+  (`sudo -n /bin/sh -eu -c …`, `sudo -n python3 -c …`, `sudo -n k3s kubectl …`),
+  live virtiofs/CA/router fallbacks and interactive `vm exec` sessions that
+  expect `sudo`. The agent is the host's root-equivalent management channel
+  by design: whoever can call it (vsock + per-VM token, host user only) already
+  controls the VM's disk image, so a narrower sudoers list would not create a
+  real boundary while breaking the helpers. The boundary that matters is kept:
+  only the `vzctl-agent` service account gets this rule (no interactive
+  password, not in other users' groups), the token is 0600 and never logged.
+  The restricted entries for `virtiofs-bind`, `router-apply` and `ca-inject`
+  remain so a future narrowing can drop the blanket rule once every caller
+  uses a fixed helper. Docker VMs additionally grant the SSH user `vzctl`
+  passwordless sudo; membership in the `docker` group is root-equivalent anyway.
 - Apply the frame, stdin and output limits before allocating unbounded buffers.
 - Do not log tokens, environment values, stdin, stdout or stderr by default.
 - Compare tokens in constant time and rate-limit failed handshakes.

@@ -1160,9 +1160,11 @@ fn install_bind_helper(explicit_uid: Option<u32>) -> Result<(PathBuf, Change), F
         }
     };
 
-    fs::copy(&source, &binary).map_err(|error| io_failure("install", &binary, error))?;
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))
-        .map_err(|error| io_failure("set permissions on", &binary, error))?;
+    let digest = install_bind_helper_binary(&source, &binary, allow_uid)?;
+    eprintln!(
+        "vz-dns-bind installed from {} (sha256 {digest})",
+        source.display()
+    );
     atomic_write(&marker, desired_marker.as_bytes())
         .map_err(|error| io_failure("write", &marker, error))?;
     fs::set_permissions(&marker, fs::Permissions::from_mode(0o644))
@@ -1250,10 +1252,41 @@ fn allow_uid() -> Result<u32, Failure> {
     Ok(uid)
 }
 
+/// Expected locations of `vz-dns-bind` (F67). No CWD-relative or `$HOME`
+/// candidates: this runs as root and must not pick up a binary planted by a
+/// user-level process.
+fn bind_helper_source_candidates() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| fs::canonicalize(exe).ok())
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    {
+        // Installed next to the running vzctl (make install / pkg).
+        candidates.push(dir.join("vz-dns-bind"));
+    }
+    candidates.push(PathBuf::from("/usr/local/bin/vz-dns-bind"));
+    candidates.push(PathBuf::from("/opt/homebrew/bin/vz-dns-bind"));
+    candidates
+}
+
 fn bind_helper_source_binary() -> Result<PathBuf, Failure> {
     if let Some(path) = std::env::var_os("VZCTL_DNS_BIND_BIN") {
         let path = PathBuf::from(path);
+        if !path.is_absolute() {
+            return Err(Failure::new(
+                EXIT_INVALID,
+                format!(
+                    "VZCTL_DNS_BIND_BIN must be an absolute path: {}",
+                    path.display()
+                ),
+            ));
+        }
         if path.is_file() {
+            eprintln!(
+                "warning: installing vz-dns-bind from VZCTL_DNS_BIND_BIN override {}",
+                path.display()
+            );
             return Ok(path);
         }
         return Err(Failure::new(
@@ -1261,26 +1294,177 @@ fn bind_helper_source_binary() -> Result<PathBuf, Failure> {
             format!("VZCTL_DNS_BIND_BIN is not a file: {}", path.display()),
         ));
     }
-    let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("vz-dns-bind"));
-        }
-    }
-    if let Some(home) = std::env::var_os("HOME") {
-        candidates.push(PathBuf::from(home).join(".local/bin/vz-dns-bind"));
-    }
-    candidates.push(PathBuf::from("daemon/.build/release/vz-dns-bind"));
-    candidates.push(PathBuf::from("daemon/.build/debug/vz-dns-bind"));
-    for path in candidates {
+    for path in bind_helper_source_candidates() {
         if path.is_file() {
             return Ok(path);
         }
     }
     Err(Failure::new(
         EXIT_INVALID,
-        "vz-dns-bind binary not found; run make release or set VZCTL_DNS_BIND_BIN",
+        "vz-dns-bind binary not found next to vzctl or in /usr/local/bin; run make install or set VZCTL_DNS_BIND_BIN to an absolute path",
     ))
+}
+
+/// Ownership/permission policy for the source binary and its directory: owned
+/// by root or the allowed user, not writable by group/others (F67).
+fn check_bind_helper_source_permissions(path: &Path, allow_uid: u32) -> Result<PathBuf, Failure> {
+    use std::os::unix::fs::MetadataExt;
+    let canonical = fs::canonicalize(path).map_err(|error| io_failure("resolve", path, error))?;
+    let meta =
+        fs::metadata(&canonical).map_err(|error| io_failure("inspect", &canonical, error))?;
+    if !meta.is_file() {
+        return Err(Failure::new(
+            EXIT_INVALID,
+            format!(
+                "vz-dns-bind source is not a regular file: {}",
+                canonical.display()
+            ),
+        ));
+    }
+    let trusted_owner = |uid: u32| uid == 0 || uid == allow_uid;
+    if !trusted_owner(meta.uid()) || meta.mode() & 0o022 != 0 {
+        return Err(Failure::new(
+            EXIT_INVALID,
+            format!(
+                "refusing vz-dns-bind source {}: must be owned by root or uid {allow_uid} and not group/world-writable",
+                canonical.display()
+            ),
+        ));
+    }
+    if let Some(parent) = canonical.parent() {
+        let dir = fs::metadata(parent).map_err(|error| io_failure("inspect", parent, error))?;
+        if !trusted_owner(dir.uid()) || dir.mode() & 0o022 != 0 {
+            return Err(Failure::new(
+                EXIT_INVALID,
+                format!(
+                    "refusing vz-dns-bind source directory {}: must be owned by root or uid {allow_uid} and not group/world-writable",
+                    parent.display()
+                ),
+            ));
+        }
+    }
+    Ok(canonical)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Validate the staged (root-owned) copy: Mach-O, valid code signature with
+/// identifier `vz-dns-bind`, and optional pinned SHA-256.
+fn verify_bind_helper_binary(
+    staged: &Path,
+    bytes: &[u8],
+    expected_sha256: Option<&str>,
+) -> Result<String, Failure> {
+    const MACHO_MAGICS: [[u8; 4]; 4] = [
+        [0xcf, 0xfa, 0xed, 0xfe],
+        [0xce, 0xfa, 0xed, 0xfe],
+        [0xca, 0xfe, 0xba, 0xbe],
+        [0xbe, 0xba, 0xfe, 0xca],
+    ];
+    if bytes.len() < 4 || !MACHO_MAGICS.iter().any(|magic| bytes[..4] == *magic) {
+        return Err(Failure::new(
+            EXIT_INVALID,
+            "vz-dns-bind source is not a Mach-O executable",
+        ));
+    }
+    let digest = sha256_hex(bytes);
+    if let Some(expected) = expected_sha256 {
+        if !expected.eq_ignore_ascii_case(&digest) {
+            return Err(Failure::new(
+                EXIT_INVALID,
+                format!("vz-dns-bind SHA-256 mismatch: expected {expected}, got {digest}"),
+            ));
+        }
+    }
+    let verify = std::process::Command::new("/usr/bin/codesign")
+        .args(["--verify", "--strict"])
+        .arg(staged)
+        .output()
+        .map_err(|error| {
+            Failure::new(
+                EXIT_RESOLVER,
+                format!("cannot run codesign --verify: {error}"),
+            )
+        })?;
+    if !verify.status.success() {
+        return Err(Failure::new(
+            EXIT_INVALID,
+            format!(
+                "vz-dns-bind code signature invalid: {}",
+                String::from_utf8_lossy(&verify.stderr).trim()
+            ),
+        ));
+    }
+    let display = std::process::Command::new("/usr/bin/codesign")
+        .args(["--display", "--verbose=2"])
+        .arg(staged)
+        .output()
+        .map_err(|error| {
+            Failure::new(
+                EXIT_RESOLVER,
+                format!("cannot run codesign --display: {error}"),
+            )
+        })?;
+    let details = String::from_utf8_lossy(&display.stderr);
+    // `codesign --sign -` keeps SwiftPM's linker identifier `vz-dns-bind-<uuid>`.
+    let identifier_ok = details.lines().any(|line| {
+        line.trim()
+            .strip_prefix("Identifier=")
+            .is_some_and(|id| id == "vz-dns-bind" || id.starts_with("vz-dns-bind-"))
+    });
+    if !identifier_ok {
+        return Err(Failure::new(
+            EXIT_INVALID,
+            "vz-dns-bind code signature identifier is not vz-dns-bind",
+        ));
+    }
+    Ok(digest)
+}
+
+/// Read the source once, stage it 0700 inside the root-owned libexec dir,
+/// verify the staged bytes and atomically move them into place. Verification
+/// and install use the same bytes, so the user-writable source cannot be
+/// swapped between check and copy.
+fn install_bind_helper_binary(
+    source: &Path,
+    binary: &Path,
+    allow_uid: u32,
+) -> Result<String, Failure> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt;
+    let source = check_bind_helper_source_permissions(source, allow_uid)?;
+    let bytes = fs::read(&source).map_err(|error| io_failure("read", &source, error))?;
+    let staged = binary.with_extension("staged");
+    let _ = fs::remove_file(&staged);
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&staged)
+        .map_err(|error| io_failure("stage", &staged, error))?;
+    file.write_all(&bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|error| io_failure("stage", &staged, error))?;
+    drop(file);
+    let expected = std::env::var("VZCTL_DNS_BIND_SHA256").ok();
+    let digest = match verify_bind_helper_binary(&staged, &bytes, expected.as_deref()) {
+        Ok(digest) => digest,
+        Err(failure) => {
+            let _ = fs::remove_file(&staged);
+            return Err(failure);
+        }
+    };
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
+        .map_err(|error| io_failure("set permissions on", &staged, error))?;
+    fs::rename(&staged, binary).map_err(|error| io_failure("install", binary, error))?;
+    Ok(digest)
 }
 
 fn bind_helper_marker_content(allow_uid: u32) -> String {
@@ -2085,6 +2269,87 @@ mod tests {
             project: "edge-dmz".to_string(),
             owner: owner.to_string(),
         }
+    }
+
+    #[test]
+    fn bind_helper_source_candidates_are_absolute_and_not_cwd_or_home() {
+        for path in bind_helper_source_candidates() {
+            assert!(path.is_absolute(), "{}", path.display());
+            assert!(!path.starts_with("daemon"));
+            if let Some(home) = std::env::var_os("HOME") {
+                assert!(
+                    !path.starts_with(PathBuf::from(home).join(".local/bin"))
+                        || path.parent()
+                            == std::env::current_exe()
+                                .ok()
+                                .and_then(|exe| fs::canonicalize(exe).ok())
+                                .as_deref()
+                                .and_then(Path::parent)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bind_helper_source_rejects_writable_or_foreign_files() {
+        let dir = temp_dir("bind-src");
+        let file = dir.join("vz-dns-bind");
+        fs::write(&file, b"x").unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: getuid takes no arguments, cannot fail and touches no memory.
+        let uid = unsafe { libc::getuid() };
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(check_bind_helper_source_permissions(&file, uid).is_ok());
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(check_bind_helper_source_permissions(&file, uid).is_err());
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(check_bind_helper_source_permissions(&file, uid).is_err());
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        if uid != 0 {
+            // Owned by the current user but allowed uid is someone else.
+            assert!(check_bind_helper_source_permissions(&file, uid + 1).is_err());
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bind_helper_verification_requires_macho_signature_and_identifier() {
+        let dir = temp_dir("bind-verify");
+        let script = dir.join("script");
+        fs::write(&script, b"#!/bin/sh\nid\n").unwrap();
+        let bytes = fs::read(&script).unwrap();
+        assert!(verify_bind_helper_binary(&script, &bytes, None)
+            .unwrap_err()
+            .message
+            .contains("Mach-O"));
+        // A validly signed Apple binary has the wrong identifier.
+        let ls = dir.join("ls");
+        fs::copy("/bin/ls", &ls).unwrap();
+        let bytes = fs::read(&ls).unwrap();
+        assert!(verify_bind_helper_binary(&ls, &bytes, Some("00"))
+            .unwrap_err()
+            .message
+            .contains("SHA-256 mismatch"));
+        let error = verify_bind_helper_binary(&ls, &bytes, None).unwrap_err();
+        assert!(error.message.contains("identifier"), "{}", error.message);
+        // An ad-hoc signed copy named vz-dns-bind passes and reports its hash.
+        let helper = dir.join("vz-dns-bind");
+        fs::copy("/bin/ls", &helper).unwrap();
+        let signed = std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-", "--identifier", "vz-dns-bind"])
+            .arg(&helper)
+            .output()
+            .unwrap();
+        if signed.status.success() {
+            let bytes = fs::read(&helper).unwrap();
+            let digest = verify_bind_helper_binary(&helper, &bytes, None).unwrap();
+            assert_eq!(digest, sha256_hex(&bytes));
+            assert!(
+                verify_bind_helper_binary(&helper, &bytes, Some(&digest.to_uppercase())).is_ok()
+            );
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

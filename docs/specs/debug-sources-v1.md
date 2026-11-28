@@ -39,5 +39,19 @@ directory (`-C`).
 ## Guardrails
 
 - SQL: single read-only statement (`SELECT`, `EXPLAIN`, `SHOW`, `WITH … SELECT`)
+- Read-only is enforced **in the database session** (F63), the keyword check is
+  only the second layer:
+  - Postgres: `psql -X -q -v ON_ERROR_STOP=1 -c "BEGIN TRANSACTION READ ONLY"
+    -c <sql> -c ROLLBACK` — explicit read-only transaction, always rolled back.
+    Chosen over `PGOPTIONS=-c default_transaction_read_only=on` because it also
+    works through PgBouncer (transaction pooling, no startup options).
+  - MySQL/MariaDB: `mysql --init-command="SET SESSION TRANSACTION READ ONLY"`.
+  - Denylist additionally blocks transaction control (`BEGIN`, `COMMIT`,
+    `ROLLBACK`, …), `SET`/`RESET`, `SELECT … INTO` / `INTO OUTFILE`,
+    `EXPLAIN ANALYZE`, `DO`, `VACUUM`, and file/admin functions
+    (`set_config`, `lo_import`/`lo_export`, `pg_read_file`, `load_file`,
+    `dblink*`, `pg_terminate_backend`, …).
+  - Use a dedicated read-only database role anyway; the session guard does not
+    stop expensive queries (bounded by `--timeout`/`--max-rows`).
 - NATS: list/subscribe/kv get|watch only — no publish or admin mutations
 - Secrets: `passwordFile` / `tokenFile` / `credsFile` relative to config dir

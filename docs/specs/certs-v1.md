@@ -92,6 +92,32 @@ Restlaufzeit bleibt bytegleich. Ein abgelaufenes Leaf kann mit demselben Schlüs
 neu ausgestellt werden. Atomare Dateiersetzung verhindert Teil-PEMs; ein beim
 allerersten Anlegen unterbrochenes Paar bleibt ausdrücklich reparaturbedürftig.
 
+## Name Constraints und Laufzeit (F58)
+
+Neue Roots tragen eine **kritische NameConstraints-Extension**: permitted
+`dNSName` `vz.test` und `localhost`, permitted `iPAddress` `127.0.0.0/8`,
+`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`. Ein kompromittierter Root-Key
+kann damit keine öffentlichen Namen (z. B. Banken, GitHub) für Browser/Guests
+signieren. Laufzeit neuer Roots: **3 Jahre** (vorher 10). Leafs bleiben bei
+825 Tagen, enden aber nie nach dem Root.
+
+`certs mint` und Apply signieren nur strikte DNS-Hostnamen unter `vz.test` bzw.
+`localhost` (keine IP-SANs, keine Wildcards); andere SANs werden vor jedem
+Dateizugriff abgelehnt. `ca/issued/<san>` wird nur für validierte Namen gebildet.
+
+**Migration bestehender Roots:** `ensure_ca` lehnt Roots ohne Constraints
+bewusst **nicht** ab (sonst würden laufende Stacks vor einer koordinierten
+Promotion degradieren), meldet sie aber: `certs ca init` /
+`certs fingerprint` liefern `name_constrained=false` + `upgrade_recommended`,
+`vzctl doctor` meldet `certs.host_trust` als WARN. Behebung über den bestehenden
+Upgrade-Pfad: `vzctl certs ca upgrade --output <dir>` stagt einen Root-Kandidaten
+mit denselben Subject/SPKI/SKI/Gültigkeitsdaten **plus** NameConstraints
+(`manifest.name_constrained=true`) und re-signierte Leafs; vorher wird geprüft,
+dass alle issued-Leafs nur erlaubte SANs tragen. Promotion und Trust-Rollout wie
+unten beschrieben. Die alte 10-Jahres-Laufzeit bleibt beim Profil-Upgrade
+erhalten; eine kürzere Laufzeit erfordert eine echte Rotation
+(`certs ca init --force`, siehe *Rotate*).
+
 ## Explizites Profil-Upgrade (F45)
 
 `vzctl certs ca upgrade --output <new-private-directory>` ist **Staging**, keine

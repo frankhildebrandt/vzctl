@@ -234,7 +234,7 @@ fn print_image() {
 vzctl image — ARM64 cloud/server disks (not installer ISOs)
 
   list [--format human|json]
-  pull <alias> [--format human|json]
+  pull <alias> [--signature auto|require|off] [--expect-digest sha256:<hex>] [--format human|json]
   bake <alias> --tag <tag> [--format human|json]
   seal <name|path> --tag <tag> [--format human|json]
   rebake <alias> --tag <tag> [--format human|json]  (force bake + seal)
@@ -257,7 +257,7 @@ vzctl vm — imperative VM lifecycle (prefer YAML + apply for stacks)
 
   create <id> --from <sealed> --disk <GiB> [--cpus N] [--memory SIZE]
        [--network name] [--role router|docker] [--cloud-init PATH]
-       [--project P] [--root-password <secret>] [--mount tag=…,source=…,target=…[,ro]]
+       [--project P] [--root-password-file PATH|--root-password-stdin] [--mount tag=…,source=…,target=…[,ro]]
   list [--format human|json]
   start|stop|restart|delete|inspect <id>
   stop <id> [--wait true|false]

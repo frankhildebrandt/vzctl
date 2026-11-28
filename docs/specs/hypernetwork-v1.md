@@ -168,6 +168,13 @@ virtiofs-Mounts (siehe [virtiofs-v1.md](virtiofs-v1.md)):
 - VM: `spec.vms.*.mounts` — `{ source: <volume>, target: /abs/path, readOnly?: false }`
 - Volume-Namen: 1–36 Zeichen `[A-Za-z0-9][A-Za-z0-9_-]*`, Tag `vzctl` ist reserviert
 - Targets absolut und unique pro VM; `source` muss ein bekanntes Volume referenzieren
+- `readOnly` ist per Default `false` (Guest darf schreiben) — für reine Quellen `readOnly: true` setzen
+- Trust-Boundary: Hostpfade werden nach Symlink-Auflösung geprüft. Erlaubt sind
+  Verzeichnisse **innerhalb des Stack-Verzeichnisses**; außerhalb nur unter einem
+  Eintrag der Host-Allowlist `$VZCTL_STATE_DIR/config/volume-allowlist` (nicht im
+  Repo). Sensible Pfade (`/`, `$HOME`, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`,
+  `~/Library` inkl. State-Dir, `/etc`, `/System`, `/private/etc`, …) sind immer
+  verboten — Details in [virtiofs-v1.md](virtiofs-v1.md#host-path-trust-boundary-specvolumes)
 
 v0.2 Ingress / CA / OIDC (siehe [certs-v1.md](certs-v1.md), [ingress-v1.md](ingress-v1.md),
 [oidc-v1.md](oidc-v1.md)):

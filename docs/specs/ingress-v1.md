@@ -69,6 +69,21 @@ ingress:
 - `to: vm:port` → Guest IP from attachments
 - `to: oidc:port` → `127.0.0.1:<port>` (Dex)
 - Route `host` must be a `*.svc.{domain}` / service name — **never** `*.localhost`
+- `host` is validated strictly (F59): lowercase DNS name (labels `a-z0-9-`,
+  1–63 chars, no leading/trailing `-`, ≤253 total), form `<name>.svc.{domain}`
+  and under `vz.test` (the CA's permitted zone). Hosts are spliced into the
+  Caddyfile and used as `ca/issued/<host>` directory names, so anything else
+  (whitespace, `{`/`}`, `/`, `..`, wildcards, uppercase, foreign zones) is a
+  validate error; `render` re-checks defensively and certificate paths are
+  quoted/escaped.
+
+## Caddy admin API
+
+The generated global block always contains `admin off` (F60). `vz-edge` never
+uses Caddy's admin endpoint: config changes validate the new Caddyfile and
+replace the child process (`run --config … --adapter caddyfile`), so no
+`localhost:2019` listener is exposed to other local users or guests via the
+host gateway.
 
 ## Host aliases
 

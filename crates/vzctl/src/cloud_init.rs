@@ -184,13 +184,18 @@ pub(crate) fn prepare_cloud_init_seed(
         serde_yaml::Value::Bool(true),
     );
     if let Some(password) = root_password {
+        // F64: only a SHA-512-crypt hash lands in the seed (no plaintext at
+        // rest) and SSH password auth is never enabled implicitly; opt in via
+        // a user `--cloud-init` snippet with `ssh_pwauth: true`.
+        let password = crate::sha_crypt::sha512_crypt(password).map_err(|error| {
+            VmCreateFailure::new(
+                EXIT_VM_DISK_PREP_FAILED,
+                format!("cannot hash root password: {error}"),
+            )
+        })?;
         system.insert(
             serde_yaml::Value::String("disable_root".into()),
             serde_yaml::Value::Bool(false),
-        );
-        system.insert(
-            serde_yaml::Value::String("ssh_pwauth".into()),
-            serde_yaml::Value::Bool(true),
         );
         let mut user = serde_yaml::Mapping::new();
         user.insert(
@@ -199,11 +204,11 @@ pub(crate) fn prepare_cloud_init_seed(
         );
         user.insert(
             serde_yaml::Value::String("password".into()),
-            serde_yaml::Value::String(password.to_string()),
+            serde_yaml::Value::String(password),
         );
         user.insert(
             serde_yaml::Value::String("type".into()),
-            serde_yaml::Value::String("text".into()),
+            serde_yaml::Value::String("hash".into()),
         );
         let mut chpasswd = serde_yaml::Mapping::new();
         chpasswd.insert(
@@ -702,6 +707,7 @@ pub(crate) fn append_agent_privilege_files(
         );
         file.insert(
             serde_yaml::Value::String("content".into()),
+            // F66: intentionally broad; see guest-agent-v1.md "Privilege model".
             serde_yaml::Value::String("vzctl-agent ALL=(ALL) NOPASSWD:ALL\n".into()),
         );
         file
@@ -735,17 +741,6 @@ pub(crate) fn append_agent_privilege_files(
         serde_yaml::Value::String("restart".into()),
         serde_yaml::Value::String("vzctl-agent.service".into()),
     ]));
-}
-
-#[cfg(test)]
-pub(crate) fn cloud_init_root_password_snippet(password: &str) -> String {
-    let quoted = serde_yaml::to_string(password)
-        .unwrap_or_else(|_| format!("\"{password}\""))
-        .trim()
-        .to_string();
-    format!(
-        "disable_root: false\nssh_pwauth: true\nchpasswd:\n  expire: false\n  users:\n    - name: root\n      password: {quoted}\n      type: text\n"
-    )
 }
 
 pub(crate) fn render_cloud_init_network_config(

@@ -36,6 +36,7 @@ mod dns;
 mod docker;
 mod guest_utils;
 mod help;
+mod host_paths;
 mod hostbin;
 mod image;
 mod ingress;
@@ -51,6 +52,7 @@ mod reconciler;
 mod resource_budget;
 mod route;
 mod services;
+mod sha_crypt;
 mod skill;
 mod stack;
 #[cfg(test)]
@@ -123,6 +125,7 @@ struct ImageSealOptions {
 struct ImagePullOptions {
     alias: String,
     format: OutputFormat,
+    verification: image::PullVerification,
 }
 
 #[derive(Debug)]

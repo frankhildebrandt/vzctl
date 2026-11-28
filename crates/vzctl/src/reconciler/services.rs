@@ -252,6 +252,16 @@ pub(super) fn ensure_oidc_guarded(
                 oidc.uplink.as_ref(),
             )
             .map_err(|e| Failure::new(EXIT_STEP, format!("oidc uplink: {e}")))?;
+            // F61: no shared default credentials; generate a per-project login
+            // only when neither passwordFile nor an uplink provides one.
+            let dev_login = if password_file.is_none() && resolved_uplink.is_none() {
+                Some(
+                    crate::oidc::ensure_dev_login(&state_dir, &environment.spec.project)
+                        .map_err(|e| Failure::new(EXIT_STEP, format!("oidc dev login: {e}")))?,
+                )
+            } else {
+                None
+            };
             let config_yaml = crate::oidc::render_dex_config(
                 &oidc.issuer,
                 &oidc.listen,
@@ -259,6 +269,7 @@ pub(super) fn ensure_oidc_guarded(
                 password_file.as_deref(),
                 &storage,
                 resolved_uplink.as_ref(),
+                dev_login.as_ref(),
             )
             .map_err(|e| Failure::new(EXIT_STEP, format!("dex config: {e}")))?;
 
@@ -521,36 +532,65 @@ pub(super) fn ensure_oidc_inject(
         serde_json::from_str(&raw).map_err(|e| Failure::new(EXIT_STEP, e.to_string()))?;
     let list = clients["clients"].as_array().cloned().unwrap_or_default();
     for client in list {
-        let id = client["id"].as_str().unwrap_or("client");
-        let secret = client["secret"].as_str().unwrap_or("");
-        let redirect = client["redirectURIs"]
-            .as_array()
-            .and_then(|a| a.first())
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
+        let Some(id) = client["id"].as_str() else {
+            continue;
+        };
         if !environment.spec.vms.contains_key(id) {
             continue;
         }
         let runtime_id = vm_runtime_id(environment, id);
-        let env_block = format!(
-            "OIDC_ISSUER={}\nOIDC_CLIENT_ID={id}\nOIDC_CLIENT_SECRET={secret}\n\
-             OIDC_REDIRECT_URI={redirect}\nOIDC_CA_PATH=/etc/ssl/certs/ca-certificates.crt\n",
-            oidc.issuer
-        );
-        let script = format!(
-            "mkdir -p /etc/vzctl && cat > /etc/vzctl/oidc.env <<'EOF'\n{env_block}EOF\nchmod 600 /etc/vzctl/oidc.env"
-        );
-        let _ = rpc(
-            socket_path,
-            "vm.exec",
-            json!({
-                "vm_id": runtime_id,
-                "cmd": ["bash", "-lc", script],
-                "timeout_ms": 30_000,
-            }),
-        );
+        let params = oidc_env_exec_params(&runtime_id, &oidc.issuer, id, &client)?;
+        let _ = rpc(socket_path, "vm.exec", params);
     }
     Ok(())
+}
+
+/// F65: the client secret travels in `stdin_b64` (never logged, never in the
+/// guest process argv); the guest command is a fixed script that writes the
+/// env file with umask 077 and an atomic rename.
+pub(super) fn oidc_env_exec_params(
+    runtime_id: &str,
+    issuer: &str,
+    id: &str,
+    client: &Value,
+) -> Result<Value, Failure> {
+    use base64::Engine as _;
+    let secret = client["secret"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| Failure::new(EXIT_STEP, format!("OIDC client {id} has no secret")))?;
+    let redirect = client["redirectURIs"]
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    for (name, value) in [
+        ("issuer", issuer),
+        ("client id", id),
+        ("client secret", secret),
+        ("redirect URI", redirect),
+    ] {
+        if value.contains(['\n', '\r', '\0']) {
+            return Err(Failure::new(
+                EXIT_STEP,
+                format!("OIDC {name} for {id} contains a line break; refusing to write oidc.env"),
+            ));
+        }
+    }
+    let env_block = format!(
+        "OIDC_ISSUER={issuer}\nOIDC_CLIENT_ID={id}\nOIDC_CLIENT_SECRET={secret}\n\
+         OIDC_REDIRECT_URI={redirect}\nOIDC_CA_PATH=/etc/ssl/certs/ca-certificates.crt\n"
+    );
+    Ok(json!({
+        "vm_id": runtime_id,
+        "cmd": [
+            "sh",
+            "-c",
+            "umask 077 && mkdir -p /etc/vzctl && cat > /etc/vzctl/.oidc.env.tmp && chmod 600 /etc/vzctl/.oidc.env.tmp && mv -f /etc/vzctl/.oidc.env.tmp /etc/vzctl/oidc.env",
+        ],
+        "stdin_b64": base64::engine::general_purpose::STANDARD.encode(env_block.as_bytes()),
+        "timeout_ms": 30_000,
+    }))
 }
 
 pub(super) fn purge_ingress(environment: &Environment, socket_path: &Path) -> Result<(), Failure> {
@@ -654,5 +694,39 @@ pub(super) fn check_claim_readiness(result: &Value) -> Result<(), Failure> {
             EXIT_STEP,
             format!("service claims not Ready: {}", failed.join("; ")),
         ))
+    }
+}
+
+#[cfg(test)]
+mod oidc_inject_tests {
+    use super::*;
+
+    #[test]
+    fn oidc_secret_travels_via_stdin_not_argv() {
+        let client = json!({
+            "id": "web",
+            "secret": "top-secret-value",
+            "redirectURIs": ["https://web.svc.p.vz.test/oauth2/callback"],
+        });
+        let params =
+            oidc_env_exec_params("p/web", "https://auth.svc.p.vz.test", "web", &client).unwrap();
+        let argv = serde_json::to_string(&params["cmd"]).unwrap();
+        assert!(!argv.contains("top-secret-value"), "{argv}");
+        assert!(argv.contains("umask 077"));
+        use base64::Engine as _;
+        let stdin = base64::engine::general_purpose::STANDARD
+            .decode(params["stdin_b64"].as_str().unwrap())
+            .unwrap();
+        let stdin = String::from_utf8(stdin).unwrap();
+        assert!(stdin.contains("OIDC_CLIENT_SECRET=top-secret-value\n"));
+        assert!(stdin.contains("OIDC_CLIENT_ID=web\n"));
+    }
+
+    #[test]
+    fn oidc_env_rejects_line_breaks_and_missing_secret() {
+        let injected = json!({"id": "web", "secret": "x\nLD_PRELOAD=/tmp/evil.so"});
+        assert!(oidc_env_exec_params("p/web", "https://i", "web", &injected).is_err());
+        let missing = json!({"id": "web"});
+        assert!(oidc_env_exec_params("p/web", "https://i", "web", &missing).is_err());
     }
 }
