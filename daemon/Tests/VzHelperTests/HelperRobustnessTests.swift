@@ -112,24 +112,36 @@ struct HelperControlServerTests {
     }
 
     @Test func slowAgentCallDoesNotBlockOtherRequests() async throws {
+        // The slow agent call only finishes after the fast request has been
+        // answered. If the server serialized them, the fast read would time
+        // out instead. No wall-clock threshold, so loaded CI runners with a
+        // strict cooperative pool cannot make this flaky.
+        let gate = Flag()
         let (server, state) = try makeServer { method, _ in
-            if method == "agent.exec" { try await Task.sleep(for: .seconds(2)) }
+            if method == "agent.exec" {
+                let deadline = Date().addingTimeInterval(30)
+                while !gate.isSet, Date() < deadline {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+            }
             return .string(method)
         }
-        defer { server.stop(); try? FileManager.default.removeItem(at: state) }
+        defer { gate.set(); server.stop(); try? FileManager.default.removeItem(at: state) }
         let path = server.socketPath
         try await offPool {
         let slow = try connect(path)
         defer { Darwin.close(slow) }
+        SocketIO.setReceiveTimeout(slow, seconds: 30)
         _ = SocketIO.writeAll(try JSONRPCFraming.encode(JSONRPCRequest(method: "agent.exec", id: .number(1))), to: slow)
         Thread.sleep(forTimeInterval: 0.1)
         let fast = try connect(path)
         defer { Darwin.close(fast) }
-        let started = Date()
+        SocketIO.setReceiveTimeout(fast, seconds: 25)
         _ = SocketIO.writeAll(try JSONRPCFraming.encode(JSONRPCRequest(method: "mount.list", id: .number(2))), to: fast)
         let line = try #require(readLine(fast))
-        #expect(Date().timeIntervalSince(started) < 1.5)
+        #expect(!gate.isSet)
         #expect(try JSONRPCFraming.decode(JSONRPCResponse.self, from: line).result == .array([]))
+        gate.set()
         let slowLine = try #require(readLine(slow))
         #expect(try JSONRPCFraming.decode(JSONRPCResponse.self, from: slowLine).result == .string("agent.exec"))
         }
