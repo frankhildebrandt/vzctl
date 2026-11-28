@@ -705,6 +705,7 @@ pub(crate) fn append_agent_privilege_files(
         );
         file.insert(
             serde_yaml::Value::String("content".into()),
+            // F66: intentionally broad; see guest-agent-v1.md "Privilege model".
             serde_yaml::Value::String("vzctl-agent ALL=(ALL) NOPASSWD:ALL\n".into()),
         );
         file

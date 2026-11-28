@@ -101,6 +101,7 @@ pub fn guest_deploy_files() -> Vec<GuestFile> {
                 .to_string(),
             mode: "0440",
         },
+        // F66: intentionally broad; see guest-agent-v1.md "Privilege model".
         GuestFile {
             path: "/etc/sudoers.d/vzctl-agent",
             content: "vzctl-agent ALL=(ALL) NOPASSWD:ALL\n".to_string(),
