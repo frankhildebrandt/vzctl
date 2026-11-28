@@ -133,7 +133,7 @@ pub(crate) fn doctor(options: DoctorOptions) -> ExitCode {
         .iter()
         .any(|check| check.id == "supervisor.health" && check.status == CheckStatus::Fail)
     {
-        EXIT_SUPERVISOR_UNHEALTHY
+        EXIT_SUPERVISOR
     } else {
         0
     };
@@ -698,6 +698,13 @@ pub(crate) fn check_certs_host_trust(state_dir: &Path) -> Check {
             "certs.host_trust",
             CheckStatus::Ok,
             "no local CA yet (optional until ingress/OIDC)",
+            details,
+        )
+    } else if trusted && details.get("name_constrained").and_then(|v| v.as_bool()) == Some(false) {
+        Check::new(
+            "certs.host_trust",
+            CheckStatus::Warn,
+            "vzctl Local CA is trusted but has no name constraints (pre-F58 root); run vzctl certs ca upgrade --output <dir> and promote the candidate",
             details,
         )
     } else if trusted {

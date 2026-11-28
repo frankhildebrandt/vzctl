@@ -1,6 +1,8 @@
+use crate::exit::{EXIT_INVALID_INPUT, EXIT_SERVICES, EXIT_UNAVAILABLE, EXIT_USAGE};
+use crate::failure::Failure;
+use crate::supervisor_rpc::{self, CallOptions, ExitPolicy, Timeouts};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -8,10 +10,6 @@ use std::thread;
 use std::time::Duration;
 
 const API_VERSION: &str = "vzctl.dev/v1";
-const EXIT_USAGE: u8 = 2;
-const EXIT_INVALID: u8 = 3;
-const EXIT_UNAVAILABLE: u8 = 12;
-const EXIT_SERVICES: u8 = 25;
 
 const AGENT_GONE_TIMEOUT_TENTHS: u32 = 100;
 const NET_AGENT_GONE_TIMEOUT_TENTHS: u32 = 600;
@@ -59,7 +57,7 @@ impl ServiceId {
             "edge" => Ok(Self::Edge),
             "supervisor" => Ok(Self::Supervisor),
             other => Err(Failure::new(
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
                 format!("unknown service: {other} (expected all, net, edge, or supervisor)"),
             )),
         }
@@ -113,21 +111,6 @@ const SERVICE_SUPERVISOR: ServiceSpec = ServiceSpec {
 };
 
 const ALL_SERVICES: [ServiceSpec; 3] = [SERVICE_NET, SERVICE_EDGE, SERVICE_SUPERVISOR];
-
-#[derive(Debug)]
-struct Failure {
-    code: u8,
-    message: String,
-}
-
-impl Failure {
-    fn new(code: u8, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
-    }
-}
 
 #[derive(Debug, Clone)]
 struct ServiceStatus {
@@ -323,6 +306,7 @@ fn supervisor_socket_path() -> PathBuf {
 }
 
 fn launchd_domain() -> String {
+    // SAFETY: getuid/geteuid take no arguments, cannot fail and touch no memory.
     let uid = unsafe { libc::getuid() };
     format!("gui/{uid}")
 }
@@ -503,10 +487,8 @@ fn collect_status() -> Result<Vec<ServiceStatus>, Failure> {
 
 fn stop_vm_helpers() -> Result<(), Failure> {
     let socket = supervisor_socket_path();
-    if supervisor_reachable(&socket) {
-        if stop_vm_helpers_via_supervisor(&socket).is_ok() {
-            return Ok(());
-        }
+    if supervisor_reachable(&socket) && stop_vm_helpers_via_supervisor(&socket).is_ok() {
+        return Ok(());
     }
     stop_vm_helpers_via_signal()
 }
@@ -551,6 +533,7 @@ fn stop_vm_helpers_via_supervisor(socket_path: &Path) -> Result<(), Failure> {
 }
 
 fn stop_vm_helpers_via_signal() -> Result<(), Failure> {
+    // SAFETY: getuid/geteuid take no arguments, cannot fail and touch no memory.
     let uid = unsafe { libc::getuid() };
     let output = Command::new("/usr/bin/pgrep")
         .args(["-U", &uid.to_string(), "-x", "vz-helper"])
@@ -589,38 +572,15 @@ fn stop_vm_helpers_via_signal() -> Result<(), Failure> {
     ))
 }
 
+const SERVICES_RPC: ExitPolicy = ExitPolicy::uniform(EXIT_SERVICES, "rpc error");
+
 fn rpc(socket_path: &Path, method: &str, params: Value) -> Result<Value, Failure> {
-    let mut stream = UnixStream::connect(socket_path).map_err(|error| {
-        Failure::new(
-            EXIT_SERVICES,
-            format!("connect {}: {error}", socket_path.display()),
-        )
-    })?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(30)))
-        .map_err(|error| Failure::new(EXIT_SERVICES, error.to_string()))?;
-    stream
-        .set_write_timeout(Some(Duration::from_secs(10)))
-        .map_err(|error| Failure::new(EXIT_SERVICES, error.to_string()))?;
-    let request = json!({"jsonrpc": "2.0", "method": method, "params": params, "id": 1});
-    writeln!(stream, "{request}")
-        .map_err(|error| Failure::new(EXIT_SERVICES, format!("{method}: {error}")))?;
-    let mut line = String::new();
-    BufReader::new(stream)
-        .read_line(&mut line)
-        .map_err(|error| Failure::new(EXIT_SERVICES, format!("{method}: {error}")))?;
-    let response: Value = serde_json::from_str(&line)
-        .map_err(|error| Failure::new(EXIT_SERVICES, format!("{method}: {error}")))?;
-    if let Some(error) = response.get("error").filter(|value| !value.is_null()) {
-        return Err(Failure::new(
-            EXIT_SERVICES,
-            format!(
-                "{method}: {}",
-                error["message"].as_str().unwrap_or("rpc error")
-            ),
-        ));
-    }
-    Ok(response["result"].clone())
+    let options = CallOptions::new(Timeouts::new(30, 10)).nullable();
+    supervisor_rpc::call_with(socket_path, method, params, options).map_err(|error| {
+        let mut failure = error.into_failure(&SERVICES_RPC);
+        failure.message = format!("{method}: {}", failure.message);
+        failure
+    })
 }
 
 fn stop_one(spec: ServiceSpec) -> Result<ServiceChange, Failure> {
@@ -651,9 +611,7 @@ fn stop_one(spec: ServiceSpec) -> Result<ServiceChange, Failure> {
         if spec.id == ServiceId::Net {
             return Err(Failure::new(
                 EXIT_SERVICES,
-                format!(
-                    "vz-net did not exit cleanly after bootout; refusing SIGKILL (would orphan CIDRs until reboot)"
-                ),
+                "vz-net did not exit cleanly after bootout; refusing SIGKILL (would orphan CIDRs until reboot)".to_string(),
             ));
         }
         return Err(Failure::new(
@@ -858,8 +816,8 @@ fn emit_status(format: Format, statuses: Vec<ServiceStatus>) -> ExitCode {
     match format {
         Format::Human => {
             println!(
-                "{:<12} {:<22} {:<8} {:<12} {}",
-                "SERVICE", "LABEL", "LOADED", "SOCKET", "PLIST"
+                "{:<12} {:<22} {:<8} {:<12} PLIST",
+                "SERVICE", "LABEL", "LOADED", "SOCKET"
             );
             for status in &statuses {
                 let socket = status

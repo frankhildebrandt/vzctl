@@ -4,14 +4,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
-
-fn env_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
-}
 
 fn temp_state() -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -261,7 +256,7 @@ fn parse_modify_requires_cpus_or_memory() {
 
 #[test]
 fn modify_patches_manifest_resources() {
-    let _guard = env_lock().lock().unwrap();
+    let _guard = crate::test_env::lock();
     let state = temp_state();
     write_bundle_with_resources(&state, "web", 2, 1024);
     std::env::set_var("VZCTL_STATE_DIR", &state);
@@ -293,7 +288,7 @@ fn modify_patches_manifest_resources() {
 
 #[test]
 fn list_merges_disk_and_runtime() {
-    let _guard = env_lock().lock().unwrap();
+    let _guard = crate::test_env::lock();
     let state = temp_state();
     write_bundle(&state, "web", &[]);
     write_bundle(&state, "db", &["router"]);
@@ -371,7 +366,7 @@ fn list_merges_disk_and_runtime() {
 
 #[test]
 fn start_stop_delete_roundtrip_with_mock_supervisor() {
-    let _guard = env_lock().lock().unwrap();
+    let _guard = crate::test_env::lock();
     let state = temp_state();
     write_bundle(&state, "web", &[]);
     let socket = state.join("vz.sock");
@@ -469,7 +464,7 @@ fn start_stop_delete_roundtrip_with_mock_supervisor() {
 
 #[test]
 fn force_delete_cleans_orphan_without_bundle() {
-    let _guard = env_lock().lock().unwrap();
+    let _guard = crate::test_env::lock();
     let state = temp_state();
     let socket = state.join("vz.sock");
     let listener = UnixListener::bind(&socket).unwrap();
@@ -503,7 +498,7 @@ fn force_delete_cleans_orphan_without_bundle() {
     std::env::set_var("VZCTL_STATE_DIR", &state);
     assert!(!state.join("vms/mos").exists());
     let missing = delete_vm("mos", false, &socket).unwrap_err();
-    assert_eq!(missing.code, EXIT_INVALID);
+    assert_eq!(missing.code, EXIT_INVALID_INPUT);
 
     let deleted = delete_vm("mos", true, &socket).unwrap();
     assert_eq!(deleted["vm"]["deleted"], true);
@@ -589,7 +584,7 @@ fn exec_parses_interactive_tty_flags() {
         false,
     )
     .unwrap_err();
-    assert_eq!(err.code, EXIT_INVALID);
+    assert_eq!(err.code, EXIT_INVALID_INPUT);
 }
 
 #[test]
@@ -647,7 +642,7 @@ fn parse_logs_and_redact() {
         false,
     )
     .unwrap_err();
-    assert_eq!(err.code, EXIT_INVALID);
+    assert_eq!(err.code, EXIT_INVALID_INPUT);
 
     let filtered = parse(
         [
@@ -680,7 +675,7 @@ fn parse_logs_and_redact() {
         false,
     )
     .unwrap_err();
-    assert_eq!(serial_filter.code, EXIT_INVALID);
+    assert_eq!(serial_filter.code, EXIT_INVALID_INPUT);
 
     let listed = parse(
         ["logs".into(), "web".into(), "--list-sources".into()].into_iter(),
@@ -721,7 +716,7 @@ fn parse_logs_and_redact() {
         false,
     )
     .unwrap_err();
-    assert_eq!(serial_restart.code, EXIT_INVALID);
+    assert_eq!(serial_restart.code, EXIT_INVALID_INPUT);
 
     assert_eq!(redact_log_line("boot ok"), ("boot ok".into(), false));
     assert_eq!(
@@ -732,23 +727,31 @@ fn parse_logs_and_redact() {
         redact_log_line("chpasswd: list"),
         ("[redacted]".into(), true)
     );
+    let filters = [("msg".to_string(), "fail".to_string())];
     assert!(iwatch_logs_path(
         false,
-        50,
-        Some("error"),
-        Some("warn"),
-        None,
-        None,
-        &[("msg".into(), "fail".into())],
+        &LogQuery {
+            tail: 50,
+            q: Some("error"),
+            min_level: Some("warn"),
+            filters: &filters,
+            ..LogQuery::default()
+        },
     )
     .starts_with("/api/logs?limit=50&q=error&minLevel=warn&filter.msg=fail"));
-    assert!(iwatch_logs_path(true, 400, None, None, None, None, &[])
-        .starts_with("/api/logs/sse?tail=400"));
+    assert!(iwatch_logs_path(
+        true,
+        &LogQuery {
+            tail: 400,
+            ..LogQuery::default()
+        }
+    )
+    .starts_with("/api/logs/sse?tail=400"));
 }
 
 #[test]
 fn logs_reads_serial_tail() {
-    let _guard = env_lock().lock().unwrap();
+    let _guard = crate::test_env::lock();
     let state = temp_state();
     let logs = state.join("logs");
     fs::create_dir_all(&logs).unwrap();
@@ -759,17 +762,17 @@ fn logs_reads_serial_tail() {
     std::env::set_var("VZCTL_STATE_DIR", &state);
     std::env::set_var("VZCTL_LOGS_DIR", &logs);
     let envelope = logs_vm(
-        "web",
-        false,
-        3,
-        "serial",
-        false,
-        None,
-        None,
-        None,
-        None,
-        &[],
-        false,
+        &LogsRequest {
+            id: "web",
+            source: "serial",
+            follow: false,
+            list_sources: false,
+            restart: false,
+            query: LogQuery {
+                tail: 3,
+                ..LogQuery::default()
+            },
+        },
         Path::new("/tmp/vzctl-missing.sock"),
     )
     .unwrap();
@@ -782,4 +785,105 @@ fn logs_reads_serial_tail() {
     assert_eq!(envelope["lines"], json!(["[redacted]", "line3", "line4"]));
     assert_eq!(envelope["summary"]["redacted"], 1);
     assert_eq!(envelope["log"]["path"], path.display().to_string());
+}
+
+fn mux_frame(frame_type: u8, payload: &[u8]) -> Vec<u8> {
+    let mut frame = vec![frame_type];
+    frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    frame.extend_from_slice(payload);
+    frame
+}
+
+#[test]
+fn frame_reader_reassembles_frames_split_across_reads() {
+    let mut bytes = mux_frame(MUX_STDOUT, b"hello");
+    bytes.extend(mux_frame(MUX_STDOUT, b""));
+    bytes.extend(mux_frame(MUX_EXIT, &7_i32.to_le_bytes()));
+    let mut reader = FrameReader::default();
+    let mut frames = Vec::new();
+    // Byte-at-a-time is the worst case of a non-blocking socket.
+    for byte in bytes {
+        reader.push(&[byte]);
+        while let Some(frame) = reader.next_frame().unwrap() {
+            frames.push(frame);
+        }
+    }
+    assert_eq!(
+        frames,
+        vec![
+            (MUX_STDOUT, b"hello".to_vec()),
+            (MUX_STDOUT, Vec::new()),
+            (MUX_EXIT, 7_i32.to_le_bytes().to_vec()),
+        ]
+    );
+}
+
+#[test]
+fn frame_reader_rejects_oversized_frames() {
+    let mut reader = FrameReader::default();
+    let mut header = vec![MUX_STDOUT];
+    header.extend_from_slice(&(2_u32 * 1024 * 1024).to_le_bytes());
+    reader.push(&header);
+    assert!(reader.next_frame().is_err());
+}
+
+#[test]
+fn mux_framing_writes_stdout_and_reports_exit() {
+    let mut framing = Framing::Mux(FrameReader::default());
+    let mut stdout = Vec::new();
+    let mut bytes = mux_frame(MUX_STDOUT, b"out");
+    bytes.extend(mux_frame(MUX_EXIT, &300_i32.to_le_bytes()));
+    let (first, rest) = bytes.split_at(4);
+    assert_eq!(framing.on_output(first, &mut stdout).unwrap(), None);
+    assert_eq!(framing.on_output(rest, &mut stdout).unwrap(), Some(255));
+    assert_eq!(stdout, b"out");
+    assert!(
+        framing.on_hangup().is_err(),
+        "hangup without exit is an error"
+    );
+    assert_eq!(Framing::Raw.on_hangup().unwrap(), 0);
+}
+
+#[test]
+fn mux_framing_rejects_unknown_frames() {
+    let mut framing = Framing::Mux(FrameReader::default());
+    let mut stdout = Vec::new();
+    assert!(framing
+        .on_output(&mux_frame(0x7f, b"?"), &mut stdout)
+        .is_err());
+}
+
+#[test]
+fn raw_framing_passes_bytes_through() {
+    let mut framing = Framing::Raw;
+    let mut stdout = Vec::new();
+    assert_eq!(
+        framing.on_output(b"\x1b[0mlogin:", &mut stdout).unwrap(),
+        None
+    );
+    assert_eq!(stdout, b"\x1b[0mlogin:");
+}
+
+#[test]
+fn mux_frames_written_on_nonblocking_socket_arrive_intact() {
+    use std::io::Read;
+    let (mut writer, mut reader) = UnixStream::pair().unwrap();
+    writer.set_nonblocking(true).unwrap();
+    let payload = vec![b'x'; 512 * 1024];
+    let sender = thread::spawn(move || {
+        write_mux_frame(&mut writer, MUX_STDIN, &payload).unwrap();
+        write_mux_frame(&mut writer, MUX_STDIN_EOF, &[]).unwrap();
+    });
+    let mut received = Vec::new();
+    reader.read_to_end(&mut received).unwrap();
+    sender.join().unwrap();
+    let mut frames = FrameReader::default();
+    frames.push(&received);
+    let (frame_type, data) = frames.next_frame().unwrap().unwrap();
+    assert_eq!(frame_type, MUX_STDIN);
+    assert_eq!(data.len(), 512 * 1024);
+    assert_eq!(
+        frames.next_frame().unwrap(),
+        Some((MUX_STDIN_EOF, Vec::new()))
+    );
 }

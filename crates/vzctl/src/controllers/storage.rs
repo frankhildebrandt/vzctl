@@ -53,6 +53,7 @@ impl Lock {
     pub(super) fn acquire(path: &Path) -> ControllerResult<Self> {
         let directory = PrivateDirectory::open(path)?;
         let file = directory.open_file(".lock", libc::O_RDWR | libc::O_CREAT)?;
+        // SAFETY: `file` owns the descriptor for the duration of the call.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             return Err(ControllerError::new(
                 "LeaseHeld",
@@ -68,6 +69,7 @@ impl Drop for Lock {
         // CLOEXEC closes the child's descriptor only at exec. Until then a
         // concurrent fork can keep this open description alive after our close.
         // This owner has finished the critical section, so release explicitly.
+        // SAFETY: `_file` is still open here (Drop runs before the field drops).
         unsafe {
             libc::flock(self._file.as_raw_fd(), libc::LOCK_UN);
         }
@@ -117,27 +119,33 @@ impl PrivateDirectory {
             let name = CString::new(name.as_bytes()).map_err(|_| failure())?;
             let parent = directory.as_raw_fd();
             let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+            // SAFETY: `parent` is the open directory fd in `directory`; `name` is a live NUL-terminated CString.
             let mut fd = unsafe { libc::openat(parent, name.as_ptr(), flags) };
             if fd < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::NotFound {
+                // SAFETY: same live `parent` fd and CString as the openat above.
                 let created = unsafe { libc::mkdirat(parent, name.as_ptr(), 0o700) };
                 if created != 0
                     && std::io::Error::last_os_error().kind() != std::io::ErrorKind::AlreadyExists
                 {
                     return Err(failure());
                 }
+                // SAFETY: same live `parent` fd and CString as the openat above.
                 fd = unsafe { libc::openat(parent, name.as_ptr(), flags) };
             }
             if fd < 0 {
                 return Err(failure());
             }
+            // SAFETY: `fd` is a fresh descriptor from openat (checked >= 0) owned by nobody else.
             directory = unsafe { File::from_raw_fd(fd) };
             count += 1;
         }
         if count == 0
+            // SAFETY: getuid/geteuid take no arguments, cannot fail and touch no memory.
             || directory.metadata().map_err(|_| failure())?.uid() != unsafe { libc::geteuid() }
         {
             return Err(failure());
         }
+        // SAFETY: `directory` owns the descriptor for the duration of the call.
         if unsafe { libc::fchmod(directory.as_raw_fd(), 0o700) } != 0 {
             return Err(failure());
         }
@@ -155,6 +163,7 @@ impl PrivateDirectory {
         let name = Self::name(name)?;
         let mut attempt = 0;
         let fd = loop {
+            // SAFETY: directory fd is owned by `self.directory`; `name` is a live NUL-terminated CString.
             let fd = unsafe {
                 libc::openat(
                     self.directory.as_raw_fd(),
@@ -179,9 +188,11 @@ impl PrivateDirectory {
             attempt += 1;
             std::thread::sleep(std::time::Duration::from_millis(1));
         };
+        // SAFETY: `fd` is a fresh descriptor from openat (checked >= 0) owned by nobody else.
         let file = unsafe { File::from_raw_fd(fd) };
         let metadata = file.metadata().map_err(|_| failure())?;
         if !metadata.is_file()
+            // SAFETY: getuid/geteuid take no arguments, cannot fail and touch no memory.
             || metadata.uid() != unsafe { libc::geteuid() }
             || metadata.mode() & 0o077 != 0
             || metadata.nlink() != 1
@@ -196,6 +207,7 @@ impl PrivateDirectory {
         operation: impl FnOnce() -> ControllerResult<T>,
     ) -> ControllerResult<T> {
         let lock = self.open_file(".lock", libc::O_RDWR | libc::O_CREAT)?;
+        // SAFETY: `lock` owns the descriptor for the duration of the call.
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
             return Err(failure());
         }
@@ -206,6 +218,7 @@ impl PrivateDirectory {
 
     pub(crate) fn read(&self, name: &str) -> ControllerResult<Option<Vec<u8>>> {
         let name_c = Self::name(name)?;
+        // SAFETY: directory fd is owned by `self.directory`; `name_c` is a live NUL-terminated CString.
         let fd = unsafe {
             libc::openat(
                 self.directory.as_raw_fd(),
@@ -220,9 +233,11 @@ impl PrivateDirectory {
                 Err(failure())
             };
         }
+        // SAFETY: `fd` is a fresh descriptor from openat (checked >= 0) owned by nobody else.
         let file = unsafe { File::from_raw_fd(fd) };
         let metadata = file.metadata().map_err(|_| failure())?;
         if !metadata.is_file()
+            // SAFETY: getuid/geteuid take no arguments, cannot fail and touch no memory.
             || metadata.uid() != unsafe { libc::geteuid() }
             || metadata.mode() & 0o077 != 0
             || metadata.nlink() != 1
@@ -251,6 +266,7 @@ impl PrivateDirectory {
             file.write_all(bytes)
                 .and_then(|_| file.sync_all())
                 .map_err(|_| failure())?;
+            // SAFETY: both directory fds belong to `self.directory`; both names are live CStrings.
             if unsafe {
                 libc::renameat(
                     self.directory.as_raw_fd(),
@@ -266,6 +282,7 @@ impl PrivateDirectory {
             Ok(())
         })();
         if result.is_err() {
+            // SAFETY: directory fd and `temp_c` are live; unlinking our own temp entry.
             unsafe {
                 libc::unlinkat(self.directory.as_raw_fd(), temp_c.as_ptr(), 0);
             }
@@ -369,9 +386,12 @@ mod tests {
     /// inherited descriptors open until the parent explicitly lets it exit.
     fn child_holding_inherited_descriptors() -> (libc::pid_t, libc::c_int) {
         let mut control = [-1; 2];
+        // SAFETY: `control` is a writable [c_int; 2] as pipe(2) requires.
         assert_eq!(unsafe { libc::pipe(control.as_mut_ptr()) }, 0);
+        // SAFETY: test-only fork; the child below runs only async-signal-safe syscalls.
         let child = unsafe { libc::fork() };
         if child == 0 {
+            // SAFETY: child after fork: only close/read/_exit (async-signal-safe) on inherited fds.
             unsafe {
                 libc::close(control[1]);
                 let mut byte = 0u8;
@@ -379,10 +399,12 @@ mod tests {
                 libc::_exit(0);
             }
         }
+        // SAFETY: closes the parent's copy of the pipe read end, owned by this function.
         unsafe {
             libc::close(control[0]);
         }
         if child < 0 {
+            // SAFETY: fork failed; close the write end this function still owns.
             unsafe {
                 libc::close(control[1]);
             }
@@ -392,6 +414,7 @@ mod tests {
     }
 
     fn release_child(child: (libc::pid_t, libc::c_int)) {
+        // SAFETY: `child.1` is the pipe write end and `child.0` our own child from fork; `byte`/`status` are live locals.
         unsafe {
             let byte = 1u8;
             libc::write(child.1, (&byte as *const u8).cast(), 1);

@@ -51,6 +51,8 @@ export type RunVzctlOptions = {
   purge?: boolean;
   resume?: boolean;
   abort?: boolean;
+  /** Aborts job polling (e.g. on unmount); the server job keeps running. */
+  signal?: AbortSignal;
 };
 
 export type VzctlEnvelope = {
@@ -112,9 +114,20 @@ export type JobResponse = {
 
 export type WaitForJobOptions = {
   onUpdate?: (job: JobResponse) => void;
+  /** Stops polling (the server-side job keeps running). */
+  signal?: AbortSignal;
 };
 
-export async function ensureStackId(path: string): Promise<string> {
+/** Stack ids are stable per path; cache briefly to avoid a list per call. */
+const STACK_ID_TTL_MS = 60_000;
+const stackIdCache = new Map<string, { id: Promise<string>; at: number }>();
+
+export function invalidateStackId(path?: string): void {
+  if (path === undefined) stackIdCache.clear();
+  else stackIdCache.delete(path);
+}
+
+async function resolveStackId(path: string): Promise<string> {
   const listed = await api.get<{ stacks: Array<{ id: string; path: string }> }>("/v1/stacks");
   const found = (listed.stacks ?? []).find((s) => s.path === path);
   if (found) return found.id;
@@ -122,12 +135,48 @@ export async function ensureStackId(path: string): Promise<string> {
   return created.id;
 }
 
+export function ensureStackId(path: string): Promise<string> {
+  const cached = stackIdCache.get(path);
+  if (cached && Date.now() - cached.at < STACK_ID_TTL_MS) return cached.id;
+  const id = resolveStackId(path);
+  stackIdCache.set(path, { id, at: Date.now() });
+  // Failures must not be cached.
+  id.catch(() => {
+    if (stackIdCache.get(path)?.id === id) stackIdCache.delete(path);
+  });
+  return id;
+}
+
+function abortError(): Error {
+  return new DOMException("job polling aborted", "AbortError");
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(abortError());
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export async function waitForJob(
   jobId: string,
   options: WaitForJobOptions = {},
 ): Promise<VzctlEnvelope> {
   for (let i = 0; i < 3_600; i += 1) {
+    if (options.signal?.aborted) throw abortError();
     const job = await api.get<JobResponse>(`/v1/jobs/${encodeId(jobId)}`);
+    if (options.signal?.aborted) throw abortError();
     options.onUpdate?.(job);
     if (job.status === "succeeded") {
       return parseEnvelope(job.result ?? { status: "ok", exit_code: 0 });
@@ -139,7 +188,7 @@ export async function waitForJob(
       }
       throw new Error(job.error ?? "job failed");
     }
-    await new Promise((r) => setTimeout(r, 500));
+    await sleep(500, options.signal);
   }
   throw new Error(`job ${jobId} timed out`);
 }
@@ -231,7 +280,7 @@ async function runVzctlOnce(
     `/v1/stacks/${encoded}/${command}`,
     body,
   );
-  const envelope = await waitForJob(accepted.jobId);
+  const envelope = await waitForJob(accepted.jobId, { signal: options.signal });
   assertEnvelopeOk(envelope, `${command} failed`);
   return JSON.stringify(envelope, null, 2);
 }

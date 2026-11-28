@@ -11,7 +11,7 @@ pub(super) fn append_input_resources(
     let config_file = config::config_path(config_path);
     let base = config_file.parent().unwrap_or_else(|| Path::new("."));
     let base = fs::canonicalize(base)
-        .map_err(|e| Failure::new(EXIT_INVALID, format!("resolve config directory: {e}")))?;
+        .map_err(|e| Failure::new(EXIT_INVALID_INPUT, format!("resolve config directory: {e}")))?;
     let mut paths = BTreeSet::new();
     paths.extend(crate::kubernetes::manifest_paths(environment, &base));
     for provider in environment.spec.service_providers.values() {
@@ -86,7 +86,7 @@ pub(super) fn file_fingerprint(path: &Path) -> Result<Option<String>, Failure> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
             return Err(Failure::new(
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
                 format!("read input {}: {e}", path.display()),
             ))
         }
@@ -95,7 +95,10 @@ pub(super) fn file_fingerprint(path: &Path) -> Result<Option<String>, Failure> {
     let mut buffer = [0u8; 64 * 1024];
     loop {
         let read = file.read(&mut buffer).map_err(|e| {
-            Failure::new(EXIT_INVALID, format!("hash input {}: {e}", path.display()))
+            Failure::new(
+                EXIT_INVALID_INPUT,
+                format!("hash input {}: {e}", path.display()),
+            )
         })?;
         if read == 0 {
             break;
@@ -117,13 +120,13 @@ pub(super) fn collect_compose_inputs(
     paths.insert(base.join(".env"));
     let text = fs::read_to_string(&path).map_err(|e| {
         Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("read compose {}: {e}", path.display()),
         )
     })?;
     let value: Value = serde_yaml::from_str(&text).map_err(|e| {
         Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("parse compose {}: {e}", path.display()),
         )
     })?;

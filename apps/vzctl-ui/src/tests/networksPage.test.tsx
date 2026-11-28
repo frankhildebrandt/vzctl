@@ -59,7 +59,7 @@ it("joins counts/default by ID and confirms the project before encoded-ID deleti
   expect(api.delete).toHaveBeenCalledExactlyOnceWith("/v1/nets/beta%2Flan?project=beta");
 });
 it("fails closed for ambiguous legacy names and does not mark project nets as a global default", async () => {
-  snapshot.networks = snapshot.networks.map(({ id: _id, ...net }: any) => net);
+  snapshot.networks = snapshot.networks.map((entry) => { const { id: _id, ...net } = entry as { id?: string }; return net; });
   snapshot.attachments = [{ network: "lan", vm_id: "alpha/a" }];
   defaultNet = { name: "lan", cidr: "10.80.0.0/24" };
   await render();

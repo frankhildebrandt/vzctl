@@ -237,14 +237,19 @@ fn edge_reconcile_rpc_uses_extended_timeout() {
 
 #[test]
 fn rpc_transient_failure_matches_ingress_timeout_and_edge_errors() {
-    assert!(rpc_transient_failure(
-        "ingress.ensure: Resource temporarily unavailable (os error 35)"
-    ));
-    assert!(rpc_transient_failure("vz-edge did not respond"));
-    assert!(rpc_transient_failure(
-        "dns-bind connect: Connection refused"
-    ));
-    assert!(!rpc_transient_failure("invalid Caddyfile"));
+    use crate::supervisor_rpc::{RemoteError, RpcError};
+    let remote = |message: &str| {
+        RpcError::Remote(RemoteError {
+            code: Some(-32000),
+            message: Some(message.into()),
+            data: None,
+        })
+    };
+    // ingress.ensure read timeout: EAGAIN (os error 35) from SO_RCVTIMEO.
+    assert!(RpcError::Read(std::io::Error::from_raw_os_error(35)).is_transient());
+    assert!(remote("vz-edge did not respond").is_transient());
+    assert!(remote("dns-bind connect: Connection refused").is_transient());
+    assert!(!remote("invalid Caddyfile").is_transient());
 }
 
 #[test]
@@ -402,7 +407,7 @@ fn cloud_init_monitors_multiple_vms_in_parallel() {
 fn cloud_init_monitor_reports_timeout_and_missing_command() {
     let (tx, rx) = mpsc::channel();
     monitor_cloud_init_with("demo/web", Duration::ZERO, Duration::ZERO, tx, || {
-        Err(Failure::new(EXIT_STEP, "agent antwortet nicht"))
+        Err(Failure::new(EXIT_OPERATION, "agent antwortet nicht"))
     });
     let event = rx.recv().unwrap();
     assert!(matches!(
@@ -494,7 +499,7 @@ fn ca_rollout_falls_back_and_aggregates_vm_failures() {
         let vm_id = params["vm_id"].as_str().unwrap().to_string();
         calls.push((vm_id.clone(), method.to_string()));
         if method == "vm.agent.ca_inject" {
-            return Err(Failure::new(EXIT_STEP, "old agent"));
+            return Err(Failure::new(EXIT_OPERATION, "old agent"));
         }
         if vm_id == "demo/web" {
             Ok(json!({"exit": 1, "stderr": "update failed"}))
@@ -635,7 +640,7 @@ fn heartbeat_renews_during_work_and_reports_loss() {
             .unwrap();
     server.join().unwrap();
     let failure = heartbeat.stop().unwrap_err();
-    assert_eq!(failure.code, EXIT_LEASE);
+    assert_eq!(failure.code, EXIT_LEASE_HELD);
     fs::remove_file(path).unwrap();
 }
 
@@ -818,7 +823,7 @@ fn degraded_claims_fail_apply_without_exposing_binding_values() {
             .is_err()
     );
     let failure = services::check_claim_readiness(&json!({"claims":[{"name":"db","state":"Conflict","conditions":[{"type":"Ready","status":"False","reason":"OwnershipConflict","message":"private message"}],"secrets":{"password":"topsecret"}}]})).unwrap_err();
-    assert_eq!(failure.code, EXIT_STEP);
+    assert_eq!(failure.code, EXIT_OPERATION);
     assert!(failure.message.contains("OwnershipConflict"));
     assert!(!failure.message.contains("private message"));
     assert!(!failure.message.contains("topsecret"));
@@ -879,7 +884,7 @@ fn transient_edge_retry_rechecks_registration_before_next_rpc() {
     let result = rpc_retrying(&path, "ingress.ensure", json!({}), &|| {
         checks.set(checks.get() + 1);
         if checks.get() > 1 {
-            Err(Failure::new(EXIT_STEP, "RegistrationRevoked"))
+            Err(Failure::new(EXIT_OPERATION, "RegistrationRevoked"))
         } else {
             Ok(())
         }
@@ -888,4 +893,57 @@ fn transient_edge_retry_rechecks_registration_before_next_rpc() {
     assert_eq!(checks.get(), 2);
     server.join().unwrap();
     fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn resume_starts_at_journal_step_and_skips_earlier_ones() {
+    assert_eq!(
+        resume_start_index(APPLY_STEPS, Mode::Apply, Some("ensure_vms")).unwrap(),
+        APPLY_STEPS
+            .iter()
+            .position(|step| *step == "ensure_vms")
+            .unwrap()
+    );
+    assert_eq!(
+        resume_start_index(DOWN_STEPS, Mode::Down, Some("stop_helpers")).unwrap(),
+        DOWN_STEPS
+            .iter()
+            .position(|step| *step == "stop_helpers")
+            .unwrap()
+    );
+}
+
+#[test]
+fn resume_from_initial_journal_step_runs_everything() {
+    // The supervisor creates every journal at "validate", which is not a down step.
+    assert_eq!(
+        resume_start_index(APPLY_STEPS, Mode::Apply, Some("validate")).unwrap(),
+        0
+    );
+    assert_eq!(
+        resume_start_index(DOWN_STEPS, Mode::Down, Some("validate")).unwrap(),
+        0
+    );
+    assert_eq!(resume_start_index(DOWN_STEPS, Mode::Down, None).unwrap(), 0);
+}
+
+#[test]
+fn resume_with_unknown_step_is_rejected_not_skipped() {
+    for (steps, mode, step) in [
+        (APPLY_STEPS, Mode::Apply, "ensure_teleporter"),
+        // An apply step in a down journal must not mark every down step done.
+        (DOWN_STEPS, Mode::Down, "ensure_vms"),
+    ] {
+        let failure = resume_start_index(steps, mode, Some(step)).unwrap_err();
+        assert_eq!(failure.code, EXIT_INCOMPLETE_JOURNAL);
+        assert!(failure.message.contains(step), "{}", failure.message);
+        assert!(failure.message.contains("--abort"), "{}", failure.message);
+    }
+}
+
+#[test]
+fn progress_steps_follow_the_mode_that_runs() {
+    assert_eq!(steps_for(Mode::Down), DOWN_STEPS);
+    assert_eq!(steps_for(Mode::Apply), APPLY_STEPS);
+    assert_eq!(steps_for(Mode::Up), APPLY_STEPS);
 }

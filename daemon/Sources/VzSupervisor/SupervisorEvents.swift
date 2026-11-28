@@ -3,7 +3,10 @@ import Foundation
 import VzDaemonKit
 
 extension SupervisorServer {
-    func subscribe(_ client: Int32, request: JSONRPCRequest) {
+    /// Serves `events.subscribe` on a JSON-RPC connection until the client hangs up.
+    /// Events are written by the subscriber's own writer queue (never under `stateLock`).
+    func subscribe(_ connection: UDSJSONRPCServer.Connection, request: JSONRPCRequest) {
+        let client = connection.fd
         let expression: String?
         if request.params == nil {
             expression = nil
@@ -26,26 +29,30 @@ extension SupervisorServer {
             return
         }
 
-        let id = UUID()
         let response = JSONRPCResponse(
             result: .object(["ok": .bool(true), "v": .number(1)]),
             id: request.id ?? .null
         )
         guard let encoded = try? JSONRPCFraming.encode(response) else { return }
-        let registered = stateLock.withLock { () -> Bool in
-            guard writeAll(encoded, to: client) else { return false }
-            subscribers[id] = EventSubscriber(fd: client, filter: filter)
-            return true
-        }
-        guard registered else { return }
-        defer {
-            _ = stateLock.withLock {
-                subscribers.removeValue(forKey: id)
-            }
-        }
-
+        // Long-lived stream: no idle read timeout, but a bounded send timeout so a
+        // stuck reader overflows its queue instead of pinning a writer forever.
+        connection.clearReadTimeout()
+        SocketIO.setSendTimeout(client, seconds: 5)
+        guard SocketIO.writeAll(encoded, to: client) else { return }
+        let id = events.add(
+            filter: filter,
+            onDrop: { Darwin.shutdown(client, SHUT_RDWR) },
+            deliver: { _, frame in SocketIO.writeAll(frame, to: client) }
+        )
+        // Wait for hangup (or shutdown by onDrop/stop), then detach before the
+        // server closes the descriptor.
         var byte: UInt8 = 0
-        while Darwin.read(client, &byte, 1) > 0 {}
+        while true {
+            let count = Darwin.read(client, &byte, 1)
+            if count < 0, errno == EINTR { continue }
+            if count <= 0 { break }
+        }
+        events.remove(id)
     }
 
     func writeSubscriptionError(_ client: Int32, request: JSONRPCRequest) {
@@ -54,35 +61,13 @@ extension SupervisorServer {
             id: request.id ?? .null
         )
         if let encoded = try? JSONRPCFraming.encode(response) {
-            _ = writeAll(encoded, to: client)
+            _ = SocketIO.writeAll(encoded, to: client)
         }
     }
 
     func emit(type: String, data: [String: JSONValue]) {
         let event = EventEnvelope(type: type, data: data)
         guard let encoded = try? JSONRPCFraming.encode(event) else { return }
-        let listeners: [EventListener] = stateLock.withLock {
-            let failed = subscribers.compactMap { id, subscriber -> UUID? in
-                guard subscriber.filter.matches(type) else { return nil }
-                return writeAll(encoded, to: subscriber.fd) ? nil : id
-            }
-            for id in failed {
-                subscribers.removeValue(forKey: id)
-            }
-            return Array(eventListeners.values)
-        }
-        for listener in listeners where listener.filter.matches(type) {
-            listener.handler(event)
-        }
+        events.emit(event, encoded: encoded)
     }
-}
-
-struct EventSubscriber: Sendable {
-    let fd: Int32
-    let filter: EventFilter
-}
-
-struct EventListener: Sendable {
-    let filter: EventFilter
-    let handler: @Sendable (EventEnvelope) -> Void
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::supervisor_rpc::{self, ExitPolicy, RpcError, Timeouts};
 
 /// Retry `run_self` while `retryable` matches, until `budget` elapses.
 pub(super) fn run_self_retrying(
@@ -7,11 +8,15 @@ pub(super) fn run_self_retrying(
     retryable: impl Fn(&Failure) -> bool,
     progress: &mut ProgressReporter,
 ) -> Result<Value, Failure> {
-    let deadline = Instant::now() + budget;
+    let retry_until = Instant::now() + budget;
     loop {
         match run_self(args, progress) {
             Ok(value) => return Ok(value),
-            Err(failure) if retryable(&failure) && Instant::now() < deadline => {
+            Err(failure)
+                if retryable(&failure)
+                    && Instant::now() < retry_until
+                    && !deadline::current().is_some_and(|deadline| deadline.expired()) =>
+            {
                 std::thread::sleep(Duration::from_secs(2));
             }
             Err(failure) => return Err(failure),
@@ -53,29 +58,14 @@ pub(super) fn rpc_retrying(
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         guard()?;
-        match rpc(socket_path, method, params.clone()) {
+        match rpc_call(socket_path, method, params.clone()) {
             Ok(value) => return Ok(value),
-            Err(failure)
-                if rpc_transient_failure(&failure.message) && Instant::now() < deadline =>
-            {
+            Err(error) if error.is_transient() && Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_secs(2));
             }
-            Err(failure) => return Err(failure),
+            Err(error) => return Err(rpc_failure(error)),
         }
     }
-}
-
-pub(super) fn rpc_transient_failure(message: &str) -> bool {
-    message.contains("os error 35")
-        || message.contains("WouldBlock")
-        || message.contains("Timed out")
-        || message.contains("timeout")
-        || message.contains("Connection reset")
-        || message.contains("Connection refused")
-        || message.contains("vz-edge")
-        || message.contains("dns-bind")
-        || message.contains("did not respond")
-        || message.contains("Resource temporarily unavailable")
 }
 
 pub(super) fn edge_reconcile_rpc_timeout_secs(method: &str) -> Option<u64> {
@@ -93,44 +83,26 @@ pub(super) fn edge_reconcile_rpc_timeout_secs(method: &str) -> Option<u64> {
     }
 }
 
+/// Reconciler exit policy: remote journal/lease codes pass through, other
+/// remote failures are step failures (24), transport failures supervisor (10).
+const RECONCILER_RPC: ExitPolicy = ExitPolicy {
+    transport: EXIT_SUPERVISOR,
+    pass_through_journal_codes: true,
+    ..ExitPolicy::uniform(EXIT_OPERATION, "supervisor error")
+};
+
+pub(super) fn rpc_failure(error: RpcError) -> Failure {
+    error.into_failure(&RECONCILER_RPC)
+}
+
+/// Typed call, for callers that classify failures (retry) before mapping.
+pub(super) fn rpc_call(socket_path: &Path, method: &str, params: Value) -> Result<Value, RpcError> {
+    let timeouts = Timeouts::long_read(rpc_timeout_secs(method, &params));
+    supervisor_rpc::call(socket_path, method, params, timeouts)
+}
+
 pub(super) fn rpc(socket_path: &Path, method: &str, params: Value) -> Result<Value, Failure> {
-    let mut stream = UnixStream::connect(socket_path).map_err(|error| {
-        Failure::new(
-            EXIT_SUPERVISOR,
-            format!("connect {}: {error}", socket_path.display()),
-        )
-    })?;
-    let timeout_secs = rpc_timeout_secs(method, &params);
-    stream
-        .set_read_timeout(Some(Duration::from_secs(timeout_secs)))
-        .map_err(|error| Failure::new(EXIT_SUPERVISOR, error.to_string()))?;
-    stream
-        .set_write_timeout(Some(Duration::from_secs(timeout_secs.min(10))))
-        .map_err(|error| Failure::new(EXIT_SUPERVISOR, error.to_string()))?;
-    let request = json!({"jsonrpc": "2.0", "method": method, "params": params, "id": 1});
-    writeln!(stream, "{request}")
-        .map_err(|error| Failure::new(EXIT_SUPERVISOR, format!("{method}: {error}")))?;
-    let mut line = String::new();
-    BufReader::new(stream)
-        .read_line(&mut line)
-        .map_err(|error| Failure::new(EXIT_SUPERVISOR, format!("{method}: {error}")))?;
-    let response: Value = serde_json::from_str(&line)
-        .map_err(|error| Failure::new(EXIT_SUPERVISOR, format!("{method}: {error}")))?;
-    if let Some(error) = response.get("error").filter(|value| !value.is_null()) {
-        let code = match error["code"].as_i64() {
-            Some(5) => EXIT_INCOMPLETE,
-            Some(6) => EXIT_LEASE,
-            _ => EXIT_STEP,
-        };
-        return Err(Failure::new(
-            code,
-            error["message"].as_str().unwrap_or("supervisor error"),
-        ));
-    }
-    response
-        .get("result")
-        .cloned()
-        .ok_or_else(|| Failure::new(EXIT_SUPERVISOR, format!("{method}: missing result")))
+    rpc_call(socket_path, method, params).map_err(rpc_failure)
 }
 
 pub(super) fn rpc_timeout_secs(method: &str, params: &Value) -> u64 {
@@ -144,16 +116,19 @@ pub(super) fn rpc_timeout_secs(method: &str, params: &Value) -> u64 {
             .and_then(Value::as_u64)
             .map(|ms| (ms / 1000).saturating_add(10).max(15))
             .unwrap_or(40)
-    } else if let Some(timeout) = edge_reconcile_rpc_timeout_secs(method) {
-        timeout
     } else {
-        10
+        edge_reconcile_rpc_timeout_secs(method).unwrap_or(10)
     }
 }
 
 pub(super) fn run_self(args: &[&str], progress: &mut ProgressReporter) -> Result<Value, Failure> {
-    let executable = std::env::current_exe()
-        .map_err(|error| Failure::new(EXIT_STEP, format!("resolve vzctl executable: {error}")))?;
+    let deadline = deadline::current();
+    if let Some(deadline) = deadline.as_ref().filter(|deadline| deadline.expired()) {
+        return Err(deadline.failure());
+    }
+    let executable = std::env::current_exe().map_err(|error| {
+        Failure::new(EXIT_OPERATION, format!("resolve vzctl executable: {error}"))
+    })?;
     let pipe_stderr = progress.pipe_subprocess_stderr();
     let mut child = Command::new(executable)
         .args(args)
@@ -166,7 +141,10 @@ pub(super) fn run_self(args: &[&str], progress: &mut ProgressReporter) -> Result
         })
         .spawn()
         .map_err(|error| {
-            Failure::new(EXIT_STEP, format!("run vzctl {}: {error}", args.join(" ")))
+            Failure::new(
+                EXIT_OPERATION,
+                format!("run vzctl {}: {error}", args.join(" ")),
+            )
         })?;
     let stderr_thread = if pipe_stderr {
         child.stderr.take().map(|stderr| {
@@ -191,26 +169,39 @@ pub(super) fn run_self(args: &[&str], progress: &mut ProgressReporter) -> Result
     } else {
         None
     };
-    let mut stdout = Vec::new();
-    child
-        .stdout
-        .as_mut()
-        .ok_or_else(|| {
+    let mut child_stdout = child.stdout.take().ok_or_else(|| {
+        Failure::new(
+            EXIT_OPERATION,
+            format!("vzctl {}: missing stdout", args.join(" ")),
+        )
+    })?;
+    // Read stdout off-thread so the wait below can enforce the step deadline.
+    let stdout_thread = std::thread::spawn(move || {
+        let mut stdout = Vec::new();
+        child_stdout.read_to_end(&mut stdout).map(|_| stdout)
+    });
+    let status = match deadline::wait_child(&mut child, deadline.as_ref()) {
+        Ok(status) => status,
+        Err(failure) => {
+            // Child terminated; do not block on pipes a grandchild might hold.
+            progress.log(format!("{} (vzctl {})", failure.message, args.join(" ")));
+            return Err(failure);
+        }
+    };
+    let stdout = stdout_thread
+        .join()
+        .map_err(|_| {
             Failure::new(
-                EXIT_STEP,
-                format!("vzctl {}: missing stdout", args.join(" ")),
+                EXIT_OPERATION,
+                format!("read vzctl {} stdout: reader panicked", args.join(" ")),
             )
         })?
-        .read_to_end(&mut stdout)
         .map_err(|error| {
             Failure::new(
-                EXIT_STEP,
+                EXIT_OPERATION,
                 format!("read vzctl {} stdout: {error}", args.join(" ")),
             )
         })?;
-    let status = child.wait().map_err(|error| {
-        Failure::new(EXIT_STEP, format!("wait vzctl {}: {error}", args.join(" ")))
-    })?;
     if let Some(handle) = stderr_thread {
         let _ = handle.join();
     }
@@ -225,13 +216,13 @@ pub(super) fn run_self(args: &[&str], progress: &mut ProgressReporter) -> Result
             })
             .unwrap_or_else(|| format!("vzctl {} failed", args.join(" ")));
         return Err(Failure::new(
-            status.code().unwrap_or(EXIT_STEP as i32) as u8,
+            status.code().unwrap_or(EXIT_OPERATION as i32) as u8,
             message,
         ));
     }
     serde_json::from_slice(&stdout).map_err(|error| {
         Failure::new(
-            EXIT_STEP,
+            EXIT_OPERATION,
             format!("vzctl {} returned invalid JSON: {error}", args.join(" ")),
         )
     })
@@ -250,15 +241,16 @@ pub(super) fn run_self_privileged(
 }
 
 pub(super) fn failure_needs_dns_elevation(failure: &Failure) -> bool {
-    failure.code == crate::dns::EXIT_RESOLVER
+    failure.code == crate::exit::EXIT_RESOLVER
         || failure.message.contains("Permission denied")
         || failure.message.contains("run this command with sudo")
         || failure.message.contains("os error 13")
 }
 
 pub(super) fn run_self_elevated(args: &[&str]) -> Result<Value, Failure> {
-    let executable = std::env::current_exe()
-        .map_err(|error| Failure::new(EXIT_STEP, format!("resolve vzctl executable: {error}")))?;
+    let executable = std::env::current_exe().map_err(|error| {
+        Failure::new(EXIT_OPERATION, format!("resolve vzctl executable: {error}"))
+    })?;
     let shell = std::iter::once(executable.to_string_lossy().as_ref())
         .chain(args.iter().copied())
         .map(shell_quote)
@@ -271,11 +263,11 @@ pub(super) fn run_self_elevated(args: &[&str]) -> Result<Value, Failure> {
     let output = Command::new("osascript")
         .args(["-e", &script])
         .output()
-        .map_err(|error| Failure::new(EXIT_STEP, format!("osascript elevate: {error}")))?;
+        .map_err(|error| Failure::new(EXIT_OPERATION, format!("osascript elevate: {error}")))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(Failure::new(
-            crate::dns::EXIT_RESOLVER,
+            crate::exit::EXIT_RESOLVER,
             if stderr.is_empty() {
                 format!(
                     "Admin elevation failed or cancelled for: vzctl {}",
@@ -300,7 +292,7 @@ pub(super) fn run_self_elevated(args: &[&str]) -> Result<Value, Failure> {
                 .and_then(Value::as_str)
                 .unwrap_or("elevated dns command failed")
                 .to_string();
-            return Err(Failure::new(crate::dns::EXIT_RESOLVER, message));
+            return Err(Failure::new(crate::exit::EXIT_RESOLVER, message));
         }
         return Ok(value);
     }

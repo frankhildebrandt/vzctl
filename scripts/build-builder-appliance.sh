@@ -10,9 +10,15 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ARTIFACTS_DIR="${ARTIFACTS_DIR:-$REPO_ROOT/artifacts}"
 WORK_DIR="${WORK_DIR:-$ARTIFACTS_DIR/work-builder}"
 OUTPUT_IMAGE="${OUTPUT_IMAGE:-$ARTIFACTS_DIR/vzctl-builder.raw}"
-IMAGE_NAME="${IMAGE_NAME:-debian-13-generic-arm64.qcow2}"
-IMAGE_URL="${IMAGE_URL:-https://cloud.debian.org/images/cloud/trixie/latest/$IMAGE_NAME}"
-CHECKSUM_URL="${CHECKSUM_URL:-https://cloud.debian.org/images/cloud/trixie/latest/SHA512SUMS}"
+# Pinned Debian 13 cloud snapshot (never "latest"): a dated directory plus its
+# SHA-512 from that directory's SHA512SUMS. Bump all three together. Debian prunes
+# old snapshots eventually; then pick the newest dated directory under
+# https://cloud.debian.org/images/cloud/trixie/ and update the digest.
+DEBIAN_SNAPSHOT="${DEBIAN_SNAPSHOT:-20261123-2671}"
+IMAGE_NAME="${IMAGE_NAME:-debian-13-generic-arm64-${DEBIAN_SNAPSHOT}.qcow2}"
+IMAGE_SHA512="${IMAGE_SHA512:-bf83391b5a7b0c6bb33312befe7b092286b719544dd25d62f4acda627841ad192ab252c32d4e756419c276f8ec6e72dae53c917234475bcc687fc7d6fa919e99}"
+IMAGE_URL="${IMAGE_URL:-https://cloud.debian.org/images/cloud/trixie/${DEBIAN_SNAPSHOT}/$IMAGE_NAME}"
+CHECKSUM_URL="${CHECKSUM_URL:-https://cloud.debian.org/images/cloud/trixie/${DEBIAN_SNAPSHOT}/SHA512SUMS}"
 SOURCE_IMAGE="$WORK_DIR/$IMAGE_NAME"
 CUSTOM_IMAGE="$WORK_DIR/vzctl-builder.qcow2"
 BUILDER_VERSION="${BUILDER_VERSION:-1}"
@@ -32,12 +38,20 @@ if [[ ! -f "$SOURCE_IMAGE" ]]; then
   curl --fail --location --progress-bar --output "$SOURCE_IMAGE" "$IMAGE_URL"
 fi
 
-CHECKSUMS_FILE="$WORK_DIR/SHA512SUMS"
-curl --fail --location --output "$CHECKSUMS_FILE" "$CHECKSUM_URL"
-EXPECTED="$(awk -v image="$IMAGE_NAME" '$2 == image || $2 == "*" image {print $1; exit}' "$CHECKSUMS_FILE")"
+# The pinned digest is authoritative. The upstream SHA512SUMS is only
+# cross-checked so a typo in the pin fails loudly instead of silently.
+EXPECTED="$IMAGE_SHA512"
 if [[ ! "$EXPECTED" =~ ^[0-9a-fA-F]{128}$ ]]; then
-  echo "could not resolve SHA-512 for $IMAGE_NAME" >&2
+  echo "IMAGE_SHA512 must be a SHA-512 hex digest for $IMAGE_NAME" >&2
   exit 1
+fi
+CHECKSUMS_FILE="$WORK_DIR/SHA512SUMS"
+if curl --fail --location --output "$CHECKSUMS_FILE" "$CHECKSUM_URL"; then
+  UPSTREAM="$(awk -v image="$IMAGE_NAME" '$2 == image || $2 == "*" image {print $1; exit}' "$CHECKSUMS_FILE")"
+  if [[ -n "$UPSTREAM" && "$UPSTREAM" != "$EXPECTED" ]]; then
+    echo "pinned SHA-512 differs from upstream SHA512SUMS for $IMAGE_NAME" >&2
+    exit 1
+  fi
 fi
 printf '%s  %s\n' "$EXPECTED" "$SOURCE_IMAGE" | sha512sum --check -
 

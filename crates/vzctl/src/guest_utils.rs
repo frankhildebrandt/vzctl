@@ -101,6 +101,7 @@ pub fn guest_deploy_files() -> Vec<GuestFile> {
                 .to_string(),
             mode: "0440",
         },
+        // F66: intentionally broad; see guest-agent-v1.md "Privilege model".
         GuestFile {
             path: "/etc/sudoers.d/vzctl-agent",
             content: "vzctl-agent ALL=(ALL) NOPASSWD:ALL\n".to_string(),
@@ -662,21 +663,20 @@ where
 {
     let deadline = Instant::now() + Duration::from_secs(AGENT_RESTART_POLL_SECS);
     loop {
-        match call(
+        if call(
             "vm.agent.health",
             json!({ "vm_id": vm_id, "timeout_ms": 5_000 }),
-        ) {
-            Ok(_) => {
-                if let Ok(version) = call(
-                    "vm.agent.version",
-                    json!({ "vm_id": vm_id, "timeout_ms": 5_000 }),
-                ) {
-                    if version["agent_version"].as_str() == Some(expected_version) {
-                        return Ok(());
-                    }
+        )
+        .is_ok()
+        {
+            if let Ok(version) = call(
+                "vm.agent.version",
+                json!({ "vm_id": vm_id, "timeout_ms": 5_000 }),
+            ) {
+                if version["agent_version"].as_str() == Some(expected_version) {
+                    return Ok(());
                 }
             }
-            Err(_) => {}
         }
         if Instant::now() >= deadline {
             return Err(GuestUtilsError::new(format!(
@@ -738,12 +738,6 @@ mod hex {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    fn env_lock() -> &'static Mutex<()> {
-        static LOCK: Mutex<()> = Mutex::new(());
-        &LOCK
-    }
 
     struct BundleCacheFixture(PathBuf);
 
@@ -960,7 +954,7 @@ mod tests {
 
     #[test]
     fn content_fingerprint_is_stable() {
-        let _guard = env_lock().lock().unwrap();
+        let _guard = crate::test_env::lock();
         std::env::set_var("VZCTL_IWATCH_VERSION", "v0.0.0");
         std::env::remove_var("VZCTL_IWATCH_BIN");
         let first = content_fingerprint("0.1.3");
@@ -973,7 +967,7 @@ mod tests {
 
     #[test]
     fn content_fingerprint_changes_with_iwatch_pin() {
-        let _guard = env_lock().lock().unwrap();
+        let _guard = crate::test_env::lock();
         std::env::remove_var("VZCTL_IWATCH_BIN");
         std::env::set_var("VZCTL_IWATCH_VERSION", "v1.0.0");
         let first = content_fingerprint("0.1.7");

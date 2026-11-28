@@ -235,6 +235,7 @@ enum VzHelperMain {
             defer { withExtendedLifetime(lock) {} }
 
             signal(SIGPIPE, SIG_IGN)
+            SocketIO.raiseFileDescriptorLimit()
             let signals = terminationSignals()
             reporter.report(.starting, method: "helper.hello")
 

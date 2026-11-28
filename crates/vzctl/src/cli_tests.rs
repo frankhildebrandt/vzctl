@@ -1,4 +1,22 @@
 use super::*;
+use crate::cloud_init::{
+    append_ca_inject_files, append_ca_trust_update_command, base64url_unpadded, cloud_init_fqdn,
+    render_cloud_init_network_config, summarize_cloud_init,
+};
+use crate::doctor::{
+    doctor_json, filesystem_for_mount_point, filesystem_type, has_virtualization_entitlement,
+    parse_df_available_kib, parse_doctor_options, resilience_doctor_status, resolver_points_to,
+    supervisor_edge_remediation,
+};
+use crate::events::{parse_events_options, valid_event_filter};
+use crate::image_cli::{
+    image_pull_json, image_seal_json, parse_image_pull_options, parse_image_seal_options,
+    resolve_image_input, seal_image_in_dir,
+};
+use crate::vm_create::{
+    create_vm_bundle_in_dirs, parse_memory_mib, parse_vm_create_options, resolve_create_vm_id,
+    valid_vm_id, vm_create_json, vm_id_basename,
+};
 
 #[test]
 fn ca_nocloud_assets_include_privileged_installer_and_trust_update() {
@@ -19,6 +37,7 @@ use std::cell::RefCell;
 
 #[test]
 fn doctor_options_default_to_human_and_twenty_gib() {
+    let _env = crate::test_env::lock();
     std::env::remove_var("VZCTL_DOCTOR_MIN_FREE_GIB");
     assert_eq!(
         parse_doctor_options(std::iter::empty()).unwrap(),
@@ -111,22 +130,22 @@ fn doctor_warns_for_external_network_state_but_fails_internal_dataplane() {
 fn stable_exit_code_mapping_matches_cli_contract() {
     assert_eq!(EXIT_USAGE, 2);
     assert_eq!(EXIT_INVALID_INPUT, 3);
-    assert_eq!(EXIT_INCOMPLETE_JOURNAL, 5);
-    assert_eq!(EXIT_LEASE_HELD, 6);
-    assert_eq!(EXIT_SUPERVISOR_UNHEALTHY, 10);
+    assert_eq!(crate::exit::EXIT_INCOMPLETE_JOURNAL, 5);
+    assert_eq!(crate::exit::EXIT_LEASE_HELD, 6);
+    assert_eq!(EXIT_SUPERVISOR, 10);
     assert_eq!(EXIT_HOST_UNSUPPORTED, 11);
     assert_eq!(EXIT_UNAVAILABLE, 12);
-    assert_eq!(EXIT_IMAGE_CUSTOMIZE_FAILED, 13);
-    assert_eq!(EXIT_IMAGE_INVARIANT_FAILED, 14);
-    assert_eq!(EXIT_IMAGE_STATE_FAILED, 15);
-    assert_eq!(EXIT_VM_DISK_PREP_FAILED, 16);
-    assert_eq!(network::EXIT_NETWORK, 17);
-    assert_eq!(route::EXIT_ROUTE, 18);
-    assert_eq!(dns::EXIT_RESOLVER, 19);
-    assert_eq!(dns::EXIT_DNS_QUERY, 20);
-    assert_eq!(image::EXIT_IMAGE_NETWORK, 21);
-    assert_eq!(image::EXIT_IMAGE_CHECKSUM, 22);
-    assert_eq!(image::EXIT_IMAGE_ARCH, 23);
+    assert_eq!(EXIT_IMAGE_CUSTOMIZE, 13);
+    assert_eq!(EXIT_IMAGE_INVARIANT, 14);
+    assert_eq!(EXIT_IMAGE_STATE, 15);
+    assert_eq!(EXIT_VM_DISK, 16);
+    assert_eq!(crate::exit::EXIT_NETWORK, 17);
+    assert_eq!(crate::exit::EXIT_ROUTE, 18);
+    assert_eq!(crate::exit::EXIT_RESOLVER, 19);
+    assert_eq!(crate::exit::EXIT_DNS_QUERY, 20);
+    assert_eq!(crate::exit::EXIT_IMAGE_NETWORK, 21);
+    assert_eq!(crate::exit::EXIT_IMAGE_CHECKSUM, 22);
+    assert_eq!(crate::exit::EXIT_IMAGE_ARCH, 23);
 }
 
 #[test]
@@ -139,8 +158,42 @@ fn image_pull_options_accept_alias_and_json_in_any_order() {
         ImagePullOptions {
             alias: "ubuntu-latest".to_string(),
             format: OutputFormat::Json,
+            verification: image::PullVerification {
+                signature: image::SignatureMode::from_env(),
+                expect_digest: None,
+            },
         }
     );
+}
+
+#[test]
+fn image_pull_options_parse_signature_and_expect_digest() {
+    let digest = format!("sha256:{}", "AB".repeat(32));
+    let args = [
+        "ubuntu-latest",
+        "--signature",
+        "require",
+        "--expect-digest",
+        digest.as_str(),
+    ]
+    .into_iter()
+    .map(str::to_string);
+    let options = parse_image_pull_options(args).unwrap();
+    assert_eq!(
+        options.verification.signature,
+        image::SignatureMode::Require
+    );
+    assert_eq!(
+        options.verification.expect_digest,
+        Some(("sha256".to_string(), "ab".repeat(32)))
+    );
+    for bad in [
+        vec!["x", "--signature", "maybe"],
+        vec!["x", "--expect-digest", "md5:abcd"],
+        vec!["x", "--expect-digest", "sha256:abcd"],
+    ] {
+        assert!(parse_image_pull_options(bad.into_iter().map(str::to_string)).is_err());
+    }
 }
 
 #[test]
@@ -163,6 +216,7 @@ fn image_pull_json_exposes_digest_alias_and_unsealed_state() {
             "fedora-coreos-latest".to_string(),
             "coreos-latest".to_string(),
         ],
+        checksum_trust: "unverified: no pinned signing key for this source".to_string(),
     };
     let value = image_pull_json(&result);
     assert_eq!(value["command"], "image.pull");
@@ -457,12 +511,42 @@ fn vm_create_accepts_root_password_flag() {
     .map(str::to_string);
     let options = parse_vm_create_options(args).unwrap();
     assert_eq!(options.root_password.as_deref(), Some("s3cret!"));
-    let snippet = cloud_init_root_password_snippet("s3cret!");
-    assert!(snippet.contains("disable_root: false"));
-    assert!(snippet.contains("ssh_pwauth: true"));
-    assert!(snippet.contains("name: root"));
-    assert!(snippet.contains("type: text"));
-    assert!(snippet.contains("s3cret!"));
+}
+
+#[test]
+fn vm_create_reads_root_password_from_file_and_rejects_duplicates() {
+    let directory = std::env::temp_dir().join(format!(
+        "vzctl-rootpw-file-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&directory).unwrap();
+    let file = directory.join("pw");
+    fs::write(&file, "from-file pw\n").unwrap();
+    let base = ["web", "--from", "ubuntu-base", "--data-disk", "4"];
+    let with_file = base.iter().map(|s| s.to_string()).chain([
+        "--root-password-file".to_string(),
+        file.display().to_string(),
+    ]);
+    let options = parse_vm_create_options(with_file).unwrap();
+    assert_eq!(options.root_password.as_deref(), Some("from-file pw"));
+    let twice = base.iter().map(|s| s.to_string()).chain([
+        "--root-password-file".to_string(),
+        file.display().to_string(),
+        "--root-password".to_string(),
+        "x".to_string(),
+    ]);
+    assert!(parse_vm_create_options(twice).is_err());
+    fs::write(&file, "two\nlines\n").unwrap();
+    let multi = base.iter().map(|s| s.to_string()).chain([
+        "--root-password-file".to_string(),
+        file.display().to_string(),
+    ]);
+    assert!(parse_vm_create_options(multi).is_err());
+    fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]
@@ -658,11 +742,11 @@ fn vm_create_root_password_lands_in_user_data() {
     assert!(user_data.contains("disable_root: false"));
     assert!(user_data.contains("chpasswd:"));
     assert!(user_data.contains("name: root"));
-    assert!(
-        user_data.contains("pass:word")
-            || user_data.contains("'pass:word'")
-            || user_data.contains("\"pass:word\"")
-    );
+    // F64: hashed, never plaintext; no implicit SSH password auth.
+    assert!(!user_data.contains("pass:word"));
+    assert!(user_data.contains("type: hash"));
+    assert!(user_data.contains("$6$"));
+    assert!(!user_data.contains("ssh_pwauth"));
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -915,7 +999,7 @@ fn non_apfs_refuses_to_copy_the_shared_base_image() {
     )
     .unwrap_err();
 
-    assert_eq!(failure.code, EXIT_VM_DISK_PREP_FAILED);
+    assert_eq!(failure.code, EXIT_VM_DISK);
     assert!(failure.message.contains("APFS"));
     assert!(backend.calls().is_empty());
     fs::remove_dir_all(directory).unwrap();
@@ -1044,7 +1128,7 @@ fn clonefile_failure_is_exit_16_and_removes_partial_bundle() {
     )
     .unwrap_err();
 
-    assert_eq!(failure.code, EXIT_VM_DISK_PREP_FAILED);
+    assert_eq!(failure.code, EXIT_VM_DISK);
     assert!(failure.message.contains("clonefile failed"));
     assert!(!vms_directory.join("web").exists());
     assert_eq!(
@@ -1405,22 +1489,22 @@ impl RecordingSealBackend {
 }
 
 impl ImageSealBackend for RecordingSealBackend {
-    fn inspect_format(&self, _path: &Path) -> Result<String, SealFailure> {
+    fn inspect_format(&self, _path: &Path) -> Result<String, Failure> {
         self.calls.borrow_mut().push("inspect");
         Ok(self.image_format.clone())
     }
 
-    fn verify_preserved(&self, _path: &Path, _image_format: &str) -> Result<(), SealFailure> {
+    fn verify_preserved(&self, _path: &Path, _image_format: &str) -> Result<(), Failure> {
         self.calls.borrow_mut().push("preserved");
         Ok(())
     }
 
-    fn customize(&self, _path: &Path, _image_format: &str) -> Result<(), SealFailure> {
+    fn customize(&self, _path: &Path, _image_format: &str) -> Result<(), Failure> {
         self.calls.borrow_mut().push("customize");
         Ok(())
     }
 
-    fn verify_clone_safe(&self, _path: &Path, _image_format: &str) -> Result<(), SealFailure> {
+    fn verify_clone_safe(&self, _path: &Path, _image_format: &str) -> Result<(), Failure> {
         self.calls.borrow_mut().push("clone-safe");
         Ok(())
     }

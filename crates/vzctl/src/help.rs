@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-const EXIT_USAGE: u8 = 2;
+use crate::exit::EXIT_USAGE;
 
 /// True when `token` is a help request (`help`, `-h`, `--help`).
 pub(crate) fn is_help(token: &str) -> bool {
@@ -210,7 +210,7 @@ fn print_reconcile(mode: &str) {
             "Create missing resources and start stopped VMs. Does not delete. `--force` skips confirmations."
         }
         "apply" => {
-            "Reconcile drift. Breaking VM/net recreate needs confirm or `--force`.\nIncomplete journal: `--resume` or `--abort` (exit 5). Lease held: exit 6."
+            "Reconcile drift. Breaking VM/net recreate needs confirm or `--force`.\nIncomplete journal: `--resume` or `--abort` (exit 5). Lease held: exit 6.\nStep timeout (exit 24): `VZCTL_STEP_TIMEOUT[_<STEP>]=<seconds>`, 0 disables."
         }
         "down" => {
             "Graceful stop in reverse dependsOn order. `--purge` SIGKILLs helpers and deletes managed resources."
@@ -234,7 +234,7 @@ fn print_image() {
 vzctl image — ARM64 cloud/server disks (not installer ISOs)
 
   list [--format human|json]
-  pull <alias> [--format human|json]
+  pull <alias> [--signature auto|require|off] [--expect-digest sha256:<hex>] [--format human|json]
   bake <alias> --tag <tag> [--format human|json]
   seal <name|path> --tag <tag> [--format human|json]
   rebake <alias> --tag <tag> [--format human|json]  (force bake + seal)
@@ -257,7 +257,7 @@ vzctl vm — imperative VM lifecycle (prefer YAML + apply for stacks)
 
   create <id> --from <sealed> --disk <GiB> [--cpus N] [--memory SIZE]
        [--network name] [--role router|docker] [--cloud-init PATH]
-       [--project P] [--root-password <secret>] [--mount tag=…,source=…,target=…[,ro]]
+       [--project P] [--root-password-file PATH|--root-password-stdin] [--mount tag=…,source=…,target=…[,ro]]
   list [--format human|json]
   start|stop|restart|delete|inspect <id>
   stop <id> [--wait true|false]

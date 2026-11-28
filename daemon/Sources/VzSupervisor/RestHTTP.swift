@@ -16,6 +16,7 @@ enum RestErrorCode: String, Sendable {
     case notFound = "not_found"
     case conflict = "conflict"
     case unauthorized = "unauthorized"
+    case forbidden = "forbidden"
     case failedPrecondition = "failed_precondition"
     case internalError = "internal"
     case notImplemented = "not_implemented"
@@ -91,57 +92,109 @@ enum RestHTTP {
         204: "No Content",
         400: "Bad Request",
         401: "Unauthorized",
+        403: "Forbidden",
         404: "Not Found",
+        408: "Request Timeout",
         409: "Conflict",
+        413: "Content Too Large",
+        429: "Too Many Requests",
+        431: "Request Header Fields Too Large",
         500: "Internal Server Error",
         501: "Not Implemented",
+        503: "Service Unavailable",
     ]
 
-    static func parseRequest(from data: Data) -> RestHTTPRequest? {
-        guard let headerEnd = findHeaderEnd(data) else { return nil }
-        let headerData = data[..<headerEnd]
-        let bodyStart = headerEnd + 4
-        let body = bodyStart < data.count ? Data(data[bodyStart...]) : Data()
+    static let maxHeaderBytes = 64 * 1024
+    static let maxBodyBytes = 8 * 1024 * 1024
 
-        guard let headerText = String(data: headerData, encoding: .utf8) else { return nil }
+    enum ParseResult: Sendable {
+        /// More bytes are needed.
+        case incomplete
+        /// Malformed or over-limit request; answer with `status` and close.
+        case invalid(status: Int, message: String)
+        case complete(RestHTTPRequest)
+    }
+
+    /// Convenience for complete buffers (tests, one-shot parsing).
+    static func parseRequest(from data: Data) -> RestHTTPRequest? {
+        if case let .complete(request) = parse(data) { return request }
+        return nil
+    }
+
+    static func parse(
+        _ data: Data,
+        maxHeaderBytes: Int = maxHeaderBytes,
+        maxBodyBytes: Int = maxBodyBytes
+    ) -> ParseResult {
+        var reader = RestHTTPRequestReader(maxHeaderBytes: maxHeaderBytes, maxBodyBytes: maxBodyBytes)
+        reader.append(data)
+        return reader.next()
+    }
+
+    /// Parses the header block (without the terminating CRLFCRLF).
+    /// Returns the request without body plus the declared body length.
+    static func parseHead(_ headerData: Data, maxBodyBytes: Int) -> Result<(RestHTTPRequest, Int), RestHTTPParseError> {
+        guard let headerText = String(data: headerData, encoding: .utf8) else {
+            return .failure(.init(400, "request head is not UTF-8"))
+        }
         let lines = headerText.split(separator: "\r\n", omittingEmptySubsequences: false)
-        guard let requestLine = lines.first else { return nil }
-        let parts = requestLine.split(separator: " ")
-        guard parts.count >= 2 else { return nil }
+        guard let requestLine = lines.first else { return .failure(.init(400, "missing request line")) }
+        let parts = requestLine.split(separator: " ", omittingEmptySubsequences: false)
+        guard parts.count == 3, !parts[0].isEmpty, !parts[1].isEmpty,
+              parts[2].hasPrefix("HTTP/1."),
+              parts[0].allSatisfy({ $0.isASCII && ($0.isLetter || $0 == "-") })
+        else {
+            return .failure(.init(400, "malformed request line"))
+        }
         let method = String(parts[0])
         let rawTarget = String(parts[1])
+        guard rawTarget.hasPrefix("/") else { return .failure(.init(400, "request target must be origin-form")) }
         let (path, query) = splitTarget(rawTarget)
 
         var headers: [String: String] = [:]
+        var contentLengths: Set<String> = []
         for line in lines.dropFirst() {
-            guard let colon = line.firstIndex(of: ":") else { continue }
-            let name = String(line[..<colon]).trimmingCharacters(in: .whitespaces).lowercased()
+            if line.isEmpty { continue }
+            guard let colon = line.firstIndex(of: ":") else {
+                return .failure(.init(400, "malformed header line"))
+            }
+            let name = String(line[..<colon]).lowercased()
+            guard !name.isEmpty, !name.contains(where: { $0 == " " || $0 == "\t" }) else {
+                return .failure(.init(400, "malformed header name"))
+            }
             let value = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
-            headers[name] = value
-        }
-
-        var bodyData = body
-        if let lengthText = headers["content-length"], let length = Int(lengthText) {
-            if bodyData.count > length {
-                bodyData = bodyData.prefix(length)
-            }
-            // Incomplete body — caller should wait for more bytes.
-            if bodyData.count < length {
-                return nil
+            if name == "content-length" { contentLengths.insert(value) }
+            if let existing = headers[name], name != "content-length" {
+                headers[name] = existing + ", " + value
+            } else {
+                headers[name] = value
             }
         }
-
-        return RestHTTPRequest(
-            method: method.uppercased(),
-            path: path,
-            query: query,
-            headers: headers,
-            body: Data(bodyData)
-        )
+        if headers["transfer-encoding"] != nil {
+            // Chunked bodies are not supported; refusing avoids request smuggling.
+            return .failure(.init(501, "Transfer-Encoding is not supported; send Content-Length"))
+        }
+        var length = 0
+        if !contentLengths.isEmpty {
+            guard contentLengths.count == 1, let text = contentLengths.first,
+                  !text.isEmpty, text.allSatisfy(\.isASCII), text.allSatisfy(\.isNumber),
+                  text.count <= 19, let parsed = Int(text), parsed >= 0
+            else {
+                return .failure(.init(400, "invalid Content-Length"))
+            }
+            guard parsed <= maxBodyBytes else {
+                return .failure(.init(413, "request body exceeds \(maxBodyBytes) bytes"))
+            }
+            length = parsed
+        }
+        return .success((
+            RestHTTPRequest(method: method.uppercased(), path: path, query: query, headers: headers, body: Data()),
+            length
+        ))
     }
 
     static func encodeResponse(_ response: RestHTTPResponse) -> Data {
-        let reason = statusText[response.status] ?? "OK"
+        let reason = statusText[response.status] ?? "Status"
         var headerLines = [
             "HTTP/1.1 \(response.status) \(reason)",
             "Content-Length: \(response.body.count)",
@@ -156,21 +209,6 @@ enum RestHTTP {
         var data = Data((headerLines.joined(separator: "\r\n") + "\r\n\r\n").utf8)
         data.append(response.body)
         return data
-    }
-
-    private static func findHeaderEnd(_ data: Data) -> Int? {
-        let pattern: [UInt8] = [0x0D, 0x0A, 0x0D, 0x0A]
-        guard data.count >= 4 else { return nil }
-        for i in 0 ... (data.count - 4) {
-            if data[i] == pattern[0],
-               data[i + 1] == pattern[1],
-               data[i + 2] == pattern[2],
-               data[i + 3] == pattern[3]
-            {
-                return i
-            }
-        }
-        return nil
     }
 
     private static func splitTarget(_ target: String) -> (String, [String: String]) {
@@ -219,5 +257,85 @@ enum RestHTTP {
     static func pathSegments(_ path: String) -> [String] {
         path.split(separator: "/", omittingEmptySubsequences: true)
             .map { percentDecode(String($0)) }
+    }
+}
+
+struct RestHTTPParseError: Error, Equatable, Sendable {
+    var status: Int
+    var message: String
+
+    init(_ status: Int, _ message: String) {
+        self.status = status
+        self.message = message
+    }
+}
+
+/// Incremental HTTP/1.1 request reader: scans for the header terminator once
+/// (resuming where the previous scan stopped) and then only counts body bytes.
+struct RestHTTPRequestReader: Sendable {
+    private let maxHeaderBytes: Int
+    private let maxBodyBytes: Int
+    private var buffer = Data()
+    private var scanned = 0
+    private var head: (request: RestHTTPRequest, bodyStart: Int, length: Int)?
+
+    init(maxHeaderBytes: Int = RestHTTP.maxHeaderBytes, maxBodyBytes: Int = RestHTTP.maxBodyBytes) {
+        self.maxHeaderBytes = maxHeaderBytes
+        self.maxBodyBytes = maxBodyBytes
+    }
+
+    var bufferedBytes: Int { buffer.count }
+
+    mutating func append(_ data: Data) {
+        buffer.append(data)
+    }
+
+    mutating func append(_ bytes: UnsafeRawBufferPointer) {
+        buffer.append(contentsOf: bytes)
+    }
+
+    mutating func next() -> RestHTTP.ParseResult {
+        if head == nil {
+            guard let end = findHeaderEnd() else {
+                if buffer.count > maxHeaderBytes {
+                    return .invalid(status: 431, message: "request head exceeds \(maxHeaderBytes) bytes")
+                }
+                return .incomplete
+            }
+            guard end <= maxHeaderBytes else {
+                return .invalid(status: 431, message: "request head exceeds \(maxHeaderBytes) bytes")
+            }
+            switch RestHTTP.parseHead(Data(buffer.prefix(end)), maxBodyBytes: maxBodyBytes) {
+            case let .failure(error):
+                return .invalid(status: error.status, message: error.message)
+            case let .success((request, length)):
+                head = (request, end + 4, length)
+            }
+        }
+        guard let head else { return .incomplete }
+        let available = buffer.count - head.bodyStart
+        guard available >= head.length else { return .incomplete }
+        var request = head.request
+        let start = buffer.startIndex + head.bodyStart
+        request.body = Data(buffer[start..<(start + head.length)])
+        return .complete(request)
+    }
+
+    private mutating func findHeaderEnd() -> Int? {
+        let count = buffer.count
+        guard count >= 4 else { return nil }
+        // Resume 3 bytes back so a terminator split across reads is still found.
+        var i = max(0, scanned - 3)
+        let base = buffer.startIndex
+        while i <= count - 4 {
+            if buffer[base + i] == 0x0D, buffer[base + i + 1] == 0x0A,
+               buffer[base + i + 2] == 0x0D, buffer[base + i + 3] == 0x0A
+            {
+                return i
+            }
+            i += 1
+        }
+        scanned = count
+        return nil
     }
 }

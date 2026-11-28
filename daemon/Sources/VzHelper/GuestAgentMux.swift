@@ -51,6 +51,14 @@ enum GuestAgentMux {
     }
 
     static func exitStatus(from payload: Data) throws -> Int32 {
+        // Agents before 0.1.8 sent ASCII "0"/"1" as services.stream
+        // exit payload; current agents always send i32 LE (spec).
+        if payload.count != 4, !payload.isEmpty, payload.count <= 3,
+           let text = String(data: payload, encoding: .ascii),
+           let legacy = Int32(text)
+        {
+            return legacy
+        }
         guard payload.count == 4 else {
             throw GuestAgentError.protocolViolation("invalid exit payload")
         }

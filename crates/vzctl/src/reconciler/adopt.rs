@@ -149,8 +149,10 @@ pub(super) fn is_safe_stale_helper_lock(path: &Path) -> bool {
         Err(_) => return false,
     };
     let fd = file.as_raw_fd();
+    // SAFETY: `fd` belongs to `file`, which stays open for this whole function.
     let locked = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
     if locked == 0 {
+        // SAFETY: same live descriptor; releases the probe lock taken just above.
         unsafe {
             libc::flock(fd, libc::LOCK_UN);
         }
@@ -166,6 +168,7 @@ pub(super) fn is_safe_stale_helper_lock(path: &Path) -> bool {
     if pid <= 0 {
         return false;
     }
+    // SAFETY: kill(pid, 0) only probes existence/permission; no signal is sent.
     let result = unsafe { libc::kill(pid, 0) };
     if result == 0 {
         return false;

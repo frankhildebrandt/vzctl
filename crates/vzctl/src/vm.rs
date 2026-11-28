@@ -19,10 +19,15 @@ use output::*;
 use rpc::*;
 use terminal::*;
 
+use crate::exit::{
+    EXIT_GUEST, EXIT_INVALID_INPUT, EXIT_NETWORK, EXIT_OPERATION, EXIT_SUPERVISOR,
+    EXIT_UNAVAILABLE, EXIT_USAGE, EXIT_VM_DISK,
+};
+use crate::failure::Failure;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -30,14 +35,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const API_VERSION: &str = "vzctl.dev/v1";
-const EXIT_USAGE: u8 = 2;
-const EXIT_INVALID: u8 = 3;
-const EXIT_SUPERVISOR: u8 = 10;
-const EXIT_UNAVAILABLE: u8 = 12;
-const EXIT_VM_DISK: u8 = 16;
-const EXIT_NETWORK: u8 = 17;
-const EXIT_GUEST: u8 = 18;
-const EXIT_VM_OP: u8 = 24;
 const TRANSFER_MAX_BYTES: usize = 256 * 1024;
 const DEFAULT_LOG_TAIL: usize = 200;
 
@@ -194,21 +191,6 @@ struct Options {
     format: Format,
 }
 
-#[derive(Debug)]
-struct Failure {
-    code: u8,
-    message: String,
-}
-
-impl Failure {
-    fn new(code: u8, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
-    }
-}
-
 pub(crate) fn command(args: impl Iterator<Item = String>, socket_path: &Path) -> ExitCode {
     run(args, socket_path, false)
 }
@@ -312,12 +294,13 @@ fn execute(options: &Options, socket_path: &Path) -> Result<Value, Failure> {
             timeout_ms,
             interactive: false,
             tty: false,
-        } => exec_vm(id, cmd, cwd.as_deref(), env, *timeout_ms, socket_path).or_else(|failure| {
-            maybe_hint_agent_timeout(id, socket_path, &failure);
-            Err(failure)
-        }),
+        } => {
+            exec_vm(id, cmd, cwd.as_deref(), env, *timeout_ms, socket_path).inspect_err(|failure| {
+                maybe_hint_agent_timeout(id, socket_path, failure);
+            })
+        }
         Operation::Exec { .. } => Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             "vm exec interactive tty requires both -i/--interactive and -t/--tty (use -it)",
         )),
         Operation::Transfer { id, src, dst } => transfer_vm(id, src, dst, socket_path),
@@ -342,17 +325,21 @@ fn execute(options: &Options, socket_path: &Path) -> Result<Value, Failure> {
             filters,
             restart,
         } => logs_vm(
-            id,
-            *follow,
-            *tail,
-            source,
-            *list_sources,
-            q.as_deref(),
-            min_level.as_deref(),
-            group_field.as_deref(),
-            group_value.as_deref(),
-            filters,
-            *restart,
+            &LogsRequest {
+                id,
+                source,
+                follow: *follow,
+                list_sources: *list_sources,
+                restart: *restart,
+                query: LogQuery {
+                    tail: *tail,
+                    q: q.as_deref(),
+                    min_level: min_level.as_deref(),
+                    group_field: group_field.as_deref(),
+                    group_value: group_value.as_deref(),
+                    filters,
+                },
+            },
             socket_path,
         ),
         Operation::Mount {

@@ -110,7 +110,10 @@ pub(super) fn transfer_vm(
     match (src, dst) {
         (TransferPath::Host(host), TransferPath::Guest(guest)) => {
             let bytes = fs::read(host).map_err(|error| {
-                Failure::new(EXIT_INVALID, format!("read {}: {error}", host.display()))
+                Failure::new(
+                    EXIT_INVALID_INPUT,
+                    format!("read {}: {error}", host.display()),
+                )
             })?;
             if bytes.len() > TRANSFER_MAX_BYTES {
                 return Err(Failure::new(
@@ -195,14 +198,17 @@ pub(super) fn transfer_vm(
                 if !parent.as_os_str().is_empty() {
                     fs::create_dir_all(parent).map_err(|error| {
                         Failure::new(
-                            EXIT_INVALID,
+                            EXIT_INVALID_INPUT,
                             format!("create {}: {error}", parent.display()),
                         )
                     })?;
                 }
             }
             fs::write(host, &bytes).map_err(|error| {
-                Failure::new(EXIT_INVALID, format!("write {}: {error}", host.display()))
+                Failure::new(
+                    EXIT_INVALID_INPUT,
+                    format!("write {}: {error}", host.display()),
+                )
             })?;
             Ok(transfer_envelope(
                 id,
@@ -213,7 +219,7 @@ pub(super) fn transfer_vm(
             ))
         }
         _ => Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             "vm transfer requires one host path and one <id>:<guest-path>",
         )),
     }
@@ -400,10 +406,16 @@ pub(super) fn services_action_verb(action: &ServicesAction) -> &'static str {
 
 pub(super) fn validate_systemd_unit(unit: &str) -> Result<(), Failure> {
     if unit.is_empty() || unit.len() > 256 {
-        return Err(Failure::new(EXIT_INVALID, "invalid systemd unit name"));
+        return Err(Failure::new(
+            EXIT_INVALID_INPUT,
+            "invalid systemd unit name",
+        ));
     }
     if unit.contains(';') || unit.contains("..") {
-        return Err(Failure::new(EXIT_INVALID, "invalid systemd unit name"));
+        return Err(Failure::new(
+            EXIT_INVALID_INPUT,
+            "invalid systemd unit name",
+        ));
     }
     Ok(())
 }

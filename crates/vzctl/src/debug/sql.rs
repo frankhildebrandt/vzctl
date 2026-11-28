@@ -27,7 +27,50 @@ const BLOCKED_KEYWORDS: &[&str] = &[
     "HANDLER",
     "PREPARE",
     "DEALLOCATE",
+    // Transaction control: the query runs inside a READ ONLY transaction
+    // opened by vzctl and must not end or replace it.
+    "BEGIN",
+    "START",
+    "COMMIT",
+    "ROLLBACK",
+    "END",
+    "SAVEPOINT",
+    "RELEASE",
+    "RESET",
+    "DISCARD",
+    // Write-capable or server-side side effects.
+    "INTO",
+    "DO",
+    "VACUUM",
+    "ANALYZE",
+    "REINDEX",
+    "CLUSTER",
+    "REFRESH",
+    "LISTEN",
+    "NOTIFY",
+    "COMMENT",
+    "OUTFILE",
+    "DUMPFILE",
+    "LOAD_FILE",
+    "SET_CONFIG",
+    "LO_IMPORT",
+    "LO_EXPORT",
+    "PG_READ_FILE",
+    "PG_READ_BINARY_FILE",
+    "PG_LS_DIR",
+    "PG_TERMINATE_BACKEND",
+    "PG_CANCEL_BACKEND",
+    "PG_RELOAD_CONF",
+    "DBLINK",
+    "DBLINK_EXEC",
 ];
+
+/// Postgres: every query runs in an explicit read-only transaction that is
+/// rolled back. Works through poolers (unlike `PGOPTIONS`) and is the primary
+/// guard; the keyword denylist above is the second layer (F63).
+pub(crate) const PSQL_BEGIN_READ_ONLY: &str = "BEGIN TRANSACTION READ ONLY";
+/// MySQL/MariaDB: session access mode set on connect (`--init-command`).
+pub(crate) const MYSQL_INIT_READ_ONLY: &str = "SET SESSION TRANSACTION READ ONLY";
 
 /// Returns Ok(normalized SQL) or an error message for non read-only statements.
 pub(crate) fn validate_read_only_sql(sql: &str) -> Result<String, String> {
@@ -110,6 +153,10 @@ pub(crate) fn build_psql_argv(
 ) -> Vec<String> {
     vec![
         "psql".into(),
+        "-X".into(),
+        "-q".into(),
+        "-v".into(),
+        "ON_ERROR_STOP=1".into(),
         "-h".into(),
         host.into(),
         "-p".into(),
@@ -123,7 +170,11 @@ pub(crate) fn build_psql_argv(
         "-t".into(),
         "-A".into(),
         "-c".into(),
+        PSQL_BEGIN_READ_ONLY.into(),
+        "-c".into(),
         sql.into(),
+        "-c".into(),
+        "ROLLBACK".into(),
     ]
 }
 
@@ -136,6 +187,7 @@ pub(crate) fn build_mysql_argv(
 ) -> Vec<String> {
     vec![
         "mysql".into(),
+        format!("--init-command={MYSQL_INIT_READ_ONLY}"),
         "-h".into(),
         host.into(),
         "-P".into(),
@@ -197,5 +249,41 @@ mod tests {
     #[test]
     fn rejects_multi_statement() {
         assert!(validate_read_only_sql("SELECT 1; SELECT 2").is_err());
+    }
+
+    #[test]
+    fn rejects_transaction_escape_and_side_effects() {
+        for sql in [
+            "COMMIT",
+            "ROLLBACK",
+            "select 1 into newtable",
+            "SELECT * FROM t INTO OUTFILE '/tmp/x'",
+            "select set_config('default_transaction_read_only','off',false)",
+            "select lo_export(1, '/tmp/x')",
+            "select pg_read_file('/etc/passwd')",
+            "select load_file('/etc/passwd')",
+            "explain analyze select 1",
+            "select dblink_exec('x', 'drop table t')",
+            "select pg_terminate_backend(1)",
+        ] {
+            assert!(validate_read_only_sql(sql).is_err(), "{sql}");
+        }
+        assert!(validate_read_only_sql("select count(*) from users where name = 'x'").is_ok());
+    }
+
+    #[test]
+    fn psql_runs_query_in_read_only_transaction() {
+        let argv = build_psql_argv("127.0.0.1", 5432, "u", "db", "select 1");
+        let position = |needle: &str| argv.iter().position(|arg| arg == needle).unwrap();
+        assert!(argv.contains(&"-X".to_string()));
+        assert!(argv.contains(&"ON_ERROR_STOP=1".to_string()));
+        assert!(position(PSQL_BEGIN_READ_ONLY) < position("select 1"));
+        assert!(position("select 1") < position("ROLLBACK"));
+    }
+
+    #[test]
+    fn mysql_sets_read_only_session() {
+        let argv = build_mysql_argv("127.0.0.1", 3306, "u", "db", "select 1");
+        assert_eq!(argv[1], "--init-command=SET SESSION TRANSACTION READ ONLY");
     }
 }

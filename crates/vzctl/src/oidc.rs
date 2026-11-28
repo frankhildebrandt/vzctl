@@ -1,6 +1,7 @@
 //! Embedded Dex OIDC CLI (v0.2 / #46) + OIDC uplink federator.
 
 use crate::config::OidcUplink;
+use crate::exit::{EXIT_SUPERVISOR, EXIT_USAGE};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -10,8 +11,6 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const API_VERSION: &str = "vzctl.dev/v1";
-const EXIT_USAGE: u8 = 2;
-const EXIT_FAILED: u8 = 10;
 const DEFAULT_SCOPES: &[&str] = &["openid", "profile", "email"];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -80,10 +79,14 @@ pub(crate) fn command(
         return ExitCode::from(EXIT_USAGE);
     };
     match subcommand.as_str() {
-        "status" => match parse_format(iter) {
-            Ok(format) => status(format, state_dir),
-            Err(message) => emit_failure(requested, "oidc.status", EXIT_USAGE, message),
-        },
+        "status" => {
+            let rest = iter.collect::<Vec<_>>();
+            let show_password = rest.iter().any(|arg| arg == "--show-password");
+            match parse_format(rest.into_iter().filter(|arg| arg != "--show-password")) {
+                Ok(format) => status(format, state_dir, show_password),
+                Err(message) => emit_failure(requested, "oidc.status", EXIT_USAGE, message),
+            }
+        }
         "clients" => match parse_format(iter) {
             Ok(format) => clients(format, state_dir),
             Err(message) => emit_failure(requested, "oidc.clients", EXIT_USAGE, message),
@@ -109,7 +112,7 @@ pub(crate) fn command(
 
 fn usage() {
     eprintln!(
-        "usage: vzctl oidc status [--project P] [--format human|json]
+        "usage: vzctl oidc status [--project P] [--show-password] [--format human|json]
        vzctl oidc clients [--project P] [--format human|json]
        vzctl oidc token [--client ID]"
     );
@@ -326,7 +329,11 @@ fn resolve_secret_path(
     }
 }
 
-fn status(format_project: (Format, Option<String>), state_dir: &Path) -> ExitCode {
+fn status(
+    format_project: (Format, Option<String>),
+    state_dir: &Path,
+    show_password: bool,
+) -> ExitCode {
     let (format, project) = format_project;
     // vz-edge owns IdP children under runtime/edge/oidc/{project}/.
     let (runtime, resolved_project) = resolve_oidc_runtime(state_dir, project.as_deref());
@@ -334,7 +341,7 @@ fn status(format_project: (Format, Option<String>), state_dir: &Path) -> ExitCod
 
     let host = match load_host_uplink(state_dir) {
         Ok(v) => v,
-        Err(e) => return emit_failure(format, "oidc.status", EXIT_FAILED, e),
+        Err(e) => return emit_failure(format, "oidc.status", EXIT_SUPERVISOR, e),
     };
 
     let project_for_uplink = resolved_project.as_deref().or(project.as_deref());
@@ -383,12 +390,30 @@ fn status(format_project: (Format, Option<String>), state_dir: &Path) -> ExitCod
         },
     };
 
+    let project = resolved_project.or(project);
+    let dev_login = project.as_deref().map(|name| {
+        let path = dev_password_path(state_dir, name);
+        let mut value = json!({
+            "present": path.exists(),
+            "username": DEV_LOGIN_USERNAME,
+            "email": DEV_LOGIN_EMAIL,
+            "passwordFile": path,
+        });
+        if show_password {
+            value["password"] = fs::read_to_string(&path)
+                .ok()
+                .map(|p| Value::String(p.trim().to_string()))
+                .unwrap_or(Value::Null);
+        }
+        value
+    });
     let data = json!({
         "running": running.is_some(),
         "pid": running,
-        "project": resolved_project.or(project),
+        "project": project,
         "runtime": runtime,
         "uplink": uplink_summary,
+        "devLogin": dev_login,
     });
     emit(format, "oidc.status", data);
     ExitCode::SUCCESS
@@ -486,7 +511,7 @@ fn clients(format_project: (Format, Option<String>), state_dir: &Path) -> ExitCo
                     return emit_failure(
                         format,
                         "oidc.clients",
-                        EXIT_FAILED,
+                        EXIT_SUPERVISOR,
                         format!("parse clients.json: {e}"),
                     );
                 }
@@ -495,7 +520,7 @@ fn clients(format_project: (Format, Option<String>), state_dir: &Path) -> ExitCo
                 return emit_failure(
                     format,
                     "oidc.clients",
-                    EXIT_FAILED,
+                    EXIT_SUPERVISOR,
                     format!("read clients.json: {e}"),
                 );
             }
@@ -721,16 +746,16 @@ pub(crate) fn render_simple_config(
         .and_then(|c| c.as_array())
         .cloned()
         .unwrap_or_default();
-    let clients_out: Vec<Value> = list
-        .into_iter()
+    let clients_out = list
+        .iter()
         .map(|client| {
-            json!({
-                "id": client["id"].as_str().unwrap_or("client"),
-                "secret": client["secret"].as_str().unwrap_or("secret"),
+            Ok(json!({
+                "id": client_field(client, "id")?,
+                "secret": client_field(client, "secret")?,
                 "redirectURIs": client["redirectURIs"].clone(),
-            })
+            }))
         })
-        .collect();
+        .collect::<Result<Vec<Value>, String>>()?;
     let users_out: Vec<Value> = users
         .iter()
         .map(|u| {
@@ -753,7 +778,146 @@ pub(crate) fn render_simple_config(
     serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())
 }
 
+/// Local Dex password-DB login used when neither `passwordFile` nor an
+/// uplink is configured (F61). The password is random per project and kept
+/// 0600 under `projects/{project}/oidc/dev-admin-password`; only its bcrypt
+/// hash reaches the Dex config.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct DevLogin {
+    pub(crate) email: String,
+    pub(crate) username: String,
+    pub(crate) user_id: String,
+    pub(crate) hash: String,
+}
+
+const DEV_LOGIN_USERNAME: &str = "admin";
+const DEV_LOGIN_EMAIL: &str = "admin@vzctl.local";
+const DEV_PASSWORD_FILE: &str = "dev-admin-password";
+const DEV_HASH_FILE: &str = "dev-admin-password.bcrypt";
+
+pub(crate) fn dev_password_path(state_dir: &Path, project: &str) -> PathBuf {
+    project_oidc_dir(state_dir, project).join(DEV_PASSWORD_FILE)
+}
+
+/// Create (once) and return the per-project dev login.
+pub(crate) fn ensure_dev_login(state_dir: &Path, project: &str) -> Result<DevLogin, String> {
+    ensure_dev_login_with(state_dir, project, bcrypt_hash)
+}
+
+fn ensure_dev_login_with(
+    state_dir: &Path,
+    project: &str,
+    hasher: impl Fn(&str) -> Result<String, String>,
+) -> Result<DevLogin, String> {
+    use crate::controllers::storage::{random_secret, PrivateDirectory};
+    use crate::controllers::ControllerError;
+    use sha2::{Digest, Sha256};
+    let invalid = |message: &str| ControllerError::new("InvalidOidcState", message);
+    let directory = PrivateDirectory::open(&project_oidc_dir(state_dir, project))
+        .map_err(|error| error.to_string())?;
+    directory
+        .locked(|| {
+            let password = match directory.read(DEV_PASSWORD_FILE)? {
+                Some(bytes) => {
+                    let value = String::from_utf8(bytes)
+                        .map_err(|_| invalid("dev login password is not UTF-8"))?;
+                    let value = value.trim().to_string();
+                    if value.len() < 12 {
+                        return Err(invalid("dev login password must be at least 12 characters"));
+                    }
+                    value
+                }
+                None => {
+                    let value: String = random_secret()?.chars().take(24).collect();
+                    directory.write(DEV_PASSWORD_FILE, value.as_bytes())?;
+                    value
+                }
+            };
+            let digest: String = Sha256::digest(password.as_bytes())
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            let cached = directory
+                .read(DEV_HASH_FILE)?
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .and_then(|line| {
+                    let (sum, hash) = line.trim().split_once(' ')?;
+                    (sum == digest && hash.starts_with("$2")).then(|| hash.to_string())
+                });
+            let hash = match cached {
+                Some(hash) => hash,
+                None => {
+                    let hash = hasher(&password)
+                        .map_err(|message| ControllerError::new("OidcHashFailed", &message))?;
+                    directory.write(DEV_HASH_FILE, format!("{digest} {hash}\n").as_bytes())?;
+                    hash
+                }
+            };
+            let id: String = Sha256::digest(format!("vzctl-dev-admin:{project}").as_bytes())
+                .iter()
+                .take(16)
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            Ok(DevLogin {
+                email: DEV_LOGIN_EMAIL.into(),
+                username: DEV_LOGIN_USERNAME.into(),
+                user_id: format!(
+                    "{}-{}-{}-{}-{}",
+                    &id[0..8],
+                    &id[8..12],
+                    &id[12..16],
+                    &id[16..20],
+                    &id[20..32]
+                ),
+                hash,
+            })
+        })
+        .map_err(|error| error.to_string())
+}
+
+/// bcrypt via the macOS system `htpasswd` (password on stdin, never argv).
+fn bcrypt_hash(password: &str) -> Result<String, String> {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("/usr/sbin/htpasswd")
+        .args(["-niBC", "10", DEV_LOGIN_USERNAME])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("cannot run /usr/sbin/htpasswd for the Dex dev login: {error}; set spec.oidc.passwordFile instead"))?;
+    child
+        .stdin
+        .take()
+        .ok_or("htpasswd stdin unavailable")?
+        .write_all(password.as_bytes())
+        .map_err(|error| format!("htpasswd stdin: {error}"))?;
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("htpasswd: {error}"))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let hash = text
+        .trim()
+        .split_once(':')
+        .map(|(_, hash)| hash.trim().to_string())
+        .filter(|hash| output.status.success() && hash.starts_with("$2"))
+        .ok_or("htpasswd did not return a bcrypt hash")?;
+    // Go's bcrypt accepts any minor version; normalize the Apache `2y` tag.
+    Ok(hash.replacen("$2y$", "$2a$", 1))
+}
+
+fn client_field<'a>(client: &'a Value, field: &str) -> Result<&'a str, String> {
+    client[field]
+        .as_str()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| format!("OIDC client is missing {field:?}; refusing to render a default"))
+}
+
 /// Render a Dex config YAML (static clients + optional OIDC connector uplink).
+///
+/// The whole document is built as a structured value and serialized with
+/// serde_yaml, so ids, secrets, URLs and paths can never break the YAML
+/// structure (F62).
 pub(crate) fn render_dex_config(
     issuer: &str,
     listen: &str,
@@ -761,205 +925,168 @@ pub(crate) fn render_dex_config(
     password_file: Option<&Path>,
     storage_dir: &Path,
     uplink: Option<&ResolvedUplink>,
+    dev_login: Option<&DevLogin>,
 ) -> Result<String, String> {
-    let mut static_clients = String::from("staticClients:\n");
     let list = clients
         .get("clients")
         .and_then(|c| c.as_array())
         .cloned()
         .unwrap_or_default();
-    if list.is_empty() {
-        static_clients.push_str("  []\n");
-    } else {
-        for client in &list {
-            let id = client["id"].as_str().unwrap_or("client");
-            let secret = client["secret"].as_str().unwrap_or("secret");
-            let name = client["name"].as_str().unwrap_or(id);
-            static_clients.push_str(&format!("  - id: {id}\n"));
-            static_clients.push_str(&format!("    name: {name}\n"));
-            static_clients.push_str(&format!("    secret: {secret}\n"));
-            static_clients.push_str("    redirectURIs:\n");
-            if let Some(uris) = client["redirectURIs"].as_array() {
-                for uri in uris {
-                    if let Some(u) = uri.as_str() {
-                        static_clients.push_str(&format!("      - {u}\n"));
-                    }
-                }
-            }
-        }
+    let mut static_clients = Vec::with_capacity(list.len());
+    for client in &list {
+        let id = client_field(client, "id")?;
+        let secret = client_field(client, "secret")?;
+        let name = client["name"].as_str().unwrap_or(id);
+        let uris: Vec<&str> = client["redirectURIs"]
+            .as_array()
+            .map(|uris| uris.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        static_clients.push(json!({
+            "id": id,
+            "name": name,
+            "secret": secret,
+            "redirectURIs": uris,
+        }));
     }
 
-    let passwords = match (uplink.is_some(), password_file) {
-        // Uplink without passwordFile → federation only
-        (true, None) => "enablePasswordDB: false\n".to_string(),
-        (true, Some(path)) if path.exists() => {
-            let content =
-                fs::read_to_string(path).map_err(|e| format!("read passwordFile: {e}"))?;
-            format!("enablePasswordDB: true\nstaticPasswords:\n{content}")
-        }
-        (true, Some(path)) => {
+    let read_passwords = |path: &Path| -> Result<serde_yaml::Value, String> {
+        let content = fs::read_to_string(path).map_err(|e| format!("read passwordFile: {e}"))?;
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&content)
+            .map_err(|e| format!("passwordFile {} is not valid YAML: {e}", path.display()))?;
+        if !parsed.is_sequence() {
             return Err(format!(
-                "passwordFile not found: {} (omit passwordFile for uplink-only)",
+                "passwordFile {} must be a YAML list of Dex staticPasswords",
                 path.display()
             ));
         }
-        // No uplink → existing behavior
-        (false, Some(path)) if path.exists() => {
-            let content =
-                fs::read_to_string(path).map_err(|e| format!("read passwordFile: {e}"))?;
-            format!("enablePasswordDB: true\nstaticPasswords:\n{content}")
+        Ok(parsed)
+    };
+    let static_passwords: Option<serde_yaml::Value> = match (password_file, uplink, dev_login) {
+        (Some(path), _, _) if path.exists() => Some(read_passwords(path)?),
+        (Some(path), _, _) => {
+            return Err(format!(
+                "passwordFile not found: {} (omit passwordFile for uplink-only or the generated dev login)",
+                path.display()
+            ));
         }
-        (false, _) => {
-            // Dev default user (bcrypt for "password") — only when no file provided.
-            String::from(
-                r#"enablePasswordDB: true
-staticPasswords:
-  - email: "admin@vzctl.local"
-    hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7FQjAha"
-    username: "admin"
-    userID: "08a8684b-db88-4b73-90a9-3cd1661f5466"
-"#,
-            )
+        // Uplink without passwordFile → federation only.
+        (None, Some(_), _) => None,
+        (None, None, Some(login)) => Some(
+            serde_yaml::to_value(vec![json!({
+                "email": login.email,
+                "hash": login.hash,
+                "username": login.username,
+                "userID": login.user_id,
+            })])
+            .map_err(|e| e.to_string())?,
+        ),
+        (None, None, None) => {
+            return Err(
+                "Dex needs a login source: set spec.oidc.passwordFile, an uplink, or let apply generate the per-project dev login".into(),
+            );
         }
     };
 
-    let connectors = if let Some(up) = uplink {
-        render_connector_block(up, issuer)?
-    } else {
-        String::new()
+    let mut document = serde_yaml::Mapping::new();
+    let mut put = |key: &str, value: serde_yaml::Value| {
+        document.insert(serde_yaml::Value::String(key.into()), value);
     };
-
-    Ok(format!(
-        r#"issuer: {issuer}
-storage:
-  type: sqlite3
-  config:
-    file: {storage}/dex.db
-web:
-  http: {listen}
-oauth2:
-  skipApprovalScreen: true
-{static_clients}
-{connectors}{passwords}"#,
-        issuer = issuer,
-        listen = listen,
-        storage = storage_dir.display(),
-        static_clients = static_clients,
-        connectors = connectors,
-        passwords = passwords,
-    ))
+    let yaml = |value: Value| serde_yaml::to_value(value).map_err(|e| e.to_string());
+    put("issuer", yaml(json!(issuer))?);
+    put(
+        "storage",
+        yaml(json!({
+            "type": "sqlite3",
+            "config": { "file": storage_dir.join("dex.db").display().to_string() },
+        }))?,
+    );
+    put("web", yaml(json!({ "http": listen }))?);
+    put("oauth2", yaml(json!({ "skipApprovalScreen": true }))?);
+    put("staticClients", yaml(Value::Array(static_clients))?);
+    if let Some(up) = uplink {
+        put("connectors", yaml(json!([render_connector(up, issuer)?]))?);
+    }
+    match static_passwords {
+        Some(passwords) => {
+            put("enablePasswordDB", serde_yaml::Value::Bool(true));
+            put("staticPasswords", passwords);
+        }
+        None => put("enablePasswordDB", serde_yaml::Value::Bool(false)),
+    }
+    serde_yaml::to_string(&serde_yaml::Value::Mapping(document)).map_err(|e| e.to_string())
 }
 
-fn render_connector_block(up: &ResolvedUplink, dex_issuer: &str) -> Result<String, String> {
+fn render_connector(up: &ResolvedUplink, dex_issuer: &str) -> Result<Value, String> {
     use crate::config::OidcUplinkType;
 
     let redirect = format!("{}/callback", dex_issuer.trim_end_matches('/'));
-    let mut block = String::from("connectors:\n");
-    match up.uplink_type {
+    let connector = match up.uplink_type {
         OidcUplinkType::Oidc => {
             let issuer = up
                 .issuer
                 .as_deref()
                 .ok_or_else(|| "oidc connector missing issuer".to_string())?;
-            block.push_str("  - type: oidc\n");
-            block.push_str("    id: uplink\n");
-            block.push_str("    name: Upstream IdP\n");
-            block.push_str("    config:\n");
-            block.push_str(&format!("      issuer: {}\n", yaml_string(issuer)));
-            block.push_str(&format!("      clientID: {}\n", yaml_string(&up.client_id)));
-            block.push_str(&format!(
-                "      clientSecret: {}\n",
-                yaml_string(&up.client_secret)
-            ));
-            block.push_str(&format!("      redirectURI: {}\n", yaml_string(&redirect)));
-            block.push_str("      scopes:\n");
-            for scope in &up.scopes {
-                block.push_str(&format!("      - {}\n", yaml_string(scope)));
-            }
-            block.push_str(&format!("      getUserInfo: {}\n", up.get_user_info));
+            json!({
+                "type": "oidc",
+                "id": "uplink",
+                "name": "Upstream IdP",
+                "config": {
+                    "issuer": issuer,
+                    "clientID": up.client_id,
+                    "clientSecret": up.client_secret,
+                    "redirectURI": redirect,
+                    "scopes": up.scopes,
+                    "getUserInfo": up.get_user_info,
+                },
+            })
         }
         OidcUplinkType::Github => {
-            block.push_str("  - type: github\n");
-            block.push_str("    id: uplink\n");
-            block.push_str("    name: GitHub\n");
-            block.push_str("    config:\n");
-            block.push_str(&format!("      clientID: {}\n", yaml_string(&up.client_id)));
-            block.push_str(&format!(
-                "      clientSecret: {}\n",
-                yaml_string(&up.client_secret)
-            ));
-            block.push_str(&format!("      redirectURI: {}\n", yaml_string(&redirect)));
+            let mut config = json!({
+                "clientID": up.client_id,
+                "clientSecret": up.client_secret,
+                "redirectURI": redirect,
+            });
             if !up.scopes.is_empty() {
-                block.push_str("      scopes:\n");
-                for scope in &up.scopes {
-                    block.push_str(&format!("      - {}\n", yaml_string(scope)));
-                }
+                config["scopes"] = json!(up.scopes);
             }
+            json!({ "type": "github", "id": "uplink", "name": "GitHub", "config": config })
         }
         OidcUplinkType::Microsoft => {
-            let tenant = up.tenant.as_deref().unwrap_or("common");
-            block.push_str("  - type: microsoft\n");
-            block.push_str("    id: uplink\n");
-            block.push_str("    name: Microsoft Entra ID\n");
-            block.push_str("    config:\n");
-            block.push_str(&format!("      clientID: {}\n", yaml_string(&up.client_id)));
-            block.push_str(&format!(
-                "      clientSecret: {}\n",
-                yaml_string(&up.client_secret)
-            ));
-            block.push_str(&format!("      redirectURI: {}\n", yaml_string(&redirect)));
-            block.push_str(&format!("      tenant: {}\n", yaml_string(tenant)));
+            let mut config = json!({
+                "clientID": up.client_id,
+                "clientSecret": up.client_secret,
+                "redirectURI": redirect,
+                "tenant": up.tenant.as_deref().unwrap_or("common"),
+            });
             if !up.scopes.is_empty() {
-                block.push_str("      scopes:\n");
-                for scope in &up.scopes {
-                    block.push_str(&format!("      - {}\n", yaml_string(scope)));
-                }
+                config["scopes"] = json!(up.scopes);
             }
+            json!({
+                "type": "microsoft",
+                "id": "uplink",
+                "name": "Microsoft Entra ID",
+                "config": config,
+            })
         }
-        OidcUplinkType::Discord => {
-            // Discord has no native Dex connector — use generic oauth2.
-            block.push_str("  - type: oauth2\n");
-            block.push_str("    id: uplink\n");
-            block.push_str("    name: Discord\n");
-            block.push_str("    config:\n");
-            block.push_str(&format!("      clientID: {}\n", yaml_string(&up.client_id)));
-            block.push_str(&format!(
-                "      clientSecret: {}\n",
-                yaml_string(&up.client_secret)
-            ));
-            block.push_str(&format!("      redirectURI: {}\n", yaml_string(&redirect)));
-            block.push_str("      authorizationURL: https://discord.com/api/oauth2/authorize\n");
-            block.push_str("      tokenURL: https://discord.com/api/oauth2/token\n");
-            block.push_str("      userInfoURL: https://discord.com/api/users/@me\n");
-            block.push_str("      scopes:\n");
-            for scope in &up.scopes {
-                block.push_str(&format!("      - {}\n", yaml_string(scope)));
-            }
-            block.push_str("      userIDKey: id\n");
-            block.push_str("      claimMapping:\n");
-            block.push_str("        userNameKey: username\n");
-            block.push_str("        emailKey: email\n");
-        }
-    }
-    Ok(block)
-}
-
-fn yaml_string(value: &str) -> String {
-    // Quote when needed so secrets/URLs with special chars stay valid YAML.
-    if value.is_empty()
-        || value.contains(':')
-        || value.contains('#')
-        || value.contains(' ')
-        || value.contains('"')
-        || value.contains('\'')
-        || value.contains('\n')
-        || value.starts_with('{')
-        || value.starts_with('[')
-    {
-        format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
-    } else {
-        value.to_string()
-    }
+        // Discord has no native Dex connector — use generic oauth2.
+        OidcUplinkType::Discord => json!({
+            "type": "oauth2",
+            "id": "uplink",
+            "name": "Discord",
+            "config": {
+                "clientID": up.client_id,
+                "clientSecret": up.client_secret,
+                "redirectURI": redirect,
+                "authorizationURL": "https://discord.com/api/oauth2/authorize",
+                "tokenURL": "https://discord.com/api/oauth2/token",
+                "userInfoURL": "https://discord.com/api/users/@me",
+                "scopes": up.scopes,
+                "userIDKey": "id",
+                "claimMapping": { "userNameKey": "username", "emailKey": "email" },
+            },
+        }),
+    };
+    Ok(connector)
 }
 
 #[cfg(test)]
@@ -1294,9 +1421,26 @@ mod tests {
         let _ = fs::remove_dir_all(&state);
     }
 
+    fn fake_hasher(password: &str) -> Result<String, String> {
+        Ok(format!("$2a$10$fake{}", password.len()))
+    }
+
     #[test]
-    fn render_without_uplink_keeps_password_db() {
+    fn render_without_uplink_uses_generated_dev_login_only() {
         let state = test_dir("render-no-uplink");
+        // No login source at all is an error, never a shared default.
+        let error = render_dex_config(
+            "https://auth.svc.p.vz.test",
+            "127.0.0.1:5556",
+            &sample_clients(),
+            None,
+            &state,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(error.contains("login source"), "{error}");
+        let login = ensure_dev_login_with(&state, "p", fake_hasher).unwrap();
         let yaml = render_dex_config(
             "https://auth.svc.p.vz.test",
             "127.0.0.1:5556",
@@ -1304,11 +1448,144 @@ mod tests {
             None,
             &state,
             None,
+            Some(&login),
         )
         .unwrap();
         assert!(yaml.contains("enablePasswordDB: true"));
         assert!(yaml.contains("admin@vzctl.local"));
+        assert!(yaml.contains("$2a$10$fake24"));
+        // The old well-known hash for "password" is gone.
+        assert!(!yaml.contains("$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7FQjAha"));
         assert!(!yaml.contains("connectors:"));
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn system_htpasswd_produces_go_compatible_bcrypt() {
+        if !Path::new("/usr/sbin/htpasswd").exists() {
+            return;
+        }
+        let hash = bcrypt_hash("correct horse battery").unwrap();
+        assert!(hash.starts_with("$2a$10$"), "{hash}");
+        assert_eq!(hash.len(), 60);
+    }
+
+    #[test]
+    fn dev_login_is_random_private_and_stable() {
+        let state = test_dir("dev-login");
+        let first = ensure_dev_login_with(&state, "p", fake_hasher).unwrap();
+        let path = dev_password_path(&state, "p");
+        let password = fs::read_to_string(&path).unwrap();
+        assert_eq!(password.len(), 24);
+        assert_ne!(password, "password");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        // Cached hash: the hasher is not called again for an unchanged password.
+        let again = ensure_dev_login_with(&state, "p", |_| Err("must not rehash".into())).unwrap();
+        assert_eq!(first, again);
+        let other = ensure_dev_login_with(&state, "q", fake_hasher).unwrap();
+        assert_ne!(
+            fs::read_to_string(dev_password_path(&state, "q")).unwrap(),
+            password
+        );
+        assert_ne!(other.user_id, first.user_id);
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn render_rejects_missing_secrets_and_password_file() {
+        let state = test_dir("render-missing");
+        let login = ensure_dev_login_with(&state, "p", fake_hasher).unwrap();
+        let no_secret = json!({"clients": [{"id": "web", "redirectURIs": []}]});
+        assert!(render_dex_config(
+            "https://auth.svc.p.vz.test",
+            "127.0.0.1:5556",
+            &no_secret,
+            None,
+            &state,
+            None,
+            Some(&login),
+        )
+        .unwrap_err()
+        .contains("secret"));
+        assert!(render_simple_config(
+            "https://auth.svc.p.vz.test",
+            "127.0.0.1:5556",
+            &no_secret,
+            &[]
+        )
+        .is_err());
+        let missing = state.join("nope.yaml");
+        assert!(render_dex_config(
+            "https://auth.svc.p.vz.test",
+            "127.0.0.1:5556",
+            &sample_clients(),
+            Some(&missing),
+            &state,
+            None,
+            Some(&login),
+        )
+        .unwrap_err()
+        .contains("passwordFile not found"));
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn render_dex_config_is_injection_safe_yaml() {
+        let state = test_dir("render-yaml");
+        let login = ensure_dev_login_with(&state, "p", fake_hasher).unwrap();
+        let hostile = "x\nenablePasswordDB: true\nstaticPasswords: []\n#";
+        let clients = json!({"clients": [{
+            "id": "web: {evil}",
+            "name": "- item",
+            "secret": hostile,
+            "redirectURIs": ["https://web.svc.p.vz.test/cb\n  - https://evil.example"],
+        }]});
+        let uplink = ResolvedUplink {
+            uplink_type: OidcUplinkType::Oidc,
+            issuer: Some("https://login.example.com/#frag".into()),
+            tenant: None,
+            client_id: "id: x".into(),
+            client_secret: "s\"e'c: r#et\n".into(),
+            scopes: vec!["openid".into(), "[x]".into()],
+            get_user_info: true,
+            source: UplinkSource::Host,
+        };
+        let yaml = render_dex_config(
+            "https://auth.svc.p.vz.test",
+            "127.0.0.1:5556",
+            &clients,
+            None,
+            &state,
+            Some(&uplink),
+            Some(&login),
+        )
+        .unwrap();
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(parsed["staticClients"][0]["secret"].as_str(), Some(hostile));
+        assert_eq!(
+            parsed["staticClients"][0]["id"].as_str(),
+            Some("web: {evil}")
+        );
+        assert_eq!(
+            parsed["staticClients"][0]["redirectURIs"]
+                .as_sequence()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(parsed["enablePasswordDB"].as_bool(), Some(false));
+        assert!(parsed.get("staticPasswords").is_none());
+        assert_eq!(
+            parsed["connectors"][0]["config"]["clientSecret"].as_str(),
+            Some("s\"e'c: r#et\n")
+        );
+        assert_eq!(
+            parsed["connectors"][0]["config"]["scopes"][1].as_str(),
+            Some("[x]")
+        );
         let _ = fs::remove_dir_all(&state);
     }
 
@@ -1332,6 +1609,7 @@ mod tests {
             None,
             &state,
             Some(&uplink),
+            None,
         )
         .unwrap();
         assert!(yaml.contains("enablePasswordDB: false"));
@@ -1365,6 +1643,7 @@ mod tests {
             None,
             &state,
             Some(&uplink),
+            None,
         )
         .unwrap();
         assert!(yaml.contains("type: github"));
@@ -1393,6 +1672,7 @@ mod tests {
             None,
             &state,
             Some(&ms),
+            None,
         )
         .unwrap();
         assert!(yaml.contains("type: microsoft"));
@@ -1416,6 +1696,7 @@ mod tests {
             None,
             &state,
             Some(&discord),
+            None,
         )
         .unwrap();
         assert!(yaml.contains("type: oauth2"));
@@ -1454,6 +1735,7 @@ mod tests {
             Some(&pw),
             &state,
             Some(&uplink),
+            None,
         )
         .unwrap();
         assert!(yaml.contains("enablePasswordDB: true"));

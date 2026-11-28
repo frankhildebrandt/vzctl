@@ -21,6 +21,7 @@ enum JobProcessRunner {
     static func run(
         executable: String, arguments: [String], environment: [String: String],
         timeout: TimeInterval, stdoutLimit: Int = 1_048_576, stderrLimit: Int = 262_144,
+        stdin: Data? = nil,
         cancelled: () -> Bool = { false }, onStderr: (Data) -> Void = { _ in }
     ) throws -> (exitCode: Int32, stdout: String, stderr: String) {
         if cancelled() { throw JobProcessError.cancelled }
@@ -35,9 +36,22 @@ enum JobProcessRunner {
         defer { for handle in handles { try? handle.close() } }
         process.standardOutput = out
         process.standardError = err
+        // Secrets (e.g. root passwords) go via stdin, never argv. Payloads are
+        // small (well below the pipe buffer), so a synchronous write cannot block.
+        let input = stdin.map { _ in Pipe() }
+        if let input {
+            process.standardInput = input
+        } else {
+            process.standardInput = FileHandle.nullDevice
+        }
         try process.run()
         try? out.fileHandleForWriting.close()
         try? err.fileHandleForWriting.close()
+        if let input, let stdin {
+            try? input.fileHandleForReading.close()
+            try? input.fileHandleForWriting.write(contentsOf: stdin)
+            try? input.fileHandleForWriting.close()
+        }
         let descriptors = [out.fileHandleForReading.fileDescriptor, err.fileHandleForReading.fileDescriptor]
         for descriptor in descriptors {
             _ = fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK)

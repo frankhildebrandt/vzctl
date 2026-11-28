@@ -115,21 +115,10 @@ enum VzDnsBindMain {
         guard listener >= 0 else { throw ServeError.system("socket", errno) }
         defer { Darwin.close(listener) }
 
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        let pathBytes = options.socketPath.utf8CString
-        guard pathBytes.count <= MemoryLayout.size(ofValue: address.sun_path) else {
+        guard let bindResult = SocketIO.withUnixAddress(path: options.socketPath, {
+            Darwin.bind(listener, $0, $1)
+        }) else {
             throw ServeError.usage("socket path too long")
-        }
-        withUnsafeMutableBytes(of: &address.sun_path) { buffer in
-            pathBytes.withUnsafeBytes { source in
-                buffer.copyMemory(from: source)
-            }
-        }
-        let bindResult = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
         }
         guard bindResult == 0 else {
             throw ServeError.system("bind \(options.socketPath)", errno)
@@ -209,6 +198,12 @@ enum VzDnsBindMain {
                 return
             }
             let proto = request.proto.lowercased()
+            let interfaces = ipv4Interfaces().map {
+                DnsBind.InterfaceAddress(name: $0.name, address: $0.address)
+            }
+            guard DnsBind.isAllowedBindAddress(request.address, interfaces: interfaces) else {
+                throw DnsBind.ValidationError.addressNotAllowed(request.address)
+            }
             let bound = try bindSocket(address: request.address, port: request.port, proto: proto)
 
             if proto == DnsBind.protoTCP {
@@ -366,7 +361,7 @@ enum VzDnsBindMain {
     /// Backward-compatible safety net for TCP callers. The normal lifecycle uses
     /// explicit alias.ensure before any ingress listener is opened.
     private static func ensureHostServiceAlias(address: String) throws {
-        if address == "127.0.0.1" || address == "0.0.0.0" { return }
+        if address.hasPrefix("127.") { return }
         guard let cidr = cidrForHostServiceAddress(address) else {
             throw ServeError.usage("no vmnet bridge found for host-service alias \(address)")
         }

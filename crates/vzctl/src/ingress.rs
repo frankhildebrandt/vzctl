@@ -189,16 +189,19 @@ pub(crate) fn render(
     let caddy_https_port = caddy_listen_port(https_port);
 
     let mut blocks = format!(
-        "{{\n\tauto_https off\n\thttp_port {caddy_http_port}\n\thttps_port {caddy_https_port}\n\tdefault_bind {bind}\n}}\n\n"
+        "{{\n\tadmin off\n\tauto_https off\n\thttp_port {caddy_http_port}\n\thttps_port {caddy_https_port}\n\tdefault_bind {bind}\n}}\n\n"
     );
     let mut hosts = Vec::new();
 
     for route in &ingress.routes {
+        // Defense in depth: validate never lets other hosts through, but the
+        // host is spliced into Caddyfile syntax and certificate paths.
+        crate::config::validate_ingress_host(&route.host, &environment.spec.domain)?;
         hosts.push(route.host.clone());
         let upstream = IngressUpstream::parse(&route.to)?;
         let backend = match &upstream {
             IngressUpstream::Vm { name, port } => {
-                let runtime = crate::runtime_vm_id(&environment.spec.project, name);
+                let runtime = crate::vm_create::runtime_vm_id(&environment.spec.project, name);
                 let ip = vm_ips
                     .get(&runtime)
                     .or_else(|| vm_ips.get(name))
@@ -234,8 +237,8 @@ pub(crate) fn render(
         blocks.push_str(&format!(
             "https://{} {{\n\tbind {bind}\n\ttls \"{}\" \"{}\"\n\treverse_proxy {}\n}}\n\n",
             site_hosts.join(", "),
-            cert.display(),
-            key.display(),
+            caddy_quoted(&cert.display().to_string()),
+            caddy_quoted(&key.display().to_string()),
             backend
         ));
     }
@@ -257,6 +260,20 @@ pub(crate) fn render(
         caddy_http_port,
         caddy_https_port,
     })
+}
+
+/// Escape a value for a double-quoted Caddyfile token.
+fn caddy_quoted(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' | '\r' => out.push(' '),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 pub(crate) fn short_localhost(host: &str) -> Option<String> {
@@ -414,6 +431,17 @@ spec:
             render(&environment, &networks, &attachments, &std::env::temp_dir()).unwrap();
         assert!(rendered.guest_dns.is_empty());
         assert!(rendered.caddyfile.contains("reverse_proxy 127.0.0.1:5556"));
+        // F60: Caddy admin API is disabled (vz-edge restarts the child instead).
+        assert!(rendered.caddyfile.starts_with("{\n\tadmin off\n"));
+        // F59: render refuses hosts that would inject Caddyfile syntax.
+        environment.spec.ingress.as_mut().unwrap().routes[0].host =
+            "x.svc.demo.vz.test {\n\tadmin localhost:2019\n}\nhttp://evil".into();
+        assert!(render(&environment, &networks, &attachments, &std::env::temp_dir()).is_err());
+    }
+
+    #[test]
+    fn caddy_quoted_escapes_quotes_and_newlines() {
+        assert_eq!(caddy_quoted("a\"b\\c\nd"), "a\\\"b\\\\c d");
     }
 
     #[test]

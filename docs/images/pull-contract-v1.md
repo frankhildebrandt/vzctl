@@ -58,6 +58,38 @@ SHA256 im Release-Metadatum; Flatcar und Debian werden gegen SHA512 geprüft.
 Zusätzlich berechnet `vzctl` immer SHA256 über das normalisierte Raw-Image.
 Ein Mismatch veröffentlicht weder Objekt noch Alias.
 
+### Vertrauensmodell, Signaturen und Pins (F68)
+
+Basis ist HTTPS zum Upstream plus dessen Checksum-Datei. Zusätzlich:
+
+- **OpenPGP-Signatur der Checksum-Datei** (`--signature auto|require|off`,
+  Default `auto`, Env `VZCTL_IMAGE_SIGNATURE`). Gepinnt ist derzeit nur der
+  Ubuntu-Cloud-Image-Key `D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81`
+  (`SHA256SUMS.gpg`, alle `ubuntu-*`). Mit installiertem `gpg` (z. B.
+  `brew install gnupg`) lädt `vzctl` den Key per Fingerprint vom Keyserver in
+  ein temporäres `GNUPGHOME`, prüft die Signatur und akzeptiert nur
+  `VALIDSIG` des gepinnten Keys; der Digest wird aus genau dem signierten Text
+  gelesen. Eine falsche/fremde Signatur bricht immer ab (Exit `22`). Ohne `gpg`
+  oder Key-Download warnt `auto` und läuft weiter; `require` bricht ab, ebenso
+  für Quellen ohne gepinnten Key.
+- **Digest-Pin pro Pull:** `--expect-digest sha256:<hex>|sha512:<hex>` gegen
+  den Upstream-Digest (vor dem Download) bzw. das geladene Artefakt.
+- **Statische Pins im Katalog:** `arch-latest` (SHA256 des ZIP) und
+  `photon-latest` (Inline-SHA512) sind unveränderlich gepinnt.
+- JSON `source.checksum_trust`: `verified: <fpr>`, `pinned`,
+  `unverified: <grund>` oder `off`.
+
+**Veränderliche („latest“) Quellen** — Inhalt kann sich ohne vzctl-Release
+ändern; Checksum kommt vom selben Host: `ubuntu-*` (`release/`-Verzeichnis,
+aber signiert), `debian-*` (`…/latest/`), `rocky-latest`
+(`…GenericCloud-Base.latest…`), `alma-latest` (`…GenericCloud-latest…`),
+`opensuse-latest` (`openSUSE-current`), `opensuse-microos-latest`
+(Tumbleweed current), `fedora-coreos-latest` (Stable-Stream-JSON),
+`flatcar-latest` (`current/`), `talos-latest` (GitHub „latest“ Release).
+Fedora (`CHECKSUM` ist clearsigned) und Debian/Alpine bieten Signaturen an,
+deren Keys aber noch nicht gepinnt sind (Folgearbeit). Für reproduzierbare
+Stacks: `--expect-digest` bzw. sealed Artefakte per `spec.images.*.tag` pinnen.
+
 Der lokale Store ist:
 
 ```text

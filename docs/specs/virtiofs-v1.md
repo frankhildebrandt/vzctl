@@ -34,6 +34,40 @@ Rules:
 - `source` must reference `spec.volumes`
 - `target` absolute, unique per VM
 - Host path must be an existing directory at validate time (when config path is known)
+- `readOnly` defaults to `false` (guest can write to the host directory). Set
+  `readOnly: true` for sources the guest only needs to read.
+
+### Host path trust boundary (`spec.volumes`)
+
+A stack config may come from any Git repository, so `vzctl validate`, `plan`
+and `apply` check every volume host path against a host-side policy
+(`crates/vzctl/src/host_paths.rs`):
+
+1. Symlinks are resolved first; the check runs on the canonical path, and apply
+   passes the canonical path to the helper.
+2. **Always denied** (even when allowlisted): the protected location itself,
+   anything below it and every ancestor of it — `/`, `/Users`, `$HOME`,
+   `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.docker`, `~/.azure`,
+   `~/.config/gcloud`, `~/.config/gh`, `~/.netrc`, `~/.password-store`,
+   `~/Library` (includes the vzctl state dir and iCloud Drive), the vzctl state
+   dir (`$VZCTL_STATE_DIR`), `/etc`, `/System`, `/Library`, `/usr`, `/bin`,
+   `/sbin`, `/dev`, `/Applications`, `/private/etc`, `/private/var/{db,root,run}`.
+3. **Allowed:** directories inside the stack directory (the directory holding
+   `hypernetwork.config.yaml`).
+4. **Outside the stack directory:** only below a root listed in the host
+   allowlist `$VZCTL_STATE_DIR/config/volume-allowlist` (default
+   `~/Library/Application Support/vzctl/config/volume-allowlist`). The
+   allowlist is host state, never part of the stack repository:
+
+   ```text
+   # one absolute path per line; "~/" expands to $HOME; '#' starts a comment
+   ~/src/shared-assets
+   /Volumes/Data/datasets
+   ```
+
+Violations are `semantic` validate issues on `$.spec.volumes.<name>` and name
+the allowlist file. Live `vzctl vm mount --source` is an explicit host-user
+action and is not subject to the stack allowlist.
 
 ## CLI
 

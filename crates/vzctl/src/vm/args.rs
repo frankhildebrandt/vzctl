@@ -195,7 +195,7 @@ pub(super) fn parse_probe(args: Vec<String>) -> Result<Options, Failure> {
                     .ok_or_else(|| usage("--target requires host:port"))?;
                 if value.is_empty() || !value.contains(':') {
                     return Err(Failure::new(
-                        EXIT_INVALID,
+                        EXIT_INVALID_INPUT,
                         format!("invalid --target: {value} (expected host:port)"),
                     ));
                 }
@@ -214,11 +214,11 @@ pub(super) fn parse_probe(args: Vec<String>) -> Result<Options, Failure> {
                     .get(index + 1)
                     .ok_or_else(|| usage("--timeout-ms requires an integer"))?;
                 timeout_ms = value.parse::<u64>().map_err(|_| {
-                    Failure::new(EXIT_INVALID, format!("invalid --timeout-ms: {value}"))
+                    Failure::new(EXIT_INVALID_INPUT, format!("invalid --timeout-ms: {value}"))
                 })?;
                 if !(100..=30_000).contains(&timeout_ms) {
                     return Err(Failure::new(
-                        EXIT_INVALID,
+                        EXIT_INVALID_INPUT,
                         "--timeout-ms must be 100...30000",
                     ));
                 }
@@ -268,12 +268,12 @@ pub(super) fn parse_modify(args: Vec<String>) -> Result<Options, Failure> {
                 let value = args
                     .get(index + 1)
                     .ok_or_else(|| usage("--cpus requires a positive integer"))?;
-                let parsed = value
-                    .parse::<u32>()
-                    .map_err(|_| Failure::new(EXIT_INVALID, format!("invalid --cpus: {value}")))?;
+                let parsed = value.parse::<u32>().map_err(|_| {
+                    Failure::new(EXIT_INVALID_INPUT, format!("invalid --cpus: {value}"))
+                })?;
                 if parsed == 0 {
                     return Err(Failure::new(
-                        EXIT_INVALID,
+                        EXIT_INVALID_INPUT,
                         "--cpus must be greater than zero",
                     ));
                 }
@@ -285,8 +285,8 @@ pub(super) fn parse_modify(args: Vec<String>) -> Result<Options, Failure> {
                     .get(index + 1)
                     .ok_or_else(|| usage("--memory requires a size"))?;
                 memory_mib = Some(
-                    crate::parse_memory_mib(value)
-                        .map_err(|message| Failure::new(EXIT_INVALID, message))?,
+                    crate::vm_create::parse_memory_mib(value)
+                        .map_err(|message| Failure::new(EXIT_INVALID_INPUT, message))?,
                 );
                 index += 2;
             }
@@ -601,7 +601,7 @@ pub(super) fn parse_logs(args: Vec<String>) -> Result<Options, Failure> {
     }
     if follow && format == Format::Json {
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             "vm logs --follow supports only --format human",
         ));
     }
@@ -612,13 +612,13 @@ pub(super) fn parse_logs(args: Vec<String>) -> Result<Options, Failure> {
         || !filters.is_empty();
     if iwatch_filters && (source == "serial" && !list_sources) {
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             "iwatch filters require --source <name>",
         ));
     }
     if restart && (source == "serial" || list_sources) {
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             "vm logs --restart requires --source <name>",
         ));
     }
@@ -809,10 +809,10 @@ pub(super) fn parse_exec(args: Vec<String>) -> Result<Options, Failure> {
                     .get(index + 1)
                     .ok_or_else(|| usage("--timeout-ms requires a value"))?;
                 timeout_ms = value.parse::<u64>().map_err(|_| {
-                    Failure::new(EXIT_INVALID, format!("invalid --timeout-ms: {value}"))
+                    Failure::new(EXIT_INVALID_INPUT, format!("invalid --timeout-ms: {value}"))
                 })?;
                 if timeout_ms == 0 {
-                    return Err(Failure::new(EXIT_INVALID, "--timeout-ms must be > 0"));
+                    return Err(Failure::new(EXIT_INVALID_INPUT, "--timeout-ms must be > 0"));
                 }
                 index += 2;
             }
@@ -830,7 +830,7 @@ pub(super) fn parse_exec(args: Vec<String>) -> Result<Options, Failure> {
     }
     if interactive != tty {
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             "vm exec interactive tty requires both -i/--interactive and -t/--tty (use -it)",
         ));
     }
@@ -870,7 +870,7 @@ pub(super) fn parse_transfer(args: Vec<String>) -> Result<Options, Failure> {
         | (TransferPath::Guest(_), TransferPath::Host(_)) => {}
         _ => {
             return Err(Failure::new(
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
                 "vm transfer requires one host path and one <id>:<guest-path>",
             ));
         }
@@ -885,7 +885,10 @@ pub(super) fn parse_transfer_path(vm_id: &str, value: &str) -> Result<TransferPa
     if let Some((prefix, path)) = value.split_once(':') {
         if prefix == vm_id {
             if path.is_empty() {
-                return Err(Failure::new(EXIT_INVALID, "guest path must not be empty"));
+                return Err(Failure::new(
+                    EXIT_INVALID_INPUT,
+                    "guest path must not be empty",
+                ));
             }
             return Ok(TransferPath::Guest(path.to_string()));
         }
@@ -947,11 +950,11 @@ pub(super) fn positional(args: &[String], message: &str) -> Result<String, Failu
 }
 
 pub(super) fn validate_vm_id(id: &str) -> Result<(), Failure> {
-    if crate::valid_vm_id(id) {
+    if crate::vm_create::valid_vm_id(id) {
         Ok(())
     } else {
         Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("invalid VM id: {id} (flat label or project/vm, alphanumeric/._-)"),
         ))
     }

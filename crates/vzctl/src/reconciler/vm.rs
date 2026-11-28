@@ -6,7 +6,7 @@ pub(super) fn ensure_images(
 ) -> Result<(), Failure> {
     ensure_images_from_cache(
         environment,
-        &crate::images_dir(),
+        &crate::image_cli::images_dir(),
         progress,
         |args, progress| run_self(args, progress).map(|_| ()),
     )
@@ -20,12 +20,12 @@ pub(super) fn ensure_images_from_cache(
 ) -> Result<(), Failure> {
     for image in environment.spec.images.values() {
         if crate::image::tagged_seal_ready(images_dir, &image.from, &image.tag)
-            .map_err(|error| Failure::new(EXIT_STEP, error))?
+            .map_err(|error| Failure::new(EXIT_OPERATION, error))?
         {
             continue;
         }
         let existing = crate::image::resolve_alias_pulled(images_dir, &image.from)
-            .map_err(|error| Failure::new(EXIT_STEP, error))?
+            .map_err(|error| Failure::new(EXIT_OPERATION, error))?
             .is_some();
         if !existing {
             progress.log(format!("pull image {}", image.from));
@@ -98,7 +98,10 @@ pub(super) fn ensure_vms(
             .find(|action| action.kind == "vm" && action.name == runtime_id);
         if action.is_some_and(|action| action.action == "update" && action.breaking) {
             if !force {
-                return Err(Failure::new(EXIT_INVALID, "VM recreate requires --force"));
+                return Err(Failure::new(
+                    EXIT_INVALID_INPUT,
+                    "VM recreate requires --force",
+                ));
             }
             let bundle = crate::state_dir().join("vms").join(&runtime_id);
             // After a failed later step, stack resources stay stale and plan keeps
@@ -118,18 +121,21 @@ pub(super) fn ensure_vms(
             continue;
         }
         let image_cfg = &environment.spec.images[&vm.from];
-        let sealed_path =
-            crate::image::resolve_alias_tag(&crate::images_dir(), &image_cfg.from, &image_cfg.tag)
-                .map_err(|error| Failure::new(EXIT_STEP, error))?
-                .ok_or_else(|| {
-                    Failure::new(
-                        EXIT_STEP,
-                        format!(
-                            "sealed image {}:{} missing after ensure_images",
-                            image_cfg.from, image_cfg.tag
-                        ),
-                    )
-                })?;
+        let sealed_path = crate::image::resolve_alias_tag(
+            &crate::image_cli::images_dir(),
+            &image_cfg.from,
+            &image_cfg.tag,
+        )
+        .map_err(|error| Failure::new(EXIT_OPERATION, error))?
+        .ok_or_else(|| {
+            Failure::new(
+                EXIT_OPERATION,
+                format!(
+                    "sealed image {}:{} missing after ensure_images",
+                    image_cfg.from, image_cfg.tag
+                ),
+            )
+        })?;
         let size = disk_gib(&vm.disk)?;
         let mut owned = vec![
             "vm".to_string(),
@@ -145,7 +151,7 @@ pub(super) fn ensure_vms(
         if let Some(cpus) = vm.cpus {
             if cpus == 0 {
                 return Err(Failure::new(
-                    EXIT_INVALID,
+                    EXIT_INVALID_INPUT,
                     format!("VM {name} cpus must be greater than zero"),
                 ));
             }
@@ -177,13 +183,17 @@ pub(super) fn ensure_vms(
         for mount in &vm.mounts {
             let Some(volume_path) = environment.spec.volumes.get(&mount.source) else {
                 return Err(Failure::new(
-                    EXIT_INVALID,
+                    EXIT_INVALID_INPUT,
                     format!("VM {name} mount source {:?} is unknown", mount.source),
                 ));
             };
-            let resolved =
-                crate::config::resolve_volume_path(volume_path, Some(config_dir.as_path()))
-                    .unwrap_or_else(|| PathBuf::from(volume_path));
+            let resolved = crate::config::checked_volume_path(volume_path, config_dir.as_path())
+                .map_err(|message| {
+                    Failure::new(
+                        EXIT_INVALID_INPUT,
+                        format!("VM {name} mount source {:?}: {message}", mount.source),
+                    )
+                })?;
             let mut flag = format!(
                 "tag={},source={},target={}",
                 mount.source,
@@ -197,7 +207,7 @@ pub(super) fn ensure_vms(
         }
         if vm.roles.iter().any(|role| role == "docker") {
             let project_dir = crate::mounts::resolve_project_dir(config_path)
-                .map_err(|message| Failure::new(EXIT_INVALID, message))?;
+                .map_err(|message| Failure::new(EXIT_INVALID_INPUT, message))?;
             let project_target = project_dir.to_string_lossy().into_owned();
             let has_project = vm.mounts.iter().any(|mount| {
                 mount.source == crate::mounts::DOCKER_PROJECT_MOUNT_TAG
@@ -205,7 +215,7 @@ pub(super) fn ensure_vms(
             });
             if !has_project {
                 let flag = crate::mounts::docker_project_mount_flag(&project_dir)
-                    .map_err(|message| Failure::new(EXIT_INVALID, message))?;
+                    .map_err(|message| Failure::new(EXIT_INVALID_INPUT, message))?;
                 owned.extend(["--mount".to_string(), flag]);
             }
         }
@@ -290,7 +300,7 @@ pub(super) fn await_helpers(
                 }
             }
             return Err(Failure::new(
-                EXIT_STEP,
+                EXIT_OPERATION,
                 format!("helpers failed: {}", failed.join(", ")),
             ));
         }
@@ -341,7 +351,7 @@ pub(super) fn await_helpers(
                 );
             }
             return Err(Failure::new(
-                EXIT_STEP,
+                EXIT_OPERATION,
                 format!("helpers/agents not ready: {}", pending.join(", ")),
             ));
         }
@@ -420,7 +430,7 @@ pub(super) fn wait_stopped_until(
         }
         if Instant::now() >= deadline {
             return Err(Failure::new(
-                EXIT_STEP,
+                EXIT_OPERATION,
                 format!("VM {vm_id} did not stop before timeout"),
             ));
         }
@@ -482,17 +492,29 @@ pub(super) fn remove_managed_vm(vm_id: &str) -> Result<(), Failure> {
         return Ok(());
     }
     let value: Value = serde_json::from_slice(&fs::read(&manifest).map_err(|error| {
-        Failure::new(EXIT_STEP, format!("read {}: {error}", manifest.display()))
+        Failure::new(
+            EXIT_OPERATION,
+            format!("read {}: {error}", manifest.display()),
+        )
     })?)
-    .map_err(|error| Failure::new(EXIT_STEP, format!("parse {}: {error}", manifest.display())))?;
+    .map_err(|error| {
+        Failure::new(
+            EXIT_OPERATION,
+            format!("parse {}: {error}", manifest.display()),
+        )
+    })?;
     if value["managed-by"] != "vzctl" {
         return Err(Failure::new(
-            EXIT_STEP,
+            EXIT_OPERATION,
             format!("refusing to purge unmanaged VM bundle {}", bundle.display()),
         ));
     }
-    fs::remove_dir_all(&bundle)
-        .map_err(|error| Failure::new(EXIT_STEP, format!("purge {}: {error}", bundle.display())))
+    fs::remove_dir_all(&bundle).map_err(|error| {
+        Failure::new(
+            EXIT_OPERATION,
+            format!("purge {}: {error}", bundle.display()),
+        )
+    })
 }
 
 /// True when an existing bundle already reflects the desired root capacity,
@@ -504,9 +526,17 @@ pub(super) fn bundle_matches_vm(bundle: &Path, vm: &VmConfig) -> Result<bool, Fa
         return Ok(false);
     }
     let value: Value = serde_json::from_slice(&fs::read(&manifest).map_err(|error| {
-        Failure::new(EXIT_STEP, format!("read {}: {error}", manifest.display()))
+        Failure::new(
+            EXIT_OPERATION,
+            format!("read {}: {error}", manifest.display()),
+        )
     })?)
-    .map_err(|error| Failure::new(EXIT_STEP, format!("parse {}: {error}", manifest.display())))?;
+    .map_err(|error| {
+        Failure::new(
+            EXIT_OPERATION,
+            format!("parse {}: {error}", manifest.display()),
+        )
+    })?;
     if value["disks"]["root"]["size_gib"].as_u64() != Some(disk_gib(&vm.disk)?) {
         return Ok(false);
     }
@@ -546,27 +576,28 @@ pub(super) fn bundle_matches_vm(bundle: &Path, vm: &VmConfig) -> Result<bool, Fa
 pub(super) fn disk_gib(value: &str) -> Result<u64, Failure> {
     let split = value
         .find(|character: char| !character.is_ascii_digit())
-        .ok_or_else(|| Failure::new(EXIT_INVALID, format!("invalid disk: {value}")))?;
+        .ok_or_else(|| Failure::new(EXIT_INVALID_INPUT, format!("invalid disk: {value}")))?;
     let number = value[..split]
         .parse::<u64>()
-        .map_err(|_| Failure::new(EXIT_INVALID, format!("invalid disk: {value}")))?;
+        .map_err(|_| Failure::new(EXIT_INVALID_INPUT, format!("invalid disk: {value}")))?;
     let unit = value[split..].to_ascii_lowercase();
     match unit.as_str() {
         "g" | "gb" | "gib" => Ok(number),
         "t" | "tb" | "tib" => number
             .checked_mul(1024)
-            .ok_or_else(|| Failure::new(EXIT_INVALID, "disk is too large")),
+            .ok_or_else(|| Failure::new(EXIT_INVALID_INPUT, "disk is too large")),
         _ => Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             format!("disk must use GiB/TiB for VM creation: {value}"),
         )),
     }
 }
 
 pub(super) fn memory_mib(value: &str) -> Result<u64, Failure> {
-    crate::parse_memory_mib(value).map_err(|message| Failure::new(EXIT_INVALID, message))
+    crate::vm_create::parse_memory_mib(value)
+        .map_err(|message| Failure::new(EXIT_INVALID_INPUT, message))
 }
 
 pub(super) fn vm_runtime_id(environment: &Environment, config_name: &str) -> String {
-    crate::runtime_vm_id(&environment.spec.project, config_name)
+    crate::vm_create::runtime_vm_id(&environment.spec.project, config_name)
 }

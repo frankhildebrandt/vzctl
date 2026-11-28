@@ -1,6 +1,7 @@
 //! Independent claim reconciliation with private durable state and redacted status.
 use super::storage::{digest, read_private, write_atomic, FileSecretStore, Lock};
 use super::*;
+use crate::exit::{EXIT_OPERATION, EXIT_USAGE};
 use base64::Engine;
 use serde_json::{json, Value};
 use std::process::ExitCode;
@@ -448,15 +449,23 @@ pub(crate) fn run(args: impl Iterator<Item = String>, socket: &Path) -> ExitCode
         }
     };
     if let Err(message) = parsed {
-        emit("fail", 2, json!({"code":"Usage","message":message}));
-        return ExitCode::from(2);
+        emit(
+            "fail",
+            EXIT_USAGE,
+            json!({"code":"Usage","message":message}),
+        );
+        return ExitCode::from(EXIT_USAGE);
     }
     let stop = Arc::new(AtomicBool::new(false));
     if action == "watch" {
         let flag = stop.clone();
         if ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst)).is_err() {
-            emit("fail", 24, json!({"code":"SignalHandlerUnavailable"}));
-            return ExitCode::from(24);
+            emit(
+                "fail",
+                EXIT_OPERATION,
+                json!({"code":"SignalHandlerUnavailable"}),
+            );
+            return ExitCode::from(EXIT_OPERATION);
         }
     }
     loop {

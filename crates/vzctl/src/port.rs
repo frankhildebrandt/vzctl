@@ -1,33 +1,16 @@
+use crate::exit::{EXIT_SUPERVISOR, EXIT_USAGE};
+use crate::failure::Failure;
+use crate::supervisor_rpc::{self, CallOptions, ExitPolicy, Timeouts};
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Duration;
 
 const API_VERSION: &str = "vzctl.dev/v1";
-const EXIT_USAGE: u8 = 2;
-const EXIT_SUPERVISOR: u8 = 10;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Format {
     Human,
     Json,
-}
-
-#[derive(Debug)]
-struct Failure {
-    code: u8,
-    message: String,
-}
-
-impl Failure {
-    fn new(code: u8, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
-    }
 }
 
 pub(crate) fn command(args: impl Iterator<Item = String>, socket_path: &Path) -> ExitCode {
@@ -114,10 +97,7 @@ fn list(
                         if items.is_empty() {
                             println!("No port forwards");
                         } else {
-                            println!(
-                                "{:<17} {:<18} {:<12} {}",
-                                "BIND", "TARGET", "STATE", "SOURCE"
-                            );
+                            println!("{:<17} {:<18} {:<12} SOURCE", "BIND", "TARGET", "STATE");
                             for item in items {
                                 println!(
                                     "{:<17} {:<18} {:<12} {}",
@@ -177,47 +157,13 @@ fn list(
     }
 }
 
+const PORT_RPC: ExitPolicy = ExitPolicy {
+    pass_through_data_exit_code: true,
+    ..ExitPolicy::uniform(EXIT_SUPERVISOR, "supervisor error")
+};
+
 fn rpc(socket_path: &Path, method: &str, params: Value) -> Result<Value, Failure> {
-    let mut stream = UnixStream::connect(socket_path).map_err(|error| {
-        Failure::new(
-            EXIT_SUPERVISOR,
-            format!("cannot connect to supervisor: {error}"),
-        )
-    })?;
-    stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
-    stream.set_write_timeout(Some(Duration::from_secs(10))).ok();
-    let request = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": method,
-        "params": params,
-    });
-    writeln!(stream, "{request}").map_err(|error| {
-        Failure::new(EXIT_SUPERVISOR, format!("supervisor write failed: {error}"))
-    })?;
-    let mut line = String::new();
-    BufReader::new(&stream)
-        .read_line(&mut line)
-        .map_err(|error| {
-            Failure::new(EXIT_SUPERVISOR, format!("supervisor read failed: {error}"))
-        })?;
-    let response: Value = serde_json::from_str(&line).map_err(|error| {
-        Failure::new(
-            EXIT_SUPERVISOR,
-            format!("invalid supervisor response: {error}"),
-        )
-    })?;
-    if let Some(error) = response.get("error") {
-        let message = error
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("supervisor error");
-        let code = error
-            .get("data")
-            .and_then(|data| data.get("exit_code"))
-            .and_then(Value::as_u64)
-            .unwrap_or(EXIT_SUPERVISOR as u64) as u8;
-        return Err(Failure::new(code, message.to_string()));
-    }
-    Ok(response.get("result").cloned().unwrap_or(Value::Null))
+    let options = CallOptions::new(Timeouts::secs(10)).nullable();
+    supervisor_rpc::call_with(socket_path, method, params, options)
+        .map_err(|error| error.into_failure(&PORT_RPC))
 }

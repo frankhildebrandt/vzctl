@@ -126,8 +126,9 @@ describe("yaml round-trip", () => {
   it("rejects unsafe egress probe URLs", () => {
     const env = scaffoldEnvironment({ name: "lab" });
     env.spec.resilience!.network.egressProbe.url = "https://secret@example.com/";
+    // Schema issues are localized: match either catalog.
     expect(() => parseEnvironmentYaml(serializeEnvironmentYaml(env))).toThrow(
-      "keine Zugangsdaten",
+      /keine Zugangsdaten|must not contain credentials/,
     );
   });
 });

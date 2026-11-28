@@ -373,6 +373,9 @@ pub(super) fn apply_owned_object(
     Ok(())
 }
 
+/// `kubectl(args, stdin, timeout_secs) -> stdout` as a trait object.
+type KubectlFn<'a> = dyn FnMut(&[&str], &[u8], u64) -> Result<String, String> + 'a;
+
 fn migrate_create_ownership(
     project: &str,
     cluster: &str,
@@ -386,18 +389,33 @@ fn migrate_create_ownership(
         return Ok(existing);
     };
     let payload = serde_json::to_vec(desired).map_err(|e| e.to_string())?;
-    let read = |kubectl: &mut dyn FnMut(&[&str], &[u8], u64) -> Result<String, String>| -> Result<Value, String> {
+    let read = |kubectl: &mut KubectlFn<'_>| -> Result<Value, String> {
         let raw = kubectl(
-            &["get", "--ignore-not-found", "--show-managed-fields=true", "-f", "-", "-o", "json", "--namespace", namespace],
-            &payload, 30,
+            &[
+                "get",
+                "--ignore-not-found",
+                "--show-managed-fields=true",
+                "-f",
+                "-",
+                "-o",
+                "json",
+                "--namespace",
+                namespace,
+            ],
+            &payload,
+            30,
         )?;
         let actual = read_inventory(&raw, desired, namespace)?
             .ok_or("ownership conflict: resource disappeared during field migration")?;
         manifests::check_existing(&actual, project, cluster)?;
         if actual["metadata"]["uid"].as_str() != Some(uid)
-            || actual["metadata"]["resourceVersion"].as_str().is_none_or(str::is_empty)
+            || actual["metadata"]["resourceVersion"]
+                .as_str()
+                .is_none_or(str::is_empty)
         {
-            return Err("ownership conflict: resource identity changed during field migration".into());
+            return Err(
+                "ownership conflict: resource identity changed during field migration".into(),
+            );
         }
         Ok(actual)
     };

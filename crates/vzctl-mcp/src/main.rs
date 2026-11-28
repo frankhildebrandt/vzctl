@@ -1,3 +1,5 @@
+// Every unsafe block states its invariant (#87 F56).
+#![warn(clippy::undocumented_unsafe_blocks)]
 use rmcp::{transport::stdio, ServiceExt};
 use vzctl_mcp::VzctlMcp;
 

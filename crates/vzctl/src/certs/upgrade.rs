@@ -158,6 +158,21 @@ pub(super) fn stage_with_snapshot_hook(
     }
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
     params.use_authority_key_identifier_extension = true;
+    // F58: constrain the root to vzctl's own zones. Every issued leaf must stay
+    // valid under the constrained root, so check SANs before staging.
+    params.name_constraints = Some(ca_name_constraints());
+    for entry in &entries {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let cert = text(&PathBuf::from("ca/issued").join(&name).join("cert.pem"))?;
+        for san in profile::leaf_dns_sans(&cert)? {
+            if !permitted_san(&san) {
+                return Err(format!(
+                    "issued certificate {name:?} has SAN {san:?} outside the permitted zones {}; remove that issued directory before upgrading",
+                    PERMITTED_DNS_ZONES.join(" / ")
+                ));
+            }
+        }
+    }
     let root_key = KeyPair::from_pem(&root_key_pem).map_err(|_| "invalid root key")?;
     let new_root = params
         .self_signed(&root_key)
@@ -321,6 +336,7 @@ pub(super) fn stage_with_snapshot_hook(
         "source_state": state, "output": output,
         "created_unix": SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs(),
         "root_subject_and_ski_preserved": true, "private_keys_unchanged": true,
+        "name_constrained": true,
         "requires_strict_chain_verification": true, "requires_trust_rollout": true,
         "requires_edge_reload": true, "identities": identities, "files": files,
     });

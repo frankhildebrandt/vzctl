@@ -181,6 +181,15 @@ YAML-Dokument und bekannte Eingabedateien ab. Ein unabhängiger Heartbeat erhäl
 300s-Lease während langer Schritte; Erneuerungsverlust liefert Exit `6` spätestens
 an der nächsten Step-Grenze. Details und Snapshot-Grenzen: [ADR 0003](../adr/0003-apply-state.md).
 
+Jeder Reconciler-Step hat eine Deadline (Default 10 min, längere Steps 20–45 min,
+`ensure_images` 120 min). `VZCTL_STEP_TIMEOUT=<sekunden>` überschreibt alle Steps,
+`VZCTL_STEP_TIMEOUT_<STEP>` (z. B. `VZCTL_STEP_TIMEOUT_ENSURE_IMAGES`) einen einzelnen;
+`0` schaltet die Deadline ab. Bei Ablauf wird der Step-Prozess beendet (SIGTERM,
+dann SIGKILL), der Step bleibt `failed`/resumierbar (Exit `24`), und der Heartbeat
+erneuert die Lease nicht über Deadline + 60 s hinaus. Ein Journal-Step, den die
+aktuelle Version nicht kennt, wird bei `--resume` mit Exit `5` abgelehnt
+(`--abort` verwenden).
+
 Ein incomplete Journal blockiert neue Operationen mit Exit `5`.
 `apply --resume` setzt beim gespeicherten Step und derselben Desired-Generation
 fort; `apply --abort` markiert die Operation als abgebrochen und gibt nur die
@@ -234,7 +243,12 @@ bleibt die Datei unverändert. `stack init` ohne `--force` scheitert, wenn die
 Config bereits existiert.
 
 Mutationen laden die Config, ändern sie in-memory und schreiben atomisch nur bei
-validem Ergebnis. `stack vm add` vergibt ohne `--ip` die nächste freie Gast-IP
+validem Ergebnis. Geschrieben wird nur die Differenz: unveränderte Abschnitte,
+Kommentare, Flow-Stil und unbekannte bzw. neuere Felder bleiben erhalten.
+Load → Mutate → Write läuft unter `flock` auf `.hypernetwork.config.yaml.lock`
+im Stack-Verzeichnis (Timeout 10 s); geschrieben wird über eine eindeutige
+Temp-Datei mit fsync auf Datei und Verzeichnis. Die Lock-Datei gehört nicht ins
+Repo (`.gitignore`-Eintrag `.hypernetwork.config.yaml.lock`). `stack vm add` vergibt ohne `--ip` die nächste freie Gast-IP
 (`.10+`, docker-backend `.2`) und lehnt `--memory` unter 256 MiB ab.
 Volume-Pfade müssen existierende Verzeichnisse sein (relativ zur Config oder
 absolut).
@@ -303,7 +317,7 @@ aufgelösten Raw-Pfad, SHA256 sowie `baked`/`sealed` (und optional
 `agent_version`) und `tags[]` (pro Artifact-Pin). Leerer Cache liefert Exit `0` mit `images=[]`. Usage `2`,
 Store-Fehler `15`. Details: [Image Pull Contract v1](../images/pull-contract-v1.md).
 
-### `vzctl image pull <alias> --format json`
+### `vzctl image pull <alias> [--signature auto|require|off] [--expect-digest sha256:<hex>] --format json`
 
 Payloads: `image` und `source`; kanonischer Command ist `image.pull`.
 `summary.change` ist `pulled` oder beim idempotenten Re-Pull `unchanged`.
@@ -335,7 +349,7 @@ Customize-Backend (lokal oder Builder-Appliance) `12` und die
 commandspezifischen Fehler `13`–`15`.
 Details stehen im [Image Seal Contract v1](../images/seal-contract-v1.md).
 
-### `vzctl vm create <id> --from <sealed> --disk <GiB> [--cpus N] [--memory <SIZE>] [--network <name>] [--project P] [--root-password <secret>] --format json`
+### `vzctl vm create <id> --from <sealed> --disk <GiB> [--cpus N] [--memory <SIZE>] [--network <name>] [--project P] [--root-password-file <path>|--root-password-stdin] --format json`
 
 `--disk` legt die nutzbare Root-Kapazität fest. vzctl erstellt auf APFS einen
 isolierten Linked Clone, dessen unveränderte Blöcke mit dem sealed Base geteilt
@@ -363,10 +377,14 @@ nutzt aber Runtime-IDs `{project}/{vm}` für Bundle, RPC und Attachments.
 DNS-Labels nutzen den Basename (`web` aus `edge-dmz/web`); Zone weiter über
 `project`. Bestehende flache Stack-VMs brauchen Recreate (`down`/`delete` +
 `apply` bzw. `--force`). Mit
-`--root-password` setzt cloud-init
-`disable_root: false`, `ssh_pwauth: true` und `chpasswd` für `root` (Klartext in
-der geschützten NoCloud-ISO, Mode `0600`); das Passwort erscheint nicht im
-JSON-Envelope. Ohne `--network` wird das
+`--root-password-file <path>` (`-` = stdin) oder `--root-password-stdin` setzt
+cloud-init `disable_root: false` und `chpasswd` für `root` mit `type: hash`
+(SHA-512-crypt `$6$`, kein Klartext in der NoCloud-ISO); eine abschließende
+Newline wird entfernt, mehrzeilige Passwörter sind ungültig. `ssh_pwauth` wird
+**nicht** implizit gesetzt (F64) — SSH-Passwort-Login nur per eigenem
+`--cloud-init`-Snippet mit `ssh_pwauth: true`. `--root-password <secret>` bleibt
+kompatibel, ist aber deprecated (Warnung auf stderr, Passwort in argv/`ps`
+sichtbar). Das Passwort erscheint nicht im JSON-Envelope. Ohne `--network` wird das
 konfigurierte Default-Netz verwendet; `network` enthält Name, CIDR, IP,
 Prefix, Gateway/DNS `.0` und `automatic=true`. `--network` oder ein bestehendes
 explizites Attachment gewinnt. APFS liefert
@@ -663,6 +681,21 @@ dem Exec nutzen Exit `24` / `3`. Siehe [`docs/docker.md`](../docker.md).
 `port.list` folgt dem CLI-v1-Envelope; Payload `ports[]` mit `bind`,
 `host_port`, `guest_ip`, `guest_port`, `vm_id`, `state`, `source`. Siehe
 [`docs/ports.md`](../ports.md).
+
+#### `vzctl dns install-bind-helper` — Quellprüfung (F67)
+
+Läuft als root und kopiert `vz-dns-bind` nach `/usr/local/libexec/vzctl/`.
+Quelle nur: neben dem kanonischen `vzctl`-Binary, `/usr/local/bin` oder
+`/opt/homebrew/bin` (keine CWD-relativen oder `$HOME`-Pfade mehr);
+`VZCTL_DNS_BIND_BIN` muss absolut sein und erzeugt eine Warnung. Vor dem
+Aktivieren: Quelle (kanonisch) und Verzeichnis gehören root oder der
+`allow-uid` und sind nicht group/world-writable; die Bytes werden **einmal**
+gelesen, 0700 im root-eigenen libexec-Verzeichnis gestaged, dort geprüft
+(Mach-O, `codesign --verify --strict`, Identifier `vz-dns-bind`/`vz-dns-bind-*`,
+optional `VZCTL_DNS_BIND_SHA256`) und atomar umbenannt. Der SHA-256 wird auf
+stderr ausgegeben. Mit Ad-hoc-Signaturen gibt es keine Team-ID; die Prüfung
+erkennt Manipulation/Austausch, ersetzt aber keine Developer-ID-Signatur.
+
 
 ### `vzctl services status|start|stop|restart`
 

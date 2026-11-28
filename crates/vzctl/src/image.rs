@@ -1,408 +1,33 @@
+use crate::exit::{
+    EXIT_IMAGE_ARCH, EXIT_IMAGE_CHECKSUM, EXIT_IMAGE_NETWORK, EXIT_IMAGE_STATE, EXIT_INVALID_INPUT,
+    EXIT_UNAVAILABLE,
+};
+use crate::failure::Failure;
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256, Sha512};
 use std::fs::{self, File};
 use std::io::{self, IsTerminal, Read, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const EXIT_IMAGE_NETWORK: u8 = 21;
-pub const EXIT_IMAGE_CHECKSUM: u8 = 22;
-pub const EXIT_IMAGE_ARCH: u8 = 23;
-const EXIT_INVALID_INPUT: u8 = 3;
-const EXIT_UNAVAILABLE: u8 = 12;
-const EXIT_IMAGE_STATE: u8 = 15;
+mod catalog;
+mod signature;
+mod store;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum HashAlgorithm {
-    Sha256,
-    Sha512,
-}
+use catalog::{
+    catalog_entry, CatalogEntry, Checksum, HashAlgorithm, Resolver, SourceFormat, CATALOG,
+};
 
-impl HashAlgorithm {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Sha256 => "sha256",
-            Self::Sha512 => "sha512",
-        }
-    }
-
-    fn hex_len(self) -> usize {
-        match self {
-            Self::Sha256 => 64,
-            Self::Sha512 => 128,
-        }
-    }
-}
-
-#[allow(dead_code)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum SourceFormat {
-    Qcow2,
-    Qcow2Xz,
-    Raw,
-    RawZst,
-    RawBz2,
-    Ova,
-    ZipQcow2,
-}
-
-impl SourceFormat {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Qcow2 => "qcow2",
-            Self::Qcow2Xz => "qcow2.xz",
-            Self::Raw => "raw",
-            Self::RawZst => "raw.zst",
-            Self::RawBz2 => "raw.bz2",
-            Self::Ova => "ova",
-            Self::ZipQcow2 => "zip/qcow2",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Checksum {
-    Remote {
-        url: &'static str,
-        algorithm: HashAlgorithm,
-    },
-    Inline {
-        algorithm: HashAlgorithm,
-        digest: &'static str,
-    },
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Resolver {
-    Static {
-        url: &'static str,
-        filename: &'static str,
-        checksum: Checksum,
-        format: SourceFormat,
-    },
-    FedoraCoreOs,
-    Flatcar,
-    GithubLatest {
-        repository: &'static str,
-        asset: &'static str,
-        format: SourceFormat,
-    },
-    GithubTagged {
-        repository: &'static str,
-        tag: &'static str,
-        asset: &'static str,
-        sha256: &'static str,
-        format: SourceFormat,
-    },
-}
-
-#[derive(Clone, Copy, Debug)]
-struct CatalogEntry {
-    canonical: &'static str,
-    aliases: &'static [&'static str],
-    distribution: &'static str,
-    release: &'static str,
-    resolver: Resolver,
-}
-
-const CATALOG: &[CatalogEntry] = &[
-    CatalogEntry {
-        canonical: "ubuntu-latest",
-        aliases: &["ubuntu-latest"],
-        distribution: "Ubuntu",
-        release: "26.04 LTS",
-        resolver: Resolver::Static {
-            url: "https://cloud-images.ubuntu.com/releases/26.04/release/ubuntu-26.04-server-cloudimg-arm64.img",
-            filename: "ubuntu-26.04-server-cloudimg-arm64.img",
-            checksum: Checksum::Remote {
-                url: "https://cloud-images.ubuntu.com/releases/26.04/release/SHA256SUMS",
-                algorithm: HashAlgorithm::Sha256,
-            },
-            format: SourceFormat::Qcow2,
-        },
-    },
-    CatalogEntry {
-        canonical: "ubuntu-26.04",
-        aliases: &["ubuntu-26.04"],
-        distribution: "Ubuntu",
-        release: "26.04 LTS",
-        resolver: Resolver::Static {
-            url: "https://cloud-images.ubuntu.com/releases/26.04/release/ubuntu-26.04-server-cloudimg-arm64.img",
-            filename: "ubuntu-26.04-server-cloudimg-arm64.img",
-            checksum: Checksum::Remote {
-                url: "https://cloud-images.ubuntu.com/releases/26.04/release/SHA256SUMS",
-                algorithm: HashAlgorithm::Sha256,
-            },
-            format: SourceFormat::Qcow2,
-        },
-    },
-    CatalogEntry {
-        canonical: "ubuntu-24.04",
-        aliases: &["ubuntu-24.04"],
-        distribution: "Ubuntu",
-        release: "24.04 LTS",
-        resolver: Resolver::Static {
-            url: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-arm64.img",
-            filename: "ubuntu-24.04-server-cloudimg-arm64.img",
-            checksum: Checksum::Remote {
-                url: "https://cloud-images.ubuntu.com/releases/24.04/release/SHA256SUMS",
-                algorithm: HashAlgorithm::Sha256,
-            },
-            format: SourceFormat::Qcow2,
-        },
-    },
-    CatalogEntry {
-        canonical: "ubuntu-22.04",
-        aliases: &["ubuntu-22.04"],
-        distribution: "Ubuntu",
-        release: "22.04 LTS",
-        resolver: Resolver::Static {
-            url: "https://cloud-images.ubuntu.com/releases/22.04/release/ubuntu-22.04-server-cloudimg-arm64.img",
-            filename: "ubuntu-22.04-server-cloudimg-arm64.img",
-            checksum: Checksum::Remote {
-                url: "https://cloud-images.ubuntu.com/releases/22.04/release/SHA256SUMS",
-                algorithm: HashAlgorithm::Sha256,
-            },
-            format: SourceFormat::Qcow2,
-        },
-    },
-    CatalogEntry {
-        canonical: "ubuntu-20.04",
-        aliases: &["ubuntu-20.04"],
-        distribution: "Ubuntu",
-        release: "20.04 LTS",
-        resolver: Resolver::Static {
-            url: "https://cloud-images.ubuntu.com/releases/20.04/release/ubuntu-20.04-server-cloudimg-arm64.img",
-            filename: "ubuntu-20.04-server-cloudimg-arm64.img",
-            checksum: Checksum::Remote {
-                url: "https://cloud-images.ubuntu.com/releases/20.04/release/SHA256SUMS",
-                algorithm: HashAlgorithm::Sha256,
-            },
-            format: SourceFormat::Qcow2,
-        },
-    },
-    CatalogEntry {
-        canonical: "debian-latest",
-        aliases: &["debian-latest"],
-        distribution: "Debian",
-        release: "13 (stable/Trixie)",
-        resolver: Resolver::Static {
-            url: "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-arm64.qcow2",
-            filename: "debian-13-generic-arm64.qcow2",
-            checksum: Checksum::Remote {
-                url: "https://cloud.debian.org/images/cloud/trixie/latest/SHA512SUMS",
-                algorithm: HashAlgorithm::Sha512,
-            },
-            format: SourceFormat::Qcow2,
-        },
-    },
-    CatalogEntry {
-        canonical: "debian-13",
-        aliases: &["debian-13"],
-        distribution: "Debian",
-        release: "13 (Trixie)",
-        resolver: Resolver::Static {
-            url: "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-arm64.qcow2",
-            filename: "debian-13-generic-arm64.qcow2",
-            checksum: Checksum::Remote {
-                url: "https://cloud.debian.org/images/cloud/trixie/latest/SHA512SUMS",
-                algorithm: HashAlgorithm::Sha512,
-            },
-            format: SourceFormat::Qcow2,
-        },
-    },
-    CatalogEntry {
-        canonical: "debian-12",
-        aliases: &["debian-12"],
-        distribution: "Debian",
-        release: "12 (Bookworm)",
-        resolver: Resolver::Static {
-            url: "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-generic-arm64.qcow2",
-            filename: "debian-12-generic-arm64.qcow2",
-            checksum: Checksum::Remote {
-                url: "https://cloud.debian.org/images/cloud/bookworm/latest/SHA512SUMS",
-                algorithm: HashAlgorithm::Sha512,
-            },
-            format: SourceFormat::Qcow2,
-        },
-    },
-    CatalogEntry {
-        canonical: "debian-11",
-        aliases: &["debian-11"],
-        distribution: "Debian",
-        release: "11 (Bullseye)",
-        resolver: Resolver::Static {
-            url: "https://cloud.debian.org/images/cloud/bullseye/latest/debian-11-generic-arm64.qcow2",
-            filename: "debian-11-generic-arm64.qcow2",
-            checksum: Checksum::Remote {
-                url: "https://cloud.debian.org/images/cloud/bullseye/latest/SHA512SUMS",
-                algorithm: HashAlgorithm::Sha512,
-            },
-            format: SourceFormat::Qcow2,
-        },
-    },
-    CatalogEntry {
-        canonical: "alpine-latest",
-        aliases: &["alpine-latest"],
-        distribution: "Alpine Linux",
-        release: "3.24.1",
-        resolver: Resolver::Static {
-            url: "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/cloud/generic_alpine-3.24.1-aarch64-uefi-cloudinit-r0.qcow2",
-            filename: "generic_alpine-3.24.1-aarch64-uefi-cloudinit-r0.qcow2",
-            checksum: Checksum::Remote {
-                url: "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/cloud/generic_alpine-3.24.1-aarch64-uefi-cloudinit-r0.qcow2.sha512",
-                algorithm: HashAlgorithm::Sha512,
-            },
-            format: SourceFormat::Qcow2,
-        },
-    },
-    CatalogEntry {
-        canonical: "arch-latest",
-        aliases: &["arch-latest"],
-        distribution: "Arch Linux ARM",
-        release: "rolling (UTM ARM64 VM snapshot)",
-        resolver: Resolver::GithubTagged {
-            repository: "utmapp/vm-downloads",
-            tag: "archlinux-arm64",
-            asset: "archlinux-arm64-utm4.zip",
-            sha256: "e9891d07b5f1174cc5fc2a37dbb3844de5f9a2d3a5d3ee606891d9470196cfa8",
-            format: SourceFormat::ZipQcow2,
-        },
-    },
-    CatalogEntry {
-        canonical: "fedora-latest",
-        aliases: &["fedora-latest"],
-        distribution: "Fedora Cloud",
-        release: "44-1.7",
-        resolver: Resolver::Static {
-            url: "https://download.fedoraproject.org/pub/fedora/linux/releases/44/Cloud/aarch64/images/Fedora-Cloud-Base-Generic-44-1.7.aarch64.qcow2",
-            filename: "Fedora-Cloud-Base-Generic-44-1.7.aarch64.qcow2",
-            checksum: Checksum::Remote {
-                url: "https://download.fedoraproject.org/pub/fedora/linux/releases/44/Cloud/aarch64/images/Fedora-Cloud-44-1.7-aarch64-CHECKSUM",
-                algorithm: HashAlgorithm::Sha256,
-            },
-            format: SourceFormat::Qcow2,
-        },
-    },
-    CatalogEntry {
-        canonical: "rocky-latest",
-        aliases: &["rocky-latest"],
-        distribution: "Rocky Linux",
-        release: "10.2",
-        resolver: Resolver::Static {
-            url: "https://download.rockylinux.org/pub/rocky/10/images/aarch64/Rocky-10-GenericCloud-Base.latest.aarch64.qcow2",
-            filename: "Rocky-10-GenericCloud-Base.latest.aarch64.qcow2",
-            checksum: Checksum::Remote {
-                url: "https://download.rockylinux.org/pub/rocky/10/images/aarch64/Rocky-10-GenericCloud-Base.latest.aarch64.qcow2.CHECKSUM",
-                algorithm: HashAlgorithm::Sha256,
-            },
-            format: SourceFormat::Qcow2,
-        },
-    },
-    CatalogEntry {
-        canonical: "alma-latest",
-        aliases: &["alma-latest"],
-        distribution: "AlmaLinux",
-        release: "10 stable",
-        resolver: Resolver::Static {
-            url: "https://repo.almalinux.org/almalinux/10/cloud/aarch64/images/AlmaLinux-10-GenericCloud-latest.aarch64.qcow2",
-            filename: "AlmaLinux-10-GenericCloud-latest.aarch64.qcow2",
-            checksum: Checksum::Remote {
-                url: "https://repo.almalinux.org/almalinux/10/cloud/aarch64/images/CHECKSUM",
-                algorithm: HashAlgorithm::Sha256,
-            },
-            format: SourceFormat::Qcow2,
-        },
-    },
-    CatalogEntry {
-        canonical: "opensuse-latest",
-        aliases: &["opensuse-latest"],
-        distribution: "openSUSE Leap",
-        release: "16.0",
-        resolver: Resolver::Static {
-            url: "https://download.opensuse.org/distribution/openSUSE-current/appliances/Leap-16.0-Minimal-VM.aarch64-Cloud.qcow2",
-            filename: "Leap-16.0-Minimal-VM.aarch64-Cloud.qcow2",
-            checksum: Checksum::Remote {
-                url: "https://download.opensuse.org/distribution/openSUSE-current/appliances/Leap-16.0-Minimal-VM.aarch64-Cloud.qcow2.sha256",
-                algorithm: HashAlgorithm::Sha256,
-            },
-            format: SourceFormat::Qcow2,
-        },
-    },
-    CatalogEntry {
-        canonical: "fedora-coreos-latest",
-        aliases: &["fedora-coreos-latest", "coreos-latest"],
-        distribution: "Fedora CoreOS",
-        release: "stable stream",
-        resolver: Resolver::FedoraCoreOs,
-    },
-    CatalogEntry {
-        canonical: "flatcar-latest",
-        aliases: &["flatcar-latest"],
-        distribution: "Flatcar Container Linux",
-        release: "stable channel",
-        resolver: Resolver::Flatcar,
-    },
-    CatalogEntry {
-        canonical: "photon-latest",
-        aliases: &["photon-latest"],
-        distribution: "VMware Photon OS",
-        release: "5.0 GA",
-        resolver: Resolver::Static {
-            url: "https://packages.vmware.com/photon/5.0/GA/ova/photon-uefi-hw14-5.0-dde71ec57.aarch64.ova",
-            filename: "photon-uefi-hw14-5.0-dde71ec57.aarch64.ova",
-            checksum: Checksum::Inline {
-                algorithm: HashAlgorithm::Sha512,
-                digest: "ffecb532158fc2b0148e3fc2c7d54fcc743d6741fa4c733acf589cd6c493556630c08b4e601e65a5523db404f88ad1e8b4f6df0484a8a7a0de0889a99e6fea5a",
-            },
-            format: SourceFormat::Ova,
-        },
-    },
-    CatalogEntry {
-        canonical: "opensuse-microos-latest",
-        aliases: &["opensuse-microos-latest"],
-        distribution: "openSUSE MicroOS",
-        release: "Tumbleweed current",
-        resolver: Resolver::Static {
-            url: "https://download.opensuse.org/ports/aarch64/tumbleweed/appliances/openSUSE-MicroOS.aarch64-ContainerHost-OpenStack-Cloud.qcow2",
-            filename: "openSUSE-MicroOS.aarch64-ContainerHost-OpenStack-Cloud.qcow2",
-            checksum: Checksum::Remote {
-                url: "https://download.opensuse.org/ports/aarch64/tumbleweed/appliances/openSUSE-MicroOS.aarch64-ContainerHost-OpenStack-Cloud.qcow2.sha256",
-                algorithm: HashAlgorithm::Sha256,
-            },
-            format: SourceFormat::Qcow2,
-        },
-    },
-    CatalogEntry {
-        canonical: "talos-latest",
-        aliases: &["talos-latest"],
-        distribution: "Talos Linux",
-        release: "latest stable",
-        resolver: Resolver::GithubLatest {
-            repository: "siderolabs/talos",
-            asset: "metal-arm64.raw.zst",
-            format: SourceFormat::RawZst,
-        },
-    },
-];
-
-#[derive(Debug, Eq, PartialEq)]
-pub struct PullFailure {
-    pub code: u8,
-    pub message: String,
-}
-
-impl PullFailure {
-    fn new(code: u8, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
-    }
-}
+use signature::verify_checksum_signature;
+pub(crate) use signature::{PullVerification, SignatureMode};
+pub(crate) use store::{
+    already_baked, existing_tag_sealed_digest, mark_aliases_baked, mark_aliases_sealed,
+    prepare_alias_for_bake, prepare_alias_for_seal, resolve_alias, resolve_alias_for_vm,
+    resolve_alias_pulled, resolve_alias_tag, tagged_seal_ready, valid_image_tag, BakeResult,
+};
+use store::{is_safe_alias, safe_object_path, safe_relative_image_path, state_error};
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct PullResult {
@@ -420,6 +45,8 @@ pub struct PullResult {
     pub unchanged: bool,
     pub sealed: bool,
     pub aliases: Vec<String>,
+    /// F68: `verified: <fpr>`, `pinned`, `unverified: <reason>` or `off`.
+    pub checksum_trust: String,
 }
 
 #[derive(Debug)]
@@ -433,8 +60,8 @@ struct ResolvedSource {
 }
 
 trait Fetcher {
-    fn text(&self, url: &str) -> Result<String, PullFailure>;
-    fn download(&self, url: &str, destination: &Path) -> Result<(), PullFailure>;
+    fn text(&self, url: &str) -> Result<String, Failure>;
+    fn download(&self, url: &str, destination: &Path) -> Result<(), Failure>;
 }
 
 struct CurlFetcher {
@@ -450,18 +77,18 @@ impl CurlFetcher {
 }
 
 impl Fetcher for CurlFetcher {
-    fn text(&self, url: &str) -> Result<String, PullFailure> {
+    fn text(&self, url: &str) -> Result<String, Failure> {
         let output = Command::new("curl")
             .args(["--fail", "--location", "--silent", "--show-error", url])
             .output()
             .map_err(|error| {
-                PullFailure::new(
+                Failure::new(
                     EXIT_IMAGE_NETWORK,
                     format!("cannot start curl for {url}: {error}"),
                 )
             })?;
         if !output.status.success() {
-            return Err(PullFailure::new(
+            return Err(Failure::new(
                 EXIT_IMAGE_NETWORK,
                 format!(
                     "cannot fetch {url}: {}",
@@ -470,14 +97,14 @@ impl Fetcher for CurlFetcher {
             ));
         }
         String::from_utf8(output.stdout).map_err(|error| {
-            PullFailure::new(
+            Failure::new(
                 EXIT_IMAGE_NETWORK,
                 format!("non-UTF-8 metadata from {url}: {error}"),
             )
         })
     }
 
-    fn download(&self, url: &str, destination: &Path) -> Result<(), PullFailure> {
+    fn download(&self, url: &str, destination: &Path) -> Result<(), Failure> {
         let mut command = Command::new("curl");
         command.arg("--fail").arg("--location").arg("--show-error");
         if self.progress {
@@ -500,7 +127,7 @@ impl Fetcher for CurlFetcher {
             )
         } else {
             let status = command.status().map_err(|error| {
-                PullFailure::new(
+                Failure::new(
                     EXIT_IMAGE_NETWORK,
                     format!("cannot start curl for {url}: {error}"),
                 )
@@ -508,7 +135,7 @@ impl Fetcher for CurlFetcher {
             if status.success() {
                 Ok(())
             } else {
-                Err(PullFailure::new(
+                Err(Failure::new(
                     EXIT_IMAGE_NETWORK,
                     format!("download failed for {url}"),
                 ))
@@ -541,18 +168,45 @@ fn progress_status(message: &str) {
     }
 }
 
-pub fn pull(alias: &str, images_dir: &Path) -> Result<PullResult, PullFailure> {
-    pull_with(alias, images_dir, &CurlFetcher::new(), true)
+pub fn pull(alias: &str, images_dir: &Path) -> Result<PullResult, Failure> {
+    let verification = PullVerification {
+        signature: SignatureMode::from_env(),
+        expect_digest: None,
+    };
+    pull_verified(alias, images_dir, &verification)
 }
 
+pub fn pull_verified(
+    alias: &str,
+    images_dir: &Path,
+    verification: &PullVerification,
+) -> Result<PullResult, Failure> {
+    pull_with_verification(alias, images_dir, &CurlFetcher::new(), true, verification)
+}
+
+#[cfg(test)]
 fn pull_with(
     alias: &str,
     images_dir: &Path,
     fetcher: &dyn Fetcher,
     enforce_host_arch: bool,
-) -> Result<PullResult, PullFailure> {
+) -> Result<PullResult, Failure> {
+    let verification = PullVerification {
+        signature: SignatureMode::Off,
+        expect_digest: None,
+    };
+    pull_with_verification(alias, images_dir, fetcher, enforce_host_arch, &verification)
+}
+
+fn pull_with_verification(
+    alias: &str,
+    images_dir: &Path,
+    fetcher: &dyn Fetcher,
+    enforce_host_arch: bool,
+    verification: &PullVerification,
+) -> Result<PullResult, Failure> {
     if enforce_host_arch && !matches!(std::env::consts::ARCH, "aarch64") {
-        return Err(PullFailure::new(
+        return Err(Failure::new(
             EXIT_IMAGE_ARCH,
             format!(
                 "image pull supports ARM64 hosts only; detected {}",
@@ -561,7 +215,7 @@ fn pull_with(
         ));
     }
     let entry = catalog_entry(alias).ok_or_else(|| {
-        PullFailure::new(
+        Failure::new(
             EXIT_INVALID_INPUT,
             format!(
                 "unknown image alias {alias}; supported aliases: {}",
@@ -577,8 +231,65 @@ fn pull_with(
     fs::create_dir_all(images_dir.join("aliases")).map_err(state_error)?;
     fs::create_dir_all(images_dir.join(".tmp")).map_err(state_error)?;
 
-    if let Some(result) = unchanged_result(alias, entry, &source, images_dir)? {
+    // F68: pinned digest (fail before downloading when algorithms match).
+    if let Some((algorithm, expected)) = verification.expected() {
+        if algorithm == source.algorithm && expected != source.digest.to_ascii_lowercase() {
+            return Err(Failure::new(
+                EXIT_IMAGE_CHECKSUM,
+                format!(
+                    "upstream {} for {} is {}, but --expect-digest pins {expected}",
+                    algorithm.name(),
+                    source.filename,
+                    source.digest
+                ),
+            ));
+        }
+    }
+    // F68: OpenPGP signature of the upstream checksum file, where pinned.
+    let signature_status = match entry.resolver {
+        Resolver::Static {
+            checksum: Checksum::Remote { url, algorithm },
+            filename,
+            ..
+        } if verification.signature != SignatureMode::Off => {
+            progress_status("Verifying checksum signature…");
+            let text = fetcher.text(url)?;
+            let status = verify_checksum_signature(
+                fetcher,
+                url,
+                &text,
+                &images_dir.join(".tmp"),
+                verification.signature,
+            )?;
+            // The signed text must yield the digest we are about to trust.
+            if digest_from_checksum(&text, filename, algorithm)? != source.digest {
+                return Err(Failure::new(
+                    EXIT_IMAGE_CHECKSUM,
+                    "checksum file changed between fetches; refusing to continue",
+                ));
+            }
+            status
+        }
+        Resolver::Static {
+            checksum: Checksum::Inline { .. },
+            ..
+        } => "pinned".to_string(),
+        Resolver::GithubTagged { .. } => "pinned".to_string(),
+        _ if verification.signature == SignatureMode::Require => {
+            return Err(Failure::new(
+                EXIT_IMAGE_CHECKSUM,
+                format!("signature required but {alias} has no signed checksum source"),
+            ));
+        }
+        _ => "off".to_string(),
+    };
+    if signature_status != "off" {
+        progress_status(&format!("Checksum trust: {signature_status}"));
+    }
+
+    if let Some(mut result) = unchanged_result(alias, entry, &source, images_dir)? {
         progress_status(&format!("Image {alias} is unchanged"));
+        result.checksum_trust = signature_status;
         return Ok(result);
     }
 
@@ -595,9 +306,24 @@ fn pull_with(
         progress_status(&format!("Downloading {}…", source.filename));
         fetcher.download(&source.url, &downloaded)?;
         progress_status("Verifying checksum…");
+        if let Some((algorithm, expected)) = verification.expected() {
+            if algorithm != source.algorithm {
+                let actual = hash_file(&downloaded, algorithm)?;
+                if actual != expected {
+                    return Err(Failure::new(
+                        EXIT_IMAGE_CHECKSUM,
+                        format!(
+                            "{} mismatch for {} against --expect-digest: expected {expected}, got {actual}",
+                            algorithm.name(),
+                            source.filename
+                        ),
+                    ));
+                }
+            }
+        }
         let actual = hash_file(&downloaded, source.algorithm)?;
         if actual != source.digest.to_ascii_lowercase() {
-            return Err(PullFailure::new(
+            return Err(Failure::new(
                 EXIT_IMAGE_CHECKSUM,
                 format!(
                     "{} mismatch for {}: expected {}, got {}",
@@ -642,6 +368,7 @@ fn pull_with(
             )?;
         }
         Ok(PullResult {
+            checksum_trust: String::new(),
             requested_alias: alias.to_string(),
             canonical_alias: entry.canonical.to_string(),
             distribution: entry.distribution.to_string(),
@@ -663,11 +390,10 @@ fn pull_with(
         })
     })();
     let _ = fs::remove_dir_all(&work_dir);
-    operation
-}
-
-fn catalog_entry(alias: &str) -> Option<&'static CatalogEntry> {
-    CATALOG.iter().find(|entry| entry.aliases.contains(&alias))
+    operation.map(|mut result| {
+        result.checksum_trust = signature_status;
+        result
+    })
 }
 
 pub fn aliases() -> Vec<&'static str> {
@@ -736,7 +462,7 @@ pub fn catalog() -> Vec<CatalogAlias> {
         .collect()
 }
 
-pub fn list(images_dir: &Path) -> Result<ListResult, PullFailure> {
+pub fn list(images_dir: &Path) -> Result<ListResult, Failure> {
     let mut images = Vec::new();
     let aliases_directory = images_dir.join("aliases");
     if aliases_directory.is_dir() {
@@ -755,7 +481,7 @@ pub fn list(images_dir: &Path) -> Result<ListResult, PullFailure> {
                 .and_then(|value| value.to_str())
                 .filter(|value| is_safe_alias(value))
                 .ok_or_else(|| {
-                    PullFailure::new(
+                    Failure::new(
                         EXIT_IMAGE_STATE,
                         format!("invalid alias manifest name {}", path.display()),
                     )
@@ -775,10 +501,10 @@ fn list_image_from_manifest(
     images_dir: &Path,
     alias: &str,
     manifest_path: &Path,
-) -> Result<ListImage, PullFailure> {
+) -> Result<ListImage, Failure> {
     let bytes = fs::read(manifest_path).map_err(state_error)?;
     let manifest: Value = serde_json::from_slice(&bytes).map_err(|error| {
-        PullFailure::new(
+        Failure::new(
             EXIT_IMAGE_STATE,
             format!(
                 "invalid alias manifest {}: {error}",
@@ -787,7 +513,7 @@ fn list_image_from_manifest(
         )
     })?;
     if manifest["apiVersion"] != "vzctl.dev/image-alias/v1" {
-        return Err(PullFailure::new(
+        return Err(Failure::new(
             EXIT_IMAGE_STATE,
             format!("unsupported alias manifest {}", manifest_path.display()),
         ));
@@ -796,7 +522,7 @@ fn list_image_from_manifest(
     let object_relative = safe_object_path(&manifest)?;
     let object_sha = manifest["image"]["sha256"]
         .as_str()
-        .ok_or_else(|| PullFailure::new(EXIT_IMAGE_STATE, "alias manifest lacks image.sha256"))?
+        .ok_or_else(|| Failure::new(EXIT_IMAGE_STATE, "alias manifest lacks image.sha256"))?
         .to_string();
     let object_format = manifest["image"]["format"]
         .as_str()
@@ -860,7 +586,7 @@ fn list_image_from_manifest(
 fn list_tags_from_manifest(
     images_dir: &Path,
     manifest: &Value,
-) -> Result<Vec<ListImageTag>, PullFailure> {
+) -> Result<Vec<ListImageTag>, Failure> {
     let Some(tags_object) = manifest.get("tags").and_then(Value::as_object) else {
         return Ok(Vec::new());
     };
@@ -877,7 +603,7 @@ fn list_tags_from_manifest(
                 entry["sealed_image"]["sha256"]
                     .as_str()
                     .ok_or_else(|| {
-                        PullFailure::new(
+                        Failure::new(
                             EXIT_IMAGE_STATE,
                             "alias manifest tag lacks sealed_image.sha256",
                         )
@@ -899,7 +625,7 @@ fn list_tags_from_manifest(
                 entry["baked_image"]["sha256"]
                     .as_str()
                     .ok_or_else(|| {
-                        PullFailure::new(
+                        Failure::new(
                             EXIT_IMAGE_STATE,
                             "alias manifest tag lacks baked_image.sha256",
                         )
@@ -930,10 +656,7 @@ fn list_tags_from_manifest(
     Ok(tags)
 }
 
-fn resolve_source(
-    entry: &CatalogEntry,
-    fetcher: &dyn Fetcher,
-) -> Result<ResolvedSource, PullFailure> {
+fn resolve_source(entry: &CatalogEntry, fetcher: &dyn Fetcher) -> Result<ResolvedSource, Failure> {
     match entry.resolver {
         Resolver::Static {
             url,
@@ -961,7 +684,7 @@ fn resolve_source(
             let metadata_url = "https://builds.coreos.fedoraproject.org/streams/stable.json";
             let metadata: Value =
                 serde_json::from_str(&fetcher.text(metadata_url)?).map_err(|error| {
-                    PullFailure::new(
+                    Failure::new(
                         EXIT_IMAGE_NETWORK,
                         format!("invalid Fedora CoreOS stream metadata: {error}"),
                     )
@@ -996,7 +719,7 @@ fn resolve_source(
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .ok_or_else(|| {
-                    PullFailure::new(
+                    Failure::new(
                         EXIT_IMAGE_NETWORK,
                         "Flatcar version metadata lacks FLATCAR_VERSION",
                     )
@@ -1036,11 +759,11 @@ fn resolve_github_pinned_asset(
     asset_name: &str,
     sha256: &str,
     format: SourceFormat,
-) -> Result<ResolvedSource, PullFailure> {
+) -> Result<ResolvedSource, Failure> {
     validate_digest_text(HashAlgorithm::Sha256, sha256)?;
     let api_url = format!("https://api.github.com/repos/{repository}/releases/tags/{tag}");
     let release: Value = serde_json::from_str(&fetcher.text(&api_url)?).map_err(|error| {
-        PullFailure::new(
+        Failure::new(
             EXIT_IMAGE_NETWORK,
             format!("invalid GitHub release metadata for {repository}: {error}"),
         )
@@ -1053,7 +776,7 @@ fn resolve_github_pinned_asset(
                 .find(|candidate| candidate["name"] == asset_name)
         })
         .ok_or_else(|| {
-            PullFailure::new(
+            Failure::new(
                 EXIT_IMAGE_NETWORK,
                 format!("GitHub release for {repository} has no asset {asset_name}"),
             )
@@ -1074,10 +797,10 @@ fn resolve_github_asset(
     selector: &str,
     asset_name: &str,
     format: SourceFormat,
-) -> Result<ResolvedSource, PullFailure> {
+) -> Result<ResolvedSource, Failure> {
     let api_url = format!("https://api.github.com/repos/{repository}/releases/{selector}");
     let release: Value = serde_json::from_str(&fetcher.text(&api_url)?).map_err(|error| {
-        PullFailure::new(
+        Failure::new(
             EXIT_IMAGE_NETWORK,
             format!("invalid GitHub release metadata for {repository}: {error}"),
         )
@@ -1086,7 +809,7 @@ fn resolve_github_asset(
         .as_array()
         .and_then(|assets| assets.iter().find(|asset| asset["name"] == asset_name))
         .ok_or_else(|| {
-            PullFailure::new(
+            Failure::new(
                 EXIT_IMAGE_NETWORK,
                 format!("GitHub release for {repository} has no asset {asset_name}"),
             )
@@ -1094,7 +817,7 @@ fn resolve_github_asset(
     let url = required_json_string(asset, "browser_download_url", "GitHub asset URL")?;
     let digest = required_json_string(asset, "digest", "GitHub asset digest")?;
     let digest = digest.strip_prefix("sha256:").ok_or_else(|| {
-        PullFailure::new(
+        Failure::new(
             EXIT_IMAGE_CHECKSUM,
             format!("GitHub asset {asset_name} has no SHA256 digest"),
         )
@@ -1109,13 +832,13 @@ fn resolve_github_asset(
     })
 }
 
-fn required_json_string(value: &Value, key: &str, label: &str) -> Result<String, PullFailure> {
+fn required_json_string(value: &Value, key: &str, label: &str) -> Result<String, Failure> {
     value[key]
         .as_str()
         .filter(|value| !value.is_empty())
         .map(str::to_string)
         .ok_or_else(|| {
-            PullFailure::new(
+            Failure::new(
                 EXIT_IMAGE_NETWORK,
                 format!("upstream metadata lacks {label}"),
             )
@@ -1126,7 +849,7 @@ fn digest_from_checksum(
     text: &str,
     filename: &str,
     algorithm: HashAlgorithm,
-) -> Result<String, PullFailure> {
+) -> Result<String, Failure> {
     let candidates = text
         .split(|character: char| character.is_whitespace() || matches!(character, '=' | '(' | ')'))
         .filter(|token| token.len() == algorithm.hex_len())
@@ -1148,7 +871,7 @@ fn digest_from_checksum(
         .map(str::to_ascii_lowercase)
         .or_else(|| (candidates.len() == 1).then(|| candidates[0].clone()))
         .ok_or_else(|| {
-            PullFailure::new(
+            Failure::new(
                 EXIT_IMAGE_CHECKSUM,
                 format!(
                     "cannot find {} checksum for {filename} in upstream metadata",
@@ -1160,7 +883,7 @@ fn digest_from_checksum(
     Ok(digest)
 }
 
-fn validate_digest_text(algorithm: HashAlgorithm, digest: &str) -> Result<(), PullFailure> {
+fn validate_digest_text(algorithm: HashAlgorithm, digest: &str) -> Result<(), Failure> {
     if digest.len() == algorithm.hex_len()
         && digest
             .chars()
@@ -1168,14 +891,14 @@ fn validate_digest_text(algorithm: HashAlgorithm, digest: &str) -> Result<(), Pu
     {
         Ok(())
     } else {
-        Err(PullFailure::new(
+        Err(Failure::new(
             EXIT_IMAGE_CHECKSUM,
             format!("invalid {} digest from upstream", algorithm.name()),
         ))
     }
 }
 
-fn hash_file(path: &Path, algorithm: HashAlgorithm) -> Result<String, PullFailure> {
+fn hash_file(path: &Path, algorithm: HashAlgorithm) -> Result<String, Failure> {
     let mut file = File::open(path).map_err(state_error)?;
     let mut buffer = [0_u8; 1024 * 1024];
     match algorithm {
@@ -1219,7 +942,7 @@ fn normalize(
     format: SourceFormat,
     destination: &Path,
     work_dir: &Path,
-) -> Result<(), PullFailure> {
+) -> Result<(), Failure> {
     match format {
         SourceFormat::Raw => fs::copy(source, destination)
             .map(|_| ())
@@ -1244,7 +967,7 @@ fn normalize(
                 "tar",
             )?;
             let disk = find_file_with_extension(&extracted, "vmdk")?.ok_or_else(|| {
-                PullFailure::new(EXIT_IMAGE_STATE, "Photon OVA contains no VMDK disk")
+                Failure::new(EXIT_IMAGE_STATE, "Photon OVA contains no VMDK disk")
             })?;
             qemu_convert(&disk, destination)
         }
@@ -1260,23 +983,23 @@ fn normalize(
                 "unzip",
             )?;
             let disk = find_file_with_extension(&extracted, "qcow2")?.ok_or_else(|| {
-                PullFailure::new(EXIT_IMAGE_STATE, "Arch VM archive contains no qcow2 disk")
+                Failure::new(EXIT_IMAGE_STATE, "Arch VM archive contains no qcow2 disk")
             })?;
             qemu_convert(&disk, destination)
         }
     }
 }
 
-fn decode(program: &str, source: &Path, destination: &Path) -> Result<(), PullFailure> {
+fn decode(program: &str, source: &Path, destination: &Path) -> Result<(), Failure> {
     let output = File::create(destination).map_err(state_error)?;
     let mut command = Command::new(program);
     command.arg("-dc").arg(source).stdout(Stdio::from(output));
     run_checked(&mut command, program)
 }
 
-fn qemu_convert(source: &Path, destination: &Path) -> Result<(), PullFailure> {
+fn qemu_convert(source: &Path, destination: &Path) -> Result<(), Failure> {
     let qemu = crate::hostbin::resolve("qemu-img").ok_or_else(|| {
-        PullFailure::new(
+        Failure::new(
             EXIT_UNAVAILABLE,
             "qemu-img is required for image normalization; run make vendor-qemu-img (or set VZCTL_QEMU_IMG)",
         )
@@ -1299,9 +1022,9 @@ fn qemu_convert(source: &Path, destination: &Path) -> Result<(), PullFailure> {
     }
 }
 
-fn run_checked(command: &mut Command, program: &str) -> Result<(), PullFailure> {
+fn run_checked(command: &mut Command, program: &str) -> Result<(), Failure> {
     let status = command.status().map_err(|error| {
-        PullFailure::new(
+        Failure::new(
             EXIT_UNAVAILABLE,
             format!("{program} is required for image normalization: {error}"),
         )
@@ -1309,7 +1032,7 @@ fn run_checked(command: &mut Command, program: &str) -> Result<(), PullFailure> 
     if status.success() {
         Ok(())
     } else {
-        Err(PullFailure::new(
+        Err(Failure::new(
             EXIT_IMAGE_STATE,
             format!("{program} failed while normalizing the image"),
         ))
@@ -1325,23 +1048,24 @@ fn run_with_progress_relay(
     label: &str,
     fail_code: u8,
     context: &str,
-) -> Result<(), PullFailure> {
+) -> Result<(), Failure> {
     command.stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|error| {
-        PullFailure::new(
+        Failure::new(
             EXIT_UNAVAILABLE,
             format!("{context} failed to start: {error}"),
         )
     })?;
-    let mut stderr = child.stderr.take().ok_or_else(|| {
-        PullFailure::new(EXIT_IMAGE_STATE, format!("{context} missing stderr pipe"))
-    })?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| Failure::new(EXIT_IMAGE_STATE, format!("{context} missing stderr pipe")))?;
     let label_for_thread = label.to_string();
     let label_done = label.to_string();
     let relay = thread::spawn(move || relay_cr_progress(&mut stderr, &label_for_thread));
-    let status = child.wait().map_err(|error| {
-        PullFailure::new(EXIT_IMAGE_STATE, format!("{context} failed: {error}"))
-    })?;
+    let status = child
+        .wait()
+        .map_err(|error| Failure::new(EXIT_IMAGE_STATE, format!("{context} failed: {error}")))?;
     let last_percent = relay.join().ok().flatten();
     if status.success() {
         if last_percent.is_some_and(|percent| percent < 100) {
@@ -1349,7 +1073,7 @@ fn run_with_progress_relay(
         }
         Ok(())
     } else {
-        Err(PullFailure::new(fail_code, format!("{context} failed")))
+        Err(Failure::new(fail_code, format!("{context} failed")))
     }
 }
 
@@ -1412,10 +1136,7 @@ fn numeric_token(before: &str) -> Option<&str> {
         .find(|part| !part.is_empty())
 }
 
-fn find_file_with_extension(
-    directory: &Path,
-    extension: &str,
-) -> Result<Option<PathBuf>, PullFailure> {
+fn find_file_with_extension(directory: &Path, extension: &str) -> Result<Option<PathBuf>, Failure> {
     let mut directories = vec![directory.to_path_buf()];
     while let Some(current) = directories.pop() {
         for entry in fs::read_dir(&current).map_err(state_error)? {
@@ -1439,14 +1160,14 @@ fn unchanged_result(
     entry: &CatalogEntry,
     source: &ResolvedSource,
     images_dir: &Path,
-) -> Result<Option<PullResult>, PullFailure> {
+) -> Result<Option<PullResult>, Failure> {
     let manifest_path = images_dir.join("aliases").join(format!("{alias}.json"));
     if !manifest_path.is_file() {
         return Ok(None);
     }
     let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).map_err(state_error)?)
         .map_err(|error| {
-        PullFailure::new(
+        Failure::new(
             EXIT_IMAGE_STATE,
             format!(
                 "invalid alias manifest {}: {error}",
@@ -1467,9 +1188,9 @@ fn unchanged_result(
     }
     let object_digest = manifest["image"]["sha256"]
         .as_str()
-        .ok_or_else(|| PullFailure::new(EXIT_IMAGE_STATE, "alias manifest lacks image.sha256"))?;
+        .ok_or_else(|| Failure::new(EXIT_IMAGE_STATE, "alias manifest lacks image.sha256"))?;
     if hash_file(&object_path, HashAlgorithm::Sha256)? != object_digest {
-        return Err(PullFailure::new(
+        return Err(Failure::new(
             EXIT_IMAGE_CHECKSUM,
             format!("local image checksum mismatch: {}", object_path.display()),
         ));
@@ -1485,6 +1206,7 @@ fn unchanged_result(
     // Pull idempotency only needs the content-addressed object. Tagged sealed
     // products are independent artifacts and are not re-hashed here.
     Ok(Some(PullResult {
+        checksum_trust: String::new(),
         requested_alias: alias.to_string(),
         canonical_alias: entry.canonical.to_string(),
         distribution: entry.distribution.to_string(),
@@ -1540,10 +1262,10 @@ fn alias_manifest(
     })
 }
 
-fn write_json_atomic(path: &Path, value: &Value) -> Result<(), PullFailure> {
+fn write_json_atomic(path: &Path, value: &Value) -> Result<(), Failure> {
     let temporary = path.with_extension(format!("json.tmp-{}", std::process::id()));
     let bytes = serde_json::to_vec_pretty(value).map_err(|error| {
-        PullFailure::new(
+        Failure::new(
             EXIT_IMAGE_STATE,
             format!("cannot serialize image alias: {error}"),
         )
@@ -1557,623 +1279,9 @@ fn write_json_atomic(path: &Path, value: &Value) -> Result<(), PullFailure> {
     fs::rename(&temporary, path).map_err(state_error)
 }
 
-pub const DEFAULT_IMAGE_TAG: &str = "v1";
-
-pub fn resolve_alias(images_dir: &Path, alias: &str) -> Result<Option<PathBuf>, String> {
-    resolve_alias_pulled(images_dir, alias)
-}
-
-/// Prefer a tagged sealed image for VM create (`vm create --from <alias>`).
-pub fn resolve_alias_for_vm(images_dir: &Path, alias: &str) -> Result<Option<PathBuf>, String> {
-    if tagged_seal_ready(images_dir, alias, DEFAULT_IMAGE_TAG)? {
-        return resolve_alias_tag(images_dir, alias, DEFAULT_IMAGE_TAG);
-    }
-    let Some(manifest) = read_alias_manifest(images_dir, alias)? else {
-        return Ok(None);
-    };
-    let Some(tags) = manifest.get("tags").and_then(Value::as_object) else {
-        return Ok(None);
-    };
-    let mut tag_names: Vec<_> = tags.keys().cloned().collect();
-    tag_names.sort();
-    for tag in tag_names {
-        if tag == DEFAULT_IMAGE_TAG {
-            continue;
-        }
-        if tagged_seal_ready(images_dir, alias, &tag)? {
-            return resolve_alias_tag(images_dir, alias, &tag);
-        }
-    }
-    Ok(None)
-}
-
-/// Resolve the content-addressed pull object for an alias (ignores tags).
-pub fn resolve_alias_pulled(images_dir: &Path, alias: &str) -> Result<Option<PathBuf>, String> {
-    let Some(manifest) = read_alias_manifest(images_dir, alias)? else {
-        return Ok(None);
-    };
-    let relative = safe_object_path(&manifest).map_err(|error| error.message)?;
-    let path = images_dir.join(relative);
-    if !path.is_file() {
-        return Err(format!(
-            "alias {alias} references missing image {}",
-            path.display()
-        ));
-    }
-    Ok(Some(path))
-}
-
-/// Resolve a tagged sealed (preferred) or baked image path.
-pub fn resolve_alias_tag(
-    images_dir: &Path,
-    alias: &str,
-    tag: &str,
-) -> Result<Option<PathBuf>, String> {
-    if !valid_image_tag(tag) {
-        return Err(format!("invalid image tag {tag}"));
-    }
-    let Some(manifest) = read_alias_manifest(images_dir, alias)? else {
-        return Ok(None);
-    };
-    let Some(entry) = manifest.pointer(&format!("/tags/{tag}")) else {
-        return Ok(None);
-    };
-    if entry.get("sealed") == Some(&Value::Bool(true)) {
-        let relative = safe_relative_image_path(entry, &["sealed_image", "path"], "sealed")
-            .map_err(|error| error.message)?;
-        let path = images_dir.join(relative);
-        if !path.is_file() {
-            return Err(format!(
-                "alias {alias} tag {tag} references missing sealed image {}",
-                path.display()
-            ));
-        }
-        return Ok(Some(path));
-    }
-    if entry.get("baked") == Some(&Value::Bool(true)) {
-        let relative = safe_relative_image_path(entry, &["baked_image", "path"], "baked")
-            .map_err(|error| error.message)?;
-        let path = images_dir.join(relative);
-        if !path.is_file() {
-            return Err(format!(
-                "alias {alias} tag {tag} references missing baked image {}",
-                path.display()
-            ));
-        }
-        return Ok(Some(path));
-    }
-    Ok(None)
-}
-
-/// True when `alias`/`tag` already has a sealed raw + seal marker (apply skip path).
-pub fn tagged_seal_ready(images_dir: &Path, alias: &str, tag: &str) -> Result<bool, String> {
-    if !valid_image_tag(tag) {
-        return Err(format!("invalid image tag {tag}"));
-    }
-    let Some(manifest) = read_alias_manifest(images_dir, alias)? else {
-        return Ok(false);
-    };
-    let Some(entry) = manifest.pointer(&format!("/tags/{tag}")) else {
-        return Ok(false);
-    };
-    if entry.get("sealed") != Some(&Value::Bool(true)) {
-        return Ok(false);
-    }
-    let relative = safe_relative_image_path(entry, &["sealed_image", "path"], "sealed")
-        .map_err(|error| error.message)?;
-    let path = images_dir.join(&relative);
-    if !path.is_file() {
-        return Ok(false);
-    }
-    let marker = entry["sealed_image"]["marker"]
-        .as_str()
-        .map(PathBuf::from)
-        .filter(|marker| marker.is_file());
-    Ok(marker.is_some())
-}
-
-fn read_alias_manifest(images_dir: &Path, alias: &str) -> Result<Option<Value>, String> {
-    if !is_safe_alias(alias) {
-        return Ok(None);
-    }
-    let manifest_path = images_dir.join("aliases").join(format!("{alias}.json"));
-    if !manifest_path.is_file() {
-        return Ok(None);
-    }
-    let bytes = fs::read(&manifest_path)
-        .map_err(|error| format!("cannot read {}: {error}", manifest_path.display()))?;
-    let manifest: Value = serde_json::from_slice(&bytes).map_err(|error| {
-        format!(
-            "invalid alias manifest {}: {error}",
-            manifest_path.display()
-        )
-    })?;
-    if manifest["apiVersion"] != "vzctl.dev/image-alias/v1" {
-        return Err(format!(
-            "unsupported alias manifest {}",
-            manifest_path.display()
-        ));
-    }
-    Ok(Some(manifest))
-}
-
-pub fn prepare_alias_for_seal(
-    images_dir: &Path,
-    alias: &str,
-    tag: &str,
-    force: bool,
-) -> Result<Option<PathBuf>, String> {
-    if !valid_image_tag(tag) {
-        return Err(format!("invalid image tag {tag}"));
-    }
-    let Some(manifest) = read_alias_manifest(images_dir, alias)? else {
-        return Ok(None);
-    };
-    if let Some(entry) = manifest.pointer(&format!("/tags/{tag}")) {
-        if entry.get("sealed") == Some(&Value::Bool(true)) && !force {
-            return resolve_alias_tag(images_dir, alias, tag);
-        }
-    }
-
-    let source = if let Some(entry) = manifest.pointer(&format!("/tags/{tag}")) {
-        if entry.get("baked") == Some(&Value::Bool(true)) {
-            images_dir.join(
-                safe_relative_image_path(entry, &["baked_image", "path"], "baked")
-                    .map_err(|error| error.message)?,
-            )
-        } else {
-            images_dir.join(safe_object_path(&manifest).map_err(|error| error.message)?)
-        }
-    } else {
-        images_dir.join(safe_object_path(&manifest).map_err(|error| error.message)?)
-    };
-    if !source.is_file() {
-        return Err(format!(
-            "alias {alias} references missing image {}",
-            source.display()
-        ));
-    }
-    let canonical = manifest["canonical_alias"]
-        .as_str()
-        .filter(|value| is_safe_alias(value))
-        .ok_or_else(|| "alias manifest has invalid canonical_alias".to_string())?;
-    let sealed_directory = images_dir.join("sealed");
-    fs::create_dir_all(&sealed_directory)
-        .map_err(|error| format!("cannot create {}: {error}", sealed_directory.display()))?;
-    let destination = sealed_directory.join(format!("{canonical}@{tag}.raw"));
-    if destination.exists() {
-        let mut permissions = fs::metadata(&destination)
-            .map_err(|error| format!("cannot inspect {}: {error}", destination.display()))?
-            .permissions();
-        permissions.set_mode(0o600);
-        fs::set_permissions(&destination, permissions)
-            .map_err(|error| format!("cannot make {} writable: {error}", destination.display()))?;
-    }
-    fs::copy(&source, &destination).map_err(|error| {
-        format!(
-            "cannot materialize alias {alias} tag {tag} from {} to {}: {error}",
-            source.display(),
-            destination.display()
-        )
-    })?;
-    let mut permissions = fs::metadata(&destination)
-        .map_err(|error| format!("cannot inspect {}: {error}", destination.display()))?
-        .permissions();
-    permissions.set_mode(0o600);
-    fs::set_permissions(&destination, permissions)
-        .map_err(|error| format!("cannot make {} writable: {error}", destination.display()))?;
-    Ok(Some(destination))
-}
-
-#[derive(Debug, Eq, PartialEq)]
-pub struct BakeResult {
-    pub requested_alias: String,
-    pub canonical_alias: String,
-    pub tag: String,
-    pub image_path: PathBuf,
-    pub agent_version: String,
-    pub unchanged: bool,
-}
-
-pub fn prepare_alias_for_bake(
-    images_dir: &Path,
-    alias: &str,
-    tag: &str,
-    agent_version: &str,
-    force: bool,
-) -> Result<(PathBuf, Value, PathBuf), String> {
-    if !is_safe_alias(alias) {
-        return Err(format!("invalid image alias {alias}"));
-    }
-    if !valid_image_tag(tag) {
-        return Err(format!("invalid image tag {tag}"));
-    }
-    let Some(manifest) = read_alias_manifest(images_dir, alias)? else {
-        return Err(format!(
-            "alias {alias} not found; run `vzctl image pull {alias}` first"
-        ));
-    };
-    if let Some(entry) = manifest.pointer(&format!("/tags/{tag}")) {
-        if entry.get("sealed") == Some(&Value::Bool(true)) {
-            let recorded = entry
-                .pointer("/baked_image/agent_version")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if !force && recorded == agent_version {
-                return Err(format!(
-                    "alias {alias} tag {tag} is already sealed with guest toolkit {recorded}; rebake with --force or bump guest-agent/VERSION"
-                ));
-            }
-        }
-    }
-    let canonical = manifest["canonical_alias"]
-        .as_str()
-        .filter(|value| is_safe_alias(value))
-        .ok_or_else(|| "alias manifest has invalid canonical_alias".to_string())?
-        .to_string();
-    let source = images_dir.join(safe_object_path(&manifest).map_err(|error| error.message)?);
-    if !source.is_file() {
-        return Err(format!(
-            "alias {alias} references missing image {}",
-            source.display()
-        ));
-    }
-    let baked_directory = images_dir.join("baked");
-    fs::create_dir_all(&baked_directory)
-        .map_err(|error| format!("cannot create {}: {error}", baked_directory.display()))?;
-    let destination = baked_directory.join(format!("{canonical}@{tag}.raw"));
-    if destination.exists() {
-        let mut permissions = fs::metadata(&destination)
-            .map_err(|error| format!("cannot inspect {}: {error}", destination.display()))?
-            .permissions();
-        permissions.set_mode(0o600);
-        fs::set_permissions(&destination, permissions)
-            .map_err(|error| format!("cannot make {} writable: {error}", destination.display()))?;
-    }
-    fs::copy(&source, &destination)
-        .map_err(|error| format!("cannot materialize bake target for {alias}@{tag}: {error}"))?;
-    let mut permissions = fs::metadata(&destination)
-        .map_err(|error| format!("cannot inspect {}: {error}", destination.display()))?
-        .permissions();
-    permissions.set_mode(0o600);
-    fs::set_permissions(&destination, permissions)
-        .map_err(|error| format!("cannot make {} writable: {error}", destination.display()))?;
-    let manifest_path = images_dir.join("aliases").join(format!("{alias}.json"));
-    Ok((destination, manifest, manifest_path))
-}
-
-pub fn mark_aliases_baked(
-    images_dir: &Path,
-    baked_path: &Path,
-    tag: &str,
-    agent_version: &str,
-) -> Result<(), String> {
-    if !valid_image_tag(tag) {
-        return Err(format!("invalid image tag {tag}"));
-    }
-    let aliases_directory = images_dir.join("aliases");
-    if !aliases_directory.is_dir() {
-        return Ok(());
-    }
-    let relative_baked = baked_path.strip_prefix(images_dir).map_err(|_| {
-        format!(
-            "baked image {} is outside {}",
-            baked_path.display(),
-            images_dir.display()
-        )
-    })?;
-    let expected = relative_baked
-        .to_str()
-        .ok_or_else(|| "baked path is not UTF-8".to_string())?
-        .to_string();
-    let digest = hash_file(baked_path, HashAlgorithm::Sha256).map_err(|error| error.message)?;
-    for entry in fs::read_dir(&aliases_directory)
-        .map_err(|error| format!("cannot read {}: {error}", aliases_directory.display()))?
-    {
-        let manifest_path = entry
-            .map_err(|error| format!("cannot read alias entry: {error}"))?
-            .path();
-        if manifest_path.extension().and_then(|value| value.to_str()) != Some("json") {
-            continue;
-        }
-        let bytes = fs::read(&manifest_path)
-            .map_err(|error| format!("cannot read {}: {error}", manifest_path.display()))?;
-        let mut manifest: Value = serde_json::from_slice(&bytes).map_err(|error| {
-            format!(
-                "invalid alias manifest {}: {error}",
-                manifest_path.display()
-            )
-        })?;
-        if manifest["apiVersion"] != "vzctl.dev/image-alias/v1" {
-            continue;
-        }
-        let Some(canonical) = manifest["canonical_alias"]
-            .as_str()
-            .filter(|value| is_safe_alias(value))
-        else {
-            continue;
-        };
-        if format!("baked/{canonical}@{tag}.raw") != expected {
-            continue;
-        }
-        if !manifest.get("tags").map(Value::is_object).unwrap_or(false) {
-            manifest["tags"] = json!({});
-        }
-        if let Some(previous) = manifest.pointer(&format!("/tags/{tag}")) {
-            if previous.get("sealed") == Some(&Value::Bool(true)) {
-                if let Some(marker) = previous
-                    .pointer("/sealed_image/marker")
-                    .and_then(Value::as_str)
-                {
-                    let marker_path = PathBuf::from(marker);
-                    let resolved = if marker_path.is_absolute() {
-                        marker_path
-                    } else {
-                        images_dir.join(marker_path)
-                    };
-                    let _ = fs::remove_file(resolved);
-                }
-            }
-        }
-        manifest["tags"][tag] = json!({
-            "baked": true,
-            "baked_image": {
-                "path": relative_baked,
-                "format": "raw",
-                "sha256": digest,
-                "agent_version": agent_version,
-            },
-        });
-        // Convenience mirrors for tools that still read flat fields.
-        manifest["baked"] = Value::Bool(true);
-        manifest["baked_image"] = manifest["tags"][tag]["baked_image"].clone();
-        let any_sealed = manifest["tags"]
-            .as_object()
-            .map(|tags| {
-                tags.values()
-                    .any(|entry| entry.get("sealed") == Some(&Value::Bool(true)))
-            })
-            .unwrap_or(false);
-        manifest["sealed"] = Value::Bool(any_sealed);
-        if !any_sealed {
-            if let Some(object) = manifest.as_object_mut() {
-                object.remove("sealed_image");
-            }
-        }
-        write_json_atomic(&manifest_path, &manifest).map_err(|error| error.message)?;
-    }
-    Ok(())
-}
-
-pub fn already_baked(
-    images_dir: &Path,
-    alias: &str,
-    tag: &str,
-    agent_version: &str,
-) -> Result<Option<BakeResult>, String> {
-    if !is_safe_alias(alias) || !valid_image_tag(tag) {
-        return Ok(None);
-    }
-    let Some(manifest) = read_alias_manifest(images_dir, alias)? else {
-        return Ok(None);
-    };
-    let Some(entry) = manifest.pointer(&format!("/tags/{tag}")) else {
-        return Ok(None);
-    };
-    if entry.get("baked") != Some(&Value::Bool(true))
-        && entry.get("sealed") != Some(&Value::Bool(true))
-    {
-        return Ok(None);
-    }
-    if entry.get("sealed") == Some(&Value::Bool(true)) {
-        let recorded = entry
-            .pointer("/baked_image/agent_version")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if recorded != agent_version {
-            return Ok(None);
-        }
-        let path = images_dir.join(
-            safe_relative_image_path(entry, &["sealed_image", "path"], "sealed")
-                .map_err(|error| error.message)?,
-        );
-        if !path.is_file() {
-            return Ok(None);
-        }
-        return Ok(Some(BakeResult {
-            requested_alias: alias.to_string(),
-            canonical_alias: manifest["canonical_alias"]
-                .as_str()
-                .unwrap_or(alias)
-                .to_string(),
-            tag: tag.to_string(),
-            image_path: path,
-            agent_version: agent_version.to_string(),
-            unchanged: true,
-        }));
-    }
-    let recorded = entry
-        .pointer("/baked_image/agent_version")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if recorded != agent_version {
-        return Ok(None);
-    }
-    let path = images_dir.join(
-        safe_relative_image_path(entry, &["baked_image", "path"], "baked")
-            .map_err(|error| error.message)?,
-    );
-    if !path.is_file() {
-        return Ok(None);
-    }
-    Ok(Some(BakeResult {
-        requested_alias: alias.to_string(),
-        canonical_alias: manifest["canonical_alias"]
-            .as_str()
-            .unwrap_or(alias)
-            .to_string(),
-        tag: tag.to_string(),
-        image_path: path,
-        agent_version: agent_version.to_string(),
-        unchanged: true,
-    }))
-}
-
-/// Update alias manifests for a sealed tagged path.
-///
-/// When `digest` is `Some`, it is written without hashing the file (idempotent
-/// apply path). When `None`, the sealed raw is hashed once.
-pub fn mark_aliases_sealed(
-    images_dir: &Path,
-    sealed_path: &Path,
-    marker_path: &Path,
-    tag: &str,
-    digest: Option<&str>,
-) -> Result<(), String> {
-    if !valid_image_tag(tag) {
-        return Err(format!("invalid image tag {tag}"));
-    }
-    let aliases_directory = images_dir.join("aliases");
-    if !aliases_directory.is_dir() {
-        return Ok(());
-    }
-    let relative_sealed = sealed_path.strip_prefix(images_dir).map_err(|_| {
-        format!(
-            "sealed image {} is outside {}",
-            sealed_path.display(),
-            images_dir.display()
-        )
-    })?;
-    let expected = relative_sealed
-        .to_str()
-        .ok_or_else(|| "sealed path is not UTF-8".to_string())?
-        .to_string();
-    let digest = match digest {
-        Some(value) => value.to_string(),
-        None => hash_file(sealed_path, HashAlgorithm::Sha256).map_err(|error| error.message)?,
-    };
-    for entry in fs::read_dir(&aliases_directory)
-        .map_err(|error| format!("cannot read {}: {error}", aliases_directory.display()))?
-    {
-        let manifest_path = entry
-            .map_err(|error| format!("cannot read alias entry: {error}"))?
-            .path();
-        if manifest_path.extension().and_then(|value| value.to_str()) != Some("json") {
-            continue;
-        }
-        let bytes = fs::read(&manifest_path)
-            .map_err(|error| format!("cannot read {}: {error}", manifest_path.display()))?;
-        let mut manifest: Value = serde_json::from_slice(&bytes).map_err(|error| {
-            format!(
-                "invalid alias manifest {}: {error}",
-                manifest_path.display()
-            )
-        })?;
-        if manifest["apiVersion"] != "vzctl.dev/image-alias/v1" {
-            continue;
-        }
-        let Some(canonical) = manifest["canonical_alias"]
-            .as_str()
-            .filter(|value| is_safe_alias(value))
-        else {
-            continue;
-        };
-        if format!("sealed/{canonical}@{tag}.raw") != expected {
-            continue;
-        }
-        if !manifest.get("tags").map(Value::is_object).unwrap_or(false) {
-            manifest["tags"] = json!({});
-        }
-        let mut tag_entry = manifest["tags"]
-            .get(tag)
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        tag_entry["sealed"] = Value::Bool(true);
-        tag_entry["baked"] = Value::Bool(true);
-        tag_entry["sealed_image"] = json!({
-            "path": relative_sealed,
-            "format": "raw",
-            "sha256": digest,
-            "marker": marker_path,
-        });
-        manifest["tags"][tag] = tag_entry;
-        manifest["sealed"] = Value::Bool(true);
-        manifest["sealed_image"] = manifest["tags"][tag]["sealed_image"].clone();
-        write_json_atomic(&manifest_path, &manifest).map_err(|error| error.message)?;
-    }
-    Ok(())
-}
-
-/// Return existing sealed digest for tag without hashing, when present.
-pub fn existing_tag_sealed_digest(
-    images_dir: &Path,
-    alias: &str,
-    tag: &str,
-) -> Result<Option<String>, String> {
-    let Some(manifest) = read_alias_manifest(images_dir, alias)? else {
-        return Ok(None);
-    };
-    Ok(manifest
-        .pointer(&format!("/tags/{tag}/sealed_image/sha256"))
-        .and_then(Value::as_str)
-        .map(str::to_string))
-}
-
-pub fn valid_image_tag(tag: &str) -> bool {
-    (1..=64).contains(&tag.len())
-        && tag.bytes().enumerate().all(|(index, byte)| {
-            byte.is_ascii_alphanumeric() || (index > 0 && matches!(byte, b'.' | b'-' | b'_'))
-        })
-}
-
-fn safe_object_path(manifest: &Value) -> Result<PathBuf, PullFailure> {
-    safe_relative_image_path(manifest, &["image", "path"], "objects")
-}
-
-fn safe_relative_image_path(
-    manifest: &Value,
-    keys: &[&str],
-    required_prefix: &str,
-) -> Result<PathBuf, PullFailure> {
-    let mut value = manifest;
-    for key in keys {
-        value = &value[*key];
-    }
-    let relative = value.as_str().ok_or_else(|| {
-        PullFailure::new(
-            EXIT_IMAGE_STATE,
-            format!("alias manifest lacks {}", keys.join(".")),
-        )
-    })?;
-    let path = PathBuf::from(relative);
-    let safe = !path.is_absolute()
-        && path.starts_with(required_prefix)
-        && path
-            .components()
-            .all(|component| matches!(component, Component::Normal(_)));
-    if safe {
-        Ok(path)
-    } else {
-        Err(PullFailure::new(
-            EXIT_IMAGE_STATE,
-            "alias manifest contains an unsafe image path",
-        ))
-    }
-}
-
-fn is_safe_alias(alias: &str) -> bool {
-    !alias.is_empty()
-        && alias.chars().all(|character| {
-            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
-        })
-}
-
-fn state_error(error: io::Error) -> PullFailure {
-    PullFailure::new(EXIT_IMAGE_STATE, format!("image store: {error}"))
-}
-
 #[cfg(test)]
 mod tests {
+    use super::signature::{evaluate_gpg_status, signature_spec, UBUNTU_CLOUD_IMAGE_KEY};
     use super::*;
     use std::cell::RefCell;
     use std::collections::HashMap;
@@ -2185,20 +1293,20 @@ mod tests {
     }
 
     impl Fetcher for FakeFetcher {
-        fn text(&self, url: &str) -> Result<String, PullFailure> {
+        fn text(&self, url: &str) -> Result<String, Failure> {
             self.texts
                 .get(url)
                 .cloned()
-                .ok_or_else(|| PullFailure::new(EXIT_IMAGE_NETWORK, format!("missing {url}")))
+                .ok_or_else(|| Failure::new(EXIT_IMAGE_NETWORK, format!("missing {url}")))
         }
 
-        fn download(&self, url: &str, destination: &Path) -> Result<(), PullFailure> {
+        fn download(&self, url: &str, destination: &Path) -> Result<(), Failure> {
             *self.download_count.borrow_mut() += 1;
             fs::write(
                 destination,
-                self.downloads.get(url).ok_or_else(|| {
-                    PullFailure::new(EXIT_IMAGE_NETWORK, format!("missing {url}"))
-                })?,
+                self.downloads
+                    .get(url)
+                    .ok_or_else(|| Failure::new(EXIT_IMAGE_NETWORK, format!("missing {url}")))?,
             )
             .map_err(state_error)
         }
@@ -2392,6 +1500,108 @@ mod tests {
         assert_eq!(failure.code, EXIT_IMAGE_CHECKSUM);
         assert!(!directory.join("aliases/ubuntu-latest.json").exists());
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn ubuntu_fixture(digest: &str) -> (FakeFetcher, &'static str) {
+        let entry = catalog_entry("ubuntu-latest").unwrap();
+        let Resolver::Static {
+            url,
+            filename,
+            checksum: Checksum::Remote {
+                url: checksum_url, ..
+            },
+            ..
+        } = entry.resolver
+        else {
+            panic!("unexpected resolver")
+        };
+        (
+            FakeFetcher {
+                texts: HashMap::from([(checksum_url.to_string(), format!("{digest}  {filename}"))]),
+                downloads: HashMap::from([(url.to_string(), b"image".to_vec())]),
+                download_count: RefCell::new(0),
+            },
+            checksum_url,
+        )
+    }
+
+    #[test]
+    fn expect_digest_mismatch_fails_before_download() {
+        let (fetcher, _) = ubuntu_fixture(&"1".repeat(64));
+        let directory = temporary_directory("expect-digest");
+        let verification = PullVerification {
+            signature: SignatureMode::Off,
+            expect_digest: Some(("sha256".into(), "2".repeat(64))),
+        };
+        let failure =
+            pull_with_verification("ubuntu-latest", &directory, &fetcher, false, &verification)
+                .unwrap_err();
+        assert_eq!(failure.code, EXIT_IMAGE_CHECKSUM);
+        assert!(failure.message.contains("--expect-digest"));
+        assert_eq!(*fetcher.download_count.borrow(), 0);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn require_signature_fails_when_unverifiable() {
+        // Signature file / key are not served by the fake fetcher, so `require`
+        // must fail (also when gpg is missing) and never download the image.
+        let (fetcher, _) = ubuntu_fixture(&"1".repeat(64));
+        let directory = temporary_directory("require-sig");
+        let verification = PullVerification {
+            signature: SignatureMode::Require,
+            expect_digest: None,
+        };
+        let failure =
+            pull_with_verification("ubuntu-latest", &directory, &fetcher, false, &verification)
+                .unwrap_err();
+        assert_eq!(failure.code, EXIT_IMAGE_CHECKSUM, "{}", failure.message);
+        assert_eq!(*fetcher.download_count.borrow(), 0);
+        // Sources without a signed checksum file also fail under `require`.
+        let failure = pull_with_verification(
+            "talos-latest",
+            &directory,
+            &FakeFetcher {
+                texts: HashMap::new(),
+                downloads: HashMap::new(),
+                download_count: RefCell::new(0),
+            },
+            false,
+            &verification,
+        )
+        .unwrap_err();
+        assert_ne!(failure.code, 0);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn signature_specs_and_gpg_status_parsing() {
+        let spec =
+            signature_spec("https://cloud-images.ubuntu.com/releases/24.04/release/SHA256SUMS")
+                .unwrap();
+        assert!(spec.signature_url.ends_with("/SHA256SUMS.gpg"));
+        assert_eq!(spec.fingerprints, &[UBUNTU_CLOUD_IMAGE_KEY]);
+        assert!(
+            signature_spec("https://cloud.debian.org/images/cloud/trixie/latest/SHA512SUMS")
+                .is_none()
+        );
+        assert!(
+            signature_spec("https://evil.example/cloud-images.ubuntu.com/SHA256SUMS").is_none()
+        );
+
+        let good = format!(
+            "[GNUPG:] GOODSIG 1A5D6C4C7DB87C81 Ubuntu\n[GNUPG:] VALIDSIG {k} 2026-11-01 0 4 0 1 10 00 {k}\n",
+            k = UBUNTU_CLOUD_IMAGE_KEY
+        );
+        assert_eq!(
+            evaluate_gpg_status(&good, &[UBUNTU_CLOUD_IMAGE_KEY]).unwrap(),
+            UBUNTU_CLOUD_IMAGE_KEY
+        );
+        let foreign = "[GNUPG:] VALIDSIG AAAA 2026-11-01 0 4 0 1 10 00 BBBB\n";
+        assert!(evaluate_gpg_status(foreign, &[UBUNTU_CLOUD_IMAGE_KEY]).is_err());
+        let bad = format!("[GNUPG:] BADSIG 1A5D6C4C7DB87C81 Ubuntu\n{good}");
+        assert!(evaluate_gpg_status(&bad, &[UBUNTU_CLOUD_IMAGE_KEY]).is_err());
+        assert!(evaluate_gpg_status("", &[UBUNTU_CLOUD_IMAGE_KEY]).is_err());
     }
 
     #[test]
@@ -2820,6 +2030,7 @@ mod tests {
     #[test]
     fn progress_env_enabled_accepts_truthy_values() {
         // Isolate from ambient env in the test process.
+        let _env = crate::test_env::lock();
         let previous = std::env::var_os("VZCTL_PROGRESS");
         std::env::remove_var("VZCTL_PROGRESS");
         assert!(!progress_env_enabled());

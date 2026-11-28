@@ -380,7 +380,8 @@ fn kubernetes_status_accepts_api_defaults_inside_declared_arrays() {
 
 #[test]
 fn kubernetes_status_still_reports_array_membership_order_and_declared_field_drift() {
-    let changes: [(&str, fn(&mut Value)); 8] = [
+    type Mutation = fn(&mut Value);
+    let changes: [(&str, Mutation); 8] = [
         ("extra container", |v| {
             v[0]["spec"]["template"]["spec"]["containers"]
                 .as_array_mut()

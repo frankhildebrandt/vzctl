@@ -8,6 +8,30 @@ Issues, Labels und Milestones für **frankhildebrandt/vzctl**.
 - Machine map: [`06-github-issue-map.json`](06-github-issue-map.json)
 - Bootstrap script: [`../../scripts/bootstrap-github-issues.py`](../../scripts/bootstrap-github-issues.py)
 
+## Code Due Diligence — 28.11.2026
+
+Epic [#86](https://github.com/frankhildebrandt/vzctl/issues/86), Bericht als
+Canvas (privat). Gesamturteil 3/5, 8 Blocker. Alle Stories umgesetzt und in
+`t3/code-due-diligence` zusammengeführt.
+
+| Issue | Inhalt | Stand |
+|---|---|---|
+| #87 | Config-Writer verlustfrei, Reconciler/Terminal, clippy (F49–F56) | erledigt |
+| #88 | Stack-Trust-Boundary, CA/Ingress/OIDC, Guest-Secrets (F57–F68) | erledigt; F66 begründet belassen, F68 nur Ubuntu |
+| #89 | Swift-Daemons crash-/leak-fest (F69–F82) | erledigt |
+| #90 | Tauri-Härtung, UI-Save, Guest-Agent-Protokoll (F83–F97) | erledigt |
+| #91 | Release aus CI, Signing, Lizenz, Supply Chain (F98–F104) | erledigt; Developer-ID-Pfad ohne Secrets ungetestet |
+| #92 | Refactoring God-Files/Duplikate (F105–F108) | erledigt |
+
+Offen außerhalb des Repos: Apple-Signing-/Notary-Secrets, Branch Protection
+`main` (Checks „Build and test (macOS)“, „Guest agent (Linux, -race)“,
+„Dependency audit“), Tag-Ruleset `v*`, Private Vulnerability Reporting,
+juristische Prüfung Lizenz/DCO. Live-Abnahme mit echten Daemons/VMs steht aus
+(Stop-Timeout, SSE-Heartbeat, dns-bind-Allowlist, CSP im Tauri-Fenster).
+
+Folge-Findings: GPG-Keys für Fedora/Debian/Alpine pinnen, `serde_yaml`
+ablösen (unsafe-libyaml unmaintained), Volume-Allowlist auch für Live-`vm mount`.
+
 ## Aktueller Abschluss — 20.10.2026
 
 **65/66 abgeschlossen;0 aktive technische Restarbeit.** PR #85 gemergt,

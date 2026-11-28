@@ -13,12 +13,12 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
+use getrandom::SysRng;
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
-use rand::rngs::OsRng;
 use rsa::pkcs1::{DecodeRsaPrivateKey, EncodeRsaPrivateKey};
 use rsa::pkcs8::LineEnding;
 use rsa::traits::PublicKeyParts;
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey as RsaPrivateKey;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -218,7 +218,7 @@ fn load_or_create_keys(work_dir: &Path) -> Result<(EncodingKey, Value, String), 
         std::fs::read_to_string(&key_path)
             .map_err(|e| format!("read {}: {e}", key_path.display()))?
     } else {
-        let mut rng = OsRng;
+        let mut rng = SysRng;
         let private =
             RsaPrivateKey::new(&mut rng, 2048).map_err(|e| format!("generate rsa key: {e}"))?;
         let pem = private
@@ -243,8 +243,8 @@ fn load_or_create_keys(work_dir: &Path) -> Result<(EncodingKey, Value, String), 
         hasher.update(pem.as_bytes());
         format!("{:x}", hasher.finalize())[..16].to_string()
     };
-    let n = URL_SAFE_NO_PAD.encode(private.n().to_bytes_be());
-    let e = URL_SAFE_NO_PAD.encode(private.e().to_bytes_be());
+    let n = URL_SAFE_NO_PAD.encode(private.n().to_be_bytes_trimmed_vartime());
+    let e = URL_SAFE_NO_PAD.encode(private.e().to_be_bytes_trimmed_vartime());
     let jwks = json!({
         "keys": [{
             "kty": "RSA",

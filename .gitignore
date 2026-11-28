@@ -45,3 +45,6 @@ spikes/g0/.build/
 .idea/
 .vscode/
 *.swp
+
+# Stack config mutation lock (vzctl stack …)
+.hypernetwork.config.yaml.lock

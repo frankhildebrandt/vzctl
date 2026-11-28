@@ -74,13 +74,13 @@ pub(super) fn delete_vm(id: &str, force: bool, socket_path: &Path) -> Result<Val
     let bundle = bundle_path(id);
     let manifest = match read_manifest(&bundle) {
         Ok(manifest) => Some(manifest),
-        Err(failure) if force && failure.code == EXIT_INVALID => None,
+        Err(failure) if force && failure.code == EXIT_INVALID_INPUT => None,
         Err(failure) => return Err(failure),
     };
     if let Some(manifest) = &manifest {
         if manifest["managed-by"] != "vzctl" {
             return Err(Failure::new(
-                EXIT_INVALID,
+                EXIT_INVALID_INPUT,
                 format!(
                     "refusing to delete unmanaged VM bundle {}",
                     bundle.display()
@@ -158,10 +158,8 @@ pub(super) fn delete_vm(id: &str, force: bool, socket_path: &Path) -> Result<Val
             Failure::new(EXIT_VM_DISK, format!("purge {}: {error}", bundle.display()))
         })?;
         true
-    } else if manifest.is_some() {
-        true
     } else {
-        false
+        manifest.is_some()
     };
 
     let message = if purged {
@@ -197,7 +195,7 @@ pub(super) fn delete_vm(id: &str, force: bool, socket_path: &Path) -> Result<Val
 }
 
 pub(super) fn map_network_failure(failure: Failure) -> Failure {
-    if failure.code == EXIT_VM_OP {
+    if failure.code == EXIT_OPERATION {
         Failure::new(EXIT_NETWORK, failure.message)
     } else {
         failure
@@ -303,7 +301,7 @@ pub(super) fn agent_upgrade_vm(
     };
     if targets.is_empty() {
         return Err(Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             "no running VMs selected for guest utils upgrade",
         ));
     }
@@ -350,7 +348,7 @@ pub(super) fn wait_stopped(vm_id: &str, socket_path: &Path) -> Result<(), Failur
         }
         if Instant::now() >= deadline {
             return Err(Failure::new(
-                EXIT_VM_OP,
+                EXIT_OPERATION,
                 format!("VM {vm_id} did not stop before timeout"),
             ));
         }

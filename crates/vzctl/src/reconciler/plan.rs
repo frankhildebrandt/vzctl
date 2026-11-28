@@ -4,7 +4,7 @@ pub(super) fn load_config(path: &Path) -> Result<Environment, Failure> {
     let path = config::config_path(path);
     config::validate_path(&path).map_err(|issues| {
         Failure::new(
-            EXIT_INVALID,
+            EXIT_INVALID_INPUT,
             issues
                 .iter()
                 .map(|issue| format!("{}: {}", issue.path, issue.message))
@@ -20,7 +20,7 @@ pub(super) fn desired_resources(environment: &Environment) -> Result<Vec<Resourc
     let stack = stack_id(environment);
     let mut add = |kind: &str, name: &str, spec: Value, state: &str| -> Result<(), Failure> {
         let spec = serde_json::to_string(&spec).map_err(|error| {
-            Failure::new(EXIT_STEP, format!("serialize desired state: {error}"))
+            Failure::new(EXIT_OPERATION, format!("serialize desired state: {error}"))
         })?;
         resources.push(Resource {
             kind: kind.to_string(),
@@ -119,11 +119,14 @@ pub(super) fn actual_resources(state: &Value) -> Result<Vec<Resource>, Failure> 
 }
 
 pub(super) fn journal_context(state: &Value) -> Result<(Mode, bool), Failure> {
-    let payload = state["journal"]["payload"]
-        .as_str()
-        .ok_or_else(|| Failure::new(EXIT_INCOMPLETE, "incomplete journal has no payload"))?;
+    let payload = state["journal"]["payload"].as_str().ok_or_else(|| {
+        Failure::new(EXIT_INCOMPLETE_JOURNAL, "incomplete journal has no payload")
+    })?;
     let payload: Value = serde_json::from_str(payload).map_err(|error| {
-        Failure::new(EXIT_INCOMPLETE, format!("invalid journal payload: {error}"))
+        Failure::new(
+            EXIT_INCOMPLETE_JOURNAL,
+            format!("invalid journal payload: {error}"),
+        )
     })?;
     let mode = match payload["mode"].as_str() {
         Some("up") => Mode::Up,
@@ -131,13 +134,13 @@ pub(super) fn journal_context(state: &Value) -> Result<(Mode, bool), Failure> {
         Some("down") => Mode::Down,
         Some(other) => {
             return Err(Failure::new(
-                EXIT_INCOMPLETE,
+                EXIT_INCOMPLETE_JOURNAL,
                 format!("cannot resume journal mode {other}"),
             ))
         }
         None => {
             return Err(Failure::new(
-                EXIT_INCOMPLETE,
+                EXIT_INCOMPLETE_JOURNAL,
                 "incomplete journal has no mode",
             ))
         }
@@ -310,7 +313,7 @@ pub(super) fn dependency_order(vms: &BTreeMap<String, VmConfig>) -> Result<Vec<S
             return Ok(());
         }
         if !visiting.insert(name.to_string()) {
-            return Err(Failure::new(EXIT_INVALID, "VM dependency cycle"));
+            return Err(Failure::new(EXIT_INVALID_INPUT, "VM dependency cycle"));
         }
         for dependency in &vms[name].depends_on {
             visit(dependency, vms, visiting, visited, result)?;
@@ -340,7 +343,7 @@ pub(super) fn desired_hash(
     // Hash the whole parsed document as well as file fingerprints. New config fields
     // are covered automatically, even before they gain a dedicated plan resource.
     let bytes = serde_json::to_vec(&(environment, resources))
-        .map_err(|error| Failure::new(EXIT_STEP, format!("hash desired state: {error}")))?;
+        .map_err(|error| Failure::new(EXIT_OPERATION, format!("hash desired state: {error}")))?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 

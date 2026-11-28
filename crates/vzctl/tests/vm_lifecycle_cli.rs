@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
@@ -21,7 +21,7 @@ fn state_directory() -> PathBuf {
     path
 }
 
-fn write_bundle(state: &PathBuf, id: &str, roles: &[&str]) {
+fn write_bundle(state: &Path, id: &str, roles: &[&str]) {
     let bundle = state.join("vms").join(id);
     fs::create_dir_all(&bundle).unwrap();
     fs::write(

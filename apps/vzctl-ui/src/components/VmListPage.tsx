@@ -50,8 +50,8 @@ export function VmListPage() {
     queryFn: listProjects,
   });
 
-  const projects = projectsQuery.data ?? [];
-  const vms = listQuery.data ?? [];
+  const projects = useMemo(() => projectsQuery.data ?? [], [projectsQuery.data]);
+  const vms = useMemo(() => listQuery.data ?? [], [listQuery.data]);
 
   const statusQueries = useQueries({
     queries: projects.map((project) => ({
@@ -86,21 +86,27 @@ export function VmListPage() {
   );
 
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     void (async () => {
       try {
         const { invoke } = await import("@tauri-apps/api/core");
         await invoke("subscribe_events");
-        unlisten = await listen<VzctlEvent>("vzctl-event", (event) => {
+        if (disposed) return;
+        const stop = await listen<VzctlEvent>("vzctl-event", (event) => {
           if (event.payload?.type?.startsWith("vm.")) {
             void queryClient.invalidateQueries({ queryKey: vmKeys.all });
           }
         });
+        // Unmounted while `listen` was pending: release immediately.
+        if (disposed) stop();
+        else unlisten = stop;
       } catch {
         // events optional when supervisor is down
       }
     })();
     return () => {
+      disposed = true;
       unlisten?.();
     };
   }, [queryClient]);

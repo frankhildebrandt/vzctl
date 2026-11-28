@@ -4,7 +4,11 @@ description="vzctl virtio-vsock guest agent"
 command="/usr/local/sbin/vzctl-agent"
 command_args="--port 21950 --token-file /var/lib/vzctl/agent.token"
 command_user="vzctl-agent:vzctl-agent"
-command_background="yes"
+# supervise-daemon restarts the agent when it crashes (parity with the
+# systemd unit's Restart=on-failure). Do not combine with command_background.
+supervisor="supervise-daemon"
+respawn_delay=2
+respawn_max=0
 pidfile="/run/vzctl-agent.pid"
 
 depend() {

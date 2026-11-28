@@ -22,7 +22,7 @@ pub(crate) fn assess_with_host_memory(
     let mut warnings = Vec::new();
     let requested = environment.spec.vms.values().fold(0u64, |sum, vm| {
         let memory = match vm.memory.as_deref() {
-            Some(value) => match crate::parse_memory_mib(value) {
+            Some(value) => match crate::vm_create::parse_memory_mib(value) {
                 Ok(memory) => memory,
                 Err(_) => {
                     warnings.push("RAM-Budget unvollständig: ungültige VM-Speicherangabe.".into());
@@ -58,6 +58,7 @@ pub(crate) fn assess_with_host_memory(
 pub(crate) fn host_memory_mib() -> Option<u64> {
     let mut bytes = 0u64;
     let mut size = std::mem::size_of::<u64>();
+    // SAFETY: `bytes`/`size` are live, correctly sized out-parameters for hw.memsize (u64); the name is a NUL-terminated C literal.
     let result = unsafe {
         libc::sysctlbyname(
             c"hw.memsize".as_ptr(),
