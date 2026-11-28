@@ -8,7 +8,6 @@ mod edge;
 use edge::{valid_probe_url, validate_certs_ingress_oidc, validate_observability};
 use ipnet::Ipv4Net;
 use jsonschema::error::ValidationErrorKind;
-use jsonschema::JSONSchema;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -59,26 +58,27 @@ pub(crate) fn validate_source_with_base(
     })?;
 
     let schema = json_schema();
-    let compiled = JSONSchema::compile(&schema).map_err(|error| {
+    let compiled = jsonschema::validator_for(&schema).map_err(|error| {
         vec![ValidationIssue::new(
             "$",
             format!("internal hypernetwork schema error: {error}"),
             "schema",
         )]
     })?;
-    if let Err(errors) = compiled.validate(&document) {
-        let mut issues = errors
-            .map(|error| {
-                let mut path = pointer_to_json_path(&error.instance_path.to_string());
-                if let ValidationErrorKind::Required { property } = &error.kind {
-                    if let Some(property) = property.as_str() {
-                        path.push('.');
-                        path.push_str(property);
-                    }
+    let mut issues = compiled
+        .iter_errors(&document)
+        .map(|error| {
+            let mut path = pointer_to_json_path(&error.instance_path().to_string());
+            if let ValidationErrorKind::Required { property } = error.kind() {
+                if let Some(property) = property.as_str() {
+                    path.push('.');
+                    path.push_str(property);
                 }
-                ValidationIssue::new(path, error.to_string(), "schema")
-            })
-            .collect::<Vec<_>>();
+            }
+            ValidationIssue::new(path, error.to_string(), "schema")
+        })
+        .collect::<Vec<_>>();
+    if !issues.is_empty() {
         sort_and_deduplicate(&mut issues);
         return Err(issues);
     }
