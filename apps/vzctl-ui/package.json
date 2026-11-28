@@ -2,6 +2,7 @@
   "name": "vzctl-ui",
   "private": true,
   "version": "0.3.0-alpha4",
+  "license": "SEE LICENSE IN ../../LICENSE",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -32,7 +33,7 @@
     "react-hook-form": "^7.83.0",
     "tslib": "2.8.1",
     "yaml": "^2.9.0",
-    "zod": "^4.4.3",
+    "zod": "^4.6.7",
     "zustand": "^5.0.14"
   },
   "devDependencies": {
@@ -48,7 +49,7 @@
     "eslint": "^9.39.5",
     "eslint-plugin-react-hooks": "^5.2.0",
     "globals": "^17.14.0",
-    "happy-dom": "^20.11.1",
+    "happy-dom": "^21.0.4",
     "jsdom": "^29.1.1",
     "typescript": "^5.8.3",
     "typescript-eslint": "^8.74.0",

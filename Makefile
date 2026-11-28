@@ -5,6 +5,7 @@ SWIFT ?= swift
 SWIFT_FLAGS ?=
 VZCTL_TEST_CLI ?= $(abspath $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR),target))/debug/vzctl
 GO ?= go
+GO_TEST_FLAGS ?=
 NPM ?= npm
 PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
@@ -31,6 +32,8 @@ QEMU_IMG_LIBEXEC := $(STATE_DIR)/libexec/qemu-img
 	validate validate-edge-dmz validate-k3s \
 	smoke-split-dns \
 	ui-install ui-dev ui-build ui-check package \
+	third-party-licenses check-third-party-licenses corresponding-source \
+	lint clippy clippy-tauri vet-agent test-tauri audit \
 	install clean
 
 help: ## Verfügbare Targets anzeigen
@@ -54,19 +57,18 @@ ui-check: ## UI installieren, Lint/Typen/Unit/E2E und Tauri prüfen
 	$(NPM) --prefix apps/vzctl-ui run lint
 	$(NPM) --prefix apps/vzctl-ui test
 	$(NPM) --prefix apps/vzctl-ui run build
-	cd apps/vzctl-ui && npx --no-install playwright install chromium webkit
+	cd apps/vzctl-ui && for attempt in 1 2 3; do \
+		npx --no-install playwright install chromium webkit && exit 0; \
+		echo "playwright install failed (attempt $$attempt), retrying" >&2; sleep $$((attempt * 10)); \
+	done; exit 1
 	$(NPM) --prefix apps/vzctl-ui run test:e2e
 	$(NPM) --prefix apps/vzctl-ui run test:e2e:bundle
 	$(CARGO) check --manifest-path apps/vzctl-ui/src-tauri/Cargo.toml
 
-release: ## Release-Binaries bauen und ad-hoc signieren
+release: ## Release-Binaries bauen und signieren (Developer ID via APPLE_SIGNING_IDENTITY, sonst ad hoc)
 	$(CARGO) build --workspace --release
 	$(SWIFT) build $(SWIFT_FLAGS) --package-path daemon --configuration release
-	codesign --force --sign - --entitlements daemon/VzHelper.entitlements daemon/.build/release/vz-helper
-	codesign --force --sign - --entitlements daemon/VzHelper.entitlements daemon/.build/release/vz-supervisor
-	codesign --force --sign - --entitlements daemon/VzHelper.entitlements daemon/.build/release/vz-net
-	codesign --force --sign - daemon/.build/release/vz-edge
-	codesign --force --sign - daemon/.build/release/vz-dns-bind
+	scripts/sign-macos.sh binaries
 
 vendor: vendor-caddy vendor-dex vendor-qemu-img ## Caddy-, Dex- und qemu-img-Binaries fetchen
 
@@ -76,8 +78,18 @@ vendor-caddy: ## Gepinntes Caddy-Binary nach daemon/Vendor/caddy/
 vendor-dex: ## Gepinntes Dex-Binary nach daemon/Vendor/dex/
 	./scripts/fetch-dex.sh
 
-vendor-qemu-img: ## Relokierbares qemu-img nach daemon/Vendor/qemu-img/
+vendor-qemu-img: ## Relokierbares qemu-img nach daemon/Vendor/qemu-img/ (Release: QEMU_IMG_BUILD=source)
 	./scripts/fetch-qemu-img.sh
+
+corresponding-source: ## GPL/LGPL-Quellarchiv für qemu-img + dylibs nach dist/ (braucht RELEASE_TAG)
+	./scripts/corresponding-source.sh "$(RELEASE_TAG)"
+
+third-party-licenses: ## dist/THIRD_PARTY_LICENSES aus Cargo/npm/Go erzeugen (braucht npm ci)
+	@mkdir -p dist
+	python3 scripts/third-party-licenses.py --output dist/THIRD_PARTY_LICENSES
+
+check-third-party-licenses: ## Lizenz-Metadaten aller ausgelieferten Dependencies prüfen
+	python3 scripts/third-party-licenses.py --check
 
 install-vendor: ## Vendor-Binaries nach Application Support/vzctl kopieren
 	@mkdir -p "$(RUNTIME_BIN)"
@@ -146,8 +158,32 @@ test-daemon: build-cli ## Swift- und Daemon-Script-Tests mit echtem CLI-Vertrag 
 	VZCTL_TEST_CLI="$(VZCTL_TEST_CLI)" $(SWIFT) test $(SWIFT_FLAGS) --disable-xctest --enable-swift-testing --package-path daemon
 	daemon/scripts/test-stop-vz-helpers.sh
 
-test-agent: ## Guest-Agent-Tests ausführen
-	$(GO) test -C guest-agent ./...
+test-agent: ## Guest-Agent-Tests ausführen (GO_TEST_FLAGS=-race in CI)
+	$(GO) test -C guest-agent $(GO_TEST_FLAGS) ./...
+
+vet-agent: ## go vet für den Guest-Agent (Linux-Target)
+	GOOS=linux $(GO) vet -C guest-agent ./...
+
+clippy: ## Rust-Workspace mit clippy -D warnings prüfen
+	$(CARGO) clippy --workspace --all-targets -- -D warnings
+
+clippy-tauri: ## Tauri-Crate mit clippy -D warnings prüfen
+	$(CARGO) clippy --manifest-path apps/vzctl-ui/src-tauri/Cargo.toml --all-targets -- -D warnings
+
+test-tauri: ## Tauri-Crate-Tests ausführen
+	$(CARGO) test --manifest-path apps/vzctl-ui/src-tauri/Cargo.toml
+
+lint: clippy clippy-tauri vet-agent ## clippy (Workspace + Tauri), go vet und UI-ESLint
+	$(NPM) --prefix apps/vzctl-ui run lint
+
+audit: ## cargo audit/deny (Workspace + Tauri), npm audit (UI + Docs), govulncheck
+	cargo audit
+	cargo audit --file apps/vzctl-ui/src-tauri/Cargo.lock
+	cargo deny --locked check
+	cargo deny --locked --manifest-path apps/vzctl-ui/src-tauri/Cargo.toml --config deny.toml check
+	$(NPM) --prefix apps/vzctl-ui audit --audit-level=moderate
+	$(NPM) --prefix apps/docs audit --audit-level=moderate
+	cd guest-agent && GOOS=linux govulncheck ./...
 
 GO_LINUX_IMAGE ?= golang:1.23
 
@@ -189,12 +225,15 @@ ui-install: ## Tauri-UI npm-Dependencies installieren
 ui-dev: ui-install ## Tauri-UI im Dev-Modus starten (braucht vzctl auf PATH)
 	cd apps/vzctl-ui && $(NPM) run tauri:dev
 
-ui-build: ui-install ## Tauri-UI als Release-App bauen
+ui-build: ui-install ## Tauri-UI als Release-App bauen (bündelt dist/THIRD_PARTY_LICENSES, falls erzeugt)
 	cd apps/vzctl-ui && $(NPM) run tauri:build -- --bundles app
-	@if [ -z "$${APPLE_SIGNING_IDENTITY:-}" ]; then codesign --force --sign - apps/vzctl-ui/src-tauri/target/release/bundle/macos/vzctl.app; fi
-	codesign --verify --deep --strict apps/vzctl-ui/src-tauri/target/release/bundle/macos/vzctl.app
+	@if [ -f dist/THIRD_PARTY_LICENSES ]; then \
+		install -m 644 dist/THIRD_PARTY_LICENSES "$(TAURI_APP)/Contents/Resources/THIRD_PARTY_LICENSES"; \
+	fi
+	scripts/sign-macos.sh app "$(TAURI_APP)"
 
-package: release ui-build vendor ## tar.gz + .pkg + .dmg unter dist/ erzeugen
+package: release third-party-licenses ui-build vendor ## tar.gz + .pkg + .dmg unter dist/ erzeugen
+	scripts/sign-macos.sh vendor
 	RELEASE_TAG="$(RELEASE_TAG)" ./scripts/package-macos.sh
 
 clean: ## Rust- und Swift-Build-Artefakte entfernen

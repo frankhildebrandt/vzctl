@@ -1,0 +1,5 @@
+# Pinned toolchain for local builds and CI (keep rust-version in the crates in sync).
+[toolchain]
+channel = "1.96.0"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

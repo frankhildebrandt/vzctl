@@ -1,90 +1,288 @@
 name: Release
 
+# Releases are built and published only by this workflow (docs/specs/macos-packaging-v1.md).
+# Re-running it for the same tag is idempotent: assets are re-uploaded with --clobber.
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to (re)build, e.g. v0.3.0-alpha5"
+        required: true
+        type: string
 
-permissions:
-  contents: write
+permissions: {}
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+  HOMEBREW_NO_ENV_HINTS: "1"
+  VZCTL_RELEASE: "1"
 
 jobs:
-  release:
-    name: Build and publish
+  build:
+    name: Build, sign and attest
     runs-on: macos-26
-    timeout-minutes: 90
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      signing: ${{ steps.signing.outputs.mode }}
+      notarized: ${{ steps.signing.outputs.notarized }}
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
+      - name: Validate tag
+        run: |
+          case "${RELEASE_TAG}" in
+            v[0-9]*) ;;
+            *) echo "::error::release tag must look like v<semver>, got ${RELEASE_TAG}"; exit 1 ;;
+          esac
+          case "${RELEASE_TAG}" in
+            *[!A-Za-z0-9._+-]*) echo "::error::invalid characters in ${RELEASE_TAG}"; exit 1 ;;
+          esac
+
+      - name: Checkout tag
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           # macOS 26 dyld requires LC_UUID; Go <1.24 omits it → abort trap in tests.
           go-version: "1.26.x"
           cache: false
 
       - name: Setup Node
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: apps/vzctl-ui/package-lock.json
+          # No dependency cache in the release job: build from the lockfiles only.
 
-      - name: Prepare strict X.509 verification
+      - name: Rust toolchain (rust-toolchain.toml)
         run: |
-          brew install openssl@3
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+
+      - name: Build tools (OpenSSL for tests, meson/ninja/glib for qemu-img)
+        run: |
+          for formula in openssl@3 meson ninja pkg-config glib; do
+            brew list --versions "${formula}" >/dev/null 2>&1 || brew install "${formula}"
+          done
           openssl_prefix="$(brew --prefix openssl@3)"
-          "${openssl_prefix}/bin/openssl" version
           printf 'VZCTL_TEST_OPENSSL=%s/bin/openssl\n' "${openssl_prefix}" >> "$GITHUB_ENV"
 
-      - name: CI
+      - name: CI gates
         env:
           RUSTFLAGS: "-D warnings"
           SWIFT_FLAGS: "-Xswiftc -warnings-as-errors"
-        run: make ci
+        run: make ci lint
 
-      - name: Build release binaries
+      - name: Detect signing mode
+        id: signing
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+        run: |
+          if [ -n "${APPLE_CERTIFICATE}" ] && [ -n "${APPLE_SIGNING_IDENTITY}" ]; then
+            echo "mode=developer-id" >> "$GITHUB_OUTPUT"
+            if [ -n "${APPLE_API_KEY}" ] || [ -n "${APPLE_ID}" ]; then
+              echo "notarized=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "notarized=false" >> "$GITHUB_OUTPUT"
+              echo "::warning title=NOT notarized::No notary credentials; artefacts are Developer-ID signed but not notarized."
+            fi
+          else
+            echo "mode=adhoc" >> "$GITHUB_OUTPUT"
+            echo "notarized=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=UNSIGNED (ad-hoc) release::Signing secrets are missing. This release is ad-hoc signed, has no hardened runtime and is not notarized. Gatekeeper blocks it on other Macs."
+          fi
+
+      - name: Import signing certificates
+        if: steps.signing.outputs.mode == 'developer-id'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_INSTALLER_SIGNING_IDENTITY: ${{ secrets.APPLE_INSTALLER_SIGNING_IDENTITY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          keychain="${RUNNER_TEMP}/vzctl-signing.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          security create-keychain -p "${keychain_password}" "${keychain}"
+          security set-keychain-settings -lut 21600 "${keychain}"
+          security unlock-keychain -p "${keychain_password}" "${keychain}"
+          certificate="${RUNNER_TEMP}/vzctl-signing.p12"
+          printf '%s' "${APPLE_CERTIFICATE}" | base64 --decode > "${certificate}"
+          security import "${certificate}" -k "${keychain}" -P "${APPLE_CERTIFICATE_PASSWORD}" \
+            -T /usr/bin/codesign -T /usr/bin/pkgbuild -T /usr/bin/productsign
+          rm -f "${certificate}"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${keychain_password}" "${keychain}" >/dev/null
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "${keychain}" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "${keychain}"
+          {
+            echo "APPLE_SIGNING_IDENTITY=${APPLE_SIGNING_IDENTITY}"
+            echo "APPLE_INSTALLER_SIGNING_IDENTITY=${APPLE_INSTALLER_SIGNING_IDENTITY}"
+            echo "VZCTL_SIGNING_KEYCHAIN=${keychain}"
+          } >> "$GITHUB_ENV"
+          if [ -n "${APPLE_API_KEY_P8}" ]; then
+            key_path="${RUNNER_TEMP}/vzctl-notary.p8"
+            printf '%s' "${APPLE_API_KEY_P8}" | base64 --decode > "${key_path}"
+            chmod 600 "${key_path}"
+            echo "APPLE_API_KEY_PATH=${key_path}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build and sign release binaries
         run: make release
 
-      - name: Build UI app
+      - name: Third-party notices
+        run: make third-party-licenses
+
+      - name: Build and sign UI app
         run: make ui-build
 
-      - name: Build vendored runtime dependencies (no installation)
+      - name: Build vendored runtime dependencies (pinned; qemu-img from source)
+        env:
+          QEMU_IMG_BUILD: source
         run: |
-          brew install qemu
           make vendor
+          scripts/sign-macos.sh vendor
+          scripts/sign-macos.sh verify
+
+      - name: Notarize app
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: scripts/sign-macos.sh notarize apps/vzctl-ui/src-tauri/target/release/bundle/macos/vzctl.app
 
       - name: Package tar.gz / pkg / dmg
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
         run: ./scripts/package-macos.sh
 
-      - name: Upload workflow artifact
-        uses: actions/upload-artifact@v6
+      - name: Notarize pkg and dmg
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          shopt -s nullglob
+          scripts/sign-macos.sh notarize dist/*.pkg dist/*.dmg
+          # Stapling changed the files: refresh their checksums.
+          for file in dist/*.pkg dist/*.dmg; do
+            shasum -a 256 "${file}" > "${file}.sha256"
+          done
+
+      - name: Corresponding source (GPL/LGPL)
+        run: make corresponding-source RELEASE_TAG="${RELEASE_TAG}"
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          shasum -a 256 ./*.tar.gz ./*.pkg ./*.dmg | sed 's| \./| |' > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Attest build provenance
+        # Artifact attestations need a public repository or GitHub Enterprise Cloud.
+        continue-on-error: ${{ github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          name: vzctl-${{ github.ref_name }}-darwin-arm64
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.pkg
+            dist/*.dmg
+
+      - name: Remove signing keychain
+        if: always()
+        run: |
+          if [ -n "${VZCTL_SIGNING_KEYCHAIN:-}" ]; then
+            security delete-keychain "${VZCTL_SIGNING_KEYCHAIN}" || true
+          fi
+          if [ -n "${APPLE_API_KEY_PATH:-}" ]; then
+            rm -f "${APPLE_API_KEY_PATH}"
+          fi
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: vzctl-${{ env.RELEASE_TAG }}-darwin-arm64
           path: |
             dist/*.tar.gz
             dist/*.pkg
             dist/*.dmg
             dist/*.sha256
+            dist/SHA256SUMS
           if-no-files-found: error
 
-      - name: Create GitHub release
+  publish:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download artefacts
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: vzctl-${{ env.RELEASE_TAG }}-darwin-arm64
+          path: dist
+
+      - name: Create or update release (idempotent)
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SIGNING: ${{ needs.build.outputs.signing }}
+          NOTARIZED: ${{ needs.build.outputs.notarized }}
         run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(dist/*.tar.gz dist/*.pkg dist/*.dmg dist/*.sha256 dist/SHA256SUMS)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "::error::no release assets"
+            exit 1
+          fi
+          notes="Built by the Release workflow from ${RELEASE_TAG} (${GITHUB_SHA}). Signing: ${SIGNING}; notarized: ${NOTARIZED}. The corresponding source of the bundled GPL/LGPL components is the *-corresponding-source.tar.gz asset."
+          if [ "${SIGNING}" != "developer-id" ]; then
+            notes="> [!WARNING]
+          > UNSIGNED (ad-hoc) build: no Developer ID signature, no hardened runtime, not notarized.
+
+          ${notes}"
+          fi
           release_flags=()
-          if [[ "${GITHUB_REF_NAME#v}" == *-* ]]; then
+          if [[ "${RELEASE_TAG#v}" == *-* ]]; then
             release_flags+=(--prerelease)
           fi
-          gh release create "${GITHUB_REF_NAME}" \
-            dist/*.tar.gz \
-            dist/*.pkg \
-            dist/*.dmg \
-            dist/*.sha256 \
-            --generate-notes \
-            --title "${GITHUB_REF_NAME}" \
-            "${release_flags[@]}"
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            echo "release ${RELEASE_TAG} exists; re-uploading assets"
+          else
+            gh release create "${RELEASE_TAG}" \
+              --verify-tag \
+              --draft \
+              --title "${RELEASE_TAG}" \
+              --notes "${notes}" \
+              --generate-notes \
+              "${release_flags[@]}"
+          fi
+          gh release upload "${RELEASE_TAG}" "${assets[@]}" --clobber
+          if [ "$(gh release view "${RELEASE_TAG}" --json isDraft --jq .isDraft)" = "true" ]; then
+            gh release edit "${RELEASE_TAG}" --draft=false
+          fi

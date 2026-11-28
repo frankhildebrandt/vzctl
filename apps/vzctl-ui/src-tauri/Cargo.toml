@@ -4,6 +4,8 @@ version = "0.3.0-alpha4"
 description = "vzctl Tauri UI — REST control-plane client"
 authors = ["vzctl"]
 edition = "2021"
+rust-version = "1.96"
+license-file = "../../../LICENSE"
 publish = false
 
 # Standalone package — not part of the repo Cargo workspace.
