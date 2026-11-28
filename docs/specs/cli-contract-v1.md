@@ -668,6 +668,21 @@ dem Exec nutzen Exit `24` / `3`. Siehe [`docs/docker.md`](../docker.md).
 `host_port`, `guest_ip`, `guest_port`, `vm_id`, `state`, `source`. Siehe
 [`docs/ports.md`](../ports.md).
 
+#### `vzctl dns install-bind-helper` — Quellprüfung (F67)
+
+Läuft als root und kopiert `vz-dns-bind` nach `/usr/local/libexec/vzctl/`.
+Quelle nur: neben dem kanonischen `vzctl`-Binary, `/usr/local/bin` oder
+`/opt/homebrew/bin` (keine CWD-relativen oder `$HOME`-Pfade mehr);
+`VZCTL_DNS_BIND_BIN` muss absolut sein und erzeugt eine Warnung. Vor dem
+Aktivieren: Quelle (kanonisch) und Verzeichnis gehören root oder der
+`allow-uid` und sind nicht group/world-writable; die Bytes werden **einmal**
+gelesen, 0700 im root-eigenen libexec-Verzeichnis gestaged, dort geprüft
+(Mach-O, `codesign --verify --strict`, Identifier `vz-dns-bind`/`vz-dns-bind-*`,
+optional `VZCTL_DNS_BIND_SHA256`) und atomar umbenannt. Der SHA-256 wird auf
+stderr ausgegeben. Mit Ad-hoc-Signaturen gibt es keine Team-ID; die Prüfung
+erkennt Manipulation/Austausch, ersetzt aber keine Developer-ID-Signatur.
+
+
 ### `vzctl services status|start|stop|restart`
 
 ```bash
