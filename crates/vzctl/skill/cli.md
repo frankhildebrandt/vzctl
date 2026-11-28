@@ -90,7 +90,7 @@ Prefer the YAML + apply. Imperative create is for one-off VMs:
 ```bash
 vzctl vm create <id> --from <sealed> --disk <GiB> [--cpus N] [--memory SIZE] \
   [--network name] [--role router|docker] [--cloud-init PATH] [--project P] \
-  [--root-password <secret>]
+  [--root-password-file PATH | --root-password-stdin]
 vzctl vm list|start|stop|restart|delete|inspect|logs|ps|services <id>
 vzctl vm modify <id> [--cpus N] [--memory SIZE]   # no hotplug; restart needed
 vzctl vm exec <id> [-it] [--cwd PATH] [--env K=V]... -- <cmd> [args...]

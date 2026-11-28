@@ -257,7 +257,7 @@ vzctl vm — imperative VM lifecycle (prefer YAML + apply for stacks)
 
   create <id> --from <sealed> --disk <GiB> [--cpus N] [--memory SIZE]
        [--network name] [--role router|docker] [--cloud-init PATH]
-       [--project P] [--root-password <secret>] [--mount tag=…,source=…,target=…[,ro]]
+       [--project P] [--root-password-file PATH|--root-password-stdin] [--mount tag=…,source=…,target=…[,ro]]
   list [--format human|json]
   start|stop|restart|delete|inspect <id>
   stop <id> [--wait true|false]

@@ -70,6 +70,51 @@ pub(crate) fn vm_create_command(args: Vec<String>) -> ExitCode {
     }
 }
 
+fn set_root_password(slot: &mut Option<String>, value: String) -> Result<(), VmCreateFailure> {
+    if slot.is_some() {
+        return Err(VmCreateFailure::new(
+            EXIT_USAGE,
+            "root password given more than once (--root-password, --root-password-file, --root-password-stdin)",
+        ));
+    }
+    if value.is_empty() {
+        return Err(VmCreateFailure::new(
+            EXIT_INVALID_INPUT,
+            "root password must not be empty",
+        ));
+    }
+    if value.contains('\n') || value.contains('\r') {
+        return Err(VmCreateFailure::new(
+            EXIT_INVALID_INPUT,
+            "root password must be a single line",
+        ));
+    }
+    *slot = Some(value);
+    Ok(())
+}
+
+/// Strip one trailing newline (`echo pw > file`, `printf 'pw\n' |`).
+fn trim_password_line(mut value: String) -> String {
+    if value.ends_with('\n') {
+        value.pop();
+        if value.ends_with('\r') {
+            value.pop();
+        }
+    }
+    value
+}
+
+fn read_password_stdin() -> Result<String, VmCreateFailure> {
+    let mut value = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut value).map_err(|error| {
+        VmCreateFailure::new(
+            EXIT_INVALID_INPUT,
+            format!("cannot read root password from stdin: {error}"),
+        )
+    })?;
+    Ok(value)
+}
+
 pub(crate) fn parse_vm_create_options(
     args: impl Iterator<Item = String>,
 ) -> Result<VmCreateOptions, VmCreateFailure> {
@@ -199,13 +244,30 @@ pub(crate) fn parse_vm_create_options(
                 let value = args.next().ok_or_else(|| {
                     VmCreateFailure::new(EXIT_USAGE, "--root-password requires a password")
                 })?;
-                if value.is_empty() {
-                    return Err(VmCreateFailure::new(
-                        EXIT_INVALID_INPUT,
-                        "--root-password must not be empty",
-                    ));
-                }
-                root_password = Some(value);
+                eprintln!(
+                    "warning: --root-password exposes the password in argv/process listings and is deprecated; use --root-password-file <path> or --root-password-stdin"
+                );
+                set_root_password(&mut root_password, value)?;
+            }
+            "--root-password-file" => {
+                let path = args.next().ok_or_else(|| {
+                    VmCreateFailure::new(EXIT_USAGE, "--root-password-file requires a path")
+                })?;
+                let value = if path == "-" {
+                    read_password_stdin()?
+                } else {
+                    std::fs::read_to_string(&path).map_err(|error| {
+                        VmCreateFailure::new(
+                            EXIT_INVALID_INPUT,
+                            format!("cannot read --root-password-file {path}: {error}"),
+                        )
+                    })?
+                };
+                set_root_password(&mut root_password, trim_password_line(value))?;
+            }
+            "--root-password-stdin" => {
+                let value = read_password_stdin()?;
+                set_root_password(&mut root_password, trim_password_line(value))?;
             }
             "--format" => {
                 let value = args.next().ok_or_else(|| {
@@ -228,7 +290,7 @@ pub(crate) fn parse_vm_create_options(
                     "usage: vzctl vm create <id> --from <sealed> --disk <GiB> \
                      [--cpus N] [--memory <SIZE>] [--network <name>] [--role router|docker] \
                      [--mount tag=…,source=…,target=…[,ro]] [--cloud-init PATH] [--project P] \
-                     [--root-password <secret>] [--format human|json]",
+                     [--root-password-file <path>|--root-password-stdin] [--format human|json]",
                 ))
             }
             _ if arg.starts_with('-') => {
@@ -253,7 +315,7 @@ pub(crate) fn parse_vm_create_options(
             "usage: vzctl vm create <id> --from <sealed> --disk <GiB> \
              [--cpus N] [--memory <SIZE>] [--network <name>] [--role router|docker] \
              [--mount tag=…,source=…,target=…[,ro]] [--cloud-init PATH] [--project P] \
-             [--root-password <secret>] [--format human|json]",
+             [--root-password-file <path>|--root-password-stdin] [--format human|json]",
         )
     })?;
     if !valid_vm_id(&id) {

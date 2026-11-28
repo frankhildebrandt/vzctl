@@ -335,7 +335,7 @@ Customize-Backend (lokal oder Builder-Appliance) `12` und die
 commandspezifischen Fehler `13`–`15`.
 Details stehen im [Image Seal Contract v1](../images/seal-contract-v1.md).
 
-### `vzctl vm create <id> --from <sealed> --disk <GiB> [--cpus N] [--memory <SIZE>] [--network <name>] [--project P] [--root-password <secret>] --format json`
+### `vzctl vm create <id> --from <sealed> --disk <GiB> [--cpus N] [--memory <SIZE>] [--network <name>] [--project P] [--root-password-file <path>|--root-password-stdin] --format json`
 
 `--disk` legt die nutzbare Root-Kapazität fest. vzctl erstellt auf APFS einen
 isolierten Linked Clone, dessen unveränderte Blöcke mit dem sealed Base geteilt
@@ -363,10 +363,14 @@ nutzt aber Runtime-IDs `{project}/{vm}` für Bundle, RPC und Attachments.
 DNS-Labels nutzen den Basename (`web` aus `edge-dmz/web`); Zone weiter über
 `project`. Bestehende flache Stack-VMs brauchen Recreate (`down`/`delete` +
 `apply` bzw. `--force`). Mit
-`--root-password` setzt cloud-init
-`disable_root: false`, `ssh_pwauth: true` und `chpasswd` für `root` (Klartext in
-der geschützten NoCloud-ISO, Mode `0600`); das Passwort erscheint nicht im
-JSON-Envelope. Ohne `--network` wird das
+`--root-password-file <path>` (`-` = stdin) oder `--root-password-stdin` setzt
+cloud-init `disable_root: false` und `chpasswd` für `root` mit `type: hash`
+(SHA-512-crypt `$6$`, kein Klartext in der NoCloud-ISO); eine abschließende
+Newline wird entfernt, mehrzeilige Passwörter sind ungültig. `ssh_pwauth` wird
+**nicht** implizit gesetzt (F64) — SSH-Passwort-Login nur per eigenem
+`--cloud-init`-Snippet mit `ssh_pwauth: true`. `--root-password <secret>` bleibt
+kompatibel, ist aber deprecated (Warnung auf stderr, Passwort in argv/`ps`
+sichtbar). Das Passwort erscheint nicht im JSON-Envelope. Ohne `--network` wird das
 konfigurierte Default-Netz verwendet; `network` enthält Name, CIDR, IP,
 Prefix, Gateway/DNS `.0` und `automatic=true`. `--network` oder ein bestehendes
 explizites Attachment gewinnt. APFS liefert

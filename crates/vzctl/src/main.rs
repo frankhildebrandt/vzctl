@@ -50,6 +50,7 @@ mod reconciler;
 mod resource_budget;
 mod route;
 mod services;
+mod sha_crypt;
 mod skill;
 mod stack;
 mod vm;
