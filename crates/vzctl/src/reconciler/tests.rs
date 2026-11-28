@@ -889,3 +889,56 @@ fn transient_edge_retry_rechecks_registration_before_next_rpc() {
     server.join().unwrap();
     fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn resume_starts_at_journal_step_and_skips_earlier_ones() {
+    assert_eq!(
+        resume_start_index(APPLY_STEPS, Mode::Apply, Some("ensure_vms")).unwrap(),
+        APPLY_STEPS
+            .iter()
+            .position(|step| *step == "ensure_vms")
+            .unwrap()
+    );
+    assert_eq!(
+        resume_start_index(DOWN_STEPS, Mode::Down, Some("stop_helpers")).unwrap(),
+        DOWN_STEPS
+            .iter()
+            .position(|step| *step == "stop_helpers")
+            .unwrap()
+    );
+}
+
+#[test]
+fn resume_from_initial_journal_step_runs_everything() {
+    // The supervisor creates every journal at "validate", which is not a down step.
+    assert_eq!(
+        resume_start_index(APPLY_STEPS, Mode::Apply, Some("validate")).unwrap(),
+        0
+    );
+    assert_eq!(
+        resume_start_index(DOWN_STEPS, Mode::Down, Some("validate")).unwrap(),
+        0
+    );
+    assert_eq!(resume_start_index(DOWN_STEPS, Mode::Down, None).unwrap(), 0);
+}
+
+#[test]
+fn resume_with_unknown_step_is_rejected_not_skipped() {
+    for (steps, mode, step) in [
+        (APPLY_STEPS, Mode::Apply, "ensure_teleporter"),
+        // An apply step in a down journal must not mark every down step done.
+        (DOWN_STEPS, Mode::Down, "ensure_vms"),
+    ] {
+        let failure = resume_start_index(steps, mode, Some(step)).unwrap_err();
+        assert_eq!(failure.code, EXIT_INCOMPLETE);
+        assert!(failure.message.contains(step), "{}", failure.message);
+        assert!(failure.message.contains("--abort"), "{}", failure.message);
+    }
+}
+
+#[test]
+fn progress_steps_follow_the_mode_that_runs() {
+    assert_eq!(steps_for(Mode::Down), DOWN_STEPS);
+    assert_eq!(steps_for(Mode::Apply), APPLY_STEPS);
+    assert_eq!(steps_for(Mode::Up), APPLY_STEPS);
+}

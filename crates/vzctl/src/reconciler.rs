@@ -1,5 +1,6 @@
 // Apply orchestration; domain operations live in the modules below.
 mod adopt;
+mod deadline;
 mod guest;
 mod inputs;
 mod io;
@@ -140,11 +141,7 @@ pub(crate) fn command(
     } else {
         options.progress
     };
-    let steps = if options.mode == Mode::Down {
-        DOWN_STEPS
-    } else {
-        APPLY_STEPS
-    };
+    let steps = progress_steps(&options, socket_path);
     let mut reporter = ProgressReporter::new(progress_mode, None, steps);
     let _listener = if reporter.enabled() {
         Some(progress::spawn_event_listener(
@@ -171,11 +168,7 @@ fn run_with_ui(options: &Options, socket_path: &Path) -> ExitCode {
     let (tx, rx) = mpsc::channel();
     let (result_tx, result_rx) = mpsc::channel();
     let _listener = progress::spawn_event_listener(socket_path, Some(tx.clone()), None);
-    let steps: &[&str] = if options.mode == Mode::Down {
-        DOWN_STEPS
-    } else {
-        APPLY_STEPS
-    };
+    let steps = progress_steps(options, socket_path);
     let title = format!("{} {}", options.mode.command(), options.config.display());
     let apply_options = options.clone();
     let apply_socket = socket_path.to_path_buf();
@@ -335,26 +328,21 @@ fn run(
             "breaking changes require confirmation or --force",
         ));
     }
-    let resume_step = options
-        .resume
-        .then(|| journal["step"].as_str().unwrap_or("validate").to_string());
-    let steps = if effective_mode == Mode::Down {
-        DOWN_STEPS.to_vec()
+    let steps = steps_for(effective_mode);
+    let resume_step = options.resume.then(|| journal["step"].as_str()).flatten();
+    let start = if options.resume {
+        resume_start_index(steps, effective_mode, resume_step)?
     } else {
-        APPLY_STEPS.to_vec()
+        0
     };
+    for step in &steps[..start] {
+        progress.job_skip(&format!("step:{step}"), "bereits im Journal abgeschlossen");
+        mark_resumed_vm_jobs(progress, &vm_ids, step);
+    }
 
-    let mut reached_resume = resume_step.is_none();
-    for step in steps {
-        if !reached_resume {
-            reached_resume = resume_step.as_deref() == Some(step);
-            if !reached_resume {
-                progress.job_skip(&format!("step:{step}"), "bereits im Journal abgeschlossen");
-                mark_resumed_vm_jobs(progress, &vm_ids, step);
-                continue;
-            }
-        }
+    for &step in &steps[start..] {
         heartbeat.check()?;
+        let _deadline = deadline::StepDeadlineGuard::enter(step);
         progress.step_start(step);
         checkpoint(
             socket_path,
@@ -453,6 +441,63 @@ fn run(
         "changed": !plan.actions.is_empty() || options.mode == Mode::Down,
         "resource_budget": resource_budget,
     }))
+}
+
+fn steps_for(mode: Mode) -> &'static [&'static str] {
+    if mode == Mode::Down {
+        DOWN_STEPS
+    } else {
+        APPLY_STEPS
+    }
+}
+
+/// Supervisor placeholder step of a journal no step has checkpointed yet.
+const JOURNAL_INITIAL_STEP: &str = "validate";
+
+/// Index of the first step a resume executes; earlier steps are complete per
+/// journal. An unknown step (other mode, older/newer vzctl) must never be
+/// treated as "everything done" (#87 F51).
+fn resume_start_index(
+    steps: &[&str],
+    mode: Mode,
+    journal_step: Option<&str>,
+) -> Result<usize, Failure> {
+    let step = journal_step.unwrap_or(JOURNAL_INITIAL_STEP);
+    if let Some(index) = steps.iter().position(|candidate| *candidate == step) {
+        return Ok(index);
+    }
+    if step == JOURNAL_INITIAL_STEP {
+        return Ok(0);
+    }
+    Err(Failure::new(
+        EXIT_INCOMPLETE,
+        format!(
+            "cannot resume: journal step {step:?} is not a {} step; inspect the journal or use --abort",
+            mode.command()
+        ),
+    ))
+}
+
+/// Progress steps for the mode that will actually run: a resume continues the
+/// journal's mode, not the invoked command's (#87 F51).
+fn progress_steps(options: &Options, socket_path: &Path) -> &'static [&'static str] {
+    if !options.resume {
+        return steps_for(options.mode);
+    }
+    let resumed_mode = load_config(&options.config)
+        .ok()
+        .and_then(|environment| {
+            rpc(
+                socket_path,
+                "stack.inspect",
+                json!({"stack_id": stack_id(&environment)}),
+            )
+            .ok()
+        })
+        .and_then(|state| journal_context(&state).ok())
+        .map(|(mode, _)| mode)
+        .unwrap_or(options.mode);
+    steps_for(resumed_mode)
 }
 
 fn mark_resumed_vm_jobs(progress: &mut ProgressReporter, vm_ids: &[String], step: &str) {
