@@ -8,6 +8,7 @@ use std::time::Duration;
 
 const API_VERSION: &str = "vzctl.dev/v1";
 use crate::exit::{EXIT_INVALID_INPUT, EXIT_ROUTE, EXIT_SUPERVISOR, EXIT_USAGE};
+use crate::failure::Failure;
 const DEFAULT_CONFIG: &str = "hypernetwork.config.yaml";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -39,12 +40,6 @@ struct Options {
     router: Option<String>,
     config: Option<PathBuf>,
     format: Format,
-}
-
-#[derive(Debug)]
-struct Failure {
-    code: u8,
-    message: String,
 }
 
 pub(crate) fn command(args: impl Iterator<Item = String>, socket_path: &Path) -> ExitCode {
@@ -454,15 +449,6 @@ fn emit_failure(format: Format, command: &str, failure: &Failure) {
 
 fn usage() -> &'static str {
     "usage: vzctl route apply|plan [--config <path>] [--router <vm-id>] [--format human|json]\n       vzctl route status [--router <vm-id>] [--format human|json]\nplan/apply requires spec.project in config or explicit --router; status may read all projects"
-}
-
-impl Failure {
-    fn new(code: u8, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
-    }
 }
 
 #[cfg(test)]

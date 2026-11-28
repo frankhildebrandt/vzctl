@@ -14,6 +14,7 @@ const API_VERSION: &str = "vzctl.dev/v1";
 const DEFAULT_CONFIG: &str = "hypernetwork.config.yaml";
 const DEFAULT_DNS_PORT: u16 = 15353;
 use crate::exit::{EXIT_DNS_QUERY, EXIT_INVALID_INPUT, EXIT_RESOLVER, EXIT_SUPERVISOR, EXIT_USAGE};
+use crate::failure::Failure;
 pub(crate) const BIND_HELPER_LABEL: &str = "com.vzctl.dns-bind";
 pub(crate) const BIND_HELPER_LIBEXEC: &str = "/usr/local/libexec/vzctl/vz-dns-bind";
 pub(crate) const BIND_HELPER_MARKER: &str = "/usr/local/libexec/vzctl/dns-bind.managed";
@@ -130,21 +131,6 @@ impl Change {
             Self::Unchanged => "unchanged",
             Self::Removed => "removed",
             Self::Absent => "absent",
-        }
-    }
-}
-
-#[derive(Debug)]
-struct Failure {
-    code: u8,
-    message: String,
-}
-
-impl Failure {
-    fn new(code: u8, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
         }
     }
 }

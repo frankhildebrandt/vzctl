@@ -34,6 +34,7 @@ use crate::exit::{
     EXIT_GUEST, EXIT_INVALID_INPUT, EXIT_NETWORK, EXIT_OPERATION, EXIT_SUPERVISOR,
     EXIT_UNAVAILABLE, EXIT_USAGE, EXIT_VM_DISK,
 };
+use crate::failure::Failure;
 const TRANSFER_MAX_BYTES: usize = 256 * 1024;
 const DEFAULT_LOG_TAIL: usize = 200;
 
@@ -188,21 +189,6 @@ enum ServicesAction {
 struct Options {
     operation: Operation,
     format: Format,
-}
-
-#[derive(Debug)]
-struct Failure {
-    code: u8,
-    message: String,
-}
-
-impl Failure {
-    fn new(code: u8, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
-    }
 }
 
 pub(crate) fn command(args: impl Iterator<Item = String>, socket_path: &Path) -> ExitCode {

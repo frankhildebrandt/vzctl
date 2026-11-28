@@ -45,6 +45,7 @@ use crate::exit::{
     EXIT_INCOMPLETE_JOURNAL, EXIT_INVALID_INPUT, EXIT_LEASE_HELD, EXIT_OPERATION, EXIT_SUPERVISOR,
     EXIT_USAGE,
 };
+use crate::failure::Failure;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Format {
@@ -85,12 +86,6 @@ struct Options {
     abort: bool,
     purge: bool,
     progress: ProgressMode,
-}
-
-#[derive(Clone, Debug)]
-struct Failure {
-    code: u8,
-    message: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -767,15 +762,6 @@ fn emit_failure(format: Format, command: &str, failure: &Failure) {
                 "actions": [],
             })
         );
-    }
-}
-
-impl Failure {
-    fn new(code: u8, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
     }
 }
 

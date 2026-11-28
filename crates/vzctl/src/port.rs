@@ -7,26 +7,12 @@ use std::time::Duration;
 
 const API_VERSION: &str = "vzctl.dev/v1";
 use crate::exit::{EXIT_SUPERVISOR, EXIT_USAGE};
+use crate::failure::Failure;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Format {
     Human,
     Json,
-}
-
-#[derive(Debug)]
-struct Failure {
-    code: u8,
-    message: String,
-}
-
-impl Failure {
-    fn new(code: u8, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
-    }
 }
 
 pub(crate) fn command(args: impl Iterator<Item = String>, socket_path: &Path) -> ExitCode {

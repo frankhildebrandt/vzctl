@@ -22,17 +22,12 @@ use self::sql::{
 const API_VERSION: &str = "vzctl.dev/v1";
 const DEFAULT_CONFIG: &str = "hypernetwork.config.yaml";
 use crate::exit::{EXIT_DEBUG, EXIT_INVALID_INPUT, EXIT_SUPERVISOR, EXIT_USAGE};
+use crate::failure::Failure;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Format {
     Human,
     Json,
-}
-
-#[derive(Debug)]
-struct Failure {
-    code: u8,
-    message: String,
 }
 
 pub(crate) fn command(args: impl Iterator<Item = String>, socket_path: &Path) -> ExitCode {
@@ -758,15 +753,6 @@ fn command_for_action(action: &Action) -> &'static str {
         Action::NatsSub { .. } => "debug.nats.sub",
         Action::NatsKvGet { .. } => "debug.nats.kv.get",
         Action::NatsKvWatch { .. } => "debug.nats.kv.watch",
-    }
-}
-
-impl Failure {
-    fn new(code: u8, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
     }
 }
 

@@ -1471,22 +1471,22 @@ impl RecordingSealBackend {
 }
 
 impl ImageSealBackend for RecordingSealBackend {
-    fn inspect_format(&self, _path: &Path) -> Result<String, SealFailure> {
+    fn inspect_format(&self, _path: &Path) -> Result<String, Failure> {
         self.calls.borrow_mut().push("inspect");
         Ok(self.image_format.clone())
     }
 
-    fn verify_preserved(&self, _path: &Path, _image_format: &str) -> Result<(), SealFailure> {
+    fn verify_preserved(&self, _path: &Path, _image_format: &str) -> Result<(), Failure> {
         self.calls.borrow_mut().push("preserved");
         Ok(())
     }
 
-    fn customize(&self, _path: &Path, _image_format: &str) -> Result<(), SealFailure> {
+    fn customize(&self, _path: &Path, _image_format: &str) -> Result<(), Failure> {
         self.calls.borrow_mut().push("customize");
         Ok(())
     }
 
-    fn verify_clone_safe(&self, _path: &Path, _image_format: &str) -> Result<(), SealFailure> {
+    fn verify_clone_safe(&self, _path: &Path, _image_format: &str) -> Result<(), Failure> {
         self.calls.borrow_mut().push("clone-safe");
         Ok(())
     }

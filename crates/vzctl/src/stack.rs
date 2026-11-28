@@ -11,17 +11,12 @@ use std::process::ExitCode;
 
 const API_VERSION: &str = "vzctl.dev/v1";
 use crate::exit::{EXIT_INVALID_INPUT, EXIT_USAGE};
+use crate::failure::Failure;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Format {
     Human,
     Json,
-}
-
-#[derive(Debug)]
-struct Failure {
-    code: u8,
-    message: String,
 }
 
 pub(crate) fn command(args: impl Iterator<Item = String>, socket_path: &Path) -> ExitCode {
@@ -1190,13 +1185,4 @@ fn volume_usage() -> &'static str {
 
 fn mount_usage() -> &'static str {
     "usage: vzctl stack mount add <vm> --source <volume> --target <path> [--read-only] [-C path] [--format human|json]\n       vzctl stack mount remove <vm> --target <path> [-C path] [--format human|json]"
-}
-
-impl Failure {
-    fn new(code: u8, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
-    }
 }

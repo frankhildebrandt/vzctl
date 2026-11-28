@@ -12,6 +12,7 @@ use crate::exit::{
     EXIT_IMAGE_ARCH, EXIT_IMAGE_CHECKSUM, EXIT_IMAGE_NETWORK, EXIT_IMAGE_STATE, EXIT_INVALID_INPUT,
     EXIT_UNAVAILABLE,
 };
+use crate::failure::Failure;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum HashAlgorithm {
@@ -531,13 +532,13 @@ fn verify_checksum_signature(
     checksum_text: &str,
     work_root: &Path,
     mode: SignatureMode,
-) -> Result<String, PullFailure> {
+) -> Result<String, Failure> {
     if mode == SignatureMode::Off {
         return Ok("off".into());
     }
-    let unverified = |reason: String| -> Result<String, PullFailure> {
+    let unverified = |reason: String| -> Result<String, Failure> {
         if mode == SignatureMode::Require {
-            Err(PullFailure::new(
+            Err(Failure::new(
                 EXIT_IMAGE_CHECKSUM,
                 format!("signature required but not verified: {reason}"),
             ))
@@ -589,9 +590,7 @@ fn verify_checksum_signature(
             .args(["--batch", "--quiet", "--import"])
             .arg(&key)
             .output()
-            .map_err(|error| {
-                PullFailure::new(EXIT_IMAGE_CHECKSUM, format!("gpg import: {error}"))
-            })?;
+            .map_err(|error| Failure::new(EXIT_IMAGE_CHECKSUM, format!("gpg import: {error}")))?;
         if !import.status.success() {
             return unverified("cannot import pinned signing key".into());
         }
@@ -602,13 +601,11 @@ fn verify_checksum_signature(
             .arg(&sig)
             .arg(&data)
             .output()
-            .map_err(|error| {
-                PullFailure::new(EXIT_IMAGE_CHECKSUM, format!("gpg verify: {error}"))
-            })?;
+            .map_err(|error| Failure::new(EXIT_IMAGE_CHECKSUM, format!("gpg verify: {error}")))?;
         match evaluate_gpg_status(&String::from_utf8_lossy(&verify.stdout), spec.fingerprints) {
             Ok(fpr) => Ok(format!("verified: {fpr}")),
             // A cryptographically bad or foreign signature always fails.
-            Err(message) => Err(PullFailure::new(
+            Err(message) => Err(Failure::new(
                 EXIT_IMAGE_CHECKSUM,
                 format!("checksum signature verification failed for {checksum_url}: {message}"),
             )),
@@ -616,21 +613,6 @@ fn verify_checksum_signature(
     })();
     let _ = fs::remove_dir_all(&home);
     result
-}
-
-#[derive(Debug, Eq, PartialEq)]
-pub struct PullFailure {
-    pub code: u8,
-    pub message: String,
-}
-
-impl PullFailure {
-    fn new(code: u8, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -664,8 +646,8 @@ struct ResolvedSource {
 }
 
 trait Fetcher {
-    fn text(&self, url: &str) -> Result<String, PullFailure>;
-    fn download(&self, url: &str, destination: &Path) -> Result<(), PullFailure>;
+    fn text(&self, url: &str) -> Result<String, Failure>;
+    fn download(&self, url: &str, destination: &Path) -> Result<(), Failure>;
 }
 
 struct CurlFetcher {
@@ -681,18 +663,18 @@ impl CurlFetcher {
 }
 
 impl Fetcher for CurlFetcher {
-    fn text(&self, url: &str) -> Result<String, PullFailure> {
+    fn text(&self, url: &str) -> Result<String, Failure> {
         let output = Command::new("curl")
             .args(["--fail", "--location", "--silent", "--show-error", url])
             .output()
             .map_err(|error| {
-                PullFailure::new(
+                Failure::new(
                     EXIT_IMAGE_NETWORK,
                     format!("cannot start curl for {url}: {error}"),
                 )
             })?;
         if !output.status.success() {
-            return Err(PullFailure::new(
+            return Err(Failure::new(
                 EXIT_IMAGE_NETWORK,
                 format!(
                     "cannot fetch {url}: {}",
@@ -701,14 +683,14 @@ impl Fetcher for CurlFetcher {
             ));
         }
         String::from_utf8(output.stdout).map_err(|error| {
-            PullFailure::new(
+            Failure::new(
                 EXIT_IMAGE_NETWORK,
                 format!("non-UTF-8 metadata from {url}: {error}"),
             )
         })
     }
 
-    fn download(&self, url: &str, destination: &Path) -> Result<(), PullFailure> {
+    fn download(&self, url: &str, destination: &Path) -> Result<(), Failure> {
         let mut command = Command::new("curl");
         command.arg("--fail").arg("--location").arg("--show-error");
         if self.progress {
@@ -731,7 +713,7 @@ impl Fetcher for CurlFetcher {
             )
         } else {
             let status = command.status().map_err(|error| {
-                PullFailure::new(
+                Failure::new(
                     EXIT_IMAGE_NETWORK,
                     format!("cannot start curl for {url}: {error}"),
                 )
@@ -739,7 +721,7 @@ impl Fetcher for CurlFetcher {
             if status.success() {
                 Ok(())
             } else {
-                Err(PullFailure::new(
+                Err(Failure::new(
                     EXIT_IMAGE_NETWORK,
                     format!("download failed for {url}"),
                 ))
@@ -772,7 +754,7 @@ fn progress_status(message: &str) {
     }
 }
 
-pub fn pull(alias: &str, images_dir: &Path) -> Result<PullResult, PullFailure> {
+pub fn pull(alias: &str, images_dir: &Path) -> Result<PullResult, Failure> {
     let verification = PullVerification {
         signature: SignatureMode::from_env(),
         expect_digest: None,
@@ -784,7 +766,7 @@ pub fn pull_verified(
     alias: &str,
     images_dir: &Path,
     verification: &PullVerification,
-) -> Result<PullResult, PullFailure> {
+) -> Result<PullResult, Failure> {
     pull_with_verification(alias, images_dir, &CurlFetcher::new(), true, verification)
 }
 
@@ -794,7 +776,7 @@ fn pull_with(
     images_dir: &Path,
     fetcher: &dyn Fetcher,
     enforce_host_arch: bool,
-) -> Result<PullResult, PullFailure> {
+) -> Result<PullResult, Failure> {
     let verification = PullVerification {
         signature: SignatureMode::Off,
         expect_digest: None,
@@ -808,9 +790,9 @@ fn pull_with_verification(
     fetcher: &dyn Fetcher,
     enforce_host_arch: bool,
     verification: &PullVerification,
-) -> Result<PullResult, PullFailure> {
+) -> Result<PullResult, Failure> {
     if enforce_host_arch && !matches!(std::env::consts::ARCH, "aarch64") {
-        return Err(PullFailure::new(
+        return Err(Failure::new(
             EXIT_IMAGE_ARCH,
             format!(
                 "image pull supports ARM64 hosts only; detected {}",
@@ -819,7 +801,7 @@ fn pull_with_verification(
         ));
     }
     let entry = catalog_entry(alias).ok_or_else(|| {
-        PullFailure::new(
+        Failure::new(
             EXIT_INVALID_INPUT,
             format!(
                 "unknown image alias {alias}; supported aliases: {}",
@@ -838,7 +820,7 @@ fn pull_with_verification(
     // F68: pinned digest (fail before downloading when algorithms match).
     if let Some((algorithm, expected)) = verification.expected() {
         if algorithm == source.algorithm && expected != source.digest.to_ascii_lowercase() {
-            return Err(PullFailure::new(
+            return Err(Failure::new(
                 EXIT_IMAGE_CHECKSUM,
                 format!(
                     "upstream {} for {} is {}, but --expect-digest pins {expected}",
@@ -867,7 +849,7 @@ fn pull_with_verification(
             )?;
             // The signed text must yield the digest we are about to trust.
             if digest_from_checksum(&text, filename, algorithm)? != source.digest {
-                return Err(PullFailure::new(
+                return Err(Failure::new(
                     EXIT_IMAGE_CHECKSUM,
                     "checksum file changed between fetches; refusing to continue",
                 ));
@@ -880,7 +862,7 @@ fn pull_with_verification(
         } => "pinned".to_string(),
         Resolver::GithubTagged { .. } => "pinned".to_string(),
         _ if verification.signature == SignatureMode::Require => {
-            return Err(PullFailure::new(
+            return Err(Failure::new(
                 EXIT_IMAGE_CHECKSUM,
                 format!("signature required but {alias} has no signed checksum source"),
             ));
@@ -914,7 +896,7 @@ fn pull_with_verification(
             if algorithm != source.algorithm {
                 let actual = hash_file(&downloaded, algorithm)?;
                 if actual != expected {
-                    return Err(PullFailure::new(
+                    return Err(Failure::new(
                         EXIT_IMAGE_CHECKSUM,
                         format!(
                             "{} mismatch for {} against --expect-digest: expected {expected}, got {actual}",
@@ -927,7 +909,7 @@ fn pull_with_verification(
         }
         let actual = hash_file(&downloaded, source.algorithm)?;
         if actual != source.digest.to_ascii_lowercase() {
-            return Err(PullFailure::new(
+            return Err(Failure::new(
                 EXIT_IMAGE_CHECKSUM,
                 format!(
                     "{} mismatch for {}: expected {}, got {}",
@@ -1070,7 +1052,7 @@ pub fn catalog() -> Vec<CatalogAlias> {
         .collect()
 }
 
-pub fn list(images_dir: &Path) -> Result<ListResult, PullFailure> {
+pub fn list(images_dir: &Path) -> Result<ListResult, Failure> {
     let mut images = Vec::new();
     let aliases_directory = images_dir.join("aliases");
     if aliases_directory.is_dir() {
@@ -1089,7 +1071,7 @@ pub fn list(images_dir: &Path) -> Result<ListResult, PullFailure> {
                 .and_then(|value| value.to_str())
                 .filter(|value| is_safe_alias(value))
                 .ok_or_else(|| {
-                    PullFailure::new(
+                    Failure::new(
                         EXIT_IMAGE_STATE,
                         format!("invalid alias manifest name {}", path.display()),
                     )
@@ -1109,10 +1091,10 @@ fn list_image_from_manifest(
     images_dir: &Path,
     alias: &str,
     manifest_path: &Path,
-) -> Result<ListImage, PullFailure> {
+) -> Result<ListImage, Failure> {
     let bytes = fs::read(manifest_path).map_err(state_error)?;
     let manifest: Value = serde_json::from_slice(&bytes).map_err(|error| {
-        PullFailure::new(
+        Failure::new(
             EXIT_IMAGE_STATE,
             format!(
                 "invalid alias manifest {}: {error}",
@@ -1121,7 +1103,7 @@ fn list_image_from_manifest(
         )
     })?;
     if manifest["apiVersion"] != "vzctl.dev/image-alias/v1" {
-        return Err(PullFailure::new(
+        return Err(Failure::new(
             EXIT_IMAGE_STATE,
             format!("unsupported alias manifest {}", manifest_path.display()),
         ));
@@ -1130,7 +1112,7 @@ fn list_image_from_manifest(
     let object_relative = safe_object_path(&manifest)?;
     let object_sha = manifest["image"]["sha256"]
         .as_str()
-        .ok_or_else(|| PullFailure::new(EXIT_IMAGE_STATE, "alias manifest lacks image.sha256"))?
+        .ok_or_else(|| Failure::new(EXIT_IMAGE_STATE, "alias manifest lacks image.sha256"))?
         .to_string();
     let object_format = manifest["image"]["format"]
         .as_str()
@@ -1194,7 +1176,7 @@ fn list_image_from_manifest(
 fn list_tags_from_manifest(
     images_dir: &Path,
     manifest: &Value,
-) -> Result<Vec<ListImageTag>, PullFailure> {
+) -> Result<Vec<ListImageTag>, Failure> {
     let Some(tags_object) = manifest.get("tags").and_then(Value::as_object) else {
         return Ok(Vec::new());
     };
@@ -1211,7 +1193,7 @@ fn list_tags_from_manifest(
                 entry["sealed_image"]["sha256"]
                     .as_str()
                     .ok_or_else(|| {
-                        PullFailure::new(
+                        Failure::new(
                             EXIT_IMAGE_STATE,
                             "alias manifest tag lacks sealed_image.sha256",
                         )
@@ -1233,7 +1215,7 @@ fn list_tags_from_manifest(
                 entry["baked_image"]["sha256"]
                     .as_str()
                     .ok_or_else(|| {
-                        PullFailure::new(
+                        Failure::new(
                             EXIT_IMAGE_STATE,
                             "alias manifest tag lacks baked_image.sha256",
                         )
@@ -1264,10 +1246,7 @@ fn list_tags_from_manifest(
     Ok(tags)
 }
 
-fn resolve_source(
-    entry: &CatalogEntry,
-    fetcher: &dyn Fetcher,
-) -> Result<ResolvedSource, PullFailure> {
+fn resolve_source(entry: &CatalogEntry, fetcher: &dyn Fetcher) -> Result<ResolvedSource, Failure> {
     match entry.resolver {
         Resolver::Static {
             url,
@@ -1295,7 +1274,7 @@ fn resolve_source(
             let metadata_url = "https://builds.coreos.fedoraproject.org/streams/stable.json";
             let metadata: Value =
                 serde_json::from_str(&fetcher.text(metadata_url)?).map_err(|error| {
-                    PullFailure::new(
+                    Failure::new(
                         EXIT_IMAGE_NETWORK,
                         format!("invalid Fedora CoreOS stream metadata: {error}"),
                     )
@@ -1330,7 +1309,7 @@ fn resolve_source(
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .ok_or_else(|| {
-                    PullFailure::new(
+                    Failure::new(
                         EXIT_IMAGE_NETWORK,
                         "Flatcar version metadata lacks FLATCAR_VERSION",
                     )
@@ -1370,11 +1349,11 @@ fn resolve_github_pinned_asset(
     asset_name: &str,
     sha256: &str,
     format: SourceFormat,
-) -> Result<ResolvedSource, PullFailure> {
+) -> Result<ResolvedSource, Failure> {
     validate_digest_text(HashAlgorithm::Sha256, sha256)?;
     let api_url = format!("https://api.github.com/repos/{repository}/releases/tags/{tag}");
     let release: Value = serde_json::from_str(&fetcher.text(&api_url)?).map_err(|error| {
-        PullFailure::new(
+        Failure::new(
             EXIT_IMAGE_NETWORK,
             format!("invalid GitHub release metadata for {repository}: {error}"),
         )
@@ -1387,7 +1366,7 @@ fn resolve_github_pinned_asset(
                 .find(|candidate| candidate["name"] == asset_name)
         })
         .ok_or_else(|| {
-            PullFailure::new(
+            Failure::new(
                 EXIT_IMAGE_NETWORK,
                 format!("GitHub release for {repository} has no asset {asset_name}"),
             )
@@ -1408,10 +1387,10 @@ fn resolve_github_asset(
     selector: &str,
     asset_name: &str,
     format: SourceFormat,
-) -> Result<ResolvedSource, PullFailure> {
+) -> Result<ResolvedSource, Failure> {
     let api_url = format!("https://api.github.com/repos/{repository}/releases/{selector}");
     let release: Value = serde_json::from_str(&fetcher.text(&api_url)?).map_err(|error| {
-        PullFailure::new(
+        Failure::new(
             EXIT_IMAGE_NETWORK,
             format!("invalid GitHub release metadata for {repository}: {error}"),
         )
@@ -1420,7 +1399,7 @@ fn resolve_github_asset(
         .as_array()
         .and_then(|assets| assets.iter().find(|asset| asset["name"] == asset_name))
         .ok_or_else(|| {
-            PullFailure::new(
+            Failure::new(
                 EXIT_IMAGE_NETWORK,
                 format!("GitHub release for {repository} has no asset {asset_name}"),
             )
@@ -1428,7 +1407,7 @@ fn resolve_github_asset(
     let url = required_json_string(asset, "browser_download_url", "GitHub asset URL")?;
     let digest = required_json_string(asset, "digest", "GitHub asset digest")?;
     let digest = digest.strip_prefix("sha256:").ok_or_else(|| {
-        PullFailure::new(
+        Failure::new(
             EXIT_IMAGE_CHECKSUM,
             format!("GitHub asset {asset_name} has no SHA256 digest"),
         )
@@ -1443,13 +1422,13 @@ fn resolve_github_asset(
     })
 }
 
-fn required_json_string(value: &Value, key: &str, label: &str) -> Result<String, PullFailure> {
+fn required_json_string(value: &Value, key: &str, label: &str) -> Result<String, Failure> {
     value[key]
         .as_str()
         .filter(|value| !value.is_empty())
         .map(str::to_string)
         .ok_or_else(|| {
-            PullFailure::new(
+            Failure::new(
                 EXIT_IMAGE_NETWORK,
                 format!("upstream metadata lacks {label}"),
             )
@@ -1460,7 +1439,7 @@ fn digest_from_checksum(
     text: &str,
     filename: &str,
     algorithm: HashAlgorithm,
-) -> Result<String, PullFailure> {
+) -> Result<String, Failure> {
     let candidates = text
         .split(|character: char| character.is_whitespace() || matches!(character, '=' | '(' | ')'))
         .filter(|token| token.len() == algorithm.hex_len())
@@ -1482,7 +1461,7 @@ fn digest_from_checksum(
         .map(str::to_ascii_lowercase)
         .or_else(|| (candidates.len() == 1).then(|| candidates[0].clone()))
         .ok_or_else(|| {
-            PullFailure::new(
+            Failure::new(
                 EXIT_IMAGE_CHECKSUM,
                 format!(
                     "cannot find {} checksum for {filename} in upstream metadata",
@@ -1494,7 +1473,7 @@ fn digest_from_checksum(
     Ok(digest)
 }
 
-fn validate_digest_text(algorithm: HashAlgorithm, digest: &str) -> Result<(), PullFailure> {
+fn validate_digest_text(algorithm: HashAlgorithm, digest: &str) -> Result<(), Failure> {
     if digest.len() == algorithm.hex_len()
         && digest
             .chars()
@@ -1502,14 +1481,14 @@ fn validate_digest_text(algorithm: HashAlgorithm, digest: &str) -> Result<(), Pu
     {
         Ok(())
     } else {
-        Err(PullFailure::new(
+        Err(Failure::new(
             EXIT_IMAGE_CHECKSUM,
             format!("invalid {} digest from upstream", algorithm.name()),
         ))
     }
 }
 
-fn hash_file(path: &Path, algorithm: HashAlgorithm) -> Result<String, PullFailure> {
+fn hash_file(path: &Path, algorithm: HashAlgorithm) -> Result<String, Failure> {
     let mut file = File::open(path).map_err(state_error)?;
     let mut buffer = [0_u8; 1024 * 1024];
     match algorithm {
@@ -1553,7 +1532,7 @@ fn normalize(
     format: SourceFormat,
     destination: &Path,
     work_dir: &Path,
-) -> Result<(), PullFailure> {
+) -> Result<(), Failure> {
     match format {
         SourceFormat::Raw => fs::copy(source, destination)
             .map(|_| ())
@@ -1578,7 +1557,7 @@ fn normalize(
                 "tar",
             )?;
             let disk = find_file_with_extension(&extracted, "vmdk")?.ok_or_else(|| {
-                PullFailure::new(EXIT_IMAGE_STATE, "Photon OVA contains no VMDK disk")
+                Failure::new(EXIT_IMAGE_STATE, "Photon OVA contains no VMDK disk")
             })?;
             qemu_convert(&disk, destination)
         }
@@ -1594,23 +1573,23 @@ fn normalize(
                 "unzip",
             )?;
             let disk = find_file_with_extension(&extracted, "qcow2")?.ok_or_else(|| {
-                PullFailure::new(EXIT_IMAGE_STATE, "Arch VM archive contains no qcow2 disk")
+                Failure::new(EXIT_IMAGE_STATE, "Arch VM archive contains no qcow2 disk")
             })?;
             qemu_convert(&disk, destination)
         }
     }
 }
 
-fn decode(program: &str, source: &Path, destination: &Path) -> Result<(), PullFailure> {
+fn decode(program: &str, source: &Path, destination: &Path) -> Result<(), Failure> {
     let output = File::create(destination).map_err(state_error)?;
     let mut command = Command::new(program);
     command.arg("-dc").arg(source).stdout(Stdio::from(output));
     run_checked(&mut command, program)
 }
 
-fn qemu_convert(source: &Path, destination: &Path) -> Result<(), PullFailure> {
+fn qemu_convert(source: &Path, destination: &Path) -> Result<(), Failure> {
     let qemu = crate::hostbin::resolve("qemu-img").ok_or_else(|| {
-        PullFailure::new(
+        Failure::new(
             EXIT_UNAVAILABLE,
             "qemu-img is required for image normalization; run make vendor-qemu-img (or set VZCTL_QEMU_IMG)",
         )
@@ -1633,9 +1612,9 @@ fn qemu_convert(source: &Path, destination: &Path) -> Result<(), PullFailure> {
     }
 }
 
-fn run_checked(command: &mut Command, program: &str) -> Result<(), PullFailure> {
+fn run_checked(command: &mut Command, program: &str) -> Result<(), Failure> {
     let status = command.status().map_err(|error| {
-        PullFailure::new(
+        Failure::new(
             EXIT_UNAVAILABLE,
             format!("{program} is required for image normalization: {error}"),
         )
@@ -1643,7 +1622,7 @@ fn run_checked(command: &mut Command, program: &str) -> Result<(), PullFailure> 
     if status.success() {
         Ok(())
     } else {
-        Err(PullFailure::new(
+        Err(Failure::new(
             EXIT_IMAGE_STATE,
             format!("{program} failed while normalizing the image"),
         ))
@@ -1659,23 +1638,24 @@ fn run_with_progress_relay(
     label: &str,
     fail_code: u8,
     context: &str,
-) -> Result<(), PullFailure> {
+) -> Result<(), Failure> {
     command.stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|error| {
-        PullFailure::new(
+        Failure::new(
             EXIT_UNAVAILABLE,
             format!("{context} failed to start: {error}"),
         )
     })?;
-    let mut stderr = child.stderr.take().ok_or_else(|| {
-        PullFailure::new(EXIT_IMAGE_STATE, format!("{context} missing stderr pipe"))
-    })?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| Failure::new(EXIT_IMAGE_STATE, format!("{context} missing stderr pipe")))?;
     let label_for_thread = label.to_string();
     let label_done = label.to_string();
     let relay = thread::spawn(move || relay_cr_progress(&mut stderr, &label_for_thread));
-    let status = child.wait().map_err(|error| {
-        PullFailure::new(EXIT_IMAGE_STATE, format!("{context} failed: {error}"))
-    })?;
+    let status = child
+        .wait()
+        .map_err(|error| Failure::new(EXIT_IMAGE_STATE, format!("{context} failed: {error}")))?;
     let last_percent = relay.join().ok().flatten();
     if status.success() {
         if last_percent.is_some_and(|percent| percent < 100) {
@@ -1683,7 +1663,7 @@ fn run_with_progress_relay(
         }
         Ok(())
     } else {
-        Err(PullFailure::new(fail_code, format!("{context} failed")))
+        Err(Failure::new(fail_code, format!("{context} failed")))
     }
 }
 
@@ -1746,10 +1726,7 @@ fn numeric_token(before: &str) -> Option<&str> {
         .find(|part| !part.is_empty())
 }
 
-fn find_file_with_extension(
-    directory: &Path,
-    extension: &str,
-) -> Result<Option<PathBuf>, PullFailure> {
+fn find_file_with_extension(directory: &Path, extension: &str) -> Result<Option<PathBuf>, Failure> {
     let mut directories = vec![directory.to_path_buf()];
     while let Some(current) = directories.pop() {
         for entry in fs::read_dir(&current).map_err(state_error)? {
@@ -1773,14 +1750,14 @@ fn unchanged_result(
     entry: &CatalogEntry,
     source: &ResolvedSource,
     images_dir: &Path,
-) -> Result<Option<PullResult>, PullFailure> {
+) -> Result<Option<PullResult>, Failure> {
     let manifest_path = images_dir.join("aliases").join(format!("{alias}.json"));
     if !manifest_path.is_file() {
         return Ok(None);
     }
     let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).map_err(state_error)?)
         .map_err(|error| {
-        PullFailure::new(
+        Failure::new(
             EXIT_IMAGE_STATE,
             format!(
                 "invalid alias manifest {}: {error}",
@@ -1801,9 +1778,9 @@ fn unchanged_result(
     }
     let object_digest = manifest["image"]["sha256"]
         .as_str()
-        .ok_or_else(|| PullFailure::new(EXIT_IMAGE_STATE, "alias manifest lacks image.sha256"))?;
+        .ok_or_else(|| Failure::new(EXIT_IMAGE_STATE, "alias manifest lacks image.sha256"))?;
     if hash_file(&object_path, HashAlgorithm::Sha256)? != object_digest {
-        return Err(PullFailure::new(
+        return Err(Failure::new(
             EXIT_IMAGE_CHECKSUM,
             format!("local image checksum mismatch: {}", object_path.display()),
         ));
@@ -1875,10 +1852,10 @@ fn alias_manifest(
     })
 }
 
-fn write_json_atomic(path: &Path, value: &Value) -> Result<(), PullFailure> {
+fn write_json_atomic(path: &Path, value: &Value) -> Result<(), Failure> {
     let temporary = path.with_extension(format!("json.tmp-{}", std::process::id()));
     let bytes = serde_json::to_vec_pretty(value).map_err(|error| {
-        PullFailure::new(
+        Failure::new(
             EXIT_IMAGE_STATE,
             format!("cannot serialize image alias: {error}"),
         )
@@ -2461,7 +2438,7 @@ pub fn valid_image_tag(tag: &str) -> bool {
         })
 }
 
-fn safe_object_path(manifest: &Value) -> Result<PathBuf, PullFailure> {
+fn safe_object_path(manifest: &Value) -> Result<PathBuf, Failure> {
     safe_relative_image_path(manifest, &["image", "path"], "objects")
 }
 
@@ -2469,13 +2446,13 @@ fn safe_relative_image_path(
     manifest: &Value,
     keys: &[&str],
     required_prefix: &str,
-) -> Result<PathBuf, PullFailure> {
+) -> Result<PathBuf, Failure> {
     let mut value = manifest;
     for key in keys {
         value = &value[*key];
     }
     let relative = value.as_str().ok_or_else(|| {
-        PullFailure::new(
+        Failure::new(
             EXIT_IMAGE_STATE,
             format!("alias manifest lacks {}", keys.join(".")),
         )
@@ -2489,7 +2466,7 @@ fn safe_relative_image_path(
     if safe {
         Ok(path)
     } else {
-        Err(PullFailure::new(
+        Err(Failure::new(
             EXIT_IMAGE_STATE,
             "alias manifest contains an unsafe image path",
         ))
@@ -2503,8 +2480,8 @@ fn is_safe_alias(alias: &str) -> bool {
         })
 }
 
-fn state_error(error: io::Error) -> PullFailure {
-    PullFailure::new(EXIT_IMAGE_STATE, format!("image store: {error}"))
+fn state_error(error: io::Error) -> Failure {
+    Failure::new(EXIT_IMAGE_STATE, format!("image store: {error}"))
 }
 
 #[cfg(test)]
@@ -2520,20 +2497,20 @@ mod tests {
     }
 
     impl Fetcher for FakeFetcher {
-        fn text(&self, url: &str) -> Result<String, PullFailure> {
+        fn text(&self, url: &str) -> Result<String, Failure> {
             self.texts
                 .get(url)
                 .cloned()
-                .ok_or_else(|| PullFailure::new(EXIT_IMAGE_NETWORK, format!("missing {url}")))
+                .ok_or_else(|| Failure::new(EXIT_IMAGE_NETWORK, format!("missing {url}")))
         }
 
-        fn download(&self, url: &str, destination: &Path) -> Result<(), PullFailure> {
+        fn download(&self, url: &str, destination: &Path) -> Result<(), Failure> {
             *self.download_count.borrow_mut() += 1;
             fs::write(
                 destination,
-                self.downloads.get(url).ok_or_else(|| {
-                    PullFailure::new(EXIT_IMAGE_NETWORK, format!("missing {url}"))
-                })?,
+                self.downloads
+                    .get(url)
+                    .ok_or_else(|| Failure::new(EXIT_IMAGE_NETWORK, format!("missing {url}")))?,
             )
             .map_err(state_error)
         }

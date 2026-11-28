@@ -9,6 +9,7 @@ use std::time::Duration;
 
 const API_VERSION: &str = "vzctl.dev/v1";
 use crate::exit::{EXIT_INVALID_INPUT, EXIT_SERVICES, EXIT_UNAVAILABLE, EXIT_USAGE};
+use crate::failure::Failure;
 
 const AGENT_GONE_TIMEOUT_TENTHS: u32 = 100;
 const NET_AGENT_GONE_TIMEOUT_TENTHS: u32 = 600;
@@ -110,21 +111,6 @@ const SERVICE_SUPERVISOR: ServiceSpec = ServiceSpec {
 };
 
 const ALL_SERVICES: [ServiceSpec; 3] = [SERVICE_NET, SERVICE_EDGE, SERVICE_SUPERVISOR];
-
-#[derive(Debug)]
-struct Failure {
-    code: u8,
-    message: String,
-}
-
-impl Failure {
-    fn new(code: u8, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
-    }
-}
 
 #[derive(Debug, Clone)]
 struct ServiceStatus {

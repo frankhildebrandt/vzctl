@@ -15,6 +15,7 @@ use exit::{
     EXIT_HOST_UNSUPPORTED, EXIT_IMAGE_CUSTOMIZE, EXIT_IMAGE_INVARIANT, EXIT_IMAGE_STATE,
     EXIT_INVALID_INPUT, EXIT_SUPERVISOR, EXIT_UNAVAILABLE, EXIT_USAGE, EXIT_VM_DISK,
 };
+use failure::Failure;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::fs;
@@ -39,6 +40,7 @@ mod diagnose;
 mod dns;
 mod docker;
 mod exit;
+mod failure;
 mod guest_utils;
 mod help;
 mod host_paths;
@@ -205,45 +207,15 @@ struct VmIdentity {
     mac_addresses: Vec<String>,
 }
 
-#[derive(Debug)]
-struct SealFailure {
-    code: u8,
-    message: String,
-}
-
-impl SealFailure {
-    fn new(code: u8, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
-    }
-}
-
-#[derive(Debug)]
-struct VmCreateFailure {
-    code: u8,
-    message: String,
-}
-
-impl VmCreateFailure {
-    fn new(code: u8, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
-    }
-}
-
 trait ImageSealBackend {
-    fn inspect_format(&self, path: &Path) -> Result<String, SealFailure>;
-    fn verify_preserved(&self, path: &Path, image_format: &str) -> Result<(), SealFailure>;
-    fn customize(&self, path: &Path, image_format: &str) -> Result<(), SealFailure>;
-    fn verify_clone_safe(&self, path: &Path, image_format: &str) -> Result<(), SealFailure>;
+    fn inspect_format(&self, path: &Path) -> Result<String, Failure>;
+    fn verify_preserved(&self, path: &Path, image_format: &str) -> Result<(), Failure>;
+    fn customize(&self, path: &Path, image_format: &str) -> Result<(), Failure>;
+    fn verify_clone_safe(&self, path: &Path, image_format: &str) -> Result<(), Failure>;
 
     /// One logical seal operation. Local backends run the steps sequentially;
     /// Builder-VM backends override this to use a single appliance boot.
-    fn seal_pipeline(&self, path: &Path, image_format: &str) -> Result<(), SealFailure> {
+    fn seal_pipeline(&self, path: &Path, image_format: &str) -> Result<(), Failure> {
         self.verify_preserved(path, image_format)?;
         self.customize(path, image_format)?;
         self.verify_preserved(path, image_format)?;

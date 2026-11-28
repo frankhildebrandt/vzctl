@@ -9,6 +9,7 @@ use std::time::Duration;
 
 const API_VERSION: &str = "vzctl.dev/v1";
 use crate::exit::{EXIT_INVALID_INPUT, EXIT_NETWORK, EXIT_SUPERVISOR, EXIT_USAGE};
+use crate::failure::Failure;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Format {
@@ -59,12 +60,6 @@ struct Metadata {
 struct Options {
     operation: Operation,
     format: Format,
-}
-
-#[derive(Debug)]
-pub(crate) struct Failure {
-    pub(crate) code: u8,
-    pub(crate) message: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
