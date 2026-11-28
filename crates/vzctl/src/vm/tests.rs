@@ -727,18 +727,26 @@ fn parse_logs_and_redact() {
         redact_log_line("chpasswd: list"),
         ("[redacted]".into(), true)
     );
+    let filters = [("msg".to_string(), "fail".to_string())];
     assert!(iwatch_logs_path(
         false,
-        50,
-        Some("error"),
-        Some("warn"),
-        None,
-        None,
-        &[("msg".into(), "fail".into())],
+        &LogQuery {
+            tail: 50,
+            q: Some("error"),
+            min_level: Some("warn"),
+            filters: &filters,
+            ..LogQuery::default()
+        },
     )
     .starts_with("/api/logs?limit=50&q=error&minLevel=warn&filter.msg=fail"));
-    assert!(iwatch_logs_path(true, 400, None, None, None, None, &[])
-        .starts_with("/api/logs/sse?tail=400"));
+    assert!(iwatch_logs_path(
+        true,
+        &LogQuery {
+            tail: 400,
+            ..LogQuery::default()
+        }
+    )
+    .starts_with("/api/logs/sse?tail=400"));
 }
 
 #[test]
@@ -754,17 +762,17 @@ fn logs_reads_serial_tail() {
     std::env::set_var("VZCTL_STATE_DIR", &state);
     std::env::set_var("VZCTL_LOGS_DIR", &logs);
     let envelope = logs_vm(
-        "web",
-        false,
-        3,
-        "serial",
-        false,
-        None,
-        None,
-        None,
-        None,
-        &[],
-        false,
+        &LogsRequest {
+            id: "web",
+            source: "serial",
+            follow: false,
+            list_sources: false,
+            restart: false,
+            query: LogQuery {
+                tail: 3,
+                ..LogQuery::default()
+            },
+        },
         Path::new("/tmp/vzctl-missing.sock"),
     )
     .unwrap();

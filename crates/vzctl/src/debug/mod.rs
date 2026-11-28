@@ -130,11 +130,13 @@ fn run(options: Options, socket_path: &Path) -> ExitCode {
             timeout_ms,
         } => sql_query(
             &stack,
-            SourceType::Postgres,
-            source.as_deref(),
-            sql,
-            max_rows,
-            timeout_ms,
+            SqlQuery {
+                source_type: SourceType::Postgres,
+                source_name: source.as_deref(),
+                sql,
+                max_rows,
+                timeout_ms,
+            },
             socket_path,
             options.format,
         ),
@@ -145,11 +147,13 @@ fn run(options: Options, socket_path: &Path) -> ExitCode {
             timeout_ms,
         } => sql_query(
             &stack,
-            SourceType::Mysql,
-            source.as_deref(),
-            sql,
-            max_rows,
-            timeout_ms,
+            SqlQuery {
+                source_type: SourceType::Mysql,
+                source_name: source.as_deref(),
+                sql,
+                max_rows,
+                timeout_ms,
+            },
             socket_path,
             options.format,
         ),
@@ -244,18 +248,28 @@ fn doctor(stack: &sources::LoadedStack, socket_path: &Path, format: Format) -> E
     }
 }
 
-// Flat CLI-option plumbing; bundling into a struct is phase-2 refactoring (#87).
-#[allow(clippy::too_many_arguments)]
-fn sql_query(
-    stack: &sources::LoadedStack,
+/// A read-only SQL query against one declared data source.
+struct SqlQuery<'a> {
     source_type: SourceType,
-    source_name: Option<&str>,
+    source_name: Option<&'a str>,
     sql: String,
     max_rows: u32,
     timeout_ms: u64,
+}
+
+fn sql_query(
+    stack: &sources::LoadedStack,
+    query: SqlQuery<'_>,
     socket_path: &Path,
     format: Format,
 ) -> ExitCode {
+    let SqlQuery {
+        source_type,
+        source_name,
+        sql,
+        max_rows,
+        timeout_ms,
+    } = query;
     let command = match source_type {
         SourceType::Postgres => "debug.postgres.query",
         SourceType::Mysql => "debug.mysql.query",

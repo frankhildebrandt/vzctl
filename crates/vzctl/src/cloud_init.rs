@@ -74,21 +74,36 @@ pub(crate) fn cloud_init_fqdn(vm_id: &str) -> String {
     }
 }
 
-// Flat CLI-option plumbing; bundling into a struct is phase-2 refactoring (#87).
-#[allow(clippy::too_many_arguments)]
+/// Inputs for one VM's NoCloud seed (`cidata.iso`).
+pub(crate) struct CloudInitSeed<'a> {
+    pub(crate) bundle_path: &'a Path,
+    pub(crate) cidata_path: &'a Path,
+    pub(crate) agent_token_path: &'a Path,
+    pub(crate) identity: &'a VmIdentity,
+    pub(crate) roles: &'a [String],
+    pub(crate) networks: &'a [network::VmNetworkSelection],
+    pub(crate) docker_bip: Option<&'a str>,
+    pub(crate) root_password: Option<&'a str>,
+    pub(crate) cloud_init: Option<&'a Path>,
+    pub(crate) project: Option<&'a str>,
+}
+
 pub(crate) fn prepare_cloud_init_seed(
     backend: &dyn VmDiskBackend,
-    bundle_path: &Path,
-    cidata_path: &Path,
-    agent_token_path: &Path,
-    identity: &VmIdentity,
-    roles: &[String],
-    networks: &[network::VmNetworkSelection],
-    docker_bip: Option<&str>,
-    root_password: Option<&str>,
-    cloud_init: Option<&Path>,
-    project: Option<&str>,
+    seed: &CloudInitSeed<'_>,
 ) -> Result<CloudInitSummary, Failure> {
+    let CloudInitSeed {
+        bundle_path,
+        cidata_path,
+        agent_token_path,
+        identity,
+        roles,
+        networks,
+        docker_bip,
+        root_password,
+        cloud_init,
+        project,
+    } = *seed;
     let mut token_bytes = [0_u8; 32];
     File::open("/dev/urandom")
         .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut token_bytes))

@@ -113,16 +113,13 @@ fn failed_unknown_and_running_with_unreachable_agent_remain_critical() {
         let runtime = json!([{"vm_id":"demo/web","state":state}]);
         let mut health = Health::Ok;
         let mut warnings = Vec::new();
-        let vm = inspect_declared_vm(
-            &environment,
-            "web",
-            &environment.spec.vms["web"],
-            &runtime,
-            &json!({}),
-            Path::new("/tmp/vzctl-status-absent/rpc.sock"),
-            &mut warnings,
-            &mut health,
-        );
+        let scope = VmScope {
+            environment: &environment,
+            name: "web",
+            vm: &environment.spec.vms["web"],
+            socket_path: Path::new("/tmp/vzctl-status-absent/rpc.sock"),
+        };
+        let vm = inspect_declared_vm(&scope, &runtime, &json!({}), &mut warnings, &mut health);
         assert_eq!(health, Health::Critical, "{state}");
         assert!(!warnings.is_empty());
         assert_ne!(vm["checks"]["status"], "skipped");
@@ -163,16 +160,13 @@ fn partial_stop_skips_only_matching_dependencies() {
     );
     let mut warnings = Vec::new();
     let mut health = Health::Ok;
-    let result = builtin_peer_probes(
-        &environment,
-        "other",
-        &environment.spec.vms["other"],
-        "demo/other",
-        Path::new("/tmp/vzctl-status-absent/rpc.sock"),
-        &activity,
-        &mut warnings,
-        &mut health,
-    );
+    let scope = VmScope {
+        environment: &environment,
+        name: "other",
+        vm: &environment.spec.vms["other"],
+        socket_path: Path::new("/tmp/vzctl-status-absent/rpc.sock"),
+    };
+    let result = builtin_peer_probes(&scope, "demo/other", &activity, &mut warnings, &mut health);
     // Different networks have no builtin peer; explicit probes above retain the target identity.
     assert!(result.is_empty());
     assert!(warnings.is_empty());
@@ -249,16 +243,13 @@ fn stopped_peer_and_router_are_skipped_but_active_router_failure_is_reported() {
     let activity = Activity::new(&environment, &runtime);
     let mut warnings = Vec::new();
     let mut health = Health::Ok;
-    let result = builtin_peer_probes(
-        &environment,
-        "other",
-        &environment.spec.vms["other"],
-        "demo/other",
-        Path::new("/tmp/vzctl-status-absent/rpc.sock"),
-        &activity,
-        &mut warnings,
-        &mut health,
-    );
+    let scope = VmScope {
+        environment: &environment,
+        name: "other",
+        vm: &environment.spec.vms["other"],
+        socket_path: Path::new("/tmp/vzctl-status-absent/rpc.sock"),
+    };
+    let result = builtin_peer_probes(&scope, "demo/other", &activity, &mut warnings, &mut health);
     assert_eq!(result[0]["result"]["status"], "skipped");
     assert_eq!(result[0]["result"]["vm"], "web");
     assert_eq!(health, Health::Ok);

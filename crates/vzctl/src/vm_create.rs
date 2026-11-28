@@ -2,6 +2,7 @@
 
 use crate::cloud_init::{
     emit_vm_create_failure, ensure_root_disk_min_bytes, new_vm_identity, prepare_cloud_init_seed,
+    CloudInitSeed,
 };
 use crate::doctor::{command_text, filesystem_type};
 use crate::image_cli::{
@@ -550,17 +551,11 @@ pub(crate) fn create_vm_bundle_in_dirs(
         )
     })?;
 
-    let root_disk_path = bundle_path.join("disk.raw");
-    let cidata_path = bundle_path.join("cidata.iso");
-    let agent_token_path = bundle_path.join("agent.token");
     let result = prepare_vm_disks(
         options,
         backend,
         source,
-        bundle_path,
-        root_disk_path,
-        cidata_path,
-        agent_token_path,
+        VmBundlePaths::new(bundle_path),
         size_bytes,
     );
     if result.is_err() {
@@ -569,17 +564,38 @@ pub(crate) fn create_vm_bundle_in_dirs(
     result
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Files inside one VM bundle directory (`vms/{project}/{vm}/`).
+pub(crate) struct VmBundlePaths {
+    pub(crate) bundle: PathBuf,
+    pub(crate) root_disk: PathBuf,
+    pub(crate) cidata: PathBuf,
+    pub(crate) agent_token: PathBuf,
+}
+
+impl VmBundlePaths {
+    pub(crate) fn new(bundle: PathBuf) -> Self {
+        Self {
+            root_disk: bundle.join("disk.raw"),
+            cidata: bundle.join("cidata.iso"),
+            agent_token: bundle.join("agent.token"),
+            bundle,
+        }
+    }
+}
+
 pub(crate) fn prepare_vm_disks(
     options: &VmCreateOptions,
     backend: &dyn VmDiskBackend,
     source: ImageSealResult,
-    bundle_path: PathBuf,
-    root_disk_path: PathBuf,
-    cidata_path: PathBuf,
-    agent_token_path: PathBuf,
+    paths: VmBundlePaths,
     size_bytes: u64,
 ) -> Result<VmCreateResult, Failure> {
+    let VmBundlePaths {
+        bundle: bundle_path,
+        root_disk: root_disk_path,
+        cidata: cidata_path,
+        agent_token: agent_token_path,
+    } = paths;
     let filesystem = backend
         .filesystem_type(&bundle_path)
         .unwrap_or_else(|| "unknown".to_string());
@@ -628,16 +644,18 @@ pub(crate) fn prepare_vm_disks(
     let identity = new_vm_identity(&options.id, nic_count)?;
     let cloud_init_summary = prepare_cloud_init_seed(
         backend,
-        &bundle_path,
-        &cidata_path,
-        &agent_token_path,
-        &identity,
-        &options.roles,
-        &nic_networks,
-        docker_bip.as_deref(),
-        options.root_password.as_deref(),
-        options.cloud_init.as_deref(),
-        options.project.as_deref(),
+        &CloudInitSeed {
+            bundle_path: &bundle_path,
+            cidata_path: &cidata_path,
+            agent_token_path: &agent_token_path,
+            identity: &identity,
+            roles: &options.roles,
+            networks: &nic_networks,
+            docker_bip: docker_bip.as_deref(),
+            root_password: options.root_password.as_deref(),
+            cloud_init: options.cloud_init.as_deref(),
+            project: options.project.as_deref(),
+        },
     )?;
 
     // Identity / manifest NICs must align with helper virtio NICs (vmnet only).

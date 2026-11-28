@@ -291,13 +291,16 @@ fn collect_status_from(
     }
 
     for (name, vm) in &environment.spec.vms {
-        vms.push(inspect_declared_vm(
+        let scope = VmScope {
             environment,
             name,
             vm,
+            socket_path,
+        };
+        vms.push(inspect_declared_vm(
+            &scope,
             &runtime,
             &nets,
-            socket_path,
             &mut warnings,
             &mut health,
         ));
@@ -350,18 +353,27 @@ fn collect_status_from(
     })
 }
 
-// Flat CLI-option plumbing; bundling into a struct is phase-2 refactoring (#87).
-#[allow(clippy::too_many_arguments)]
+/// The declared VM a health check is about.
+struct VmScope<'a> {
+    environment: &'a Environment,
+    name: &'a str,
+    vm: &'a VmConfig,
+    socket_path: &'a Path,
+}
+
 fn inspect_declared_vm(
-    environment: &Environment,
-    name: &str,
-    vm: &VmConfig,
+    scope: &VmScope<'_>,
     runtime: &Value,
     nets: &Value,
-    socket_path: &Path,
     warnings: &mut Vec<Warning>,
     health: &mut Health,
 ) -> Value {
+    let VmScope {
+        environment,
+        name,
+        vm,
+        socket_path,
+    } = *scope;
     let runtime_id = format!("{}/{}", environment.spec.project, name);
     let record = runtime
         .as_array()
@@ -462,11 +474,8 @@ fn inspect_declared_vm(
             )
             .unwrap_or(Value::Null);
             probes.extend(builtin_peer_probes(
-                environment,
-                name,
-                vm,
+                scope,
                 &runtime_id,
-                socket_path,
                 &Activity::new(environment, runtime),
                 warnings,
                 health,
@@ -538,18 +547,19 @@ fn attachment_ips(nets: &Value, vm_id: &str) -> Vec<String> {
         .collect()
 }
 
-// Flat CLI-option plumbing; bundling into a struct is phase-2 refactoring (#87).
-#[allow(clippy::too_many_arguments)]
 fn builtin_peer_probes(
-    environment: &Environment,
-    name: &str,
-    vm: &VmConfig,
+    scope: &VmScope<'_>,
     runtime_id: &str,
-    socket_path: &Path,
     activity: &Activity<'_>,
     warnings: &mut Vec<Warning>,
     health: &mut Health,
 ) -> Vec<Value> {
+    let VmScope {
+        environment,
+        name,
+        vm,
+        socket_path,
+    } = *scope;
     let Some((peer_name, peer_ip, net_name)) = first_peer(environment, name, vm) else {
         return Vec::new();
     };
