@@ -88,17 +88,20 @@ public struct StackStatus: Decodable, Sendable {
     }
 
     public let inventory: Inventory?
+    public let ingress: ProjectIngress?
     public let health: Health?
     public let healthError: String?
     public let recovery: Recovery?
 
-    private enum Keys: CodingKey { case activeJob, sections, stack, health, apply, data, ok, stderr }
+    private enum Keys: CodingKey { case activeJob, sections, stack, ingress, health, apply, data, ok, stderr }
     public init(from decoder: any Decoder) throws {
         let root = try decoder.container(keyedBy: Keys.self)
         activeJob = try root.decodeIfPresent(ActiveJob.self, forKey: .activeJob)
         let sections = try root.nestedContainer(keyedBy: Keys.self, forKey: .sections)
         let stack = try? sections.nestedContainer(keyedBy: Keys.self, forKey: .stack)
         inventory = try? stack?.decode(Inventory.self, forKey: .data)
+        let routes = try? sections.nestedContainer(keyedBy: Keys.self, forKey: .ingress)
+        ingress = try? routes?.decode(ProjectIngress.self, forKey: .data)
         let report = try? sections.nestedContainer(keyedBy: Keys.self, forKey: .health)
         // Nonzero CLI exits carry the health diagnostics of degraded and critical services.
         health = try? report?.decode(Health.self, forKey: .data)
