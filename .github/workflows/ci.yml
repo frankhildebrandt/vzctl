@@ -111,6 +111,22 @@ jobs:
         timeout-minutes: 5
         run: apps/vzctl-macos/build-app.sh
 
+      - name: Native workspace acceptance (supervisor and CLI)
+        if: github.event_name == 'pull_request' && github.head_ref == 'native-app/beta-abnahme' && github.event.pull_request.head.repo.full_name == github.repository
+        timeout-minutes: 4
+        env:
+          VZCTL_LAB_SUPERVISOR_BIN: ${{ github.workspace }}/daemon/.build/debug/vz-supervisor
+          VZCTL_LAB_CLI_BIN: ${{ github.workspace }}/target/debug/vzctl
+        run: scripts/native-app-lab/check-workspace.sh --probe
+
+      - name: Native workspace acceptance (macOS windows, Accessibility required)
+        if: github.event_name == 'pull_request' && github.head_ref == 'native-app/beta-abnahme' && github.event.pull_request.head.repo.full_name == github.repository
+        timeout-minutes: 7
+        env:
+          VZCTL_LAB_SUPERVISOR_BIN: ${{ github.workspace }}/daemon/.build/debug/vz-supervisor
+          VZCTL_LAB_CLI_BIN: ${{ github.workspace }}/target/debug/vzctl
+        run: scripts/native-app-lab/check-workspace.sh 'apps/vzctl-macos/.build/vzctl Native Beta.app'
+
       - name: Tauri clippy and tests
         timeout-minutes: 15
         env:
