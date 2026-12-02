@@ -11,6 +11,7 @@ extension SupervisorClient {
     /// on each connection. Incoming events are buffered while it is being loaded.
     public func subscribe(
         path: String,
+        onDisconnect: @Sendable (any Error) async -> Void = { _ in },
         onSnapshot: @Sendable () async throws -> Void,
         onEvent: @Sendable (SupervisorEvent) async throws -> Void
     ) async throws {
@@ -27,6 +28,8 @@ extension SupervisorClient {
             } catch let failure as CallbackFailure {
                 throw failure.cause
             } catch {
+                try Task.checkCancellation()
+                if Self.isTransient(error) { await onDisconnect(error) }
                 try await Self.waitToRetry(error, after: &retries)
             }
         }

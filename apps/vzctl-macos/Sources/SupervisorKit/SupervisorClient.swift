@@ -183,7 +183,7 @@ public struct SupervisorClient: Sendable {
         try await Task.sleep(for: .milliseconds(100 * retries))
     }
 
-    private static func isTransient(_ error: any Error) -> Bool {
+    static func isTransient(_ error: any Error) -> Bool {
         let status: Int
         switch error {
         case let error as SupervisorAPIError: status = error.status

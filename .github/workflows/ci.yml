@@ -93,6 +93,10 @@ jobs:
           LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
         run: make test-daemon
 
+      - name: Native macOS app and supervisor client tests
+        timeout-minutes: 5
+        run: swift test --package-path apps/vzctl-macos -Xswiftc -warnings-as-errors
+
       - name: Remaining CI contracts, builds and UI
         timeout-minutes: 20
         env:
