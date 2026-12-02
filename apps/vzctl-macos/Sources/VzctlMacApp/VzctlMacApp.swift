@@ -5,19 +5,27 @@ import UniformTypeIdentifiers
 @main
 struct VzctlMacApp: App {
     @State private var connection = Result { try HostResources() }
+    @State private var preferences = NativePreferences()
+    @State private var session = SessionDiagnostics()
 
     var body: some Scene {
-        WindowGroup("vzctl Native Beta") {
-            switch connection {
-            case .success(let host): ProjectWindow(host: host)
-            case .failure(let error):
-                ContentUnavailableView("Verbindung nicht eingerichtet", systemImage: "externaldrive.badge.exclamationmark",
-                                       description: Text(error.localizedDescription))
+        WindowGroup("vzctl Native Beta", id: "workspace") {
+            Group {
+                switch connection {
+                case .success(let host): ProjectWindow(host: host)
+                case .failure(let error): OfflineWorkspace(issue: DiagnosticIssue(error))
+                }
             }
+                .environment(preferences)
+                .environment(session)
+                .environment(\.language, preferences.language)
+                .environment(\.locale, Locale(identifier: preferences.language("de-DE", "en-US")))
+                .preferredColorScheme(preferences.theme.scheme)
+                .tint(preferences.theme.tint)
         }
         .defaultSize(width: 940, height: 600)
         .commands {
-            ProjectCommands()
+            ProjectCommands(l: preferences.language)
             ToolCommands()
         }
         WindowGroup("Web-Werkzeuge", id: "native-web-tools") { ToolWindow() }
@@ -37,37 +45,58 @@ struct VzctlMacApp: App {
     }
 }
 
-private struct FolderCommandKey: FocusedValueKey {
-    typealias Value = () -> Void
-}
+private enum Page: Hashable {
+    case dashboard, inventory, project(String), projectVMs(String), networks, containers, images
+    case settings, doctor, errors, debug, uplink
 
-private extension FocusedValues {
-    var chooseProjectFolder: (() -> Void)? {
-        get { self[FolderCommandKey.self] }
-        set { self[FolderCommandKey.self] = newValue }
+    var showsVMs: Bool {
+        switch self {
+        case .inventory, .projectVMs, .debug: true
+        default: false
+        }
     }
 }
 
+private struct WindowActions {
+    let folder: () -> Void
+    let navigate: (Page) -> Void
+}
+private extension FocusedValues {
+    @Entry var workspaceActions: WindowActions?
+}
+
 private struct ProjectCommands: Commands {
-    @FocusedValue(\.chooseProjectFolder) private var chooseFolder
+    let l: NativeLanguage
+    @FocusedValue(\.workspaceActions) private var actions
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
-        CommandGroup(after: .newItem) {
-            Button("Projektordner öffnen …") { chooseFolder?() }
-                .keyboardShortcut("o")
-                .disabled(chooseFolder == nil)
+        CommandGroup(replacing: .newItem) {
+            Button(l("Neues Fenster", "New Window")) { openWindow(id: "workspace") }.keyboardShortcut("n")
+            Button(l("Projektordner öffnen …", "Open Project Folder…")) { actions?.folder() }
+                .keyboardShortcut("o").disabled(actions == nil)
+        }
+        CommandGroup(replacing: .appSettings) {
+            Button(l("Einstellungen …", "Settings…")) { actions?.navigate(.settings) }
+                .keyboardShortcut(",").disabled(actions == nil)
+        }
+        CommandMenu(l("Diagnose", "Diagnostics")) {
+            Button("Doctor") { actions?.navigate(.doctor) }.disabled(actions == nil)
+            Button(l("Fehler dieser Sitzung", "Session errors")) { actions?.navigate(.errors) }.disabled(actions == nil)
         }
     }
 }
 
 private struct ProjectWindow: View {
+    @Environment(\.language) private var l
+    @Environment(SessionDiagnostics.self) private var session
     let host: HostResources
     private var client: SupervisorClient { host.client }
     @State private var page: Page = .dashboard
     @State private var model: ProjectWindowModel?
     @State private var terminals = TerminalDock()
     @State private var containerTerminal: ContainerTerminalPreference.Selection?
-    @State private var setupError: String?
+    @State private var setupIssue: DiagnosticIssue?
     @State private var selectingFolder = false
     @State private var creatingProject = false
     @State private var showingStatus = false
@@ -89,26 +118,31 @@ private struct ProjectWindow: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
-                .navigationTitle(page.title ?? model.selectedProject?.name ?? "Alle VMs")
+                .navigationTitle(title(model))
                 .toolbar {
-                    Button("Projektordner öffnen", systemImage: "folder") { selectingFolder = true }
-                    Button("Aktualisieren", systemImage: "arrow.clockwise") {
+                    Button(l("Projektordner öffnen", "Open project folder"), systemImage: "folder") { selectingFolder = true }
+                    Button(l("Aktualisieren", "Refresh"), systemImage: "arrow.clockwise") {
                         model.refresh()
                         refreshID += 1
                         if page == .images { Task { await host.images.reload() } }
                     }.keyboardShortcut("r")
-                    Button("Supervisor-Verbindung", systemImage: "info.circle") { showingStatus.toggle() }
+                    Button(l("Supervisor-Verbindung", "Supervisor connection"), systemImage: "info.circle") { showingStatus.toggle() }
                         .popover(isPresented: $showingStatus) { SupervisorStatusView(client: client) }
                 }
-                .focusedSceneValue(\.chooseProjectFolder) { selectingFolder = true }
+                .focusedSceneValue(\.workspaceActions, WindowActions(folder: { selectingFolder = true }, navigate: {
+                    navigate($0, model: model, project: model.selectedProject)
+                }))
                 .fileImporter(isPresented: $selectingFolder, allowedContentTypes: [.folder]) { result in
                     switch result {
                     case .success(let folder):
                         model.openProject(folder: folder, loadVMs: false, onOpen: { project in
                             page = .project(project.id)
-                        }, onError: { setupError = $0.localizedDescription })
+                        }, onError: { setupIssue = DiagnosticIssue($0) })
                     case .failure(let error as CocoaError) where error.code == .userCancelled: break
-                    case .failure(let error): setupError = error.localizedDescription
+                    case .failure(let error):
+                        let issue = DiagnosticIssue(error)
+                        setupIssue = issue
+                        session.record(.openProject, issue)
                     }
                 }
                 .sheet(isPresented: $creatingProject) {
@@ -117,23 +151,38 @@ private struct ProjectWindow: View {
                         creatingProject = false
                     }
                 }
-            } else if let setupError {
-                ContentUnavailableView("Verbindung nicht eingerichtet", systemImage: "externaldrive.badge.exclamationmark",
-                                       description: Text(setupError))
             } else { ProgressView() }
         }
         .frame(minWidth: 700, minHeight: 450)
         .background { TerminalWindowLifetime(dock: terminals) }
         .task {
-            if model == nil { model = ProjectWindowModel(api: client) }
+            if model == nil {
+                let windowModel = ProjectWindowModel(api: client)
+                windowModel.reportFailure = session.record
+                model = windowModel
+            }
             model?.start(loadVMs: page.showsVMs)
         }
         .onDisappear { model?.close() }
-        .alert("Projektordner konnte nicht geöffnet werden",
-               isPresented: Binding(get: { model != nil && setupError != nil },
-                                    set: { if !$0 { setupError = nil } })) {
-            Button("OK") { setupError = nil }
-        } message: { Text(setupError ?? "") }
+        .alert(l("Projektordner konnte nicht geöffnet werden", "Could not open project folder"),
+               isPresented: Binding(get: { setupIssue != nil }, set: { if !$0 { setupIssue = nil } })) {
+            Button("OK") { setupIssue = nil }
+        } message: { if let setupIssue { Text(l.message(setupIssue.reason)) } }
+    }
+
+    private func title(_ model: ProjectWindowModel) -> String {
+        switch page {
+        case .dashboard: "Dashboard"
+        case .images: "Images"
+        case .containers: l("Container", "Containers")
+        case .networks: l("Netze", "Networks")
+        case .doctor: "Doctor"
+        case .settings: l("Einstellungen", "Settings")
+        case .errors: l("Fehler dieser Sitzung", "Session errors")
+        case .debug: l("Projekt-Debug", "Project debug")
+        case .uplink: "OIDC"
+        default: model.selectedProject?.name ?? l("Alle VMs", "All VMs")
+        }
     }
 
     @ViewBuilder private func pageContent(_ model: ProjectWindowModel) -> some View {
@@ -152,11 +201,24 @@ private struct ProjectWindow: View {
         case .networks: NetworkResourcesView(project: model.selectedProject, client: client).id(refreshID)
         case .containers: ContainerResourcesView(project: model.selectedProject, client: client, terminals: terminals).id(refreshID)
         case .images: ImageResourceView(model: host.images)
+        case .settings: HostSettingsView()
+        case .errors: ErrorHistoryView()
+        case .doctor: DoctorView(client: client, project: model.selectedProject)
+        case .debug:
+            if let project = model.selectedProject {
+                ProjectDebugView(client: client, project: project, vms: model.vms,
+                                 inventoryReady: model.inventoryState == .ready).id(project.id)
+            }
+        case .uplink:
+            if let project = model.selectedProject {
+                Form { UplinkEditor(scope: .stack(URL(fileURLWithPath: project.path))) }
+                    .formStyle(.grouped).id(project.id)
+            }
         }
     }
 
     private func visibleTerminal(_ model: ProjectWindowModel) -> UUID? {
-        if page.showsVMs, let vm = model.selectedVMID { return terminals.selected(.vm(vm)) }
+        if (page == .inventory || page == model.selectedProject.map({ .projectVMs($0.id) })), let vm = model.selectedVMID { return terminals.selected(.vm(vm)) }
         if page == .containers, let containerTerminal, containerTerminal.projectID == model.selectedProject?.id {
             return containerTerminal.tabID
         }
@@ -169,11 +231,20 @@ private struct ProjectWindow: View {
     }
 
     private func sidebar(_ model: ProjectWindowModel) -> some View {
+        VStack(spacing: 0) {
+            projectList(model)
+            Divider()
+            row(l("Einstellungen", "Settings"), icon: "gearshape", id: "nav.settings", page: .settings,
+                model: model, project: model.selectedProject).padding(12)
+        }
+    }
+
+    private func projectList(_ model: ProjectWindowModel) -> some View {
         List(selection: Binding<Page?>(get: { page }, set: { item in
             guard let item, item != page else { return }
             switch item {
             case .dashboard, .inventory: navigate(item, model: model)
-            case .networks, .containers, .images: navigate(item, model: model, project: model.selectedProject)
+            case .networks, .containers, .images, .settings, .doctor, .errors, .debug, .uplink: navigate(item, model: model, project: model.selectedProject)
             case .project(let id), .projectVMs(let id):
                 if let project = model.projects.first(where: { $0.id == id }) {
                     navigate(item, model: model, project: project)
@@ -181,28 +252,38 @@ private struct ProjectWindow: View {
             }
         })) {
             row("Dashboard", icon: "square.grid.2x2", id: "workspace.dashboard", page: .dashboard, model: model)
-            row("Alle VMs", icon: "desktopcomputer", id: "workspace.show-vms", page: .inventory, model: model)
-            Section("Projekte") {
+            row(l("Alle VMs", "All VMs"), icon: "desktopcomputer", id: "workspace.show-vms", page: .inventory, model: model)
+            Section(l("Projekte", "Projects")) {
                 ForEach(model.projects) { project in
                     row(project.name, icon: "folder", id: "workspace.project." + project.id,
                         page: .project(project.id), model: model, project: project).help(project.path)
                     if model.selectedProject == project {
-                        row("Virtuelle Maschinen", icon: "desktopcomputer", id: "workspace.project-vms",
+                        row(l("Virtuelle Maschinen", "Virtual machines"), icon: "desktopcomputer", id: "workspace.project-vms",
                             page: .projectVMs(project.id), model: model, project: project)
                             .padding(.leading, 14)
-                        row("Netze", icon: "network", id: "workspace.networks",
+                        row(l("Netze", "Networks"), icon: "network", id: "workspace.networks",
                             page: .networks, model: model, project: project).padding(.leading, 14)
-                        row("Container", icon: "shippingbox", id: "workspace.containers",
+                        row(l("Projekt-Debug", "Project debug"), icon: "ladybug", id: "nav.debug", page: .debug,
+                            model: model, project: project).padding(.leading, 14)
+                        row("OIDC", icon: "key", id: "nav.uplink", page: .uplink,
+                            model: model, project: project).padding(.leading, 14)
+                        row(l("Container", "Containers"), icon: "shippingbox", id: "workspace.containers",
                             page: .containers, model: model, project: project).padding(.leading, 14)
                     }
                 }
             }
             Section("Host") {
                 if model.selectedProject == nil {
-                    row("Netze", icon: "network", id: "workspace.networks", page: .networks, model: model)
+                    row(l("Netze", "Networks"), icon: "network", id: "workspace.networks", page: .networks, model: model)
                 }
                 row("Images", icon: "externaldrive", id: "workspace.images", page: .images, model: model,
                     project: model.selectedProject)
+            }
+            Section(l("Diagnose", "Diagnostics")) {
+                row("Doctor", icon: "stethoscope", id: "nav.doctor", page: .doctor, model: model,
+                    project: model.selectedProject)
+                row(l("Fehler dieser Sitzung", "Session errors"), icon: "exclamationmark.triangle", id: "nav.errors",
+                    page: .errors, model: model, project: model.selectedProject)
             }
         }.listStyle(.sidebar)
     }
@@ -213,39 +294,57 @@ private struct ProjectWindow: View {
             .buttonStyle(.plain).tag(destination).accessibilityIdentifier(id)
     }
 
-    private enum Page: Hashable {
-        case dashboard, inventory, project(String), projectVMs(String), networks, containers, images
-        var title: String? {
-            switch self {
-            case .dashboard: "Dashboard"
-            case .networks: "Netze"
-            case .containers: "Container"
-            case .images: "Images"
-            default: nil
+}
+
+private struct OfflineWorkspace: View {
+    let issue: DiagnosticIssue
+    @Environment(\.language) private var l
+    @Environment(SessionDiagnostics.self) private var session
+    @State private var page: Page = .doctor
+
+    var body: some View {
+        NavigationSplitView {
+            List {
+                Button("Doctor") { page = .doctor }.accessibilityIdentifier("nav.doctor")
+                Button(l("Fehler dieser Sitzung", "Session errors")) { page = .errors }.accessibilityIdentifier("nav.errors")
+                Button(l("Einstellungen", "Settings")) { page = .settings }.accessibilityIdentifier("nav.settings")
+            }
+        } detail: {
+            switch page {
+            case .settings: HostSettingsView()
+            case .errors: ErrorHistoryView()
+            default: IssueNotice(issue: issue)
             }
         }
-        var showsVMs: Bool {
-            switch self {
-            case .inventory, .projectVMs: true
-            default: false
-            }
-        }
+        .focusedSceneValue(\.workspaceActions, WindowActions(folder: {}, navigate: { page = $0 }))
+        .task { session.record(.connection, issue) }
     }
 }
 
 private struct SupervisorStatusView: View {
     let client: SupervisorClient
-    @State private var status = "Verbindung wird geprüft …"
+    @Environment(\.language) private var l
+    @Environment(SessionDiagnostics.self) private var session
+    @State private var version: String?
+    @State private var issue: DiagnosticIssue?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Supervisor").font(.headline)
-            Text(status)
+            if let version { Text(l("Verbunden", "Connected") + " · " + version) }
+            else if let issue { IssueNotice(issue: issue) }
+            else { Text(l("Verbindung wird geprüft …", "Checking connection…")) }
         }
         .padding()
         .task {
-            do { status = "Verbunden · " + (try await client.version()) }
-            catch { if !Task.isCancelled { status = error.localizedDescription } }
+            do { version = try await client.version() }
+            catch {
+                if !Task.isCancelled {
+                    let problem = DiagnosticIssue(error)
+                    issue = problem
+                    session.record(.connection, problem)
+                }
+            }
         }
     }
 }

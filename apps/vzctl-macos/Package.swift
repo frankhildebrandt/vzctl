@@ -8,9 +8,10 @@ let package = Package(
         .executable(name: "vzctl-macos", targets: ["VzctlMacApp"]),
         .library(name: "SupervisorKit", targets: ["SupervisorKit"]),
     ],
+    dependencies: [.package(url: "https://github.com/jpsim/Yams.git", exact: "6.2.2")],
     targets: [
         .target(name: "CHTTPTransport", linkerSettings: [.linkedLibrary("curl")]),
-        .target(name: "SupervisorKit", dependencies: ["CHTTPTransport"]),
+        .target(name: "SupervisorKit", dependencies: ["CHTTPTransport", "Yams"]),
         .target(name: "NativeToolsKit"),
         .executableTarget(name: "VzctlMacApp", dependencies: ["SupervisorKit", "NativeToolsKit"]),
         .testTarget(name: "SupervisorKitTests", dependencies: ["SupervisorKit"]),

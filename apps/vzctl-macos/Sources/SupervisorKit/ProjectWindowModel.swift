@@ -4,10 +4,6 @@ import Observation
 public enum ProjectWindowState: Equatable, Sendable {
     case idle, loading, ready
     case offline(String), failed(String)
-
-    fileprivate init(error: any Error) {
-        self = SupervisorClient.isTransient(error) ? .offline(error.localizedDescription) : .failed(error.localizedDescription)
-    }
 }
 
 @MainActor @Observable
@@ -23,6 +19,8 @@ public final class ProjectWindowModel {
     public private(set) var inventoryState: ProjectWindowState = .idle
     public private(set) var detailState: ProjectWindowState = .idle
     public private(set) var logState: ProjectWindowState = .idle
+
+    public var reportFailure: ((DiagnosticOperation, DiagnosticIssue) -> Void)?
 
     private let api: any ProjectAPI
     private let pollInterval: Duration
@@ -87,7 +85,7 @@ public final class ProjectWindowModel {
                 onOpen?(project)
             } catch {
                 guard !Task.isCancelled else { return }
-                self?.inventoryState = ProjectWindowState(error: error)
+                self?.failure(error, operation: .openProject, state: \.inventoryState)
                 onError?(error)
             }
         }
@@ -148,7 +146,7 @@ public final class ProjectWindowModel {
                     self?.inventoryState = .ready
                 } catch {
                     guard !Task.isCancelled, self != nil else { return }
-                    self?.inventoryState = ProjectWindowState(error: error)
+                    self?.failure(error, operation: .inventory, state: \.inventoryState)
                     if SupervisorClient.isTransient(error) { interval = retryInterval }
                 }
                 do { try await Task.sleep(for: interval) } catch { return }
@@ -181,7 +179,7 @@ public final class ProjectWindowModel {
                     self?.reconcileSources(available)
                 } catch {
                     guard !Task.isCancelled, self != nil else { return }
-                    self?.detailState = ProjectWindowState(error: error)
+                    self?.failure(error, operation: .inspection, state: \.detailState)
                     if SupervisorClient.isTransient(error) { interval = retryInterval }
                 }
                 do { try await Task.sleep(for: interval) } catch { return }
@@ -229,7 +227,7 @@ public final class ProjectWindowModel {
                     throw SupervisorProtocolError.streamClosed
                 } catch {
                     guard !Task.isCancelled, let model = self, model.streamID == generation else { return }
-                    model.logState = ProjectWindowState(error: error)
+                    model.failure(error, operation: .liveLogs, state: \.logState)
                     if !SupervisorClient.isTransient(error) {
                         // Discovery will recheck the selected publisher on the
                         // next detail refresh (it may be republishing after boot).
@@ -244,7 +242,15 @@ public final class ProjectWindowModel {
 
     private func disconnected(_ error: any Error, generation: UUID) {
         guard streamID == generation, !Task.isCancelled else { return }
-        logState = ProjectWindowState(error: error)
+        failure(error, operation: .liveLogs, state: \.logState)
+    }
+
+    private func failure(_ error: any Error, operation: DiagnosticOperation,
+                         state: ReferenceWritableKeyPath<ProjectWindowModel, ProjectWindowState>) {
+        let issue = DiagnosticIssue(error)
+        let next: ProjectWindowState = SupervisorClient.isTransient(error) ? .offline(issue.reason) : .failed(issue.reason)
+        if self[keyPath: state] != next { reportFailure?(operation, issue) }
+        self[keyPath: state] = next
     }
 
     private func receive(snapshot: [GuestLogLine], generation: UUID) throws {

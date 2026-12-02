@@ -258,7 +258,7 @@ extension SupervisorClient: ProjectAPI {
     }
 }
 
-private enum ProjectReadError: String, LocalizedError {
+enum ProjectReadError: String, LocalizedError {
     case invalidFolder = "Der Projektordner muss eine hypernetwork.config.yaml enthalten."
     case ambiguousInventory = "Der Supervisor konnte die VMs diesem Projekt nicht eindeutig zuordnen."
     var errorDescription: String? { rawValue }
