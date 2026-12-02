@@ -33,9 +33,15 @@ enum SupervisorProtocolError: String, LocalizedError {
 public struct SupervisorJob: Sendable {
     public enum Status: String, Decodable, Sendable { case queued, running, succeeded, failed }
 
+    public struct Progress: Decodable, Sendable {
+        public let percent: Int
+        public let label: String?
+    }
+
     public let jobId: String
     public let status: Status
     public let kind: String?
+    public let progress: Progress?
     public let log: [String]
     public let error: String?
     /// JSON-encoded command result, if the job published one.
@@ -103,7 +109,9 @@ public struct SupervisorClient: Sendable {
             throw SupervisorProtocolError.unexpectedResponse
         }
         return SupervisorJob(
-            jobId: id, status: status, kind: fields["kind"] as? String, log: fields["log"] as? [String] ?? [],
+            jobId: id, status: status, kind: fields["kind"] as? String,
+            progress: try fields["progress"].map { try JSONDecoder().decode(SupervisorJob.Progress.self, from: Self.jsonData($0)) },
+            log: fields["log"] as? [String] ?? [],
             error: fields["error"] as? String, result: try fields["result"].map(Self.jsonData)
         )
     }

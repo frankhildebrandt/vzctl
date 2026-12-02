@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-[[ $# == 1 || $# == 2 ]] || { echo "usage: $0 'vzctl Native Beta.app' [runs]" >&2; exit 2; }
+[[ $# == 1 || $# == 2 ]] || { echo "usage: $0 'vzctl Native Beta.app' [runs|operations]" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 m0=${VZCTL_M0_LAB_DIR:-$here}
@@ -23,6 +23,17 @@ if [[ ! -f "$lab/project/edge-dmz/hypernetwork.config.yaml" ]]; then
     git -C "$repo" archive HEAD:examples/edge-dmz | tar -xf - -C "$lab/project/edge-dmz"
 fi
 swiftc -warnings-as-errors -module-cache-path "$lab/module-cache" "$here/measure-native.swift" -o "$lab/measure"
+if [[ ${2:-} == operations ]]; then
+    validator=$VZCTL_LAB_CLI_BIN
+    [[ -x "$validator" ]] || { echo "Build the CLI for scaffold validation: $validator" >&2; exit 2; }
+    export VZCTL_LAB_CLI_BIN="$lab/operations-worker"
+    swiftc -warnings-as-errors -module-cache-path "$lab/module-cache" "$here/operations-worker.swift" \
+        "$repo/daemon/Sources/VzDaemonKit/SocketIO.swift" -o "$VZCTL_LAB_CLI_BIN"
+    "$m0/lab.sh" start "$lab"
+    "$lab/measure" "$1" "$lab" "$m0/lab.sh" operations
+    VZCTL_STATE_DIR="$lab/state" "$validator" validate -C "$lab/project/native-created" --format json
+    exit 0
+fi
 "$m0/lab.sh" start "$lab"
 fixture() { python3 "$here/measure-native-fixture.py" "$1" "$lab" "$m0"; }
 wait_for_source() {

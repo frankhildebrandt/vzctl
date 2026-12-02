@@ -1,0 +1,116 @@
+import Foundation
+
+public enum StackOperation: String, Sendable {
+    case up, apply, down, purge, resume, abort
+
+    var route: String {
+        switch self {
+        case .purge: "down"
+        case .resume, .abort: "apply"
+        default: rawValue
+        }
+    }
+
+    var parameters: [String: Bool] {
+        switch self {
+        case .purge: ["purge": true]
+        case .resume: ["resume": true]
+        case .abort: ["abort": true]
+        case .up, .apply, .down: [:]
+        }
+    }
+}
+
+public struct StackPlan: Decodable, Sendable {
+    public struct Action: Decodable, Sendable {
+        public let action, kind, name, reason: String
+        public let breaking: Bool
+    }
+    public let actions: [Action]
+}
+
+public struct StackStatus: Decodable, Sendable {
+    public struct Inventory: Decodable, Sendable {
+        public let phase: String
+        public let items: [ProjectVM]
+    }
+
+    public struct Health: Decodable, Sendable {
+        public struct Summary: Decodable, Sendable {
+            public let health, checks, message: String?
+        }
+        public struct Warning: Decodable, Sendable {
+            public let message: String
+        }
+        public let summary: Summary
+        public let warnings: [Warning]?
+    }
+
+    public struct Recovery: Decodable, Sendable {
+        public struct Journal: Decodable, Sendable {
+            public let id, status, step: String
+            public let mode, error: String?
+        }
+        public struct Lease: Decodable, Sendable {
+            public let holder, expires_at: String?
+            public func blocks(at now: Date) -> Bool {
+                guard let holder, !holder.isEmpty, let expires_at,
+                      let expiry = try? Date(expires_at, strategy: .iso8601) else { return true }
+                return expiry > now
+            }
+        }
+        public let journal: Journal?
+        public let lease: Lease?
+
+        enum CodingKeys: CodingKey { case journal, lease }
+        public init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            // A missing key or unknown journal state must not look like a clear lease.
+            journal = try fields.decode(Journal?.self, forKey: .journal)
+            lease = try fields.decode(Lease?.self, forKey: .lease)
+            if let journal, journal.id.isEmpty || journal.step.isEmpty ||
+                !["pending", "running", "failed"].contains(journal.status) {
+                throw SupervisorProtocolError.unexpectedResponse
+            }
+        }
+    }
+
+    public let inventory: Inventory?
+    public let health: Health?
+    public let healthError: String?
+    public let recovery: Recovery?
+
+    private enum Keys: CodingKey { case sections, stack, health, apply, data, ok, stderr }
+    public init(from decoder: any Decoder) throws {
+        let sections = try decoder.container(keyedBy: Keys.self).nestedContainer(keyedBy: Keys.self, forKey: .sections)
+        let stack = try? sections.nestedContainer(keyedBy: Keys.self, forKey: .stack)
+        inventory = try? stack?.decode(Inventory.self, forKey: .data)
+        let report = try? sections.nestedContainer(keyedBy: Keys.self, forKey: .health)
+        // Nonzero CLI exits carry the health diagnostics of degraded and critical services.
+        health = try? report?.decode(Health.self, forKey: .data)
+        healthError = try? report?.decode(String.self, forKey: .stderr)
+        let apply = try? sections.nestedContainer(keyedBy: Keys.self, forKey: .apply)
+        recovery = (try? apply?.decode(Bool.self, forKey: .ok)) == true
+            ? try? apply?.decode(Recovery.self, forKey: .data) : nil
+    }
+}
+
+extension SupervisorClient {
+    public func stackStatus(_ id: String) async throws -> StackStatus {
+        try await get("/v1/stacks/\(Self.segment(id))/status", as: StackStatus.self)
+    }
+
+    public func stackPlan(_ id: String) async throws -> StackPlan {
+        // CLI plan and diff build the same action list. REST publishes it at /diff.
+        try await get("/v1/stacks/\(Self.segment(id))/diff", as: StackPlan.self)
+    }
+
+    public func startStackOperation(_ operation: StackOperation, projectID: String, force: Bool = false) async throws -> String {
+        var parameters = operation.parameters
+        if force && [.apply, .up, .resume].contains(operation) { parameters["force"] = true }
+        let response = try await request(.post, path: "/v1/stacks/\(Self.segment(projectID))/\(operation.route)",
+                                         body: JSONEncoder().encode(parameters))
+        guard case let .accepted(jobID) = response else { throw SupervisorProtocolError.unexpectedResponse }
+        return jobID
+    }
+}
