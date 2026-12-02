@@ -67,18 +67,26 @@ import WebKit
         function emit(type,payload) {
             window.webkit.messageHandlers.vzctlEmbed.postMessage({...window.vzctlEmbed,type,payload});
         }
-        window.vzctlReceive = m => { if (m.type === 'graph.position') emit('graph.move',m.payload); };
+        let locale = window.vzctlLocale;
+        window.vzctlReceive = m => {
+            if (m.type === 'ui.locale') locale = m.payload.locale;
+            if (m.type === 'graph.position') emit('graph.move',m.payload);
+        };
         emit('ready',{});
         """
     try Data(html.utf8).write(to: directory.appendingPathComponent("graph.html"))
     try Data(js.utf8).write(to: directory.appendingPathComponent("graph.js"))
     let host = NativeToolHost(directory: directory)
     let session = NativeToolSession(tool: .graph, windowID: UUID(), scopeID: "fixture")
-    host.mount(session)
+    host.mount(session, language: .deDE)
     defer { host.unmount() }
     let view = try #require(host.subviews.first as? WKWebView)
     try await waitFor { session.ready || session.error != nil }
-    try #require(session.ready, "\(session.error ?? "Lokale Seite antwortet nicht")")
+    try #require(session.ready, "\(session.error?.text(.deDE) ?? "Lokale Seite antwortet nicht")")
+    #expect(try await view.evaluateJavaScript("locale") as? String == "deDE")
+    host.mount(session, language: .enUS)
+    #expect(try await view.evaluateJavaScript("locale") as? String == "enUS")
+    #expect(host.subviews.first === view)
     let point = CGPoint(x: 200, y: 148)
     session.moveNode(to: point)
     try await waitFor { session.nodePosition == point }

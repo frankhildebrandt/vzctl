@@ -63,12 +63,13 @@ public struct ContainerRunRequest: Encodable, Sendable {
 }
 public enum ContainerAction: String, Sendable { case start, stop, restart }
 
-private enum ResourceIssue: String, LocalizedError {
-    case scope = "Das Projekt lässt sich keinem eindeutigen Laufzeit-Kontext zuordnen."
-    case network = "Das Netz fehlt, ist belegt oder lässt sich nicht eindeutig zuordnen."
-    case reply = "Unerwartete Antwort des Supervisors."
-    case dockerHost = "Mehrere Docker-VMs im Projekt. Der Docker-Kontext ist nicht eindeutig."
-    var errorDescription: String? { rawValue }
+private enum ResourceIssue {
+    static let scope = NativeMessage("Das Projekt lässt sich keinem eindeutigen Laufzeit-Kontext zuordnen.",
+                                     "The project could not be matched to a unique runtime context.")
+    static let network = NativeMessage("Das Netz fehlt, ist belegt oder lässt sich nicht eindeutig zuordnen.",
+                                       "The network is missing, in use, or ambiguous.")
+    static let dockerHost = NativeMessage("Mehrere Docker-VMs im Projekt. Der Docker-Kontext ist nicht eindeutig.",
+                                          "Multiple Docker VMs in the project make the Docker context ambiguous.")
 }
 
 private struct Net: Decodable {
@@ -190,7 +191,7 @@ extension SupervisorClient {
         }
         struct Inventory: Decodable { let vms: [VM] }
         let scope = try await runtimeProject(for: project)
-        guard case let .json(data) = try await request(path: "/v1/vms") else { throw ResourceIssue.reply }
+        guard case let .json(data) = try await request(path: "/v1/vms") else { throw SupervisorProtocolError.unexpectedResponse }
         let decoder = JSONDecoder()
         let rows: [VM]
         if let inventory = try? decoder.decode(Inventory.self, from: data) { rows = inventory.vms }
@@ -214,7 +215,7 @@ extension SupervisorClient {
             let containers: [ProjectContainer]?
         }
         let response = try await get(containersPath(scope), as: Reply.self)
-        guard let containers = response.summary?.containers ?? response.containers else { throw ResourceIssue.reply }
+        guard let containers = response.summary?.containers ?? response.containers else { throw SupervisorProtocolError.unexpectedResponse }
         return ContainerResources(projectName: scope, host: host, containers: containers)
     }
 
@@ -224,7 +225,7 @@ extension SupervisorClient {
         guard case let .json(data) = try await request(path: containersPath(projectName) + "/" + Self.segment(id)),
               let envelope = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let inspect = ((envelope["summary"] as? [String: Any])?["inspect"] ?? envelope["inspect"]) as? [String: Any]
-        else { throw ResourceIssue.reply }
+        else { throw SupervisorProtocolError.unexpectedResponse }
         return String(decoding: try JSONSerialization.data(withJSONObject: inspect, options: [.prettyPrinted, .sortedKeys]), as: UTF8.self)
     }
 
@@ -238,9 +239,9 @@ extension SupervisorClient {
             let summary: Summary
         }
         guard case let .json(data) = try await request(.post, path: containersPath(projectName), body: JSONEncoder().encode(input))
-        else { throw ResourceIssue.reply }
+        else { throw SupervisorProtocolError.unexpectedResponse }
         let id = try JSONDecoder().decode(Reply.self, from: data).summary.container_id
-        guard !id.isEmpty else { throw ResourceIssue.reply }
+        guard !id.isEmpty else { throw SupervisorProtocolError.unexpectedResponse }
         return id
     }
 }

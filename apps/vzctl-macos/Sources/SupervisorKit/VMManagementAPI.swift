@@ -60,11 +60,6 @@ public struct VMEditFields: Encodable, Sendable {
     public init() {}
 }
 
-public struct VMManagementError: LocalizedError, Sendable {
-    public let errorDescription: String?
-    public init(_ message: String) { errorDescription = message }
-}
-
 extension SupervisorClient {
     public func vmConfiguration(_ registry: SupervisorProject) async throws -> VMStack {
         let config = try await get("/v1/stacks/\(Self.segment(registry.id))/vm-config", as: VMConfiguration.self)
@@ -86,7 +81,7 @@ extension SupervisorClient {
             let stack = try await vmConfiguration(entry)
             if stack.config.project == namespace {
                 guard result == nil else {
-                    throw VMManagementError("Mehrere Projekte verwenden diesen VM-Namensraum. Bitte das Projekt öffnen.")
+                    throw NativeMessage("Mehrere Projekte verwenden diesen VM-Namensraum. Bitte das Projekt öffnen.", "Multiple projects use this VM namespace. Open the project first.")
                 }
                 result = stack
             }
@@ -137,10 +132,10 @@ extension SupervisorClient {
     }
 
     public func editVM(_ action: VMEditAction, id: String, stack: VMStack?, fields: VMEditFields,
-                       present: Bool) async throws -> String {
+                       present: Bool) async throws -> NativeMessage {
         let parts = id.components(separatedBy: "/")
         guard (1...2).contains(parts.count), parts.allSatisfy(Self.validVMName), let key = parts.last else {
-            throw VMManagementError("Ungültiger VM- oder Projektname.")
+            throw NativeMessage("Ungültiger VM- oder Projektname.", "Invalid VM or project name.")
         }
         let namespace = parts.count == 2 ? parts[0] : nil
         guard stack == nil || stack?.config.project == namespace else { throw SupervisorProtocolError.unexpectedResponse }
@@ -161,11 +156,11 @@ extension SupervisorClient {
             let updated = try JSONDecoder().decode(VMConfiguration.self, from: data)
             saved = true
             if !present || action == .create {
-                return "In hypernetwork.config.yaml gespeichert. Änderungen über den Stack anwenden."
+                return NativeMessage("In hypernetwork.config.yaml gespeichert. Änderungen über den Stack anwenden.", "Saved in hypernetwork.config.yaml. Apply the stack to activate the changes.")
             }
             if action == .mount {
                 guard let source = fields.source, let volume = updated.volumes[source], volume.hasPrefix("/") else {
-                    throw VMManagementError("Deklaration gespeichert. Der Supervisor lieferte keinen aufgelösten Volume-Pfad.")
+                    throw NativeMessage("Deklaration gespeichert. Der Supervisor lieferte keinen aufgelösten Volume-Pfad.", "Declaration saved. The supervisor did not return a resolved volume path.")
                 }
                 payload["source"] = volume
                 payload["tag"] = source
@@ -175,10 +170,10 @@ extension SupervisorClient {
             // runtime bundle that has since become managed by a declaration.
             let latest = try await vmStack(id: id, in: stack?.registry)
             if action == .create, latest != nil {
-                throw VMManagementError("Dieses Projekt ist registriert. Bitte in der Seitenleiste öffnen und die VM dort anlegen.")
+                throw NativeMessage("Dieses Projekt ist registriert. Bitte in der Seitenleiste öffnen und die VM dort anlegen.", "This project is registered. Open it in the sidebar and create the VM there.")
             }
             if latest?.config.vms[key] != nil {
-                throw VMManagementError("Die Projektzuordnung hat sich geändert. Bitte den Editor erneut öffnen.")
+                throw NativeMessage("Die Projektzuordnung hat sich geändert. Bitte den Editor erneut öffnen.", "The project assignment changed. Reopen the editor.")
             }
         }
 
@@ -190,12 +185,12 @@ extension SupervisorClient {
                         try await checkCreation(id: id, namespace: namespace, fields: payload)
                     }
                     _ = try await request(.delete, path: path)
-                    if saved { return "Deklaration gespeichert und altes Bundle entfernt. Der nächste Stack-Apply erstellt die VM neu." }
+                    if saved { return NativeMessage("Deklaration gespeichert und altes Bundle entfernt. Der nächste Stack-Apply erstellt die VM neu.", "Declaration saved and old bundle removed. The next stack apply will recreate the VM.") }
                 }
                 do {
                     try await createRuntime(id: id, namespace: namespace, fields: payload)
                 } catch where action == .replace {
-                    throw VMManagementError("Das alte Bundle wurde entfernt. Neu anlegen ist fehlgeschlagen. " + error.localizedDescription)
+                    throw NativeMessage("Das alte Bundle wurde entfernt. Neu anlegen ist fehlgeschlagen.", "The old bundle was removed. Recreation failed.").appending(NativeMessage(error))
                 }
             case .delete:
                 _ = try await request(.delete, path: path)
@@ -203,7 +198,7 @@ extension SupervisorClient {
                 let reply = try await request(.patch, path: path, body: JSONSerialization.data(withJSONObject: payload))
                 if case let .json(data) = reply,
                    (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["restart_required"] as? Bool == true {
-                    return "Ressourcen gespeichert. Die Änderung wird beim nächsten VM-Start wirksam."
+                    return NativeMessage("Ressourcen gespeichert. Die Änderung wird beim nächsten VM-Start wirksam.", "Resources saved. The change takes effect the next time the VM starts.")
                 }
             case .mount:
                 _ = try await request(.post, path: path + "/mounts", body: JSONSerialization.data(withJSONObject: payload))
@@ -213,16 +208,16 @@ extension SupervisorClient {
                 // different binding with the same tag.
                 if saved {
                     guard let live = try await mounts(id: id).first(where: { $0.name == tag }) else {
-                        return "Mount aus hypernetwork.config.yaml entfernt."
+                        return NativeMessage("Mount aus hypernetwork.config.yaml entfernt.", "Mount removed from hypernetwork.config.yaml.")
                     }
-                    guard live.target == fields.target else { throw VMManagementError("Der aktive Mount hat ein anderes Ziel.") }
+                    guard live.target == fields.target else { throw NativeMessage("Der aktive Mount hat ein anderes Ziel.", "The active mount has a different target.") }
                 }
                 _ = try await request(.delete, path: path + "/mounts/" + Self.segment(tag))
             }
         } catch where saved {
-            throw VMManagementError("hypernetwork.config.yaml wurde gespeichert. Laufzeitänderung fehlgeschlagen. " + error.localizedDescription)
+            throw NativeMessage("hypernetwork.config.yaml wurde gespeichert. Laufzeitänderung fehlgeschlagen.", "hypernetwork.config.yaml was saved. The runtime change failed.").appending(NativeMessage(error))
         }
-        return saved ? "Konfiguration und VM aktualisiert." : "VM aktualisiert."
+        return saved ? NativeMessage("Konfiguration und VM aktualisiert.", "Configuration and VM updated.") : NativeMessage("VM aktualisiert.", "VM updated.")
     }
 
     public static func validVMName(_ name: String) -> Bool {
@@ -243,7 +238,7 @@ extension SupervisorClient {
         guard case let .json(data) = try await request(.post, path: Self.vmPath(id) + "/check-replacement",
                                                        body: JSONSerialization.data(withJSONObject: body)),
               (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["vm_id"] as? String == id else {
-            throw VMManagementError("Die geprüfte Ersatz-VM hat eine andere ID.")
+            throw NativeMessage("Die geprüfte Ersatz-VM hat eine andere ID.", "The validated replacement VM has a different ID.")
         }
     }
 }

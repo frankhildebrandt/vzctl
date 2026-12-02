@@ -3,7 +3,8 @@ import { createRoot } from "react-dom/client";
 import { ProjectDocument } from "@/features/persistence/projectDocument";
 import { TopologyEditor } from "@/features/topology-editor/TopologyEditor";
 import { useEditorStore } from "@/store/editorStore";
-import { useT } from "@/lib/i18n";
+import { useSettingsStore } from "@/store/settingsStore";
+import { getT, useT } from "@/lib/i18n";
 import { bind } from "./bridge";
 import "../styles.css";
 import "./topology.css";
@@ -28,12 +29,17 @@ const bridge = bind("topology", (type, payload) => {
     if (typeof payload.error === "string") reject(new Error(payload.error));
     else resolve(payload);
   }
+}, (locale) => {
+  useSettingsStore.getState().setLocale(locale);
+  const title = getT()("nav.topology");
+  document.title = title;
+  document.getElementById("toolbar")?.setAttribute("aria-label", title);
 });
 
 function request(operation: Request): Promise<Reply> {
   const { type, ...fields } = operation;
   return new Promise((resolve, reject) => {
-    if (pending) throw new Error("Ein Dateizugriff läuft bereits.");
+    if (pending) throw new Error(getT()("topo.fileBusy"));
     const id = ++serial;
     pending = { id, resolve, reject };
     bridge.send("topology." + type, { id, ...fields });
@@ -56,7 +62,7 @@ function ProjectTopology() {
     void (async () => {
       const { yaml, layout } = await request({ type: "load" });
       if (typeof yaml !== "string" || (layout !== null && typeof layout !== "string")) {
-        throw new Error("Die Projektdateien konnten nicht gelesen werden.");
+        throw new Error(getT()("topo.fileReadFailed"));
       }
       const { env, diagram } = project.load(yaml, layout);
       useEditorStore.getState().load(bridge.scopeID, env, diagram);
@@ -74,7 +80,7 @@ function ProjectTopology() {
     }}
     validate={async () => {
       const { valid } = await request({ type: "validate" });
-      if (typeof valid !== "boolean") throw new Error("Validierung ist nicht verfügbar.");
+      if (typeof valid !== "boolean") throw new Error(getT()("topo.validationUnavailable"));
       return valid;
     }} />;
 }

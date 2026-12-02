@@ -18,12 +18,13 @@ public final class NativeToolSession {
     public private(set) var closed = false
     public private(set) var connected = false
     public private(set) var exitStatus: Int32?
-    public private(set) var error: String?
+    public private(set) var error: NativeMessage?
     public private(set) var nodePosition: CGPoint?
     public private(set) var lastInput = ""
     public private(set) var columns: Int?
     public private(set) var rows: Int?
 
+    @ObservationIgnored var language: NativeLanguage = .system
     @ObservationIgnored weak var host: NativeToolHost?
     @ObservationIgnored private var transport: TerminalTransport?
     @ObservationIgnored private var started = false
@@ -35,7 +36,7 @@ public final class NativeToolSession {
         self.scopeID = scopeID
         nodePosition = tool == .graph ? CGPoint(x: 64, y: 64) : nil
         if scopeID.isEmpty || scopeID.utf8.count > 256 {
-            error = "Der Werkzeugkontext ist ungültig."
+            error = NativeMessage("Der Werkzeugkontext ist ungültig.", "Invalid tool context.")
         }
     }
 
@@ -58,7 +59,7 @@ public final class NativeToolSession {
                 self.exitStatus = status
                 self.close()
             } catch {
-                self?.fail(error.localizedDescription)
+                self?.fail((error as? NativeMessage) ?? NativeMessage(verbatim: error.localizedDescription))
             }
         }
     }
@@ -113,7 +114,7 @@ public final class NativeToolSession {
         ready = false
     }
 
-    func fail(_ message: String) {
+    func fail(_ message: NativeMessage) {
         guard !closed else { return }
         error = message
         close()
@@ -142,6 +143,7 @@ public final class NativeToolSession {
         if type == "ready" {
             guard !ready, payload.isEmpty else { return false }
             ready = true
+            host?.send("ui.locale", ["locale": language("deDE", "enUS")])
             if let nodePosition { moveNode(to: nodePosition) }
             return true
         }
@@ -163,7 +165,7 @@ public final class NativeToolSession {
                 bytes.append(UInt8(byte))
             }
             if let transport {
-                do { try transport.write(Data(bytes)) } catch { fail(error.localizedDescription) }
+                do { try transport.write(Data(bytes)) } catch { fail((error as? NativeMessage) ?? NativeMessage(verbatim: error.localizedDescription)) }
                 return true
             }
             // Only the standalone test terminal echoes and displays local input.
