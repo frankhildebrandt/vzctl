@@ -31,6 +31,16 @@ struct VzctlMacApp: App {
         }
         WindowGroup("Web-Werkzeuge", id: "native-web-tools") { ToolWindow() }
             .defaultSize(width: 980, height: 500)
+        WindowGroup("Demo · edge-dmz", id: "demo") {
+            DemoProjectWindow()
+                .environment(preferences)
+                .environment(session)
+                .environment(\.language, preferences.language)
+                .environment(\.locale, Locale(identifier: preferences.language("de-DE", "en-US")))
+                .preferredColorScheme(preferences.theme.scheme)
+                .tint(preferences.theme.tint)
+        }
+        .defaultSize(width: 940, height: 600)
     }
 }
 
@@ -74,6 +84,7 @@ private struct ProjectCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
             Button(l("Neues Fenster", "New Window")) { openWindow(id: "workspace") }.keyboardShortcut("n")
+            Button(l("Beispielprojekt öffnen", "Open example project")) { openWindow(id: "demo") }
             Button(l("Projektordner öffnen …", "Open Project Folder…")) { actions?.folder() }
                 .keyboardShortcut("o").disabled(actions == nil)
         }

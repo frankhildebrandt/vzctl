@@ -30,11 +30,11 @@ public final class ProjectOperations {
     public private(set) var busy = false
     public private(set) var statusIsCurrent = false
     private var changedConfigJournalID: String?
-    private let client: SupervisorClient
+    private let client: any StackOperationsAPI
     private let pollInterval: Duration
     @ObservationIgnored private var statusRevision = 0
 
-    init(project: SupervisorProject, client: SupervisorClient, pollInterval: Duration = .seconds(1)) {
+    public init(project: SupervisorProject, client: any StackOperationsAPI, pollInterval: Duration = .seconds(1)) {
         self.project = project
         self.client = client
         self.pollInterval = pollInterval

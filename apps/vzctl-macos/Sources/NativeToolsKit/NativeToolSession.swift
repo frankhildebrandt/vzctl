@@ -64,8 +64,12 @@ public final class NativeToolSession {
     }
 
     public convenience init(project: SupervisorProject, windowID: UUID, client: SupervisorClient) {
+        self.init(project: project, windowID: windowID, files: ProjectTopologyFiles(client: client, project: project))
+    }
+
+    public convenience init(project: SupervisorProject, windowID: UUID, files: any TopologyFiles) {
         self.init(tool: .topology, windowID: windowID, scopeID: project.id)
-        topology = TopologyBridge(files: ProjectTopologyFiles(client: client, project: project))
+        topology = TopologyBridge(files: files)
     }
 
     public func checkTopologyChanges(_ answer: @escaping (Bool) -> Void) {

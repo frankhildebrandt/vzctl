@@ -1,7 +1,14 @@
 import Foundation
 
 /// All routes derive from the registry entry chosen in this window.
-public struct ProjectTopologyFiles: Sendable {
+public protocol TopologyFiles: Sendable {
+    func config() async throws -> String
+    func diagram() async throws -> String?
+    func write(_ file: ProjectTopologyFiles.File, text: String) async throws
+    func validate() async throws -> Bool
+}
+
+public struct ProjectTopologyFiles: TopologyFiles {
     private let client: SupervisorClient
     private let project: SupervisorProject
     private var base: String { "/v1/stacks/" + SupervisorClient.segment(project.id) }

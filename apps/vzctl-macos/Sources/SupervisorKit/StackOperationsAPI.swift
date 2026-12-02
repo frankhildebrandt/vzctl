@@ -95,7 +95,14 @@ public struct StackStatus: Decodable, Sendable {
     }
 }
 
-extension SupervisorClient {
+public protocol StackOperationsAPI: Sendable {
+    func stackStatus(_ id: String) async throws -> StackStatus
+    func stackPlan(_ id: String) async throws -> StackPlan
+    func startStackOperation(_ operation: StackOperation, projectID: String, force: Bool) async throws -> String
+    func job(_ id: String) async throws -> SupervisorJob
+}
+
+extension SupervisorClient: StackOperationsAPI {
     public func stackStatus(_ id: String) async throws -> StackStatus {
         try await get("/v1/stacks/\(Self.segment(id))/status", as: StackStatus.self)
     }

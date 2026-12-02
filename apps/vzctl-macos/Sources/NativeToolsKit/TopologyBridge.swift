@@ -6,12 +6,12 @@ import SupervisorKit
 @MainActor @Observable
 public final class TopologyBridge {
     public private(set) var saving = false
-    private let files: ProjectTopologyFiles
+    private let files: any TopologyFiles
     private var source: String?
     private var layout: String?
     @ObservationIgnored private var request: Task<Void, Never>?
 
-    init(files: ProjectTopologyFiles) { self.files = files }
+    init(files: any TopologyFiles) { self.files = files }
 
     func close() { request?.cancel() }
 
