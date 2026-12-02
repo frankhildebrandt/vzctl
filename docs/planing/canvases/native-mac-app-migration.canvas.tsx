@@ -108,7 +108,7 @@ export default function NativeMacMigrationCanvas() {
         <nav className="sources" aria-label="GitHub-Planung">
           <a href={github + "/milestone/9"}>Milestone NativeApp</a>
           <a href={github + "/issues/116"}>Epic #116</a>
-          <a href={github + "/issues/121"}>Projektbetrieb</a>
+          <a href={github + "/issues/124"}>Diagnose und Einstellungen</a>
           <a href={github + "/issues/122"}>VM-Verwaltung</a>
           <a href={github + "/issues/125"}>VM-Terminal</a>
           <a href={github + "/issues/126"}>Topologie</a>
@@ -161,6 +161,8 @@ export default function NativeMacMigrationCanvas() {
       <h2>M3 · Ressourcenansichten abgenommen</h2>
       <p>Im signierten Fenster blieben gleichnamige Netze und die Docker-Inventare zweier Projekte getrennt. Das Abbrechen der Netzlöschung und des Tag-Ersatzes ließ beide Ressourcen bestehen. Ein bestätigter Rebake behielt beim Wechsel zur Netzansicht seine Job-ID. Nach der Rückkehr zeigte das Fenster das letzte Builder-Log und den erfolgreichen Abschluss.</p>
       <p className="meta">Der Test nutzte den echten Supervisor mit SQLite und Jobrunner. Docker und der Image-Bau liefen über einen kontrollierten Worker. <a href={github + "/blob/bc7c494/docs/planing/native-app-m3-ressourcen.md"}>Prüfschritte und Laboraufbau</a></p>
+      <h2>M3 · Projektbetrieb und Wiederaufnahme abgenommen</h2>
+      <p>Der Apply blieb auch nach dem Wechsel zum Dashboard bei derselben Job-ID. Eine aktive Lease sperrte Resume und Abort. Nach ihrem Ablauf zeigte die App den Resume-Fehler der geänderten Konfiguration. Der bestätigte Abort schloss das Journal. Eine in der App angelegte Projektdatei bestand <code>vzctl validate</code>. <a href={github + "/blob/1ed2be2/docs/planing/native-app-m3-abnahme.md"}>Bediennachweis mit Testdaten</a></p>
       <h2>Referenzen im Repository</h2>
       <nav className="sources" aria-label="Quellen">
         {sources.map(([name, path]) => <a href={repo + path} key={path}>{name}</a>)}
