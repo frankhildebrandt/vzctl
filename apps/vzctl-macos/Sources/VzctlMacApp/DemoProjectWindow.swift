@@ -5,7 +5,7 @@ import SwiftUI
 struct DemoProjectWindow: View {
     @Environment(\.language) private var l
     @State private var demo: DemoProject?
-    @State private var error: String?
+    @State private var error: NativeMessage?
 
     var body: some View {
         Group {
@@ -13,7 +13,7 @@ struct DemoProjectWindow: View {
                 DemoWorkspace(demo: demo)
             } else if let error {
                 ContentUnavailableView(l("Beispielprojekt nicht verfügbar", "Example project unavailable"),
-                                       systemImage: "folder.badge.questionmark", description: Text(error))
+                                       systemImage: "folder.badge.questionmark", description: Text(error.text(l)))
             } else { ProgressView() }
         }
         .frame(minWidth: 700, minHeight: 450)
@@ -26,7 +26,7 @@ struct DemoProjectWindow: View {
                 let yaml = try String(contentsOf: directory.appendingPathComponent("hypernetwork.config.yaml"), encoding: .utf8)
                 let diagram = try String(contentsOf: directory.appendingPathComponent("diagram.json"), encoding: .utf8)
                 demo = try DemoProject(yaml: yaml, diagram: diagram)
-            } catch { self.error = error.localizedDescription }
+            } catch { self.error = NativeMessage(error) }
         }
     }
 }
@@ -68,9 +68,9 @@ private struct DemoWorkspace: View {
                 if let editor {
                     if let error = editor.error, page == .topology {
                         ContentUnavailableView(l("Topologie nicht verfügbar", "Topology unavailable"), systemImage: "exclamationmark.triangle",
-                                               description: Text(error))
+                                               description: Text(error.text(l)))
                     } else {
-                        NativeToolView(session: editor, active: page == .topology)
+                        NativeToolView(session: editor, language: l, active: page == .topology)
                             .allowsHitTesting(page == .topology)
                             .accessibilityHidden(page != .topology)
                             .accessibilityIdentifier("demo.topology")

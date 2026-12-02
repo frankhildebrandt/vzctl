@@ -106,7 +106,7 @@ public final class ProjectOperations {
                     return
                 }
             } catch {
-                operationError = NativeMessage("Auftrag nicht gesendet.", "Job was not submitted.").appending(NativeMessage(error))
+                operationError = NativeMessage("Auftrag nicht gesendet.", "Job was not submitted.")
                 statusIsCurrent = false
                 statusError = NativeMessage(error)
                 busy = false
@@ -157,7 +157,8 @@ public final class ProjectOperations {
             do {
                 let current = try await client.job(id)
                 if let expectedKind, current.kind != expectedKind {
-                    operationError = "Der Auftrag gehört nicht zum erwarteten Stack-Vorgang."
+                    operationError = NativeMessage("Der Auftrag gehört nicht zum erwarteten Stack-Vorgang.",
+                                                   "The job does not belong to the expected stack operation.")
                     return
                 }
                 job = current

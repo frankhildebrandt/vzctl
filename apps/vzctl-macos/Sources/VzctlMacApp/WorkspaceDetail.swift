@@ -37,7 +37,7 @@ struct WorkspaceDetail: View {
                             HStack {
                                 Label(model.selectedProject == nil ? vm.id : vm.name, systemImage: "desktopcomputer")
                                 Spacer()
-                                Text(stateLabel(vm)).foregroundStyle(.secondary)
+                                Text(vm.stateLabel(l)).foregroundStyle(.secondary)
                                 Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.tertiary)
                             }
                             .contentShape(Rectangle())
@@ -54,17 +54,6 @@ struct WorkspaceDetail: View {
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
-    private func stateLabel(_ vm: ProjectVM) -> String {
-        guard vm.present else { return l("Noch nicht angelegt", "Not created") }
-        switch vm.state {
-        case "running": return l("Läuft", "Running")
-        case "starting": return l("Startet", "Starting")
-        case "stopped": return l("Gestoppt", "Stopped")
-        case "failed": return l("Fehlgeschlagen", "Failed")
-        default: return vm.state
-        }
-    }
-
     @ViewBuilder private func vmDetail(_ id: String) -> some View {
         let vm = model.inspection?.vm ?? model.vms.first { $0.id == id }
         VStack(alignment: .leading, spacing: 8) {
@@ -75,7 +64,7 @@ struct WorkspaceDetail: View {
             }
             if let vm {
                 HStack(spacing: 16) {
-                    Text(stateLabel(vm))
+                    Text(vm.stateLabel(l))
                     if let cpus = model.inspection?.cpus { Text("\(cpus) vCPU") }
                     if let memory = model.inspection?.memoryMiB { Text("\(memory) MiB") }
                 }
@@ -180,6 +169,21 @@ private struct LoadStatus: View {
         case .failed(let message):
             Label(l.message(message), systemImage: "exclamationmark.triangle")
                 .padding(.horizontal, 20).padding(.bottom, 8)
+        }
+    }
+}
+
+extension ProjectVM {
+    func stateLabel(_ l: NativeLanguage) -> String {
+        guard present else { return l("Noch nicht angelegt", "Not created") }
+        switch state {
+        case "running": return l("Läuft", "Running")
+        case "starting": return l("Startet", "Starting")
+        case "stopping": return l("Stoppt", "Stopping")
+        case "stopped": return l("Gestoppt", "Stopped")
+        case "failed": return l("Fehlgeschlagen", "Failed")
+        case "unknown": return l("Unbekannt", "Unknown")
+        default: return state
         }
     }
 }

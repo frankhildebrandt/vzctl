@@ -18,7 +18,7 @@ struct ProjectDashboard: View {
     @State private var counts: DashboardCounts?
     @State private var pending: SupervisorProject?
     @State private var forgetting: String?
-    @State private var forgetError: String?
+    @State private var forgetError: NativeMessage?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -42,7 +42,7 @@ struct ProjectDashboard: View {
             case .loading: ProgressView().controlSize(.small)
             default: EmptyView()
             }
-            if let forgetError { Label(forgetError, systemImage: "exclamationmark.triangle").textSelection(.enabled) }
+            if let forgetError { Label(forgetError.text(l), systemImage: "exclamationmark.triangle").textSelection(.enabled) }
             if model.projects.isEmpty, model.inventoryState == .ready {
                 ContentUnavailableView {
                     Label(l("Noch keine Projekte", "No projects yet"), systemImage: "folder")
@@ -134,11 +134,11 @@ struct ProjectDashboard: View {
                 didForget(project.path)
                 model.refresh()
             } catch ProjectForgetError.registryChanged {
-                forgetError = l("Der Registrierungseintrag hat sich geändert. Bitte prüfe die Projektliste erneut.",
+                forgetError = NativeMessage("Der Registrierungseintrag hat sich geändert. Bitte prüfe die Projektliste erneut.",
                                 "The registration changed. Please check the project list again.")
                 model.refresh()
             } catch {
-                forgetError = NativeMessage(error).text(l)
+                forgetError = NativeMessage(error)
             }
         }
     }
@@ -208,7 +208,7 @@ struct CreateProjectView: View {
     @State private var parentPath = ""
     @State private var choosing = false
     @State private var submitting = false
-    @State private var error: String?
+    @State private var error: NativeMessage?
     @State private var createdFolder: URL?
 
     private var parent: URL? {
@@ -233,7 +233,7 @@ struct CreateProjectView: View {
                 Text(parent.appendingPathComponent(name).appendingPathComponent("hypernetwork.config.yaml").path)
                     .font(.callout).textSelection(.enabled)
             }
-            if let error { Label(error, systemImage: "exclamationmark.triangle").textSelection(.enabled) }
+            if let error { Label(error.text(l), systemImage: "exclamationmark.triangle").textSelection(.enabled) }
             HStack {
                 Spacer()
                 Button(createdFolder == nil ? l("Abbrechen", "Cancel") : l("Schließen", "Close")) { dismiss() }.keyboardShortcut(.cancelAction)
@@ -247,11 +247,11 @@ struct CreateProjectView: View {
                             createdFolder = folder
                             onCreated(try await client.openProject(folder: folder))
                         } catch {
-                            let location = createdFolder.map {
-                                l("Projekt in \($0.path) angelegt. Über „Projektordner öffnen“ erneut registrieren. ",
-                                  "Project created at \($0.path). Use “Open project folder” to register it again. ")
-                            } ?? ""
-                            self.error = location + NativeMessage(error).text(l)
+                            let detail = NativeMessage(error)
+                            self.error = createdFolder.map {
+                                NativeMessage("Projekt in \($0.path) angelegt. Über „Projektordner öffnen“ erneut registrieren.",
+                                  "Project created at \($0.path). Use “Open project folder” to register it again.").appending(detail)
+                            } ?? detail
                         }
                     }
                 }
@@ -265,7 +265,7 @@ struct CreateProjectView: View {
             switch result {
             case .success(let url): parentPath = url.path
             case .failure(let error as CocoaError) where error.code == .userCancelled: break
-            case .failure(let failure): error = NativeMessage(failure).text(l)
+            case .failure(let failure): error = NativeMessage(failure)
             }
         }
         .padding(24).frame(width: 440)

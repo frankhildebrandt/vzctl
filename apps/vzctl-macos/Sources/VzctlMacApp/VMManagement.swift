@@ -246,7 +246,7 @@ private struct VMManagement: View {
 
     private var overview: some View {
         VStack(alignment: .leading, spacing: 14) {
-            LabeledContent(l("Zustand", "State"), value: inspection?.vm.state ?? l("unbekannt", "unknown"))
+            LabeledContent(l("Zustand", "State"), value: inspection?.vm.stateLabel(l) ?? l("Unbekannt", "Unknown"))
             if let cpus = inspection?.cpus, let memory = inspection?.memoryMiB {
                 LabeledContent(l("Ressourcen", "Resources"), value: "\(cpus) vCPU · \(memory) MiB")
             }

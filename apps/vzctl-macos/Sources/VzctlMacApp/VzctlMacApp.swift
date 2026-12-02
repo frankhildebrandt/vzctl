@@ -36,7 +36,7 @@ struct VzctlMacApp: App {
                 .environment(\.language, preferences.language)
                 .environment(\.locale, Locale(identifier: preferences.language("de-DE", "en-US")))
         }
-            .defaultSize(width: 980, height: 500)
+        .defaultSize(width: 980, height: 500)
         WindowGroup("Demo · edge-dmz", id: "demo") {
             DemoProjectWindow()
                 .environment(recent)
