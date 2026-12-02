@@ -1,4 +1,4 @@
-// Run from the repository root with: swift scripts/native-app-lab/check-debug-topology.swift '.../vzctl Native Beta.app'
+// Compile with owned-app.swift and run with the signed native beta bundle path.
 import AppKit
 import ApplicationServices
 
@@ -73,8 +73,8 @@ func check(_ bundle: URL, lab: URL) throws {
     process.executableURL = binary
     process.environment = ["PATH": "/usr/bin:/bin", "VZCTL_STATE_DIR": state, "VZCTL_API_LISTEN": "unix:" + state + "/api.sock"]
     process.arguments = ["-ApplePersistenceIgnoreState", "YES", "-NSQuitAlwaysKeepsWindows", "NO"]
-    try process.run()
-    defer { if process.isRunning { process.terminate() }; process.waitUntilExit() }
+    let owned = try OwnedLabApp.start(process, executable: binary)
+    defer { owned.closeAfterError() }
     let app = AXUIElementCreateApplication(process.processIdentifier)
     let window = try wait("private window") { (attr(app, kAXWindowsAttribute) as? [AXUIElement])?.first }
     func press(_ id: String) throws {
@@ -103,6 +103,7 @@ func check(_ bundle: URL, lab: URL) throws {
     }
     guard try files.map({ try Data(contentsOf: $0) }) == before else { throw Failure("Project files changed during navigation") }
     print("edge-dmz: Debug → Topologie twice; visible subnet, host and route; unchanged YAML and layout.")
+    try owned.close()
 }
 
 func run() throws {
@@ -121,7 +122,11 @@ func run() throws {
     _ = try command(script, ["destroy", lab])
 }
 
-do { try run() } catch {
-    FileHandle.standardError.write(Data(("check-debug-topology: " + error.localizedDescription + "\n").utf8))
-    exit(1)
+@main private enum Runner {
+    static func main() {
+        do { try run() } catch {
+            FileHandle.standardError.write(Data(("check-debug-topology: " + error.localizedDescription + "\n").utf8))
+            exit(1)
+        }
+    }
 }

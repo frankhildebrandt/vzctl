@@ -19,6 +19,6 @@ else
     echo '{"version":1,"projects":[{"path":"'"$dir"'/edge-dmz","name":"edge-dmz","openedAt":123}],"settings":{"locale":"deDE","theme":"business-gray"}}' > "$dir/profile.json"
 fi
 swiftc -warnings-as-errors "$root/scripts/native-app-lab/accessibility.swift" \
-    "$root/scripts/native-app-lab/verify-profile-import.swift" \
+    "$root/scripts/native-app-lab/owned-app.swift" "$root/scripts/native-app-lab/verify-profile-import.swift" \
     "$root/apps/vzctl-macos/Tests/SupervisorKitTests/WireFixture.swift" -o "$dir/verify"
 "$dir/verify" "$copy" "$dir"

@@ -107,8 +107,8 @@ private func choose(_ button: AXUIElement, in root: AXUIElement, url: URL) throw
         launch.environment = fixture.environment
         launch.arguments = ["-ApplePersistenceIgnoreState", "YES", "-NSQuitAlwaysKeepsWindows", "NO",
                             "-NSNavPanelFileListModeForOpenMode", "2"]
-        let app = try await NSWorkspace.shared.openApplication(at: url, configuration: launch)
-        defer { app.terminate() }
+        let (app, owned) = try await OwnedLabApp.open(url, configuration: launch)
+        defer { owned.closeAfterError() }
         let root = AXUIElementCreateApplication(app.processIdentifier)
         let win = try window(root)
         try press(node(win, id: "nav.settings"))
@@ -147,5 +147,6 @@ private func choose(_ button: AXUIElement, in root: AXUIElement, url: URL) throw
         _ = try wait("explicit registration") { fixture.requests.contains { $0.method == "POST" && $0.path == "/v1/stacks" } ? win : nil }
         print("Picker, DE/business-gray, EN after reimport, unsupported version, missing folder and reassignment OK")
         print("Only GETs before explicit open; project file and fixture state unchanged")
+        try owned.close()
     }
 }

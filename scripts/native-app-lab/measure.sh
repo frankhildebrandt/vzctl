@@ -12,7 +12,7 @@ cleanup() {
     "$dir/lab.sh" destroy "$lab"
 }
 trap cleanup EXIT
-swiftc -warnings-as-errors -module-cache-path "$lab/module-cache" "$dir/measure.swift" -o "$lab/measure"
+swiftc -warnings-as-errors -module-cache-path "$lab/module-cache" "$dir/owned-app.swift" "$dir/measure.swift" -o "$lab/measure"
 "$dir/lab.sh" start "$lab"
 python3 "$dir/log-fixture.py" "$lab" >"$lab/fixture.log" 2>&1 &
 fixture=$!

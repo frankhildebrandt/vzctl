@@ -22,7 +22,7 @@ trap cleanup EXIT
 if [[ ! -f "$lab/project/edge-dmz/hypernetwork.config.yaml" ]]; then
     git -C "$repo" archive HEAD:examples/edge-dmz | tar -xf - -C "$lab/project/edge-dmz"
 fi
-swiftc -warnings-as-errors -module-cache-path "$lab/module-cache" "$here/measure-native.swift" -o "$lab/measure"
+swiftc -warnings-as-errors -module-cache-path "$lab/module-cache" "$here/owned-app.swift" "$here/measure-native.swift" -o "$lab/measure"
 if [[ ${2:-} == operations ]]; then
     validator=$VZCTL_LAB_CLI_BIN
     [[ -x "$validator" ]] || { echo "Build the CLI for scaffold validation: $validator" >&2; exit 2; }

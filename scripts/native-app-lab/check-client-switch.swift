@@ -91,7 +91,7 @@ private struct Window {
 }
 
 private final class FixtureApp {
-    let process: Process
+    let owned: OwnedLabApp
     let ui: Window
 
     init(_ url: URL, lab: URL, native: Bool) throws {
@@ -111,28 +111,17 @@ private final class FixtureApp {
         let output = try FileHandle(forWritingTo: errorLog)
         try output.seekToEnd()
         proc.standardError = output
-        try proc.run()
+        owned = try OwnedLabApp.start(proc, executable: binary)
         let root = AXUIElementCreateApplication(proc.processIdentifier)
         AXUIElementSetAttributeValue(root, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
         do {
             ui = Window(root: try window(root), lab: lab)
-            process = proc
-        } catch { if proc.isRunning { proc.terminate() }; throw error }
+        } catch { try owned.close(); throw error }
     }
 
-    func close() throws {
-        guard process.isRunning else { return }
-        guard NSRunningApplication(processIdentifier: process.processIdentifier)?.terminate() == true else {
-            throw Failure("Could not request normal app termination")
-        }
-        for _ in 0..<120 {
-            if !process.isRunning { return }
-            RunLoop.current.run(until: Date.now.addingTimeInterval(0.05))
-        }
-        throw Failure("Dedicated window did not terminate")
-    }
+    func close() throws { try owned.close() }
 
-    deinit { if process.isRunning { process.terminate() } }
+    deinit { owned.closeAfterError() }
 }
 
 private func rest(_ lab: URL, _ route: String) throws -> [String: Any] {

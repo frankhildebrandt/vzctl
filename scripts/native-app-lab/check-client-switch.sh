@@ -26,7 +26,7 @@ export VZCTL_LAB_CLI_BIN="$lab/operations-worker"
 swiftc -warnings-as-errors -module-cache-path "$lab/module-cache" "$here/operations-worker.swift" \
     "$repo/daemon/Sources/VzDaemonKit/SocketIO.swift" -o "$VZCTL_LAB_CLI_BIN"
 swiftc -warnings-as-errors -module-cache-path "$lab/module-cache" "$here/accessibility.swift" \
-    "$here/check-client-switch.swift" -o "$lab/check-client-switch"
+    "$here/owned-app.swift" "$here/check-client-switch.swift" -o "$lab/check-client-switch"
 "$here/lab.sh" start "$lab"
 "$lab/check-client-switch" "$copy" "$tauri" "$lab"
 VZCTL_STATE_DIR="$lab/state" VZCTL_API_LISTEN="unix:$lab/state/api.sock" "$validator" validate -C "$lab/project/edge-dmz" --format json

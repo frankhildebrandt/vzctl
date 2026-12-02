@@ -22,7 +22,7 @@ Ein grafisch angemeldeter Benutzer und die Bedienungshilfenfreigabe für das aus
 apps/vzctl-macos/build-app.sh
 app="$PWD/apps/vzctl-macos/.build/vzctl Native Beta.app"
 codesign --verify --deep --strict "$app"
-swiftc -warnings-as-errors scripts/native-app-lab/check-web-tools.swift -o /tmp/vz-check-web-tools
+swiftc -warnings-as-errors scripts/native-app-lab/owned-app.swift scripts/native-app-lab/check-web-tools.swift -o /tmp/vz-check-web-tools
 /tmp/vz-check-web-tools "$app"
 ```
 

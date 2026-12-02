@@ -51,7 +51,7 @@ Der reproduzierbare [M3-App-Test](../../docs/planing/native-app-m3-abnahme.md) p
 Die Fensterabnahme verwendet eine laufende Wegwerf-VM mit angemeldeter serieller Shell. Der Prüfprozess benötigt die macOS-Bedienungshilfe und einen privaten Laborordner unter `/tmp`. Er prüft im signierten Fenster unter anderem Unicode-Einfügen, die PTY-Größe mit `stty size` und die Freigabe der TTY-Sockets.
 
 ```sh
-swiftc -warnings-as-errors scripts/native-app-lab/check-web-tools.swift -o "$lab/check-web-tools"
+swiftc -warnings-as-errors scripts/native-app-lab/owned-app.swift scripts/native-app-lab/check-web-tools.swift -o "$lab/check-web-tools"
 "$lab/check-web-tools" "$app" "$lab/state" "$vm_id"
 ```
 

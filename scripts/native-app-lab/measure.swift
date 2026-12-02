@@ -1,4 +1,4 @@
-// Build with swiftc measure.swift -o measure. Intended for a logged-in macOS session.
+// Built by measure.sh. Intended for a logged-in macOS session.
 import AppKit
 import ApplicationServices
 import Darwin
@@ -130,7 +130,7 @@ func appGroup(_ appPID: pid_t) throws -> Set<pid_t> {
     return group
 }
 
-func launch(_ url: URL, state: String) async throws -> NSRunningApplication {
+func launch(_ url: URL, state: String) async throws -> (NSRunningApplication, OwnedLabApp) {
     let configuration = NSWorkspace.OpenConfiguration()
     configuration.createsNewApplicationInstance = true
     configuration.activates = true
@@ -138,7 +138,7 @@ func launch(_ url: URL, state: String) async throws -> NSRunningApplication {
         "VZCTL_STATE_DIR": state,
         "VZCTL_API_LISTEN": "unix:\(state)/api.sock",
     ]
-    return try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+    return try await OwnedLabApp.open(url, configuration: configuration)
 }
 
 func command(_ executable: URL, _ args: [String]) throws -> Data {
@@ -192,8 +192,8 @@ func verifyRestart(ui: UI, lab: URL, project: String, vm: String) throws {
 
 func measure(app: URL, lab: URL, run: Int, lastRun: Bool) async throws {
     let start = ProcessInfo.processInfo.systemUptime
-    let instance = try await launch(app, state: lab.appendingPathComponent("state").path)
-    defer { instance.terminate() }
+    let (instance, owned) = try await launch(app, state: lab.appendingPathComponent("state").path)
+    defer { owned.closeAfterError() }
     let pid = instance.processIdentifier
     let ui = UI(root: AXUIElementCreateApplication(pid))
     // Ask only this instance's web view to publish its accessibility tree.
@@ -234,15 +234,10 @@ func measure(app: URL, lab: URL, run: Int, lastRun: Bool) async throws {
                  100 * cpuSeconds / wall, group.count - 1, first, last))
     fflush(stdout)
     if lastRun { try verifyRestart(ui: ui, lab: lab, project: project, vm: vm) }
-    guard instance.terminate() else { throw Failure("could not close measurement instance") }
-    for _ in 0..<100 {
-        if instance.isTerminated { return }
-        try await Task.sleep(nanoseconds: 50_000_000)
-    }
-    throw Failure("measurement instance did not exit")
+    try owned.close()
 }
 
-func main() async throws {
+func runMeasurements() async throws {
     guard CommandLine.arguments.count == 4, let runs = Int(CommandLine.arguments[3]), runs > 0 else {
         throw Failure("usage: measure /path/to/measurement.app /tmp/vzn-XXXXXX RUNS")
     }
@@ -258,7 +253,11 @@ func main() async throws {
     for run in 1...runs { try await measure(app: app, lab: lab, run: run, lastRun: run == runs) }
 }
 
-do { try await main() } catch {
-    FileHandle.standardError.write(Data("measure: \(error.localizedDescription)\n".utf8))
-    exit(1)
+@main private enum Runner {
+    static func main() async {
+        do { try await runMeasurements() } catch {
+            FileHandle.standardError.write(Data("measure: \(error.localizedDescription)\n".utf8))
+            exit(1)
+        }
+    }
 }

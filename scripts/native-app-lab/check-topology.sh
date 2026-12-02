@@ -18,7 +18,7 @@ cleanup() {
 trap cleanup EXIT
 mkdir "$lab/state" "$lab/project" "$lab/logs" "$lab/resolver" "$lab/docker"
 printf '%s\n' "$lab" > "$lab/.vzctl-native-app-lab"
-swiftc -warnings-as-errors "$here/check-topology.swift" -o "$lab/check-topology"
+swiftc -warnings-as-errors "$here/owned-app.swift" "$here/check-topology.swift" -o "$lab/check-topology"
 # Foundation stages atomic PUTs in its own TemporaryItems directory before renaming.
 cat > "$lab/supervisor.sb" <<'PROFILE'
 (version 1)
