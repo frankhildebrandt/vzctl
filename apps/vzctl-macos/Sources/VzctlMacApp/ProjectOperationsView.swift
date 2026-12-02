@@ -99,6 +99,7 @@ struct ProjectOperationsView: View {
                 .font(.system(size: 27, weight: .medium)).foregroundStyle(tone).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text("Stack · " + status.phaseLabel(l)).font(.title3.bold())
+                    .accessibilityIdentifier("stack.phase")
                 if !model.statusIsCurrent { Text(l("Letzter bekannter Stand", "Last known status")).font(.caption) }
                 if let vms = status.inventory?.items, !vms.isEmpty {
                     let running = vms.filter { $0.present && $0.state == "running" }.count

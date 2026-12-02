@@ -53,4 +53,6 @@ VZCTL_LAB_CLI_BIN="$PWD/target/debug/vzctl" \
   scripts/native-app-lab/measure-native.sh --probe lifecycle
 ```
 
+Im ersten integrierten Fensterlauf auf `bf0942b` erreichte der Journaltest die Ingress-Controls und lief bei „Gestoppt“ in einen Timeout. Sein Treiber erwartete deutschen Text und startete die App in der Systemsprache. Lokal lieferte das Journal-Labor `phase=down`, `fixture/stopped` und `checks=skipped`. Bei englischer Systemsprache ergab die Sprachprobe mit den echten App-Einstellungen „Stack · Stopped“, mit der prozesslokalen Vorgabe `deDE` dagegen „Stack · Gestoppt“. Der Treiber setzt die Sprache beim Start, prüft den REST-Ausgangszustand und liest den vollständigen Text am Phasenfeld. Das ursprüngliche Protokoll enthält den vom Runner angezeigten Text nicht. [Betroffener Actions-Job](https://github.com/frankhildebrandt/vzctl/actions/runs/46995846697/job/143874914130)
+
 Der interne macOS-26-Workflow führt dieselbe Prüfung zusätzlich über die vier SwiftUI-Bestätigungen aus. Dort liest der Treiber die neue Job-ID, den Abschluss und die Stackphase im Fenster. Als Fensterbeleg zählt ein erfolgreicher Schritt „Confirm Up, Down, Up and Purge across two isolated projects“. Das Ergebnis für diesen Stand ist offen. [Workflow](../../.github/workflows/native-workspace.yml) · [Prüftreiber](../../scripts/native-app-lab/measure-lifecycle.swift)

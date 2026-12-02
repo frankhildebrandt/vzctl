@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-[[ $# == 1 || $# == 2 ]] || { echo "usage: $0 'vzctl Native Beta.app' [runs|operations|lifecycle|management|units|logs] | --probe lifecycle" >&2; exit 2; }
+[[ $# == 1 || $# == 2 ]] || { echo "usage: $0 'vzctl Native Beta.app' [runs|operations|lifecycle|management|units|logs] | --probe {operations|lifecycle}" >&2; exit 2; }
 if [[ ${2:-} == lifecycle && $1 != --probe && ( ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted || ${RUNNER_OS:-} != macOS ) ]]; then
     echo "Lifecycle window acceptance runs on the hosted macOS runner. Use --probe lifecycle locally." >&2; exit 2
 fi
@@ -65,6 +65,7 @@ if [[ ${2:-} == operations || ${2:-} == lifecycle ]]; then
     fi
     "$m0/lab.sh" start "$lab"
     "$lab/measure" "$1" "$lab" "$m0/lab.sh" operations
+    [[ $1 != --probe ]] || exit 0
     VZCTL_STATE_DIR="$lab/state" "$validator" validate -C "$lab/project/native-created" --format json
     exit 0
 fi

@@ -91,7 +91,7 @@ func checkLifecycle(_ ui: WindowUI?, lab: URL) throws {
     guard let registry, Set(registry.compactMap { $0["id"] }) == ["edge-dmz", "cycle"] else { throw Failure("Expected two registered projects") }
     try inventory("stopped")
     try ui?.press("workspace.project.cycle")
-    try ui?.label("Stack · Gestoppt")
+    try ui?.expectStackPhase("Gestoppt")
 
     var standIn: Process?
     defer {
@@ -133,7 +133,7 @@ func checkLifecycle(_ ui: WindowUI?, lab: URL) throws {
         let phase = up ? "running" : "down"
         let purged = action == "purge"
         try ui?.label("Abgeschlossen")
-        try ui?.label(up ? "Stack · Läuft" : "Stack · Gestoppt")
+        try ui?.expectStackPhase(up ? "Läuft" : "Gestoppt")
         try ui?.label(up ? "1 von 1 VMs aktiv" : "0 von 1 VMs aktiv")
         try waitUntil("stack phase after " + action) {
             let status = try rest("stacks/cycle/status")
