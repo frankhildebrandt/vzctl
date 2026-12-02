@@ -33,6 +33,8 @@ public final class ProjectOperations {
     private let client: any StackOperationsAPI
     private let pollInterval: Duration
     @ObservationIgnored private var statusRevision = 0
+    @ObservationIgnored private var publishedRevision = 0
+    @ObservationIgnored private var jobUpdates: SupervisorEventSubscription?
 
     public init(project: SupervisorProject, client: any StackOperationsAPI, pollInterval: Duration = .seconds(1)) {
         self.project = project
@@ -45,15 +47,39 @@ public final class ProjectOperations {
         let revision = statusRevision
         do {
             let snapshot = try await client.stackStatus(project.id)
-            guard !Task.isCancelled, revision == statusRevision else { return }
+            guard !Task.isCancelled, revision > publishedRevision else { return }
+            publishedRevision = revision
             status = snapshot
             statusError = nil
             statusIsCurrent = true
             discover(snapshot)
         } catch {
-            guard !Task.isCancelled, revision == statusRevision else { return }
+            guard !Task.isCancelled, revision > publishedRevision else { return }
+            publishedRevision = revision
             statusError = NativeMessage(error)
             statusIsCurrent = false
+        }
+    }
+
+    /// The view's task owns this subscription. An accepted job keeps its existing
+    /// read-only monitor when the user leaves the page.
+    public func watchStatus(interval: Duration = .seconds(5)) async {
+        guard !Task.isCancelled else { return }
+        let updates = (client as? SupervisorClient)?.subscribeEvents { [weak self] change in
+            guard let self else { return false }
+            if change.type == .vmState, let namespace = status?.inventory?.project, let id = change.data.vm_id {
+                return id.hasPrefix(namespace + "/") || status?.inventory?.items.contains { $0.id == id } == true
+            }
+            if let stack = change.data.stack_id, let current = status?.inventory?.stack_id { return stack == current }
+            // A step can arrive without stack_id, including after a missed start.
+            // Only our project's status and already accepted job may be read.
+            return true
+        } ?? SupervisorEventSubscription()
+        defer { updates.cancel() }
+        while !Task.isCancelled {
+            jobUpdates?.signal()
+            await refreshStatus()
+            await updates.waitForRefresh(upTo: interval)
         }
     }
 
@@ -92,6 +118,7 @@ public final class ProjectOperations {
             do {
                 let latest = try await client.stackStatus(project.id)
                 statusRevision += 1
+                publishedRevision = statusRevision
                 status = latest
                 statusIsCurrent = true
                 statusError = nil
@@ -153,6 +180,9 @@ public final class ProjectOperations {
     }
 
     private func follow(_ id: String, journalID: String?, expectedKind: String? = nil) async {
+        let updates = SupervisorEventSubscription()
+        jobUpdates = updates
+        defer { jobUpdates = nil; updates.cancel() }
         while true {
             do {
                 let current = try await client.job(id)
@@ -177,7 +207,8 @@ public final class ProjectOperations {
             } catch {
                 operationError = NativeMessage("Jobstatus unterbrochen.", "Job status updates interrupted.").appending(NativeMessage(error))
             }
-            do { try await Task.sleep(for: pollInterval) } catch { return }
+            await updates.waitForRefresh(upTo: pollInterval)
+            if Task.isCancelled { return }
         }
     }
 }

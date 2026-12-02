@@ -44,10 +44,7 @@ struct ProjectOperationsView: View {
             .padding(20).frame(maxWidth: .infinity, alignment: .leading)
         }
         .task(id: refreshID) {
-            while !Task.isCancelled {
-                await model.refreshStatus()
-                do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            }
+            await model.watchStatus()
         }
         .task(id: reading) {
             guard reading != nil else { return }
