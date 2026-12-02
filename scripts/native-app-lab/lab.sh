@@ -90,6 +90,7 @@ start() {
         VZCTL_DNS_BIND_SOCK="$state/dns-bind.sock" DOCKER_CONFIG="$lab/docker" \
         DOCKER_HOST="unix://$state/docker.sock" \
         /usr/bin/sandbox-exec -D "LAB=$(realpath "$lab")" -D "CLI=$(realpath "$worker")" \
+        -D "REPLACEMENTS=$(realpath "$(getconf DARWIN_USER_TEMP_DIR)")/TemporaryItems" \
         -D "SUPERVISOR=$(realpath "$supervisor")" -f "$script_dir/supervisor.sb" \
         "$supervisor" serve --api-listen "$listen" </dev/null >>"$lab/supervisor.log" 2>&1 &
     pid=$!

@@ -65,3 +65,30 @@ app="$PWD/apps/vzctl-macos/.build/vzctl Native Beta.app"
 scripts/native-app-lab/measure-native.sh "$app" 5
 swift scripts/native-app-lab/check-debug-topology.swift "$app"
 ```
+
+## Wechsel zwischen Tauri und nativer App
+
+Zwei Fensterläufe am 2. Dezember 2026 unter macOS 27.2.1 verwendeten jeweils ein frisches M0-Labor mit dem Beispielprojekt `edge-dmz`, einem echten Supervisor und zwei separat signierten Clientprofilen. Der Messtreiber beendete nach jedem Schritt die jeweilige App regulär. Die fünf Wechsel umfassten insgesamt sechs neue App-Prozesse pro Lauf. [Fenstertest](../../scripts/native-app-lab/check-client-switch.swift)
+
+| Schritt | Beobachtung |
+| --- | --- |
+| Native Topologie speichern | Der Editor schrieb das zusätzliche Netz `10.110.0.0/24` in die Projekt-YAML. |
+| In Tauri weiterarbeiten | Der frisch geöffnete Editor zeigte dieses Netz und speicherte das zweite Netz `10.120.0.0/24`. |
+| Native Topologie erneut öffnen | Beide Netzbeschriftungen lagen im sichtbaren Canvas. Die echte CLI validierte die resultierende YAML mit Exitcode 0 und leerer Fehlerliste. |
+| Native App löst Apply aus | Die Job-ID im Fenster stimmte mit dem an Registry-ID und Pfad gebundenen `activeJob` des Supervisors überein. |
+| Tauri → native App → Tauri öffnen | Jede neue Instanz zeigte dieselbe Job-ID. Der Supervisor meldete bei jedem Wechsel 25 % und den Status `running`. |
+| Worker freigeben | Das letzte Tauri-Fenster zeigte beim beobachteten Apply den Status `failed` und die absichtlich erzeugte Diagnose „Lab-Worker unterbrochen“. Das Audit enthielt genau einen Apply-Aufruf. Die Projekt-YAML blieb während des Jobs bytegleich. |
+
+Die Job-IDs waren `ee64a09d-ef79-4ffc-a279-631e5df33820` und `15f02389-f9b6-49cb-9838-2c6858bbddb5`. Der zweite Lauf prüfte zusätzlich die Bildschirmkoordinaten der Canvas-Beschriftungen und die konkrete Anzeige `apply · running` und `apply · failed` im Tauri-Fenster. Der kontrollierte Fehler stammt aus dem isolierten Testworker. Der Worker bildete den Checkpoint über das echte Journal und die Fortschrittsausgabe ab. Nutzer-VMs waren an diesem Lauf nicht beteiligt. [Testworker](../../scripts/native-app-lab/operations-worker.swift)
+
+Die automatische Jobbeobachtung beim Rückwechsel setzt die Tauri-Übergangsversion und den aktualisierten Supervisor voraus. Älteres Tauri kann das Bindungsfeld im Debug-Status eines Projektes anzeigen. [REST-Vertrag](../specs/supervisor-rest-v1.md)
+
+Zum Wiederholen die Tauri-App mit der separaten Bundle-ID bauen und ihre Signatur prüfen. Auf dem verwendeten Xcode 27 wurde beim Rust-Releasebuild `CARGO_PROFILE_RELEASE_STRIP=none` gesetzt. Der Treiber erstellt selbst eine native Kopie mit einer neuen Profilkennung und räumt das Labor nach dem Lauf auf. [Startskript](../../scripts/native-app-lab/check-client-switch.sh)
+
+```sh
+(cd apps/vzctl-ui && CARGO_PROFILE_RELEASE_STRIP=none npm run tauri -- build --bundles app \
+  --config '{"identifier":"dev.vzctl.ui.switchtest","productName":"vzctl Switchtest"}')
+tauri="$PWD/apps/vzctl-ui/src-tauri/target/release/bundle/macos/vzctl Switchtest.app"
+codesign --verify --deep --strict "$tauri" || codesign --force --sign - --timestamp=none "$tauri"
+scripts/native-app-lab/check-client-switch.sh "$PWD/apps/vzctl-macos/.build/vzctl Native Beta.app" "$tauri"
+```
