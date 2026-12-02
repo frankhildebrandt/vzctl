@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fail packaging on mismatched versions or non-relocatable qemu-img dependencies."""
 import json
+import os
 import pathlib
 import plistlib
 import re
@@ -12,7 +13,7 @@ def run(argv):
     return subprocess.run(argv, check=True, text=True, capture_output=True, timeout=10).stdout.strip()
 
 
-def validate(root, tag):
+def validate(root, tag, app, variant):
     def cargo(path):
         text = (root / path).read_text()
         match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', text)
@@ -36,8 +37,29 @@ def validate(root, tag):
         versions[name] = json.loads((root / path).read_text())["version"]
     swift = (root / "daemon/Sources/VzDaemonKit/Types.swift").read_text()
     versions["swift"] = re.search(r'static let version = "([^"]+)"', swift).group(1)
-    app = root / "apps/vzctl-ui/src-tauri/target/release/bundle/macos/vzctl.app/Contents/Info.plist"
-    versions["app_bundle"] = plistlib.loads(app.read_bytes())["CFBundleShortVersionString"]
+    info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    executable = "vzctl-macos" if variant == "native" else "vzctl-ui"
+    expected = {"CFBundleName": "vzctl", "CFBundleIdentifier": "dev.vzctl.ui",
+                "CFBundlePackageType": "APPL", "CFBundleExecutable": executable,
+                "LSMinimumSystemVersion": "26.0"}
+    for key, value in expected.items():
+        if info.get(key) != value:
+            raise ValueError(f"{app.name}: expected {key}={value!r}, got {info.get(key)!r}")
+    binary = app / "Contents/MacOS" / executable
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        raise ValueError(f"missing executable in {app.name}: {executable}")
+    versions["app_bundle"] = info["CFBundleShortVersionString"]
+    versions["app_build"] = info["CFBundleVersion"]
+    if variant == "native":
+        resources = app / "Contents/Resources"
+        notices = (resources / "THIRD_PARTY_LICENSES").read_text()
+        for component in ("Yams", "@antv/x6", "@xterm/xterm", "@xterm/addon-fit"):
+            if not re.search(rf"^{re.escape(component)} [^ ]+ — MIT — ", notices, re.MULTILINE):
+                raise ValueError(f"missing {component} notice in {app.name}")
+        for tool in ("graph", "terminal", "topology"):
+            for extension in ("html", "js", "css"):
+                if (resources / f"NativeEmbeds/{tool}.{extension}").stat().st_size == 0:
+                    raise ValueError(f"empty native asset {tool}.{extension}")
     version = versions["cli"]
     if any(value != version for value in versions.values()):
         raise ValueError(f"version mismatch; rebuild from consistent sources: {versions}")
@@ -85,6 +107,7 @@ def validate(root, tag):
     return {
         "version": version, "pkg_version": version.split("-", 1)[0].split("+", 1)[0],
         "tag": tag, "git_commit": commit, "dirty": dirty, "component_versions": versions,
+        "package_ui": variant, "app_identifier": info["CFBundleIdentifier"], "app_executable": executable,
         "vendor_versions": {name: (root / f"daemon/Vendor/{name}/VERSION").read_text().strip()
                             for name in ["caddy", "dex", "qemu-img"]},
     }
@@ -92,7 +115,8 @@ def validate(root, tag):
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(validate(pathlib.Path(sys.argv[1]), sys.argv[2]), indent=2))
+        root, tag, app, variant = sys.argv[1:]
+        print(json.dumps(validate(pathlib.Path(root), tag, pathlib.Path(app), variant), indent=2))
     except (ValueError, OSError, KeyError, AttributeError, IndexError, subprocess.SubprocessError) as error:
         print(f"package-macos: {error}", file=sys.stderr)
         sys.exit(1)
