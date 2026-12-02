@@ -1,5 +1,5 @@
 import { api } from "@/lib/api";
-import { loadProject, saveProject } from "@/features/persistence/projectIo";
+import { loadProject } from "@/features/persistence/projectIo";
 import { cidrsOverlap } from "@/application/validation/topology";
 import {
   findNetworksByCidr,
@@ -17,7 +17,7 @@ export async function recoverOrphanByCidrChange(
   orphan: VmnetOrphanInfo,
   preferredCidr?: string,
 ): Promise<{ networkNames: string[]; newCidr: string }> {
-  const { env, diagram } = await loadProject(projectDir);
+  const { env, diagram, save } = await loadProject(projectDir);
   const names = findNetworksByCidr(env, orphan.cidr);
   if (names.length === 0) {
     throw new Error(
@@ -35,6 +35,6 @@ export async function recoverOrphanByCidrChange(
   for (const name of names) {
     next = remapNetworkCidr(next, name, newCidr);
   }
-  await saveProject(projectDir, next, diagram);
+  await save(next, diagram);
   return { networkNames: names, newCidr };
 }

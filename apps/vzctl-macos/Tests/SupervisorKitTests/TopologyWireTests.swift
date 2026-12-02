@@ -6,11 +6,13 @@ import Testing
     let path = "/v1/stacks/folder%2Fproject"
     let raw = "# authored\nspec: {}\n"
     let layout = #"{"schemaVersion":1,"nodes":{}}"#
+    let configWrite = path + "/config/if-current?revision=f8b05161e982fd69897498dc49c6e8c32917d106b3fe9ed91623d9cc07ed6a06"
+    let diagramWrite = path + "/diagram/if-current?revision=missing"
     let fixture = try WireFixture { request, _ in
         switch (request.method, request.path) {
         case ("GET", path + "/config"): .http(200, raw, mime: "text/yaml")
         case ("GET", path + "/diagram"): .http(200, layout)
-        case ("PUT", path + "/config"), ("PUT", path + "/diagram"): .http(200, #"{"ok":true}"#)
+        case ("PUT", configWrite), ("PUT", diagramWrite): .http(200, #"{"ok":true}"#)
         case ("POST", path + "/validate"): .http(200, #"{"status":"fail","exit_code":3}"#)
         default: .http(404, "{}")
         }
@@ -20,8 +22,8 @@ import Testing
     let files = ProjectTopologyFiles(client: SupervisorClient(endpoint: try .resolve(environment: fixture.environment)), project: project)
     #expect(try await files.config() == raw)
     #expect(try await files.diagram() == layout)
-    try await files.write(.config, text: raw)
-    try await files.write(.diagram, text: layout)
+    try await files.write(.config, text: raw, expected: raw)
+    try await files.write(.diagram, text: layout, expected: nil)
     #expect(try await !files.validate())
     let puts = fixture.requests.filter { $0.method == "PUT" }
     #expect(puts.map(\.body) == [Data(raw.utf8), Data(layout.utf8)])
@@ -46,4 +48,17 @@ import Testing
     await #expect(throws: SupervisorAPIError.self) { try await files.diagram() }
     await #expect(throws: SupervisorAPIError.self) { try await files.diagram() }
     await #expect(throws: SupervisorProtocolError.self) { try await files.diagram() }
+}
+
+@Test func checkedTopologyWriteNeverFallsBackAfterConflictOrOnOlderSupervisor() async throws {
+    let fixture = try WireFixture { _, index in
+        if index == 1 { return .http(409, #"{"error":{"code":"conflict","message":"File changed"}}"#) }
+        return .http(404, #"{"error":{"code":"not_found","message":"stack sub-route"}}"#)
+    }
+    defer { fixture.close() }
+    let project = SupervisorProject(id: "test", path: "/tmp/example", name: "test")
+    let files = ProjectTopologyFiles(client: SupervisorClient(endpoint: try .resolve(environment: fixture.environment)), project: project)
+    await #expect(throws: TopologyWriteError.conflict) { try await files.write(.diagram, text: "{}", expected: nil) }
+    await #expect(throws: TopologyWriteError.unsupported) { try await files.write(.diagram, text: "{}", expected: nil) }
+    #expect(fixture.requests.map(\.path) == Array(repeating: "/v1/stacks/test/diagram/if-current?revision=missing", count: 2))
 }

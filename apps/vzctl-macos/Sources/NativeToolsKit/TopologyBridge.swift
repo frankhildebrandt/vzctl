@@ -65,16 +65,8 @@ public final class TopologyBridge {
         return true
     }
 
-    // Detect changes made by another editor between load and save. An identical
-    // file also acknowledges a previous PUT whose response was interrupted.
     private func write(_ file: ProjectTopologyFiles.File, _ text: String) async throws {
-        let current = try await (file == .config ? files.config() : files.diagram())
-        if current != text {
-            guard current == (file == .config ? source : layout) else {
-                throw TopologyConflict()
-            }
-            try await files.write(file, text: text)
-        }
+        try await files.write(file, text: text, expected: file == .config ? source : layout)
         if file == .config { source = text } else { layout = text }
     }
 
@@ -82,8 +74,5 @@ public final class TopologyBridge {
     private struct UnreadableLayout: LocalizedError {
         let reason: String
         var errorDescription: String? { ".vzctl/diagram.json konnte nicht geladen werden. " + reason }
-    }
-    private struct TopologyConflict: LocalizedError {
-        var errorDescription: String? { "Die Datei wurde außerhalb dieses Fensters geändert. Bitte öffne die Topologie erneut." }
     }
 }
