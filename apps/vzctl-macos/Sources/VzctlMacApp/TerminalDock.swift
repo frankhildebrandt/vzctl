@@ -48,7 +48,12 @@ final class TerminalDock {
     func showLogs(_ vm: String) { selection.removeValue(forKey: .vm(vm)) }
 
     func openConsole(on vm: String) { open(.console, scope: .vm(vm), title: "Konsole") }
+    func canOpenShell(on vm: String) -> Bool {
+        tabs.count { $0.scope == .vm(vm) && $0.mode == .shell } < 8
+    }
+
     func openShell(on vm: String) {
+        guard canOpenShell(on: vm) else { return }
         shellNumber += 1
         open(.shell, scope: .vm(vm), title: "Shell \(shellNumber)")
     }
@@ -94,7 +99,7 @@ struct TerminalActions: View {
                 .disabled(!running)
             Button("Shell öffnen") { dock.openShell(on: vm) }
                 .accessibilityIdentifier("terminal.shell")
-                .disabled(!running)
+                .disabled(!running || !dock.canOpenShell(on: vm))
         }
         .buttonStyle(.bordered)
 
