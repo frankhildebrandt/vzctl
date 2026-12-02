@@ -87,9 +87,14 @@ public struct VMInspection: Equatable, Sendable {
 }
 
 public struct GuestLogSource: Hashable, Identifiable, Sendable {
+    public enum Kind: Sendable { case iwatch, journald }
     public let name: String
+    public let kind: Kind
     public var id: String { name }
-    public init(name: String) { self.name = name }
+    public init(name: String, kind: Kind = .iwatch) {
+        self.name = name
+        self.kind = kind
+    }
 }
 
 public struct GuestLogLine: Decodable, Equatable, Identifiable, Sendable {
@@ -101,19 +106,21 @@ public struct GuestLogLine: Decodable, Equatable, Identifiable, Sendable {
     public let source: String?
     public let level: String?
     public let ts: String?
+    public let fields: [String: String]
 
     public init(text: String, index: Int? = nil, session: Int? = nil, source: String? = nil,
-                level: String? = nil, ts: String? = nil) {
+                level: String? = nil, ts: String? = nil, fields: [String: String] = [:]) {
         self.text = text
         self.index = index
         self.session = session
         self.source = source
         self.level = level
         self.ts = ts
+        self.fields = fields
         id = index.map { .indexed(session: session, index: $0) } ?? .unindexed(UUID())
     }
 
-    private enum CodingKeys: CodingKey { case text, index, session, source, level, ts }
+    private enum CodingKeys: CodingKey { case text, index, session, source, level, ts, fields }
     public init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         self.init(text: try fields.decode(String.self, forKey: .text),
@@ -121,7 +128,8 @@ public struct GuestLogLine: Decodable, Equatable, Identifiable, Sendable {
                   session: try fields.decodeIfPresent(Int.self, forKey: .session),
                   source: try fields.decodeIfPresent(String.self, forKey: .source),
                   level: try fields.decodeIfPresent(String.self, forKey: .level),
-                  ts: try fields.decodeIfPresent(String.self, forKey: .ts))
+                  ts: try fields.decodeIfPresent(String.self, forKey: .ts),
+                  fields: try fields.decodeIfPresent([String: String].self, forKey: .fields) ?? [:])
     }
 }
 
@@ -132,6 +140,7 @@ public protocol ProjectAPI: Sendable {
     func inspectVM(_ id: String) async throws -> VMInspection
     func logSources(vmID: String) async throws -> [GuestLogSource]
     func logSnapshot(vmID: String, source: String) async throws -> [GuestLogLine]
+    func olderLogLines(vmID: String, source: String, before: Int) async throws -> [GuestLogLine]
     func subscribeLogs(vmID: String, source: String,
                        onDisconnect: @Sendable (any Error) async -> Void,
                        onSnapshot: @Sendable ([GuestLogLine]) async throws -> Void,
@@ -264,20 +273,27 @@ extension SupervisorClient: ProjectAPI {
         struct Publishers: Decodable { let services: [Service] }
         let publishers = try await get("/v1/vms/\(Self.segment(vmID))/guest-services", as: Publishers.self)
         return Set(publishers.services.filter { $0.kind == "iwatch" }.map(\.name)).sorted()
-            .map(GuestLogSource.init(name:))
+            .map { GuestLogSource(name: $0) }
     }
 
     public func logSnapshot(vmID: String, source: String) async throws -> [GuestLogLine] {
-        struct Snapshot: Decodable { let lines: [GuestLogLine] }
         let path = Self.guestLogsPath(vmID: vmID, source: source) + "?tail=400"
+        return Array(try await logLines(path: path).suffix(400))
+    }
+
+    public func olderLogLines(vmID: String, source: String, before: Int) async throws -> [GuestLogLine] {
+        let path = Self.guestLogsPath(vmID: vmID, source: source) + "?before=\(before)&limit=100"
+        return try await logLines(path: path)
+    }
+
+    private func logLines(path: String) async throws -> [GuestLogLine] {
+        struct Snapshot: Decodable { let lines: [GuestLogLine] }
         guard case let .json(data) = try await request(path: path) else {
             throw SupervisorProtocolError.unexpectedResponse
         }
         let decoder = JSONDecoder()
-        let lines: [GuestLogLine]
-        if let snapshot = try? decoder.decode(Snapshot.self, from: data) { lines = snapshot.lines }
-        else { lines = try decoder.decode([GuestLogLine].self, from: data) }
-        return Array(lines.suffix(400))
+        if let snapshot = try? decoder.decode(Snapshot.self, from: data) { return snapshot.lines }
+        return try decoder.decode([GuestLogLine].self, from: data)
     }
 
     public func subscribeLogs(vmID: String, source: String,

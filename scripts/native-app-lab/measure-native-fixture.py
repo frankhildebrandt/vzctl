@@ -3,6 +3,7 @@
 
 import argparse
 import asyncio
+import base64
 import importlib.util
 import json
 import os
@@ -11,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import sys
+from urllib.parse import parse_qs, urlsplit
 
 
 def register_second(lab):
@@ -95,6 +97,17 @@ def main():
             if method == "agent.systemd.control" and params.get("unit") == unit["name"]:
                 (lab / (args.role + ".unit-action")).write_text(params["action"])
                 return {"ok": True}
+            if method == "agent.services.http" and params.get("name") == fixture.SOURCE and params.get("method") == "GET":
+                url = urlsplit(params["path"])
+                query = parse_qs(url.query)
+                if url.path == "/api/logs" and "before" in query:
+                    before = int(query["before"][0])
+                    limit = int(query["limit"][0])
+                    rows = [fixture.line(i) for i in range(max(0, before - limit), before)]
+                    if rows:
+                        (lab / (args.role + ".older")).write_text(rows[0]["text"])
+                    return {"status": 200, "headers": {"Content-Type": "application/json"},
+                            "body_b64": base64.b64encode(fixture.encode({"lines": rows})).decode()}
             return super().reply(method, params)
 
         async def stream(self, reader, writer):

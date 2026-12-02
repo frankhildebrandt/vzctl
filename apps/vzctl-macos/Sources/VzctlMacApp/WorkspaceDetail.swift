@@ -101,68 +101,12 @@ struct WorkspaceDetail: View {
         LoadStatus(state: model.detailState)
         Divider()
         if terminals.selected(.vm(id)) == nil {
-            logs(vm)
-        }
-    }
-
-    @ViewBuilder private func logs(_ vm: ProjectVM?) -> some View {
-        HStack(spacing: 12) {
-            Text(l("Live-Logs", "Live logs")).font(.headline)
-            ScrollView(.horizontal) {
-                HStack {
-                    ForEach(model.sources, id: \.id) { source in
-                        Button(source.name) { model.selectSource(source.name) }
-                            .buttonStyle(.bordered)
-                            .tint(model.selectedSource == source.name ? .accentColor : nil)
-                            .accessibilityAddTraits(model.selectedSource == source.name ? .isSelected : [])
-                            .accessibilityIdentifier("workspace.source." + source.name)
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
-        LoadStatus(state: model.logState)
-        if model.selectedSource != nil {
-            LiveLogList(lines: model.lines)
-        } else if model.detailState == .ready {
-            if let vm, !vm.present {
-                ContentUnavailableView(l("VM ist noch nicht angelegt", "VM has not been created"), systemImage: "desktopcomputer")
-            } else if vm?.state == "stopped" {
-                ContentUnavailableView(l("VM ist gestoppt", "VM is stopped"), systemImage: "pause.circle")
-            } else {
-                ContentUnavailableView(l("Keine Logquelle verfügbar", "No log source available"), systemImage: "text.alignleft")
-            }
+            VMLogView(model: model, vm: vm, l: l.callAsFunction).id(id)
         }
     }
 }
 
-private struct LiveLogList: View {
-    let lines: [GuestLogLine]
-
-    var body: some View {
-        ScrollViewReader { reader in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 3) {
-                    ForEach(lines, id: \.id) { line in
-                        Text(verbatim: line.text)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .textSelection(.enabled)
-                    }
-                }
-                .font(.system(.body, design: .monospaced))
-                .padding(.horizontal, 20)
-            }
-            .defaultScrollAnchor(.bottom)
-            .onChange(of: lines.last?.id) { _, last in
-                if let last { reader.scrollTo(last, anchor: .bottom) }
-            }
-            .accessibilityIdentifier("workspace.log")
-        }
-    }
-}
-
-private struct LoadStatus: View {
+struct LoadStatus: View {
     @Environment(\.language) private var l
     let state: ProjectWindowState
 

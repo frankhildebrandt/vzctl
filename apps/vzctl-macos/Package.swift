@@ -16,5 +16,6 @@ let package = Package(
         .executableTarget(name: "VzctlMacApp", dependencies: ["SupervisorKit", "NativeToolsKit"]),
         .testTarget(name: "SupervisorKitTests", dependencies: ["SupervisorKit"]),
         .testTarget(name: "NativeToolsKitTests", dependencies: ["NativeToolsKit", "SupervisorKit"]),
+        .testTarget(name: "VzctlMacAppTests", dependencies: ["VzctlMacApp", "SupervisorKit"]),
     ]
 )

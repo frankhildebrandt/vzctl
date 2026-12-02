@@ -78,11 +78,14 @@ func appGroup(_ appPID: pid_t) throws -> Set<pid_t> {
     return group
 }
 
-func launch(_ url: URL, state: String) async throws -> NSRunningApplication {
+func launch(_ url: URL, state: String, language: String?) async throws -> NSRunningApplication {
     let configuration = NSWorkspace.OpenConfiguration()
     configuration.createsNewApplicationInstance = true
     configuration.activates = true
     configuration.arguments = ["-ApplePersistenceIgnoreState", "YES", "-NSQuitAlwaysKeepsWindows", "NO"]
+    if let language {
+        configuration.arguments += ["-AppleLanguages", "(\(language))", "-AppleLocale", language == "de" ? "de_DE" : "en_US"]
+    }
     configuration.environment = [
         "VZCTL_STATE_DIR": state,
         "VZCTL_API_LISTEN": "unix:\(state)/api.sock",
@@ -554,9 +557,66 @@ func management(_ ui: WindowUI, lab: URL) throws {
     print("management,create+replace+delete=YAML,confirm-cancel=preserved,resources=3/4,systemd=2,mount+unmount=YAML+manifest,web=stopped")
 }
 
-func run(app: URL, lab: URL, tool: URL, mode: String, number: Int) async throws {
+// Exercise history and native row actions with the exact row returned by the private guest.
+func checkLogBrowser(_ app: AXUIElement, ui: WindowUI, lab: URL, language: String) throws {
+    try ui.chooseProject("edge-dmz")
+    try ui.openLogs("edge-dmz", source: "native-app-lab")
+    _ = try ui.logNumber(after: latestServerIndex(lab: lab))
+    try ui.press("logs.older")
+    _ = try ui.control("logs.live")
+    let marker = try String(contentsOf: lab.appendingPathComponent("primary.older"), encoding: .utf8)
+
+    let field = try ui.control("logs.filter")
+    guard AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, marker as CFString) == .success
+    else { throw Failure("Cannot set the log filter") }
+    func labels(_ node: AXUIElement) -> [String] {
+        [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute].compactMap { read(node, $0) as? String }
+    }
+    func chooseLevel(_ title: String) throws {
+        try ui.press("logs.level")
+        let item = try waitFor(title) {
+            find(in: app) { read($0, kAXRoleAttribute) as? String == "AXMenuItem" && labels($0).contains(title) }
+        }
+        guard AXUIElementPerformAction(item, kAXPressAction as CFString) == .success else { throw Failure(title) }
+    }
+    try chooseLevel("FATAL")
+    _ = try waitFor("no fatal lines") {
+        find(in: ui.root) { !Set(labels($0)).isDisjoint(with: ["Keine passenden Zeilen", "No matching lines"]) }
+    }
+    try chooseLevel("INFO")
+    let logs = try ui.control("workspace.log")
+    let row = try waitFor(marker) {
+        find(in: logs) { read($0, kAXRoleAttribute) as? String == "AXButton" && labels($0).contains(marker) }
+    }
+    guard AXUIElementPerformAction(row, kAXPressAction as CFString) == .success else { throw Failure("Open row") }
+    let modal = WindowUI(root: app)
+    let detail = try modal.control("logs.detail.text")
+    guard labels(detail).contains(marker) else { throw Failure("Detail text differs from selected row") }
+    guard labels(try modal.control("logs.copy")).contains(language == "de" ? "Text kopieren" : "Copy text")
+    else { throw Failure("Incorrect log language: " + language) }
+    for id in ["logs.copy", "logs.share"] {
+        let control = try modal.control(id)
+        guard read(control, kAXEnabledAttribute) as? Bool == true else { throw Failure(id + " is disabled") }
+    }
+    try modal.press("logs.share")
+    let picker = try waitFor("native sharing menu") {
+        find(in: app) { read($0, kAXRoleAttribute) as? String == "AXMenu" }
+    }
+    guard AXUIElementPerformAction(picker, kAXCancelAction as CFString) == .success
+    else { throw Failure("Cannot dismiss the native sharing menu") }
+    try modal.press("logs.detail.close")
+    try ui.press("logs.live")
+    guard AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, "" as CFString) == .success
+    else { throw Failure("Cannot clear log filter") }
+    _ = try ui.logNumber(after: latestServerIndex(lab: lab))
+    try activeStreams("primary", lab: lab, expected: 1)
+    try confirmStopped(lab)
+    print("logs,language=\(language),page-and-detail=\(marker),text-and-level=passed,copy=enabled,share-menu=opened,stream=live,stopped=stopped")
+}
+
+func run(app: URL, lab: URL, tool: URL, mode: String, number: Int, language: String? = nil) async throws {
     let start = ProcessInfo.processInfo.systemUptime
-    let instance = try await launch(app, state: lab.appendingPathComponent("state").path)
+    let instance = try await launch(app, state: lab.appendingPathComponent("state").path, language: language)
     defer { if !instance.isTerminated { instance.terminate() } }
     let pid = instance.processIdentifier
     let target = AXUIElementCreateApplication(pid)
@@ -564,6 +624,9 @@ func run(app: URL, lab: URL, tool: URL, mode: String, number: Int) async throws 
     switch mode {
     case "operations":
         try checkOperations(WindowUI(root: target), lab: lab)
+    case "logs":
+        guard let language else { throw Failure("Missing smoke-test language") }
+        try checkLogBrowser(target, ui: ui, lab: lab, language: language)
     case "management":
         try management(ui, lab: lab)
     case "recovery":
@@ -606,7 +669,7 @@ func run(app: URL, lab: URL, tool: URL, mode: String, number: Int) async throws 
 
 func main() async throws {
     let args = CommandLine.arguments
-    guard args.count == 5 else { throw Failure("usage: measure APP LAB LAB.SH {runs|recovery|windows|operations}") }
+    guard args.count == 5 else { throw Failure("usage: measure APP LAB LAB.SH {runs|operations|management|logs|recovery|windows}") }
     let app = URL(fileURLWithPath: args[1]).standardizedFileURL
     let lab = URL(fileURLWithPath: args[2]).standardizedFileURL
     let marker = try String(contentsOf: lab.appendingPathComponent(".vzctl-native-app-lab"), encoding: .utf8)
@@ -617,6 +680,10 @@ func main() async throws {
     let tool = URL(fileURLWithPath: args[3])
     guard count > 0 else { throw Failure("Invalid run count") }
     if Int(args[4]) != nil { print("run,ready_ms,footprint_mib,log_cpu_percent,webkit_count,first_visible_log,last_visible_log") }
+    if args[4] == "logs" {
+        for language in ["de", "en"] { try await run(app: app, lab: lab, tool: tool, mode: "logs", number: 1, language: language) }
+        return
+    }
     for n in 1...count { try await run(app: app, lab: lab, tool: tool, mode: args[4], number: n) }
 }
 
