@@ -234,16 +234,32 @@ def main():
     parser.add_argument("--root", default=pathlib.Path(__file__).resolve().parent.parent, type=pathlib.Path)
     parser.add_argument("--output", type=pathlib.Path)
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--native", action="store_true", help="include the pinned native Swift dependencies")
     args = parser.parse_args()
     if not args.output and not args.check:
         parser.error("--output or --check required")
     root = args.root
     sections = [
         ("Rust crates (vzctl, vzctl-mcp, vzctl-oidc-simple)", rust_packages(root / "Cargo.toml")),
-        ("Rust crates (vzctl.app / Tauri)", rust_packages(root / "apps/vzctl-ui/src-tauri/Cargo.toml")),
         ("npm production dependencies (vzctl.app UI bundle)", npm_packages(root / "apps/vzctl-ui")),
         ("Go modules (guest agent vzctl-agent)", go_packages(root / "guest-agent")),
     ]
+    if args.native:
+        native = root / "apps/vzctl-macos"
+        pins = json.loads((native / "Package.resolved").read_text())["pins"]
+        if [pin["identity"] for pin in pins] != ["yams"]:
+            raise ValueError("update native license coverage for the SwiftPM pins")
+        pin = pins[0]
+        checkout = native / ".build/checkouts/Yams"
+        if run(["git", "rev-parse", "HEAD"], cwd=checkout).strip() != pin["state"]["revision"]:
+            raise ValueError("Yams checkout differs from Package.resolved")
+        license_file = checkout / "LICENSE"
+        sections.append(("Swift packages (native vzctl.app)", [{
+            "name": "Yams", "version": pin["state"]["version"], "url": pin["location"],
+            "license": "MIT", "texts": [(license_file.name, license_file.read_text().strip())],
+        }]))
+    else:
+        sections.insert(1, ("Rust crates (vzctl.app / Tauri)", rust_packages(root / "apps/vzctl-ui/src-tauri/Cargo.toml")))
     errors, warnings = [], []
     for title, packages in sections:
         for package in packages:

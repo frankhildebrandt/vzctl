@@ -4,7 +4,7 @@
 #   scripts/sign-macos.sh binaries        sign release CLI/daemon binaries
 #   scripts/sign-macos.sh vendor          sign daemon/Vendor bundles (caddy, dex, qemu-img + dylibs)
 #   scripts/sign-macos.sh app [APP]       sign vzctl.app (default: Tauri release bundle)
-#   scripts/sign-macos.sh verify          verify signatures + entitlement policy
+#   scripts/sign-macos.sh verify [APP]    verify signatures + entitlement policy
 #   scripts/sign-macos.sh notarize FILE…  notarytool submit --wait + stapler staple
 #   scripts/sign-macos.sh mode            print developer-id|adhoc
 #
@@ -155,9 +155,10 @@ cmd_verify() {
       [ -z "$keys" ] || die "$path must not carry entitlements (got: $keys)"
     fi
   done < <(release_binaries; vendor_binaries)
-  if [ -d "$APP_DEFAULT" ]; then
-    codesign --verify --deep --strict "$APP_DEFAULT" || die "invalid app signature"
-    [ -z "$IDENTITY" ] || check_signature "$APP_DEFAULT"
+  local app=${1:-$APP_DEFAULT}
+  if [ "$#" -gt 0 ] || [ -d "$app" ]; then
+    codesign --verify --deep --strict "$app" || die "invalid app signature: $app"
+    [ -z "$IDENTITY" ] || check_signature "$app"
   fi
   echo "sign-macos: verified ($(mode))"
 }
@@ -174,14 +175,18 @@ notary_args() {
 
 cmd_notarize() {
   [ "$#" -gt 0 ] || die "notarize needs at least one file"
+  # A release may run without credentials. Report success only after every
+  # submission and stapler validation below has actually succeeded.
   if [ -z "$IDENTITY" ]; then
     warn "notarization skipped: ad-hoc signed artefacts cannot be notarized" "NOT notarized"
+    [ -z "${GITHUB_OUTPUT:-}" ] || echo "notarized=false" >> "$GITHUB_OUTPUT"
     return 0
   fi
   local args=()
   local line
   if ! notary_output="$(notary_args)"; then
     warn "notarization skipped: no notary credentials (APPLE_API_KEY/APPLE_API_ISSUER/APPLE_API_KEY_PATH or APPLE_ID/APPLE_PASSWORD/APPLE_TEAM_ID)" "NOT notarized"
+    [ -z "${GITHUB_OUTPUT:-}" ] || echo "notarized=false" >> "$GITHUB_OUTPUT"
     return 0
   fi
   while IFS= read -r line; do args+=("$line"); done <<<"$notary_output"
@@ -200,9 +205,10 @@ cmd_notarize() {
     [ -z "$tmp" ] || rm -rf "$tmp"
     case "$file" in
       *.tar.gz|*.zip) ;;
-      *) xcrun stapler staple "$file" && xcrun stapler validate "$file" ;;
+      *) xcrun stapler staple "$file"; xcrun stapler validate "$file" ;;
     esac
   done
+  [ -z "${GITHUB_OUTPUT:-}" ] || echo "notarized=true" >> "$GITHUB_OUTPUT"
 }
 
 command=${1:-}
@@ -212,7 +218,7 @@ case "$command" in
   binaries) cmd_binaries ;;
   vendor) cmd_vendor ;;
   app) cmd_app "$@" ;;
-  verify) cmd_verify ;;
+  verify) cmd_verify "$@" ;;
   notarize) cmd_notarize "$@" ;;
   mode) mode ;;
   *) die "unknown command $command" ;;

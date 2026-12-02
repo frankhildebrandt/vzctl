@@ -116,7 +116,7 @@ class PackagingTests(unittest.TestCase):
         for name in ["stat", "dscl", "id", "sudo", "chown", "sleep", "pgrep", "helper-stop",
                      "launchctl", "ditto", "otool", "pkgbuild", "hdiutil", "codesign"]:
             self.executable(self.tools / name, f"#!{sys.executable}\n{FAKE_TOOL}")
-        self.env = dict(os.environ, PACKAGE_TEST_ROOT=str(self.root),
+        self.env = dict(os.environ, PACKAGE_TEST_ROOT=str(self.root), PACKAGE_UI="tauri",
                         PATH=f"{self.tools}:{os.environ['PATH']}", RELEASE_TAG="dev")
         for path in ["scripts/package-macos.sh", "scripts/package-metadata.py",
                      "packaging/macos/preinstall", "packaging/macos/postinstall",
@@ -152,13 +152,30 @@ class PackagingTests(unittest.TestCase):
         (ui / "src-tauri/Cargo.toml").write_text(f'[package]\nversion="{version}"\n')
         for path in [ui / "package.json", ui / "src-tauri/tauri.conf.json"]:
             path.write_text(json.dumps({"version": version}))
-        app = ui / "src-tauri/target/release/bundle/macos/vzctl.app/Contents"
-        app.mkdir(parents=True, exist_ok=True)
-        (app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": version}))
-        (app / "Resources").mkdir(exist_ok=True)
-        (app / "Resources/THIRD_PARTY_LICENSES").write_text("fixture third-party notices\n")
-        (self.project / "dist").mkdir(exist_ok=True)
-        (self.project / "dist/THIRD_PARTY_LICENSES").write_text("fixture third-party notices\n")
+        for path, executable, notices in [
+                (ui / "src-tauri/target/release/bundle/macos", "vzctl-ui", "dist"),
+                (self.project / "apps/vzctl-macos/.build", "vzctl-macos", "dist/native")]:
+            app = path / "vzctl.app/Contents"
+            self.executable(app / "MacOS" / executable, "#!/bin/sh\nexit 0\n")
+            (app / "Info.plist").write_bytes(plistlib.dumps({
+                "CFBundleName": "vzctl", "CFBundleShortVersionString": version,
+                "CFBundleVersion": version, "CFBundleIdentifier": "dev.vzctl.ui",
+                "CFBundleExecutable": executable, "LSMinimumSystemVersion": "26.0",
+                "CFBundlePackageType": "APPL",
+            }))
+            resources = app / "Resources"
+            resources.mkdir(exist_ok=True)
+            body = "fixture third-party notices\n"
+            if executable == "vzctl-macos":
+                for component in ("Yams", "@antv/x6", "@xterm/xterm", "@xterm/addon-fit"):
+                    body += f"{component} 1.0 — MIT — fixture\n"
+                (resources / "NativeEmbeds").mkdir(exist_ok=True)
+                for tool in ("graph", "terminal", "topology"):
+                    for extension in ("html", "js", "css"):
+                        (resources / f"NativeEmbeds/{tool}.{extension}").write_text("asset")
+            (resources / "THIRD_PARTY_LICENSES").write_text(body)
+            (self.project / notices).mkdir(parents=True, exist_ok=True)
+            (self.project / notices / "THIRD_PARTY_LICENSES").write_text(body)
         for name in ["caddy", "dex", "qemu-img"]:
             directory = self.project / f"daemon/Vendor/{name}"
             self.executable(directory / name, "#!/bin/sh\nexit 0\n")
@@ -200,6 +217,7 @@ class PackagingTests(unittest.TestCase):
         for checksum in (self.project / "dist").glob("*.sha256"):
             artifact = pathlib.Path(str(checksum).removesuffix(".sha256"))
             self.assertEqual(checksum.read_text().split()[0], hashlib.sha256(artifact.read_bytes()).hexdigest())
+            self.assertEqual(checksum.read_text().split()[1], artifact.name)
         self.assertEqual((self.root / "pkg-version").read_text(), "0.0.1")
         components = plistlib.loads((self.root / "components.plist").read_bytes())
         self.assertEqual(components[0]["RootRelativeBundlePath"], "Applications/vzctl.app")
@@ -223,6 +241,34 @@ class PackagingTests(unittest.TestCase):
         self.assertIn("does not match source version", result.stderr)
         (self.project / "daemon/Sources/VzDaemonKit/Types.swift").write_text('static let version = "0.0.2"')
         self.assertIn("version mismatch", self.package().stderr)
+
+    def test_native_and_compat_identify_the_selected_product(self):
+        for variant, executable in [("native", "vzctl-macos"), ("tauri-compat", "vzctl-ui")]:
+            result = self.package(PACKAGE_UI=variant)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = self.root / "captured-payload"
+            metadata = json.loads((payload / "usr/local/share/vzctl/VERSION.json").read_text())
+            self.assertEqual(metadata["package_ui"], variant)
+            self.assertEqual(metadata["app_identifier"], "dev.vzctl.ui")
+            self.assertEqual(metadata["app_executable"], executable)
+            self.assertTrue((payload / "Applications/vzctl.app/Contents/MacOS" / executable).is_file())
+            self.assertEqual(len(list((self.project / "dist").glob(f"*-{variant}.pkg"))), 1)
+            shutil.rmtree(payload)
+            shutil.rmtree(self.root / "captured-scripts")
+        self.assertIn("invalid PACKAGE_UI", self.package(PACKAGE_UI="typo").stderr)
+
+    def test_native_rejects_beta_id_stale_build_and_missing_notices(self):
+        contents = self.project / "apps/vzctl-macos/.build/vzctl.app/Contents"
+        plist = contents / "Info.plist"
+        for key, wrong in [("CFBundleIdentifier", "dev.vzctl.ui.native-beta"),
+                           ("CFBundleVersion", "1"), ("CFBundleExecutable", "vzctl-ui")]:
+            info = plistlib.loads(plist.read_bytes())
+            plist.write_bytes(plistlib.dumps(dict(info, **{key: wrong})))
+            self.assertNotEqual(self.package(PACKAGE_UI="native").returncode, 0, key)
+            plist.write_bytes(plistlib.dumps(info))
+        for notice in [contents / "Resources/THIRD_PARTY_LICENSES", self.project / "dist/native/THIRD_PARTY_LICENSES"]:
+            notice.write_text("missing Yams\n")
+        self.assertIn("missing Yams", self.package(PACKAGE_UI="native").stderr)
 
     def test_prerelease_tag_uses_numeric_pkg_version_and_qemu_must_be_relocatable(self):
         self.populate("0.1.2-alpha.3")
@@ -300,6 +346,8 @@ class PackagingTests(unittest.TestCase):
         for name in ["caddy", "dex", "qemu-img"]:
             self.executable(self.root / f"payload/libexec/{name}/{name}", "#!/bin/sh\nexit 0\n")
         (self.root / "payload/vzctl.app").mkdir()
+        old = self.root / "home with spaces/Applications/vzctl.app/Contents/MacOS"
+        self.executable(old / "previous-client", "#!/bin/sh\n")
         (self.root / "loaded.json").write_text(json.dumps(["com.vzctl.supervisor", "com.vzctl.edge", "com.vzctl.net"]))
         return directory
 
@@ -331,6 +379,7 @@ class PackagingTests(unittest.TestCase):
         plist = self.root / "home with spaces/Library/LaunchAgents/com.vzctl.net.plist"
         self.assertIn("/opt/homebrew/bin", plistlib.loads(plist.read_bytes())["EnvironmentVariables"]["PATH"])
         self.assertTrue((self.root / "home with spaces/Library/Application Support/vzctl/bin/caddy").is_file())
+        self.assertFalse((self.root / "home with spaces/Applications/vzctl.app/Contents/MacOS/previous-client").exists())
 
     def test_stop_and_start_failures_are_not_reported_as_success(self):
         hooks = self.install_hooks()

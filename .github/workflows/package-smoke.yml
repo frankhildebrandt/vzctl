@@ -1,0 +1,85 @@
+name: macOS package acceptance
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [native-app/beta-integration]
+    paths:
+      - .github/workflows/package-smoke.yml
+      - .github/workflows/release.yml
+      - Makefile
+      - apps/vzctl-macos/build-app.sh
+      - apps/vzctl-macos/Info.plist
+      - apps/vzctl-ui/src-tauri/tauri.conf.json
+      - packaging/macos/**
+      - scripts/*package*
+      - scripts/sign-macos.sh
+      - scripts/third-party-licenses.py
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: package-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package-smoke:
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      RELEASE_TAG: dev
+      QEMU_IMG_BUILD: source
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      APPLE_SIGNING_IDENTITY: ''
+      APPLE_INSTALLER_SIGNING_IDENTITY: ''
+      SWIFT_FLAGS: -Xswiftc -warnings-as-errors
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - name: Prepare pinned QEMU source build
+        run: |
+          for formula in meson ninja pkg-config glib; do
+            brew list --versions "$formula" >/dev/null 2>&1 || brew install "$formula"
+          done
+      - name: Build native candidate and inspect real payloads
+        env:
+          PACKAGE_UI: native
+        run: |
+          make test-packaging package
+          scripts/check-package-macos.sh dist/*-native.pkg | tee dist/check-native.log
+      - name: Build fallback with the same signed binaries
+        env:
+          PACKAGE_UI: tauri-compat
+        run: |
+          make package-ui
+          scripts/sign-macos.sh verify "$(scripts/package-macos.sh --app-path)"
+          scripts/package-macos.sh
+          scripts/check-package-macos.sh dist/*-tauri-compat.pkg | tee dist/check-tauri-compat.log
+      - name: DMG launch, clean install, fallback and native upgrade
+        run: scripts/smoke-package-runner.sh | tee dist/install-smoke.log
+      - name: Keep candidate artefacts and evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-smoke-${{ github.sha }}
+          path: |
+            dist/*.tar.gz
+            dist/*.dmg
+            dist/*.pkg
+            dist/*.sha256
+            dist/*.log
+          if-no-files-found: warn
+          retention-days: 7
