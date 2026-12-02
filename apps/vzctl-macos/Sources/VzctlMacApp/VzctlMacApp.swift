@@ -1,3 +1,4 @@
+import NativeToolsKit
 import SupervisorKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -47,7 +48,7 @@ struct VzctlMacApp: App {
 
 private enum Page: Hashable {
     case dashboard, inventory, project(String), projectVMs(String), networks, containers, images
-    case settings, doctor, errors, debug, uplink
+    case settings, doctor, errors, debug, uplink, topology
 
     var showsVMs: Bool {
         switch self {
@@ -94,6 +95,10 @@ private struct ProjectWindow: View {
     private var client: SupervisorClient { host.client }
     @State private var page: Page = .dashboard
     @State private var model: ProjectWindowModel?
+    @Environment(\.controlActiveState) private var activation
+    @State private var windowID = UUID()
+    @State private var editor: NativeToolSession?
+    @State private var pendingNavigation: Destination?
     @State private var terminals = TerminalDock()
     @State private var containerTerminal: ContainerTerminalPreference.Selection?
     @State private var setupIssue: DiagnosticIssue?
@@ -118,6 +123,16 @@ private struct ProjectWindow: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
+                .alert(l("Ungespeicherte Änderungen verwerfen?", "Discard unsaved changes?"),
+                       isPresented: Binding(get: { pendingNavigation != nil },
+                                            set: { if !$0 { pendingNavigation = nil } }),
+                       presenting: pendingNavigation) { destination in
+                    Button(l("Abbrechen", "Cancel"), role: .cancel) {}
+                    Button(l("Verwerfen", "Discard"), role: .destructive) { perform(destination, model: model) }
+                } message: { _ in
+                    Text(l("Die Änderungen an der Topologie gehen beim Wechsel verloren.",
+                           "Leaving this page will discard your topology changes."))
+                }
                 .navigationTitle(title(model))
                 .toolbar {
                     Button(l("Projektordner öffnen", "Open project folder"), systemImage: "folder") { selectingFolder = true }
@@ -136,7 +151,7 @@ private struct ProjectWindow: View {
                     switch result {
                     case .success(let folder):
                         model.openProject(folder: folder, loadVMs: false, onOpen: { project in
-                            page = .project(project.id)
+                            navigate(.project(project.id), model: model, project: project)
                         }, onError: { setupIssue = DiagnosticIssue($0) })
                     case .failure(let error as CocoaError) where error.code == .userCancelled: break
                     case .failure(let error):
@@ -163,7 +178,11 @@ private struct ProjectWindow: View {
             }
             model?.start(loadVMs: page.showsVMs)
         }
-        .onDisappear { model?.close() }
+        .windowDismissBehavior(editor?.topology?.saving == true ? .disabled : .automatic)
+        .onChange(of: activation) { _, state in
+            if state == .key { editor?.fitTopology() }
+        }
+        .onDisappear { editor?.close(); model?.close() }
         .alert(l("Projektordner konnte nicht geöffnet werden", "Could not open project folder"),
                isPresented: Binding(get: { setupIssue != nil }, set: { if !$0 { setupIssue = nil } })) {
             Button("OK") { setupIssue = nil }
@@ -180,6 +199,7 @@ private struct ProjectWindow: View {
         case .settings: l("Einstellungen", "Settings")
         case .errors: l("Fehler dieser Sitzung", "Session errors")
         case .debug: l("Projekt-Debug", "Project debug")
+        case .topology: l("Topologie", "Topology")
         case .uplink: "OIDC"
         default: model.selectedProject?.name ?? l("Alle VMs", "All VMs")
         }
@@ -201,6 +221,15 @@ private struct ProjectWindow: View {
         case .networks: NetworkResourcesView(project: model.selectedProject, client: client).id(refreshID)
         case .containers: ContainerResourcesView(project: model.selectedProject, client: client, terminals: terminals).id(refreshID)
         case .images: ImageResourceView(model: host.images)
+        case .topology:
+            if let editor {
+                if let error = editor.error {
+                    ContentUnavailableView(l("Topologie nicht verfügbar", "Topology unavailable"), systemImage: "exclamationmark.triangle",
+                                           description: Text(error))
+                } else {
+                    NativeToolView(session: editor).accessibilityIdentifier("workspace.topology")
+                }
+            }
         case .settings: HostSettingsView()
         case .errors: ErrorHistoryView()
         case .doctor: DoctorView(client: client, project: model.selectedProject)
@@ -225,9 +254,29 @@ private struct ProjectWindow: View {
         return nil
     }
 
+    private struct Destination {
+        let page: Page
+        let project: SupervisorProject?
+    }
+
     private func navigate(_ next: Page, model: ProjectWindowModel, project: SupervisorProject? = nil) {
-        model.selectProject(project, loadVMs: next.showsVMs)
-        page = next
+        guard next != page || project != model.selectedProject, editor?.topology?.saving != true else { return }
+        let destination = Destination(page: next, project: project)
+        guard let editor else { perform(destination, model: model); return }
+        editor.checkTopologyChanges { dirty in
+            guard editor === self.editor, editor.topology?.saving != true else { return }
+            if dirty { pendingNavigation = destination } else { perform(destination, model: model) }
+        }
+    }
+
+    private func perform(_ destination: Destination, model: ProjectWindowModel) {
+        editor?.close()
+        editor = nil
+        model.selectProject(destination.project, loadVMs: destination.page.showsVMs)
+        if destination.page == .topology, let project = destination.project {
+            editor = NativeToolSession(project: project, windowID: windowID, client: client)
+        }
+        page = destination.page
     }
 
     private func sidebar(_ model: ProjectWindowModel) -> some View {
@@ -244,7 +293,7 @@ private struct ProjectWindow: View {
             guard let item, item != page else { return }
             switch item {
             case .dashboard, .inventory: navigate(item, model: model)
-            case .networks, .containers, .images, .settings, .doctor, .errors, .debug, .uplink: navigate(item, model: model, project: model.selectedProject)
+            case .networks, .containers, .images, .settings, .doctor, .errors, .debug, .uplink, .topology: navigate(item, model: model, project: model.selectedProject)
             case .project(let id), .projectVMs(let id):
                 if let project = model.projects.first(where: { $0.id == id }) {
                     navigate(item, model: model, project: project)
@@ -263,6 +312,8 @@ private struct ProjectWindow: View {
                             .padding(.leading, 14)
                         row(l("Netze", "Networks"), icon: "network", id: "workspace.networks",
                             page: .networks, model: model, project: project).padding(.leading, 14)
+                        row(l("Topologie", "Topology"), icon: "point.3.connected.trianglepath.dotted",
+                            id: "workspace.topology-nav", page: .topology, model: model, project: project).padding(.leading, 14)
                         row(l("Projekt-Debug", "Project debug"), icon: "ladybug", id: "nav.debug", page: .debug,
                             model: model, project: project).padding(.leading, 14)
                         row("OIDC", icon: "key", id: "nav.uplink", page: .uplink,
@@ -285,7 +336,7 @@ private struct ProjectWindow: View {
                 row(l("Fehler dieser Sitzung", "Session errors"), icon: "exclamationmark.triangle", id: "nav.errors",
                     page: .errors, model: model, project: model.selectedProject)
             }
-        }.listStyle(.sidebar)
+        }.listStyle(.sidebar).disabled(editor?.topology?.saving == true)
     }
 
     private func row(_ title: String, icon: String, id: String, page destination: Page,

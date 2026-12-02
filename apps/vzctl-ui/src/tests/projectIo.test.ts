@@ -65,6 +65,13 @@ describe("project persistence", () => {
     await expect(loadProjectFlexible("/test")).rejects.toThrow("unavailable");
   });
 
+  it.each(["", "{invalid", '{"schemaVersion":2}'])("rejects an unreadable sidecar (%s)", async raw => {
+    const { yaml } = scaffoldFiles({ name: "test" });
+    mocks.getText.mockResolvedValueOnce(yaml).mockResolvedValueOnce(raw);
+    await expect(loadProjectFlexible("/test")).rejects.toThrow("diagram.json");
+    expect(mocks.putText).not.toHaveBeenCalled();
+  });
+
   it("allows a missing optional diagram", async () => {
     const { env } = scaffoldFiles({ name: "test" });
     mocks.getText.mockResolvedValueOnce(serializeEnvironmentYaml(env)).mockRejectedValueOnce(new ApiError(404, "not_found", "missing"));

@@ -39,6 +39,7 @@ function deletableFromCell(
 }
 
 type Props = {
+  onDelete: () => void;
   onReady?: (graph: Graph, dnd: Dnd) => void;
   onPaletteMaterialize?: (
     kind: PaletteKind,
@@ -50,6 +51,7 @@ type Props = {
 
 export function TopologyCanvas({
   onReady,
+  onDelete,
   onPaletteMaterialize,
   onContextMenu,
 }: Props) {
@@ -76,7 +78,7 @@ export function TopologyCanvas({
   const attachNic = useEditorStore((s) => s.attachNic);
   const reassignNic = useEditorStore((s) => s.reassignNic);
   const assignPrimaryNetwork = useEditorStore((s) => s.assignPrimaryNetwork);
-  const deleteSelection = useEditorStore((s) => s.deleteSelection);
+
   const undo = useEditorStore((s) => s.undo);
   const redo = useEditorStore((s) => s.redo);
 
@@ -320,7 +322,7 @@ export function TopologyCanvas({
 
     graph.bindKey(["backspace", "delete"], () => {
       if (isEditableTarget(document.activeElement)) return;
-      deleteSelection();
+      if (!document.querySelector('[aria-modal="true"]')) onDelete();
     });
     graph.bindKey(["meta+z", "ctrl+z"], () => undo());
     graph.bindKey(["meta+shift+z", "ctrl+shift+z", "ctrl+y", "meta+y"], () =>

@@ -135,16 +135,19 @@ final class NativeToolHost: NSView, WKNavigationDelegate, WKUIDelegate {
                                                    arguments: ["message": message], contentWorld: .page)
     }
 
-    func send(_ type: String, _ payload: [String: Any]) {
-        guard let webView, let session, webView.url == page else { return }
+    func send(_ type: String, _ payload: [String: Any], completion: ((Any?) -> Void)? = nil) {
+        guard let webView, let session, webView.url == page else { completion?(nil); return }
         var message = session.contextFields
         message["type"] = type
         message["payload"] = payload
         // WebKit serializes arguments separately; terminal bytes never enter executable JS.
-        webView.callAsyncJavaScript("window.vzctlReceive(message)", arguments: ["message": message],
+        webView.callAsyncJavaScript("return window.vzctlReceive(message)", arguments: ["message": message],
                                     in: nil, in: .page) { [weak session] result in
-            if case .failure = result, session?.closed == false {
-                session?.fail("Das lokale Werkzeug konnte die Nachricht nicht verarbeiten.")
+            switch result {
+            case .success(let value): completion?(value)
+            case .failure:
+                if session?.closed == false { session?.fail("Das lokale Werkzeug konnte die Nachricht nicht verarbeiten.") }
+                completion?(nil)
             }
         }
     }

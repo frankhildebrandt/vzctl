@@ -81,8 +81,13 @@ public final class ProjectWindowModel {
                 // actions invoke it, including after an ambiguous interruption.
                 let project = try await api.openProject(folder: folder)
                 try Task.checkCancellation()
-                self?.selectProject(project, loadVMs: loadVMs)
-                onOpen?(project)
+                if let onOpen {
+                    // A dirty editor can decline the switch after registration.
+                    self?.loadInventory()
+                    onOpen(project)
+                } else {
+                    self?.selectProject(project, loadVMs: loadVMs)
+                }
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.failure(error, operation: .openProject, state: \.inventoryState)

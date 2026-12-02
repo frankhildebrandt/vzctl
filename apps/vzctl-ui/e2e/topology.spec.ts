@@ -225,3 +225,19 @@ test("uplinks remain attached when gateway and network move and after save/reloa
   await expectRenderedTopology(page);
   await expectUplinkConnections(page);
 });
+
+test("confirms canvas deletion from the context menu and keyboard", async ({ page }) => {
+  await page.goto(topologyUrl);
+  const vm = page.locator('.topology-canvas [data-shape="vzctl-vm"][data-cell-id="vm:home"]');
+  await vm.click({ button: "right", position: { x: 8, y: 8 } });
+  await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+  const dialog = page.locator('[aria-modal="true"]');
+  await expect(dialog).toContainText("vm:home");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(vm).toHaveCount(1);
+
+  await page.keyboard.press("Delete");
+  await expect(dialog).toContainText("vm:home");
+  await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(vm).toHaveCount(0);
+});

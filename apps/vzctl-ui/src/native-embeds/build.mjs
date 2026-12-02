@@ -9,14 +9,14 @@ const { values } = parseArgs({
 });
 const source = fileURLToPath(new URL(".", import.meta.url));
 const outdir = resolve(values.outDir);
-const tools = ["graph", "terminal"];
+const tools = ["graph", "terminal", "topology"];
 
 // Each page loads one classic script from the app's custom URL scheme. No
 // module loader, dev server, shared chunks or runtime asset lookup is needed.
 await mkdir(outdir, { recursive: true });
 await build({
   absWorkingDir: source,
-  entryPoints: tools.map((name) => `./${name}.ts`),
+  entryPoints: tools.map((name) => name === "topology" ? "./topology.tsx" : `./${name}.ts`),
   outdir,
   bundle: true,
   format: "iife",

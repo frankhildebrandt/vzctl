@@ -10,6 +10,8 @@ Die Job-ID, der letzte Fortschritt und das Log bleiben beim Wechsel zwischen Pro
 
 In der Detailansicht einer laufenden VM öffnet **Konsole öffnen** die serielle Konsole. **Shell öffnen** startet jeweils eine eigene interaktive `/bin/sh` über den Gast-Agenten mit `exec_tty`. Die Tabs behalten ihre Ausgabe beim Wechsel zwischen VMs und Live-Logs. **Ctrl-P Ctrl-Q** trennt die aktive Sitzung. Beim Schließen eines Projektfensters werden seine Sitzungen freigegeben.
 
+Im Projektfenster öffnet **Topologie** den X6-Editor. Palette und Inspector bearbeiten Netze, VMs und Firewall-Regeln. **Speichern** schreibt die Projektdatei `hypernetwork.config.yaml` und das Layout in `.vzctl/diagram.json` über den Supervisor. Anschließend prüft `vzctl validate` die gespeicherte Konfiguration.
+
 Der Beta-Client hat die eigene Bundle-ID `dev.vzctl.ui.native-beta` und kann neben Tauri geöffnet werden.
 
 Unter **Netze** stehen das Standardnetz und die zugeordneten VMs. Ein ausgewähltes Projekt begrenzt die Netzliste und öffnet **Container** für seinen Docker-Kontext. **Host → Images** zeigt den gemeinsamen Katalog, lokale Tags und das Log des zuletzt gestarteten Image-Jobs. Ein laufender Auftrag bleibt beim Seiten- oder Fensterwechsel unter derselben Job-ID sichtbar.
@@ -71,3 +73,9 @@ Ein Import kann die Tauri-Werte unverändert über `NativeLanguage(rawValue:)` u
 ### Fensterabnahme
 
 Nach dem Release-Build führt `scripts/native-app-lab/verify-diagnostics.sh` einen Test mit zwei signierten Fenstern, eigener Bundle-ID und eigenem Simulator für die Supervisor-REST-Routen aus. Der Runner braucht macOS-Bedienungshilfen. Er prüft Menübefehle, Fokus, VoiceOver-Rollen und Beschriftungen, Sprache, Theme, Admin-Abbruch, Debug-Abfrage, Zwischenablage und Verbindungsausfall. Der Kopiertest stellt die vorherigen Zwischenablageeinträge wieder her.
+
+Die Fensterabnahme für die Topologie startet einen eigenen Supervisor und prüft zwei temporäre Projektkopien. Sie benötigt das gebaute App-Bundle, die Release-Binaries von CLI und Supervisor sowie die macOS-Freigabe für Bedienungshilfen. Der Treiber adressiert ausschließlich AX-Elemente seines eigenen Prozesses. Die Pfade der Binaries lassen sich mit `VZCTL_LAB_CLI_BIN` und `VZCTL_LAB_SUPERVISOR_BIN` setzen.
+
+```sh
+scripts/native-app-lab/check-topology.sh
+```
