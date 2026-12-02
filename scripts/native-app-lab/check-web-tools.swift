@@ -236,16 +236,160 @@ func verify(_ app: NSRunningApplication) throws {
     print("xterm: echo abc / def; size \(oldSize) → \(changed); second session closed; first echoed cab")
 }
 
+// Production-window check on a private, already running lab VM whose serial
+// console has a shell. No VM lifecycle operation is issued by this probe.
+func checkGuest(_ app: NSRunningApplication, state: URL, vm: String) throws {
+    let pid = app.processIdentifier
+    let root = AXUIElementCreateApplication(pid)
+    func windows() -> [AXUIElement] { attr(root, kAXWindowsAttribute) as? [AXUIElement] ?? [] }
+    func press(_ window: AXUIElement, _ id: String) throws {
+        let control = try wait(id) { tree(window) { attr($0, kAXIdentifierAttribute) as? String == id } }
+        guard attr(control, kAXEnabledAttribute) as? Bool != false,
+              AXUIElementPerformAction(control, kAXPressAction as CFString) == .success else {
+            throw CheckFailure("Could not press " + id)
+        }
+    }
+    func focus(_ win: AXUIElement) throws {
+        try activate(win)
+        let page = try localPage(win, "terminal")
+        let input = try wait("xterm input") {
+            tree(page) { attr($0, kAXRoleAttribute) as? String == "AXTextArea" }
+        }
+        guard AXUIElementSetAttributeValue(input, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
+        else { throw CheckFailure("Could not focus xterm input") }
+    }
+    func paste(_ win: AXUIElement, _ command: String) throws {
+        try focus(win)
+        let board = NSPasteboard.general
+        // Restore the previous clipboard only while this probe still owns it.
+        let saved = (board.pasteboardItems ?? []).map { item in
+            let copy = NSPasteboardItem()
+            for type in item.types {
+                if let data = item.data(forType: type) { copy.setData(data, forType: type) }
+            }
+            return copy
+        }
+        board.clearContents()
+        board.setString(command, forType: .string)
+        let version = board.changeCount
+        defer {
+            if board.changeCount == version {
+                board.clearContents()
+                if !saved.isEmpty { board.writeObjects(saved) }
+            }
+        }
+        keyboard(pid, key: 9, flags: [.maskCommand])
+        Thread.sleep(forTimeInterval: 0.3)
+        keyboard(pid, key: 36)
+    }
+    func guestSize(_ win: AXUIElement, marker: String) throws -> String {
+        try paste(win, "printf '\(marker)-%s-END\\n' \"$(stty size)\"")
+        let page = try localPage(win, "terminal")
+        return try wait("guest stty size") {
+            var size: String?
+            _ = tree(page) { node in
+                for text in strings(node) {
+                    if let range = text.range(of: marker + "-[0-9]+ [0-9]+-END", options: .regularExpression) {
+                        size = String(text[range].dropFirst(marker.count + 1).dropLast(4))
+                        return true
+                    }
+                }
+                return false
+            }
+            return size
+        }
+    }
+    let helpers = state.appendingPathComponent("helpers")
+    func sockets() throws -> Set<String> {
+        Set(try FileManager.default.contentsOfDirectory(atPath: helpers.path).filter { $0.hasPrefix("e-") && $0.hasSuffix(".sock") })
+    }
+    let initial = try sockets()
+    func socketCount(_ expected: Int) throws {
+        _ = try wait("\(expected) private TTY sockets") {
+            guard let live = try? sockets() else { return nil as Bool? }
+            return live.subtracting(initial).count == expected ? true : nil
+        }
+    }
+    func connected(_ win: AXUIElement) throws {
+        _ = try label(win, "terminal.status") { $0 == "Verbunden" }
+    }
+    let one = try wait("VM window") { windows().first }
+    try press(one, "workspace.vm." + vm)
+    try press(one, "terminal.shell")
+    try connected(one)
+    try paste(one, "printf 'M4-%s\\n' 'Grüße'")
+    try textInWebView(one, "M4-Grüße")
+    let before = try guestSize(one, marker: "OLD")
+    try press(one, "terminal.console")
+    try connected(one)
+    try paste(one, "printf 'SER-%s\\n' eins")
+    try textInWebView(one, "SER-eins")
+    try press(one, "terminal.tab.Shell 1")
+    try textInWebView(one, "M4-Grüße")
+    let page = try localPage(one, "terminal")
+    guard tree(page, { strings($0).contains { $0.contains("SER-eins") } }) == nil else {
+        throw CheckFailure("Console output leaked into exec")
+    }
+    var resized = try frame(one).size
+    resized.width = resized.width > 1000 ? resized.width - 130 : resized.width + 130
+    guard let value = AXValueCreate(.cgSize, &resized),
+          AXUIElementSetAttributeValue(one, kAXSizeAttribute as CFString, value) == .success else {
+        throw CheckFailure("Could not resize VM window")
+    }
+    Thread.sleep(forTimeInterval: 0.4)
+    let after = try guestSize(one, marker: "NEW")
+    guard before != after else { throw CheckFailure("Guest PTY did not resize: " + before) }
+    try press(one, "workspace.back")
+    try press(one, "workspace.vm." + vm)
+    try textInWebView(one, "M4-Grüße")
+    try focus(one)
+    keyboard(pid, key: 35, flags: [.maskControl])
+    keyboard(pid, key: 12, flags: [.maskControl])
+    _ = try label(one, "terminal.status") { $0 == "Getrennt" }
+    try socketCount(0)
+    try press(one, "terminal.tab.Konsole")
+    try textInWebView(one, "SER-eins")
+    try press(one, "terminal.shell")
+    try connected(one)
+    try socketCount(1)
+    keyboard(pid, key: 45, flags: [.maskCommand])
+    let two = try wait("second VM window") { windows().first { !CFEqual($0, one) } }
+    try press(two, "workspace.vm." + vm)
+    try press(two, "terminal.shell")
+    try connected(two)
+    try socketCount(2)
+    try closeWindow(one)
+    try socketCount(1)
+    try paste(two, "printf 'SECOND-%s\\n' lebt")
+    try textInWebView(two, "SECOND-lebt")
+    try closeWindow(two)
+    try socketCount(0)
+    print("Guest \(vm): console + exec, UTF-8 paste, stty \(before) → \(after), scrollback after navigation, Ctrl-P Ctrl-Q, reopen, two windows, all TTY sockets released")
+}
+
 func run() async throws {
-    guard CommandLine.arguments.count == 2, AXIsProcessTrusted() else {
-        throw CheckFailure("usage: check-web-tools APP (requires Accessibility)")
+    guard [2, 4].contains(CommandLine.arguments.count), AXIsProcessTrusted() else {
+        throw CheckFailure("usage: check-web-tools APP [PRIVATE_LAB_STATE VM_ID] (requires Accessibility)")
     }
     let bundle = URL(fileURLWithPath: CommandLine.arguments[1]).standardizedFileURL
     guard Bundle(url: bundle)?.bundleIdentifier == "dev.vzctl.ui.native-beta",
           let binary = Bundle(url: bundle)?.executableURL else { throw CheckFailure("Expected native beta bundle") }
-    let state = FileManager.default.temporaryDirectory.appendingPathComponent("vz-web-" + UUID().uuidString)
-    try FileManager.default.createDirectory(at: state, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-    defer { try? FileManager.default.removeItem(at: state) }
+    let guestCheck = CommandLine.arguments.count == 4
+    let state: URL
+    if guestCheck {
+        state = URL(fileURLWithPath: CommandLine.arguments[2]).resolvingSymlinksInPath()
+        let lab = state.deletingLastPathComponent()
+        let temporary = URL(fileURLWithPath: "/tmp", isDirectory: true).resolvingSymlinksInPath()
+        let attrs = try FileManager.default.attributesOfItem(atPath: lab.path)
+        guard lab.deletingLastPathComponent().path == temporary.path,
+              attrs[.ownerAccountID] as? UInt32 == getuid(),
+              let mode = attrs[.posixPermissions] as? Int, mode & 0o077 == 0,
+              state.lastPathComponent == "state" else { throw CheckFailure("Expected a private lab state below /tmp") }
+    } else {
+        state = FileManager.default.temporaryDirectory.appendingPathComponent("vz-web-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    }
+    defer { if !guestCheck { try? FileManager.default.removeItem(at: state) } }
 
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
@@ -261,7 +405,8 @@ func run() async throws {
         return app
     }
     _ = app.activate()
-    try verify(app)
+    if guestCheck { try checkGuest(app, state: state, vm: CommandLine.arguments[3]) }
+    else { try verify(app) }
 }
 
 do { try await run() } catch {

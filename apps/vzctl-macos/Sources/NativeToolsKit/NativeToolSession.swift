@@ -11,9 +11,11 @@ public final class NativeToolSession {
     public let tool: NativeTool
     public let windowID: UUID
     public let scopeID: String
-    public let sessionID = UUID()
+    public nonisolated let sessionID = UUID()
     public private(set) var ready = false
     public private(set) var closed = false
+    public private(set) var connected = false
+    public private(set) var exitStatus: Int32?
     public private(set) var error: String?
     public private(set) var nodePosition: CGPoint?
     public private(set) var lastInput = ""
@@ -21,6 +23,8 @@ public final class NativeToolSession {
     public private(set) var rows: Int?
 
     @ObservationIgnored weak var host: NativeToolHost?
+    @ObservationIgnored private var transport: TerminalTransport?
+    @ObservationIgnored private var started = false
     @ObservationIgnored private var recentInput: [UInt8] = []
 
     public init(tool: NativeTool, windowID: UUID, scopeID: String) {
@@ -30,6 +34,30 @@ public final class NativeToolSession {
         nodePosition = tool == .graph ? CGPoint(x: 64, y: 64) : nil
         if scopeID.isEmpty || scopeID.utf8.count > 256 {
             error = "Der Werkzeugkontext ist ungültig."
+        }
+    }
+
+    public convenience init(terminal mode: TerminalMode, windowID: UUID, vmID: String) {
+        self.init(tool: .terminal, windowID: windowID, scopeID: vmID)
+        transport = TerminalTransport(mode: mode, vmID: vmID, state: TerminalTransport.stateDirectory())
+    }
+
+    private func startTerminal(_ transport: TerminalTransport, columns: Int, rows: Int) {
+        started = true
+        Task { [weak self] in
+            do {
+                let status = try await transport.run(columns: columns, rows: rows) {
+                    self?.connected = true
+                } output: { bytes in
+                    guard let self, !self.closed, let host = self.host else { throw CancellationError() }
+                    try await host.writeOutput(bytes)
+                }
+                guard let self, !self.closed else { return }
+                self.exitStatus = status
+                self.close()
+            } catch {
+                self?.fail(error.localizedDescription)
+            }
         }
     }
 
@@ -56,6 +84,8 @@ public final class NativeToolSession {
     public func close() {
         guard !closed else { return }
         closed = true
+        connected = false
+        transport?.close()
         host?.closePage(notifyTerminal: tool == .terminal && ready)
         ready = false
     }
@@ -108,6 +138,11 @@ public final class NativeToolSession {
                 guard let byte = Self.integer(value, in: 0...255) else { return false }
                 bytes.append(UInt8(byte))
             }
+            if let transport {
+                do { try transport.write(Data(bytes)) } catch { fail(error.localizedDescription) }
+                return true
+            }
+            // Only the standalone test terminal echoes and displays local input.
             recentInput.append(contentsOf: bytes)
             if recentInput.count > 4096 { recentInput.removeFirst(recentInput.count - 4096) }
             lastInput = String(decoding: recentInput, as: UTF8.self)
@@ -117,6 +152,10 @@ public final class NativeToolSession {
                   let rows = Self.integer(payload["rows"], in: 1...500) else { return false }
             self.columns = columns
             self.rows = rows
+            if let transport {
+                if started { transport.resize(columns: columns, rows: rows) }
+                else { startTerminal(transport, columns: columns, rows: rows) }
+            }
         case (.terminal, "terminal.close"):
             guard payload.isEmpty else { return false }
             close()
