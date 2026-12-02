@@ -313,6 +313,29 @@ func checkOperations(_ ui: WindowUI, lab: URL) throws {
         try pressEnabled(control)
         try ui.press("stack.confirm.run")
     }
+    func cancelStackAction(_ control: String, title: String, explanation: String, runLabel: String) throws {
+        try pressEnabled(control)
+        func hasLabel(_ node: AXUIElement, _ label: String) -> Bool {
+            [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute].contains { read(node, $0) as? String == label }
+        }
+        let panel = try waitFor(title) {
+            guard let window = read(ui.root, kAXFocusedWindowAttribute) as! AXUIElement? else { return nil }
+            let sheet = (read(window, "AXSheets") as? [AXUIElement])?.last ?? window
+            guard find(in: sheet, where: { hasLabel($0, title) }) != nil,
+                  find(in: sheet, where: { hasLabel($0, explanation) }) != nil else { return nil }
+            return sheet
+        }
+        let sheet = WindowUI(root: panel)
+        guard hasLabel(try sheet.control("stack.confirm.run"), runLabel) else { throw Failure("Wrong action for " + title) }
+        try sheet.press("stack.confirm.cancel")
+        _ = try waitFor("dismiss " + title) {
+            find(in: ui.root, where: { hasLabel($0, title) }) == nil ? ui.root : nil
+        }
+        guard !FileManager.default.fileExists(atPath: lab.appendingPathComponent("unexpected-call").path),
+              !FileManager.default.fileExists(atPath: lab.appendingPathComponent("calls").path) else {
+            throw Failure("Cancel dispatched a worker for " + title)
+        }
+    }
     func jobLabel() throws -> String {
         let node = try ui.control("stack.job-id")
         guard let value = read(node, kAXValueAttribute) as? String,
@@ -331,9 +354,11 @@ func checkOperations(_ ui: WindowUI, lab: URL) throws {
     try visible("1 Änderung")
     try ui.press("stack.diff")
     try visible("VM is stopped")
-    try ui.press("stack.purge")
-    try visible("down --purge")
-    try ui.press("stack.confirm.cancel")
+    try cancelStackAction("stack.down", title: "Down · edge-dmz",
+                          explanation: "Die VMs des Stacks geordnet herunterfahren. Ihre Daten bleiben erhalten.", runLabel: "Down")
+    try cancelStackAction("stack.purge", title: "Stack entfernen … · edge-dmz",
+                          explanation: "down --purge beendet die VMs sofort und löscht die verwalteten Ressourcen. VM-Daten gehen dabei verloren.",
+                          runLabel: "Endgültig entfernen")
     try confirm("stack.apply")
     try visible("Lab-Worker gestartet")
     let before = try jobLabel()
@@ -406,7 +431,7 @@ func checkOperations(_ ui: WindowUI, lab: URL) throws {
     let calls = try String(contentsOf: lab.appendingPathComponent("calls"), encoding: .utf8)
     guard !FileManager.default.fileExists(atPath: lab.appendingPathComponent("unexpected-call").path),
           calls == "apply\nresume\nabort\n" else { throw Failure("Unexpected worker calls: " + calls) }
-    print("operations,\(before),same-after-navigation=true,progress=25%,worker-calls=apply/resume/abort,lease=blocked/expired,journal=aborted,health=stopped/degraded,created=native-created")
+    print("operations,\(before),same-after-navigation=true,progress=25%,cancelled=down/purge,worker-calls=apply/resume/abort,lease=blocked/expired,journal=aborted,health=stopped/degraded,created=native-created")
 }
 
 // Drive the shipped views through Accessibility and verify their effects with

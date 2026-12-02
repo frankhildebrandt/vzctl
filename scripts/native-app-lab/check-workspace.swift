@@ -36,6 +36,10 @@ private struct Lab {
         return (try JSONSerialization.jsonObject(with: bytes)) as? JSON ?? [:]
     }
     func projects() throws -> [[String: String]] { try get("stacks")["stacks"] as? [[String: String]] ?? [] }
+    func networkCount() throws -> Int {
+        guard let networks = try get("nets")["networks"] as? [JSON] else { throw Failure("Missing network inventory") }
+        return networks.count
+    }
     func image(_ key: String) throws -> String { try String(contentsOf: dir.appending(path: key + ".path"), encoding: .utf8) }
 }
 
@@ -125,8 +129,10 @@ private struct UI {
         return result
     }
     func metric(_ key: String, _ value: String) throws {
-        let metric = try control("dashboard." + key)
-        _ = try text(value, under: metric)
+        _ = try wait("dashboard." + key + " = " + value) {
+            find(win) { attribute($0, kAXIdentifierAttribute) as? String == "dashboard." + key
+                && attribute($0, kAXValueAttribute) as? String == value }
+        }
     }
 
     func checkInspect(id: String, expected: JSON) throws {
@@ -150,6 +156,7 @@ private func dashboard(_ ui: UI, _ lab: Lab) throws {
     let original = try Data(contentsOf: yaml)
     try ui.metric("projects", "0")
     try ui.metric("vms", "0 · 0 aktiv")
+    try ui.metric("networks", String(lab.networkCount()))
     try ui.metric("images", "0")
     _ = try ui.text("Noch keine Projekte")
     try ui.openFolder(nil)
@@ -178,14 +185,24 @@ private func dashboard(_ ui: UI, _ lab: Lab) throws {
     try ui.key(15, flags: .maskCommand)
     try ui.metric("projects", "6")
     try ui.metric("vms", "2 · 1 aktiv")
+    let networks = try lab.networkCount()
+    guard networks >= 3 else { throw Failure("Missing populated fixture networks") }
+    try ui.metric("networks", String(networks))
     try ui.metric("images", "2")
     let latest = (2...6).reversed().map { "project-\($0)" }
     try ensure("Dashboard recent order: " + ui.dashboardIDs().joined(separator: ",")) { ui.dashboardIDs() == latest }
     try ui.click("dashboard.projects")
     try ensure("All projects did not show six") { Set(ui.dashboardIDs()) == Set((1...6).map { "project-\($0)" }) }
     try ui.click("dashboard.back")
+    // The sidebar also offers this project and has the same path in its help.
+    let content = try wait("recent projects in the dashboard") {
+        find(ui.win) { area in
+            attribute(area, kAXRoleAttribute) as? String == kAXScrollAreaRole &&
+                find(area) { attribute($0, kAXIdentifierAttribute) as? String == "dashboard.forget.project-6" } != nil
+        }
+    }
     let recent = try wait("recent project-6") {
-        find(ui.win) { item in
+        find(content) { item in
             attribute(item, kAXRoleAttribute) as? String == kAXButtonRole &&
                 ui.labels(item).contains { $0.contains(lab.dir.appending(path: "project/project-6").path) }
         }
@@ -193,7 +210,7 @@ private func dashboard(_ ui: UI, _ lab: Lab) throws {
     try press(recent)
     _ = try ui.control("workspace.project-vms")
     _ = try ui.text("project-6")
-    print("Dashboard: empty 0/0/0; populated 6 projects, 2 VMs (1 active), 2 images; latest 6/5/4/3/2; six in all; recent opens")
+    print("Dashboard: empty and populated network counts match REST; 6 projects, 2 VMs (1 active), \(networks) networks, 2 images; latest 6/5/4/3/2; six in all; recent opens")
 }
 
 private func compareVMRoutes(_ ui: UI, _ lab: Lab) throws {
