@@ -85,6 +85,9 @@ func launch(_ url: URL, state: String, language: String?) async throws -> (NSRun
     configuration.arguments = ["-ApplePersistenceIgnoreState", "YES", "-NSQuitAlwaysKeepsWindows", "NO"]
     if let language {
         configuration.arguments += ["-AppleLanguages", "(\(language))", "-AppleLocale", language == "de" ? "de_DE" : "en_US"]
+        // NativePreferences reads this dictionary before consulting the system language.
+        // The argument domain applies only to this test process.
+        configuration.arguments += ["-vzctl.ui.settings.v1", "{ locale = \(language == "de" ? "deDE" : "enUS"); }"]
     }
     configuration.environment = [
         "VZCTL_STATE_DIR": state,
@@ -123,6 +126,21 @@ func latestServerIndex(lab: URL) throws -> Int {
 
 struct WindowUI {
     let root: AXUIElement
+
+    func expectStackPhase(_ phase: String) throws {
+        let expected = "Stack · " + phase
+        var observed = "stack.phase missing"
+        do {
+            _ = try waitFor(expected) {
+                find(in: root) { node in
+                    guard read(node, kAXIdentifierAttribute) as? String == "stack.phase" else { return false }
+                    let labels = [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute].compactMap { read(node, $0) as? String }
+                    observed = labels.joined(separator: " / ")
+                    return labels.contains(expected)
+                }
+            }
+        } catch { throw Failure("Expected visible phase '\(expected)', observed '\(observed)'") }
+    }
 
     func control(_ identifier: String, seconds: Double = 20) throws -> AXUIElement {
         try waitFor(identifier, seconds: seconds) {
@@ -348,7 +366,7 @@ func checkOperations(_ ui: WindowUI, lab: URL) throws {
     try ui.press(project)
     _ = try ui.control("stack.ingress.web.svc.edge-dmz.vz.test")
     _ = try ui.control("stack.ingress.web.localhost")
-    try visible("Gestoppt")
+    try ui.expectStackPhase("Gestoppt")
     try visible("Gastprüfungen pausiert")
     try ui.press("stack.plan")
     try visible("1 Änderung")
@@ -770,7 +788,7 @@ func runMeasurements() async throws {
         return
     }
     for n in 1...count {
-        try await run(app: app, lab: lab, tool: tool, mode: args[4], number: n, language: args[4] == "units" ? "de" : nil)
+        try await run(app: app, lab: lab, tool: tool, mode: args[4], number: n, language: ["units", "operations"].contains(args[4]) ? "de" : nil)
     }
 }
 
