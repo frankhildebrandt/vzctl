@@ -9,7 +9,15 @@ struct VzctlMacApp: App {
             ProjectWindow()
         }
         .defaultSize(width: 940, height: 600)
-        .commands { ProjectCommands() }
+        .commands {
+            ProjectCommands()
+            ToolCommands()
+        }
+
+        WindowGroup("Web-Werkzeuge", id: "native-web-tools") {
+            ToolWindow()
+        }
+        .defaultSize(width: 980, height: 500)
     }
 }
 

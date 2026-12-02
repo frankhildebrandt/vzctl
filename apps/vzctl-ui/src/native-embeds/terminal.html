@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' vzctl-embed://bundle; style-src 'self' vzctl-embed://bundle 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Terminal</title>
+  <link rel="stylesheet" href="./terminal.css">
+  <script defer src="./terminal.js"></script>
+</head>
+<body>
+  <main id="terminal" aria-label="Fixture-Terminal"></main>
+  <footer>
+    <output id="status" aria-live="polite"></output>
+    <button id="detach" type="button" title="Sitzung trennen (Ctrl-P Ctrl-Q)">Trennen</button>
+  </footer>
+</body>
+</html>
