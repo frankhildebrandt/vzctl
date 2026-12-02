@@ -99,6 +99,16 @@ meldet Offline/Captive/Konflikt als WARN und nur `internal_ok=false` als FAIL.
 
 Jobs sind flüchtig und auf die letzten 32 Einträge begrenzt; aktive Jobs werden nie
 verdrängt. Höchstens vier Jobs laufen gleichzeitig, weitere Starts erhalten `429`.
+Beim Öffnen oder Wechseln eines Clients liefert `GET /v1/stacks/{id}/status` im Feld `activeJob` den angenommenen, noch laufenden REST-Auftrag dieses Registrierungseintrags. Beispiel:
+
+```json
+{"jobId":"a1","projectId":"team","projectPath":"/work/team","operation":"apply","status":"running"}
+```
+
+`activeJob` ist sonst `null`. Ältere Supervisor-Versionen lassen das Feld weg. Der Wert wird auch bei einem zwischengespeicherten Stackstatus bei jeder Abfrage neu bestimmt. Die Registrierung wird anhand von ID und Pfad zugeordnet. Die möglichen Operationen sind `up`, `apply`, `down`, `purge`, `resume` und `abort`. Ihr Jobstatus ist `queued` oder `running`. Der Client fragt ausschließlich die konkrete `jobId` per GET bis zum Endstatus ab. Ein zweiter Start für dieselbe Registry-ID oder denselben Projektpfad liefert atomar `409 conflict`. Andere Projekte und Image-Jobs laufen unabhängig weiter.
+
+Jobs bleiben an den gestarteten Supervisorprozess gebunden. Nach dessen Neustart zeigen Journal und Lease den Wiederherstellungszustand. Ein im CLI außerhalb der REST-API gestarteter Prozess hat keine REST-Job-ID. Tauri-Versionen vor Einführung der Jobbeobachtung können das neue Feld über „Status“ → „Debug“ einsehen. Die automatische Fortschrittsanzeige beim Rückwechsel setzt die aktualisierte Tauri-Version voraus.
+
 Synchron gestartete CLI-Aufrufe haben ein Zeitlimit von 60 Sekunden, Hintergrundjobs
 von zwei Stunden. Timeout und Abbruch enden mit `failed` und einer eindeutigen Meldung.
 Der CLI-Prozess wird beendet; bereits angewendete VM-/Netzwerk-Änderungen werden nicht

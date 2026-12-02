@@ -698,6 +698,7 @@ export const deDE = {
   "stack.configToolbarAria": "Stack Config",
   "stack.topologyToolbarAria": "Topologie",
   "stack.diff": "Diff",
+  "stack.observedJob": "Supervisor-Auftrag",
   "stack.up": "Up",
   "stack.apply": "Apply",
   "stack.down": "Down",

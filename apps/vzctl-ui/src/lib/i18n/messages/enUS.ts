@@ -646,6 +646,7 @@ export const enUS: Record<MessageKey, string> = {
   "stack.configToolbarAria": "Stack config",
   "stack.topologyToolbarAria": "Topology",
   "stack.diff": "Diff",
+  "stack.observedJob": "Supervisor job",
   "stack.up": "Up",
   "stack.apply": "Apply",
   "stack.down": "Down",

@@ -49,6 +49,7 @@ public final class ProjectOperations {
             status = snapshot
             statusError = nil
             statusIsCurrent = true
+            discover(snapshot)
         } catch {
             guard !Task.isCancelled, revision == statusRevision else { return }
             statusError = error.localizedDescription
@@ -94,6 +95,11 @@ public final class ProjectOperations {
                 status = latest
                 statusIsCurrent = true
                 statusError = nil
+                if let active = latest.activeJob, active.matches(project) {
+                    // Another window won admission while this confirmation was open.
+                    observe(active, journalID: latest.recovery?.journal?.id)
+                    return
+                }
                 guard permits(action, recovery: latest.recovery), journalID == latest.recovery?.journal?.id else {
                     operationError = "Journal oder Lease hat sich geändert. Bitte den aktuellen Vorgang prüfen."
                     busy = false
@@ -117,16 +123,43 @@ public final class ProjectOperations {
                     operationError = "Auftrag unbestätigt. Bitte Journal und Lease prüfen. " + error.localizedDescription
                 }
             }
-            statusIsCurrent = false
-            await refreshStatus()
-            busy = false
+            await finishMonitoring()
         }
     }
 
-    private func follow(_ id: String, journalID: String?) async {
+    private func discover(_ snapshot: StackStatus) {
+        if !busy, let active = snapshot.activeJob, active.matches(project), active.jobId != jobID {
+            observe(active, journalID: snapshot.recovery?.journal?.id)
+        }
+    }
+
+    private func finishMonitoring() async {
+        statusIsCurrent = false
+        await refreshStatus()
+        busy = false
+        if statusIsCurrent, let status { discover(status) }
+    }
+
+    private func observe(_ active: StackStatus.ActiveJob, journalID: String?) {
+        busy = true
+        operation = active.operation
+        operationError = nil
+        job = nil
+        jobID = active.jobId
+        Task {
+            await follow(active.jobId, journalID: journalID, expectedKind: "stack." + active.operation.route)
+            await finishMonitoring()
+        }
+    }
+
+    private func follow(_ id: String, journalID: String?, expectedKind: String? = nil) async {
         while true {
             do {
                 let current = try await client.job(id)
+                if let expectedKind, current.kind != expectedKind {
+                    operationError = "Der Auftrag gehört nicht zum erwarteten Stack-Vorgang."
+                    return
+                }
                 job = current
                 operationError = nil
                 switch current.status {

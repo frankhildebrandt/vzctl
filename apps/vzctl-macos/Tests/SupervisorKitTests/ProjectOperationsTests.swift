@@ -155,3 +155,35 @@ func ambiguousStartAndLostJobKeepRecoveryReadOnly(lostJob: Bool) async throws {
     #expect(!operations.allows(.resume) && !operations.allows(.abort) && operations.allows(.down))
     #expect(fixture.requests.map(\.method) == ["GET"])
 }
+
+@MainActor
+@Test func newProjectWindowObservesAnotherClientsJobWithoutSubmitting() async throws {
+    let other = SupervisorProject(id: "second", path: "/other/demo", name: project.name)
+    let released = Mutex(false)
+    let live = #"{"jobId":"existing/id","projectId":"scope/demo","projectPath":"/lab/demo","operation":"down","status":"running"}"#
+    let fixture = try WireFixture { request, _ in
+        if request.path.hasSuffix("/status") {
+            let value = released.withLock { $0 } ? "null" : live
+            return .http(200, #"{"activeJob":"# + value + #","sections":{"apply":{"ok":true,"data":{"journal":null,"lease":null}}}}"#)
+        }
+        if request.path == "/v1/jobs/existing%2Fid" {
+            let state = released.withLock { $0 } ? "succeeded" : "running"
+            return .http(200, #"{"jobId":"existing/id","kind":"stack.down","status":""# + state + #"","log":["observed"]}"#)
+        }
+        return .http(405, "{}")
+    }
+    defer { fixture.close() }
+    let client = SupervisorClient(endpoint: try .resolve(environment: fixture.environment))
+    let unrelated = ProjectOperations(project: other, client: client)
+    await unrelated.refreshStatus()
+    #expect(unrelated.jobID == nil && !unrelated.busy)
+    let observing = ProjectOperations(project: project, client: client, pollInterval: .milliseconds(5))
+    await observing.refreshStatus()
+    #expect(observing.jobID == "existing/id" && observing.busy && observing.operation == .down)
+    observing.submit(.apply, journalID: nil)
+    try await until { observing.job?.log == ["observed"] }
+    released.withLock { $0 = true }
+    try await until { !observing.busy }
+    #expect(observing.job?.status == .succeeded)
+    #expect(fixture.requests.allSatisfy { $0.method == "GET" })
+}

@@ -24,7 +24,7 @@ export type { ProjectTab } from "./types";
 export function ProjectDetailPage({ path, tab }: { path: string; tab: ProjectTab }) {
   const t = useT();
   const { project, title } = useProjectEntry(path);
-  const ops = useStackOperations(path);
+  const ops = useStackOperations(path, project?.id);
   const topologyError = useTopologyLoad(path);
   const confirm = useStackConfirm(path, ops.run);
   const [topologyToolbarHost, setTopologyToolbarHost] =

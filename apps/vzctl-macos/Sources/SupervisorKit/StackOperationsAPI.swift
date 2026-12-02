@@ -1,6 +1,6 @@
 import Foundation
 
-public enum StackOperation: String, Sendable {
+public enum StackOperation: String, Decodable, Sendable {
     case up, apply, down, purge, resume, abort
 
     var route: String {
@@ -30,6 +30,18 @@ public struct StackPlan: Decodable, Sendable {
 }
 
 public struct StackStatus: Decodable, Sendable {
+    public struct ActiveJob: Decodable, Sendable {
+        public let jobId, projectId, projectPath: String
+        public let operation: StackOperation
+        public let status: SupervisorJob.Status
+
+        func matches(_ project: SupervisorProject) -> Bool {
+            !jobId.isEmpty && projectId == project.id && projectPath == project.path &&
+                (status == .queued || status == .running)
+        }
+    }
+
+    public let activeJob: ActiveJob?
     public struct Inventory: Decodable, Sendable {
         public let phase: String
         public let items: [ProjectVM]
@@ -80,9 +92,11 @@ public struct StackStatus: Decodable, Sendable {
     public let healthError: String?
     public let recovery: Recovery?
 
-    private enum Keys: CodingKey { case sections, stack, health, apply, data, ok, stderr }
+    private enum Keys: CodingKey { case activeJob, sections, stack, health, apply, data, ok, stderr }
     public init(from decoder: any Decoder) throws {
-        let sections = try decoder.container(keyedBy: Keys.self).nestedContainer(keyedBy: Keys.self, forKey: .sections)
+        let root = try decoder.container(keyedBy: Keys.self)
+        activeJob = try root.decodeIfPresent(ActiveJob.self, forKey: .activeJob)
+        let sections = try root.nestedContainer(keyedBy: Keys.self, forKey: .sections)
         let stack = try? sections.nestedContainer(keyedBy: Keys.self, forKey: .stack)
         inventory = try? stack?.decode(Inventory.self, forKey: .data)
         let report = try? sections.nestedContainer(keyedBy: Keys.self, forKey: .health)
