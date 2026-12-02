@@ -189,6 +189,10 @@ public final class ProjectWindowModel {
         inventoryTask?.cancel()
         inventoryState = .loading
         inventoryTask = Task { [weak self, api, selectedProject, loadsVMs, pollInterval, retryInterval] in
+            guard !Task.isCancelled else { return }
+            let updates = (loadsVMs ? api as? SupervisorClient : nil)?.subscribeEvents { $0.affectsVMInventory }
+                ?? SupervisorEventSubscription()
+            defer { updates.cancel() }
             while !Task.isCancelled {
                 var interval = pollInterval
                 do {
@@ -208,7 +212,7 @@ public final class ProjectWindowModel {
                     self?.failure(error, operation: .inventory, state: \.inventoryState)
                     if SupervisorClient.isTransient(error) { interval = retryInterval }
                 }
-                do { try await Task.sleep(for: interval) } catch { return }
+                await updates.waitForRefresh(upTo: interval)
             }
         }
     }

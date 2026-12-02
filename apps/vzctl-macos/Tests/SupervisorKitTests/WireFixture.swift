@@ -33,6 +33,7 @@ final class WireFixture: Sendable {
     let listenSpec: String
     private let requestsSeen = Mutex<[WireRequest]>([])
     private let closedByPeer = Mutex(0)
+    private let idle = Mutex((closed: false, sockets: [Int32: String]()))
     private let listener: any DispatchSourceRead
     private let reply: @Sendable (WireRequest, Int) -> WireReply
 
@@ -40,8 +41,9 @@ final class WireFixture: Sendable {
     var peerCloses: Int { closedByPeer.withLock { $0 } }
     var environment: [String: String] { ["VZCTL_STATE_DIR": state.path, "VZCTL_API_LISTEN": listenSpec] }
 
-    init(_ transport: Transport = .unix, reply: @escaping @Sendable (WireRequest, Int) -> WireReply) throws {
-        let dir = URL(fileURLWithPath: "/tmp/vz-wire-" + UUID().uuidString)
+    init(_ transport: Transport = .unix, restarting previous: WireFixture? = nil,
+         reply: @escaping @Sendable (WireRequest, Int) -> WireReply) throws {
+        let dir = previous?.state ?? URL(fileURLWithPath: "/tmp/vz-wire-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
         let fd = socket(transport == .unix ? AF_UNIX : AF_INET, SOCK_STREAM, 0)
@@ -95,8 +97,24 @@ final class WireFixture: Sendable {
     }
 
     func close() {
+        guard idle.withLock({ state in
+            guard !state.closed else { return false }
+            state.closed = true
+            for fd in state.sockets.keys { Darwin.shutdown(fd, SHUT_RDWR) }
+            return true
+        }) else { return }
         listener.cancel()
         try? FileManager.default.removeItem(at: state)
+    }
+
+    func activeStreams(at path: String) -> Int {
+        idle.withLock { $0.sockets.values.count { $0 == path } }
+    }
+
+    func send(_ bytes: Data, to path: String) {
+        idle.withLock { state in
+            for (fd, route) in state.sockets where route == path { _ = Self.write(bytes, to: fd) }
+        }
     }
 
     private static func socketError() -> POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
@@ -121,22 +139,32 @@ final class WireFixture: Sendable {
         guard case let .bytes(parts, idle) = reply(request, occurrence) else { return }
         for (i, part) in parts.enumerated() {
             if i > 0 { Thread.sleep(forTimeInterval: 0.01) }
-            let sent = part.withUnsafeBytes { bytes in
-                var offset = 0
-                while offset < bytes.count {
-                    // A cancelled peer can already be gone before serve() starts.
-                    let n = send(fd, bytes.baseAddress!.advanced(by: offset), bytes.count - offset, MSG_NOSIGNAL)
-                    guard n > 0 else { return false }
-                    offset += n
-                }
-                return true
-            }
-            guard sent else { return }
+            guard Self.write(part, to: fd) else { return }
         }
         if idle {
+            guard self.idle.withLock({ state in
+                guard !state.closed else { return false }
+                state.sockets[fd] = request.path
+                return true
+            }) else { return }
+            defer { _ = self.idle.withLock { $0.sockets.removeValue(forKey: fd) } }
+            var noTimeout = timeval()
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &noTimeout, socklen_t(MemoryLayout.size(ofValue: noTimeout)))
             var byte: UInt8 = 0
             let result = recv(fd, &byte, 1, 0)
             if result == 0 || (result < 0 && errno == ECONNRESET) { closedByPeer.withLock { $0 += 1 } }
+        }
+    }
+
+    private static func write(_ part: Data, to fd: Int32) -> Bool {
+        part.withUnsafeBytes { bytes in
+            var offset = 0
+            while offset < bytes.count {
+                let n = Darwin.send(fd, bytes.baseAddress!.advanced(by: offset), bytes.count - offset, MSG_NOSIGNAL)
+                guard n > 0 else { return false }
+                offset += n
+            }
+            return true
         }
     }
 
