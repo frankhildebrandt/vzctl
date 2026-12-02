@@ -41,9 +41,9 @@ final class WireFixture: Sendable {
     var peerCloses: Int { closedByPeer.withLock { $0 } }
     var environment: [String: String] { ["VZCTL_STATE_DIR": state.path, "VZCTL_API_LISTEN": listenSpec] }
 
-    init(_ transport: Transport = .unix, restarting previous: WireFixture? = nil,
+    init(_ transport: Transport = .unix, restarting previous: WireFixture? = nil, stateDirectory: URL? = nil,
          reply: @escaping @Sendable (WireRequest, Int) -> WireReply) throws {
-        let dir = previous?.state ?? URL(fileURLWithPath: "/tmp/vz-wire-" + UUID().uuidString)
+        let dir = previous?.state ?? stateDirectory ?? URL(fileURLWithPath: "/tmp/vz-wire-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
         let fd = socket(transport == .unix ? AF_UNIX : AF_INET, SOCK_STREAM, 0)

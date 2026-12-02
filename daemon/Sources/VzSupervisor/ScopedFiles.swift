@@ -1,14 +1,19 @@
 import Darwin
 import Foundation
 
-public enum HostLinks {
-    public static func webURL(_ text: String) throws -> URL {
-        guard (text.hasPrefix("https://") || text.hasPrefix("http://")),
-              !text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              let url = URL(string: text, encodingInvalidCharacters: false),
-              let host = url.host, !host.isEmpty else { throw SettingsError.invalidURL }
-        return url
-    }
+// SupervisorKit compiles this same source for the local half of the two-file commit.
+
+public enum SettingsError: String, LocalizedError {
+    case invalidPath, invalidURL, invalidDocument, noOIDC, missingSecret, invalidClient, invalidTenant
+    case changed, busy, adminCancelled, secretStagingUnsupported, secretSaveFailed
+    public var errorDescription: String? { rawValue }
+}
+
+struct ProjectSecretUpload: Codable, Sendable {
+    let slot: UUID
+    let content: String
+
+    static func filename(_ slot: UUID) -> String { ".vzctl-oidc-" + slot.uuidString }
 }
 
 /// All child paths are capabilities relative to an open directory. Never follow
@@ -66,19 +71,49 @@ final class ScopedDirectory {
         return text
     }
 
-    func withLock<T>(_ name: String, _ operation: () throws -> T) throws -> T {
+    func lock(_ name: String) throws -> FileHandle {
         try Self.checkName(name)
-        let lock = openat(fd, name, O_RDONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
+        // Competing O_CREAT opens on the first save can report ENOENT on macOS.
+        // Elect one creator, then open its persistent lock inode.
+        let flags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
+        var lock = openat(fd, name, flags | O_CREAT | O_EXCL, 0o600)
+        if lock < 0, errno == EEXIST { lock = openat(fd, name, flags) }
         guard lock >= 0 else { throw Self.failure() }
-        defer { close(lock) }
+        let handle = FileHandle(fileDescriptor: lock, closeOnDealloc: true)
         var info = stat()
         guard fstat(lock, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw SettingsError.invalidPath }
         guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { throw SettingsError.busy }
-        return try operation()
+        return handle
+    }
+
+    func withLock<T>(_ name: String, _ operation: () throws -> T) throws -> T {
+        try withExtendedLifetime(lock(name), operation)
+    }
+
+    static func projectSecrets(state: URL, project: String, create: Bool) throws -> ScopedDirectory {
+        try ScopedDirectory(root: state, create: create).directory("projects", create: create)
+            .directory(project, create: create).directory("oidc", create: create)
+    }
+
+    /// The editor owns and unlinks the reserved inode, even if the request loses its reply.
+    /// The supervisor can only fill an existing, empty, private, single-link upload slot.
+    func fill(_ upload: ProjectSecretUpload) throws {
+        guard !upload.content.isEmpty else { throw SettingsError.missingSecret }
+        let file = openat(fd, ProjectSecretUpload.filename(upload.slot), O_WRONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+        guard file >= 0 else { throw Self.failure() }
+        let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
+        guard flock(file, LOCK_EX | LOCK_NB) == 0 else { throw SettingsError.busy }
+        var info = stat()
+        guard fstat(file, &info) == 0, info.st_uid == geteuid(), info.st_nlink == 1,
+              info.st_mode & (S_IFMT | 0o7777) == (S_IFREG | 0o600), info.st_size == 0 else {
+            throw SettingsError.invalidPath
+        }
+        try handle.write(contentsOf: Data(upload.content.utf8))
+        try handle.synchronize()
     }
 
     /// The staged inode already has its final permissions before the first byte is written.
-    func stage(_ text: String, as name: String, preserveMode: Bool = false) throws -> PendingFile {
+    func stage(_ text: String, as name: String, preserveMode: Bool = false, uploadSlot: UUID? = nil) throws -> PendingFile {
         let present = try exists(name)
         var info = stat()
         var mode: mode_t = 0o600
@@ -86,7 +121,7 @@ final class ScopedDirectory {
             guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw Self.failure() }
             mode = info.st_mode & 0o777
         }
-        let temp = ".vzctl-" + UUID().uuidString
+        let temp = uploadSlot.map(ProjectSecretUpload.filename) ?? (".vzctl-" + UUID().uuidString)
         let file = openat(fd, temp, O_CREAT | O_EXCL | O_CLOEXEC | O_WRONLY, 0o600)
         guard file >= 0 else { throw Self.failure() }
         let pending = PendingFile(directory: self, temp: temp, target: name)
@@ -99,7 +134,8 @@ final class ScopedDirectory {
 
     final class PendingFile {
         let directory: ScopedDirectory
-        let temp, target: String
+        private(set) var temp: String
+        let target: String
         var committed = false
         init(directory: ScopedDirectory, temp: String, target: String) {
             self.directory = directory
@@ -107,6 +143,19 @@ final class ScopedDirectory {
             self.target = target
         }
         deinit { if !committed { unlinkat(directory.fd, temp, 0) } }
+
+        /// Consume the upload address before using this temp name for a rollback inode.
+        func finishUpload(byteCount: Int) throws {
+            var info = stat()
+            guard fstatat(directory.fd, temp, &info, AT_SYMLINK_NOFOLLOW) == 0,
+                  info.st_mode & (S_IFMT | 0o7777) == (S_IFREG | 0o600), info.st_uid == geteuid(),
+                  info.st_nlink == 1, info.st_size == byteCount else { throw SettingsError.secretSaveFailed }
+            let sealed = ".vzctl-" + UUID().uuidString
+            guard renameatx_np(directory.fd, temp, directory.fd, sealed, UInt32(RENAME_EXCL)) == 0 else {
+                throw ScopedDirectory.failure()
+            }
+            temp = sealed
+        }
 
         /// Publish the secret first so a config never references a missing file.
         /// macOS can keep the previous inode at the private temp name until the
@@ -120,7 +169,11 @@ final class ScopedDirectory {
                 }
                 do { try config.commit() } catch {
                     if existed {
-                        guard renameat(directory.fd, temp, directory.fd, target) == 0 else { throw ScopedDirectory.failure() }
+                        guard renameat(directory.fd, temp, directory.fd, target) == 0 else {
+                            // Even a second filesystem error must not discard the only copy of the old inode.
+                            committed = true
+                            throw ScopedDirectory.failure()
+                        }
                     } else {
                         guard unlinkat(directory.fd, target, 0) == 0 else { throw ScopedDirectory.failure() }
                     }
