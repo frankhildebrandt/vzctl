@@ -10,9 +10,11 @@ import Observation
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let stored = defaults.dictionary(forKey: Self.key) ?? [:]
-        relocated = stored["relocated"] as? [String: String] ?? [:]
+        let locations = stored["relocated"] as? [String: String] ?? [:]
+        relocated = locations.filter { RecentProject.isAbsolutePath($0.key) && RecentProject.isAbsolutePath($0.value) }
         projects = (stored["projects"] as? [[String: Any]] ?? []).compactMap { row in
-            guard let path = row["path"] as? String, let name = row["name"] as? String,
+            guard let path = row["path"] as? String, RecentProject.isAbsolutePath(path),
+                  let name = row["name"] as? String,
                   let openedAt = row["openedAt"] as? Int64 else { return nil }
             return RecentProject(path: path, name: name, openedAt: openedAt)
         }
