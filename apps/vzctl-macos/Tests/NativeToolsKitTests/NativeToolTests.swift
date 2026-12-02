@@ -158,3 +158,43 @@ private struct BridgeTimedOut: Error {}
     session.close()
     #expect(!session.receive(message(session, "topology.load", ["id": 1])))
 }
+
+private actor InterruptedTopologySave: TopologyFiles {
+    struct Write: Equatable {
+        let file: ProjectTopologyFiles.File
+        let expected: String?
+    }
+    private(set) var writes: [Write] = []
+    func config() -> String { "# loaded\n" }
+    func diagram() -> String? { nil }
+    func validate() -> Bool { true }
+    func write(_ file: ProjectTopologyFiles.File, text: String, expected: String?) throws {
+        writes.append(Write(file: file, expected: expected))
+        if writes.count == 2 { throw URLError(.networkConnectionLost) }
+    }
+}
+
+@Test @MainActor func topologyRetryRetainsTheUnacknowledgedLayoutAndAdvancesTheSavedYAML() async throws {
+    let files = InterruptedTopologySave()
+    let project = SupervisorProject(id: "fixture", path: "/tmp/example", name: "test")
+    let session = NativeToolSession(project: project, windowID: UUID(), files: files)
+    defer { session.close() }
+    #expect(session.receive(message(session, "ready")))
+    func send(_ type: String, _ id: Int, text: String? = nil) async throws {
+        var payload: [String: Any] = ["id": id]
+        if let text { payload["text"] = text }
+        try await waitFor { session.receive(message(session, "topology." + type, payload)) }
+    }
+    try await send("load", 1)
+    try await send("writeConfig", 2, text: "# edited\n")
+    try await send("writeDiagram", 3, text: "{}")
+    try await send("writeConfig", 4, text: "# edited\n")
+    try await send("writeDiagram", 5, text: "{}")
+    try await send("writeDiagram", 6, text: "{ }")
+    try await send("validate", 7)
+    #expect(await files.writes == [
+        .init(file: .config, expected: "# loaded\n"), .init(file: .diagram, expected: nil),
+        .init(file: .config, expected: "# edited\n"), .init(file: .diagram, expected: nil),
+        .init(file: .diagram, expected: "{}"),
+    ])
+}

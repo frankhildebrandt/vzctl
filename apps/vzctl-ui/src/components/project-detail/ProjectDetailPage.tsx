@@ -25,7 +25,7 @@ export function ProjectDetailPage({ path, tab }: { path: string; tab: ProjectTab
   const t = useT();
   const { project, title } = useProjectEntry(path);
   const ops = useStackOperations(path, project?.id);
-  const topologyError = useTopologyLoad(path);
+  const topology = useTopologyLoad(path);
   const confirm = useStackConfirm(path, ops.run);
   const [topologyToolbarHost, setTopologyToolbarHost] =
     useState<HTMLDivElement | null>(null);
@@ -75,7 +75,8 @@ export function ProjectDetailPage({ path, tab }: { path: string; tab: ProjectTab
       {tab === "topology" ? (
         <ProjectTopologyPanel
           path={path}
-          loadError={topologyError}
+          loadError={topology.error}
+          save={topology.save}
           toolbarHost={topologyToolbarHost}
         />
       ) : tab === "config" ? (

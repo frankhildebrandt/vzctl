@@ -132,6 +132,7 @@ SSE. stdout bleibt das JSON-Ergebnis.
 | `DELETE` | `/v1/stacks/{id}` | Aus Registry entfernen (kein FS-Delete) |
 | `GET` | `/v1/stacks/{id}` | Meta + path |
 | `GET`/`PUT` | `/v1/stacks/{id}/config` | `hypernetwork.config.yaml` (text/plain oder JSON `{content}`) |
+| `PUT` | `/v1/stacks/{id}/{config,diagram}/if-current?revision=…` | Datei mit Konfliktprüfung speichern |
 | `GET` | `/v1/stacks/{id}/vm-config` | Editierbare VM-Felder, Revision je VM, Image- und Netzwerkschlüssel sowie Volumes des registrierten Stacks |
 | `PATCH` | `/v1/stacks/{id}/vm-config/{project%2Fvm}` | Validierte, atomare Änderung in `hypernetwork.config.yaml` über `stack vm edit` |
 | `GET`/`PUT` | `/v1/stacks/{id}/diagram` | `.vzctl/diagram.json` |
@@ -143,6 +144,12 @@ SSE. stdout bleibt das JSON-Ergebnis.
 | `POST` | `/v1/stacks/{id}/down` | Body `{purge?}` → Job |
 
 Stack-`id` ist ein stabiler Key (Default: Directory-Basename); Registry in SQLite.
+
+Die Topologie-Editoren laden YAML und Layout einzeln. Jeder erfolgreiche Datei-GET liefert die unveränderten UTF-8-Bytes und einen starken `ETag` (SHA-256 dieser Bytes, 64 kleine Hex-Zeichen in Anführungszeichen). Bei fehlendem Layout liefert GET 404 mit `not_found` für die konkrete Datei. Für diesen Zustand lautet die Revision `missing`.
+
+Zum Speichern sendet der Editor je Datei den neuen UTF-8-Inhalt als rohen Body an `PUT …/{config,diagram}/if-current?revision=…`. Die Revision stammt aus derselben geladenen Datei oder deren letzter eigener Bestätigung, ohne Anführungszeichen. Unter einem exklusiven `flock` prüft der Supervisor die aktuellen Bytes und ersetzt die Datei atomar. Bei abweichendem Stand liefert er `409 conflict`. Liegt der gesendete Inhalt bereits bytegenau vor, bestätigt er ihn erneut. Beide Erfolgsfälle liefern `{"ok":true,"revision":"<sha256>"}`. Eine fehlende oder ungültige Vorbedingung ergibt 400. YAML und Layout sind zwei Schreibvorgänge. Gelingt nur YAML, behält der Editor dessen neue Revision und meldet das ausstehende Layout.
+
+Die Sperre liegt neben dem aufgelösten Ziel (`.<Dateiname>.lock`). CLI-Konfigurationsmutationen einschließlich `stack vm edit` verwenden dieselbe Sperre. Externe Editoren ohne Sperre können zwischen Prüfung und Ersetzen schreiben. Das bisherige PUT ohne Unterpfad bleibt für ältere Clients verfügbar und kann auch einen neueren Stand überschreiben. Neue Editoren können Dateien von älteren Supervisoren lesen. Zum Speichern benötigen sie den neuen Unterpfad und melden andernfalls das nötige Supervisor-Update.
 
 Der Body von `PATCH …/vm-config/{project%2Fvm}` enthält `action`. Bei `create` heißen die Felder `from`, `disk`, `cpus`, `memory`, `roles` und optional `network`. Für bestehende VMs ist die zuletzt gelesene `revision` erforderlich. `resources` setzt `cpus` und `memory`, `replace` zusätzlich `from` und `disk`. `mount` erwartet den Volume-Schlüssel `source`, den Gastpfad `target` und `readOnly`. `unmount` erwartet `target`. `delete` entfernt die Deklaration. Der Worker prüft Projekt, Revision und das resultierende Dokument unter der Schreibsperre. Als Antwort liefert er die aktualisierte Projektion. Ein Stack-Apply ist eine gesonderte Aktion.
 

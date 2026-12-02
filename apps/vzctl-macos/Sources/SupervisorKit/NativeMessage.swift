@@ -16,6 +16,8 @@ public struct NativeMessage: Equatable, LocalizedError, Sendable {
     public init(_ error: any Error) {
         if let message = error as? NativeMessage {
             self = message
+        } else if let topology = error as? TopologyWriteError {
+            self = topology.message
         } else {
             let issue = DiagnosticIssue(error)
             self.init(NativeLanguage.deDE.description(of: issue), NativeLanguage.enUS.description(of: issue))
