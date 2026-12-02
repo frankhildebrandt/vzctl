@@ -14,7 +14,7 @@ const issuesByPhase: Record<string, number[]> = {
   M2: [120],
   M3: [121, 122, 123, 124],
   M4: [125, 126],
-  M5: [127, 128],
+  M5: [127, 128, 165],
   M6: [129, 130],
 };
 
@@ -179,6 +179,8 @@ export default function NativeMacMigrationCanvas() {
       <p>Die neue Logansicht filtert nach Text und Stufe. Bei iwatch lässt sich die Historie nachladen, während neue Zeilen eintreffen. Details, Kopieren und Teilen verwenden die gewählte Zeile. <a href={github + "/pull/157"}>Fenstertest in Deutsch und Englisch</a></p>
       <p>Die Fensterprüfung auf Deutsch und Englisch umfasst jetzt auch die Projekt- und VM-Verwaltung. Bei konkurrierenden Topologieänderungen erhält der zweite Editor einen Konflikthinweis. VM-Liste und Projektbetrieb teilen einen Ereignisstream. Im Sockettest erkannten beide Fenster den Neustart des Supervisors und verfolgten denselben Job weiter. <a href={github + "/pull/158"}>Sprachprüfung</a> · <a href={github + "/pull/160"}>Gleichzeitiges Speichern</a> · <a href={github + "/pull/161"}>Ereignisse und Wiederverbindung</a></p>
       <p className="meta">Bei 20 Logzeilen pro Sekunde nutzte die integrierte Beta im Median 24,58 % eines Kerns. Nach einem Supervisor-Neustart lief genau ein Stream wieder an. <a href={github + "/blob/17fa64b/docs/planing/native-app-beta-abnahme.md"}>Fünf Einzelmessungen und Testaufbau</a></p>
+      <h2>M5 · Gestaltung des Projektfensters</h2>
+      <p>Der ImageGen-Entwurf gibt Projekt, Aktionen und laufendem Auftrag eine erkennbare Reihenfolge. Das native Fenster zeigt Schritt, Fortschritt und Log direkt unter den Aktionen. Ein gestoppter Stack trägt ein neutrales Pausensymbol. Auf schmalen Fenstern wechseln die Dashboard-Kacheln in zwei Spalten. Dashboard und Betrieb wurden in Hell und Dunkel bei 1100 und 725 Punkten mit privaten Testdaten gerendert. <a href={github + "/blob/a785896/docs/planing/design/native-workspace.md"}>Entwurf und echte Ansichten vergleichen</a></p>
       <h2>M6 · Paketprüfung vor dem Standardwechsel</h2>
       <p>Für die native App und den Tauri-Rückweg liegen jeweils Archiv, Installer und Disk-Image vor. Elf lokale Pakettests bestanden. Den Erststart, die Installation und den Rückwechsel prüft ein separater macOS-26-Runner. Der Standardwechsel wartet auf die Beta-Freigabe. <a href={github + "/pull/159"}>Paketkandidat und Installationsprüfung</a> · <a href={github + "/pull/163"}>Anleitung für den Wechsel und den Rückweg</a></p>
       <h2>Referenzen im Repository</h2>
