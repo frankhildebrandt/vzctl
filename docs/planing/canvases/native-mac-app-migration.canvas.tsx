@@ -110,7 +110,7 @@ export default function NativeMacMigrationCanvas() {
           <a href={github + "/issues/116"}>Epic #116</a>
           <a href={github + "/issues/124"}>Diagnose und Einstellungen</a>
           <a href={github + "/issues/122"}>VM-Verwaltung</a>
-          <a href={github + "/issues/125"}>VM-Terminal</a>
+          <a href={github + "/pull/150"}>Abgenommenes VM-Terminal</a>
           <a href={github + "/issues/126"}>Topologie</a>
         </nav>
       </header>
@@ -163,6 +163,8 @@ export default function NativeMacMigrationCanvas() {
       <p className="meta">Der Test nutzte den echten Supervisor mit SQLite und Jobrunner. Docker und der Image-Bau liefen über einen kontrollierten Worker. <a href={github + "/blob/bc7c494/docs/planing/native-app-m3-ressourcen.md"}>Prüfschritte und Laboraufbau</a></p>
       <h2>M3 · Projektbetrieb und Wiederaufnahme abgenommen</h2>
       <p>Der Apply blieb auch nach dem Wechsel zum Dashboard bei derselben Job-ID. Eine aktive Lease sperrte Resume und Abort. Nach ihrem Ablauf zeigte die App den Resume-Fehler der geänderten Konfiguration. Der bestätigte Abort schloss das Journal. Eine in der App angelegte Projektdatei bestand <code>vzctl validate</code>. <a href={github + "/blob/1ed2be2/docs/planing/native-app-m3-abnahme.md"}>Bediennachweis mit Testdaten</a></p>
+      <h2>M4 · Konsole und Shell am echten Gast</h2>
+      <p>Die signierte Beta öffnete Konsole und Shell auf einem eigens geklonten Ubuntu-24.04-Gast. Unicode-Einfügen, Scrollback und Ctrl-P Ctrl-Q funktionierten. Nach dem Vergrößern meldete der Gast 104 statt 87 Spalten bei 19 Zeilen. Zwei Fenster konnten unabhängig arbeiten. Nach dem letzten Fenster waren alle Exec-Sockets freigegeben. <a href={github + "/pull/150"}>Implementierung und Abnahme</a></p>
       <h2>Referenzen im Repository</h2>
       <nav className="sources" aria-label="Quellen">
         {sources.map(([name, path]) => <a href={repo + path} key={path}>{name}</a>)}
