@@ -128,6 +128,21 @@ private struct UI {
         let metric = try control("dashboard." + key)
         _ = try text(value, under: metric)
     }
+
+    func checkInspect(id: String, expected: JSON) throws {
+        guard (expected["vm"] as? JSON)?["id"] as? String == id else { throw Failure("REST inspect ID: " + id) }
+        _ = try wait("Inspect JSON for " + id) {
+            find(root) { item in
+                labels(item).contains { value in
+                    guard value.hasPrefix("{"), let data = value.data(using: .utf8),
+                          let shown = try? JSONSerialization.jsonObject(with: data) as? NSDictionary else { return false }
+                    return ["vm", "networks", "logs", "agent", "warnings"].allSatisfy {
+                        expected[$0] != nil && (shown[$0] as? NSObject) == (expected[$0] as? NSObject)
+                    }
+                }
+            }
+        }
+    }
 }
 
 private func dashboard(_ ui: UI, _ lab: Lab) throws {
@@ -181,6 +196,49 @@ private func dashboard(_ ui: UI, _ lab: Lab) throws {
     print("Dashboard: empty 0/0/0; populated 6 projects, 2 VMs (1 active), 2 images; latest 6/5/4/3/2; six in all; recent opens")
 }
 
+private func compareVMRoutes(_ ui: UI, _ lab: Lab) throws {
+    let vmID = "project-1/solo"
+    let expected = try lab.get("vms/project-1%2Fsolo")
+
+    for inProject in [true, false] {
+        if inProject {
+            try ui.click("workspace.project.project-1")
+            try ui.click("workspace.project-vms")
+        } else {
+            try ui.click("workspace.show-vms")
+        }
+        // The declared-only router belongs to the project list; standby is global.
+        let included = inProject ? "project-1/router" : "standby"
+        let excluded = inProject ? "standby" : "project-1/router"
+        func checkList() throws {
+            _ = try ui.control("workspace.vm." + included)
+            _ = try ui.control("workspace.vm." + vmID)
+            guard find(ui.win, matching: { attribute($0, kAXIdentifierAttribute) as? String == "workspace.vm." + excluded }) == nil
+            else { throw Failure("VM from another list is visible: " + excluded) }
+        }
+        try checkList()
+        try ui.click("workspace.vm." + vmID)
+        _ = try ui.control("vm.manage")
+        _ = try named(ui.win, vmID)
+        for label in ["Läuft", "3 vCPU", "768 MiB", "10.230.3.23"] { _ = try ui.text(label) }
+        try ui.click("vm.manage")
+        // SwiftUI number formatting follows the runner locale (decimal point/comma).
+        for value in ["CPU 12.5 %", "RAM 137 / 768 MiB", "IOPS ↓ 3.5 ↑ 4.5"] {
+            _ = try wait(value) {
+                find(ui.root) { item in
+                    ui.labels(item).contains { $0.replacingOccurrences(of: ",", with: ".").contains(value) }
+                }
+            }
+        }
+        try press(ui.button("Inspect"))
+        try ui.checkInspect(id: vmID, expected: expected)
+        try ui.click("vm.manage.close")
+        try ui.click("workspace.back")
+        try checkList()
+        print("VM route \(inProject ? "project" : "global"): \(vmID), running, 3 vCPU/768 MiB, 10.230.3.23; 12.5% CPU, 137/768 MiB, 3.5/4.5 IOPS; Inspect matches REST; back to list with \(included)")
+    }
+}
+
 private func management(_ ui: UI, _ lab: Lab) throws {
     let foreign = lab.dir.appending(path: "state/vms/project-1/solo/vm.json")
     let before = try Data(contentsOf: foreign)
@@ -205,17 +263,7 @@ private func management(_ ui: UI, _ lab: Lab) throws {
     let share = lab.dir.appending(path: "project").path
     try ui.click("vm.manage")
     try press(ui.button("Inspect"))
-    let expected = try lab.get("vms/solo")
-    _ = try wait("inspect for solo matching its REST inventory") {
-        find(ui.root) { item in
-            ui.labels(item).contains { value in
-                guard value.hasPrefix("{"), let data = value.data(using: .utf8),
-                      let shown = try? JSONSerialization.jsonObject(with: data) as? NSDictionary else { return false }
-                let keys = ["vm", "networks", "logs", "agent", "warnings"]
-                return keys.allSatisfy { (shown[$0] as? NSObject) == (expected[$0] as? NSObject) }
-            }
-        }
-    }
+    try ui.checkInspect(id: "solo", expected: lab.get("vms/solo"))
     try press(ui.button("Mounts"))
     try ui.click("vm.mount")
     try ui.change("Host-Verzeichnis", to: share)
@@ -314,6 +362,7 @@ private func management(_ ui: UI, _ lab: Lab) throws {
         let ui = UI(app: app, root: root, win: win)
         do {
             try dashboard(ui, lab)
+            try compareVMRoutes(ui, lab)
             try management(ui, lab)
         } catch {
             var entries = [String]()
