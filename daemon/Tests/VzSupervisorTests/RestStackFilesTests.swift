@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 import VzDaemonKit
 @testable import VzSupervisor
@@ -76,7 +77,7 @@ struct RestStackFilesTests {
         #expect(try Data(contentsOf: url) == Data("legacy edit".utf8))
     }
 
-    @Test func conditionalWriteSharesResolvedCLILock() async throws {
+    @Test func conditionalWriteSharesResolvedCLILock() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let router = try router(for: root)
@@ -91,12 +92,23 @@ struct RestStackFilesTests {
         try #require(flock(fd, LOCK_EX) == 0)
         let request = RestHTTPRequest(method: "PUT", path: "/v1/stacks/test/config/if-current",
                                       query: ["revision": RestStackStore.revision(original)], headers: [:], body: Data("mine".utf8))
-        let pending = Task.detached { router.handle(request) }
-        try await Task.sleep(for: .milliseconds(120))
+        // The real CLI and REST worker have independent threads. A blocking
+        // flock retry must not monopolize the executor that releases the lock.
+        let started = DispatchSemaphore(value: 0)
+        let status = Mutex<Int?>(nil)
+        let pending = DispatchWorkItem {
+            started.signal()
+            let response = router.handle(request)
+            status.withLock { $0 = response.status }
+        }
+        DispatchQueue.global().async(execute: pending)
+        try #require(started.wait(timeout: .now() + 5) == .success)
+        #expect(pending.wait(timeout: .now() + .milliseconds(120)) == .timedOut)
         #expect(try Data(contentsOf: target) == original)
         try Data("é\n".utf8).write(to: target, options: .atomic)
         try #require(flock(fd, LOCK_UN) == 0)
-        #expect(await pending.value.status == 409)
+        try #require(pending.wait(timeout: .now() + 5) == .success)
+        #expect(status.withLock { $0 } == 409)
         #expect(try Data(contentsOf: config) == Data("é\n".utf8))
         #expect(try config.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true)
     }
