@@ -3,6 +3,11 @@ import * as React from "react";
 const repo = "https://github.com/frankhildebrandt/vzctl/blob/81ed86c010afa723391684d9b2593467203d87e5/";
 
 const github = "https://github.com/frankhildebrandt/vzctl";
+const results = [
+  { title: "VM-Liste bedienbar", tauri: 830, native: 613, unit: "ms" },
+  { title: "Speicher bei bedienbarer Liste", tauri: 170.21, native: 37.16, unit: "MiB" },
+  { title: "CPU bei 20 Logzeilen/s", tauri: 40.60, native: 26.45, unit: "% eines Kerns" },
+];
 const issuesByPhase: Record<string, number[]> = {
   M0: [117],
   M1: [118, 119],
@@ -85,6 +90,11 @@ const style = `
 .vz-mac-plan dd {margin:0}
 .vz-mac-plan .sources {display:flex;flex-wrap:wrap;gap:4px 15px}
 .vz-mac-plan a {color:inherit;text-underline-offset:3px}
+.vz-mac-plan figure {margin:12px 0}
+.vz-mac-plan figcaption {font-weight:600}
+.vz-mac-plan .metric {display:grid;grid-template-columns:4rem minmax(40px,190px) auto;align-items:center;gap:8px;margin:3px 0}
+.vz-mac-plan .bar {height:7px;background:var(--chart-1,#3773ad);border-radius:4px}
+.vz-mac-plan .metric:first-of-type .bar {background:var(--muted-foreground,#80858a)}
 `;
 
 export default function NativeMacMigrationCanvas() {
@@ -98,7 +108,7 @@ export default function NativeMacMigrationCanvas() {
         <nav className="sources" aria-label="GitHub-Planung">
           <a href={github + "/milestone/9"}>Milestone NativeApp</a>
           <a href={github + "/issues/116"}>Epic #116</a>
-          <a href={github + "/issues/118"}>Aktuell #118 · Nativer Client</a>
+          <a href={github + "/issues/120"}>Aktuell #120 · Web-Werkzeuge</a>
         </nav>
       </header>
       <h2>Investition in zwei Entscheidungen teilen</h2>
@@ -127,6 +137,21 @@ export default function NativeMacMigrationCanvas() {
         <a href={github + "/blob/81e6b43/docs/planing/native-app-labor.md"}>Labor nachbauen</a>
         <a href={github + "/blob/021189a/docs/planing/native-app-referenzmessung.md"}>Messprotokoll mit Einzelwerten</a>
       </nav>
+      <h2>M1 · Betriebsansichten nativ fortsetzen</h2>
+      <p>Nach mehr als vier Sekunden Ausfall verband sich die native Logansicht selbstständig wieder. Zwei Fenster behielten unterschiedliche Projekte und Logquellen. Beim Schließen eines Fensters endete nur dessen Stream.</p>
+      {results.map(metric => (
+        <figure key={metric.title}>
+          <figcaption>{metric.title}</figcaption>
+          {([["Tauri", metric.tauri], ["SwiftUI", metric.native]] as const).map(([name, value]) => (
+            <div className="metric" key={name}>
+              <span>{name}</span>
+              <span className="bar" aria-hidden="true" style={{width: (value / metric.tauri * 100) + "%"}} />
+              <span>{value.toLocaleString("de-DE")} {metric.unit}</span>
+            </div>
+          ))}
+        </figure>
+      ))}
+      <p className="meta">Median aus je fünf Prozessstarts mit warmen Dateicaches auf demselben M1 Pro. SwiftUI öffnet die VM-Liste direkt, Tauri startet im Dashboard. <a href={github + "/blob/b3c5f7e/docs/planing/native-app-m1-abnahme.md"}>Einzelwerte und Abnahme</a></p>
       <h2>Referenzen im Repository</h2>
       <nav className="sources" aria-label="Quellen">
         {sources.map(([name, path]) => <a href={repo + path} key={path}>{name}</a>)}
