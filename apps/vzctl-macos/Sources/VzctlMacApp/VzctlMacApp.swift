@@ -210,7 +210,11 @@ private struct ProjectWindow: View {
         case .dashboard:
             ProjectDashboard(model: model, operations: host.operations, client: client, refreshID: refreshID,
                              create: { creatingProject = true }, open: { selectingFolder = true },
-                             select: { navigate(.project($0.id), model: model, project: $0) })
+                             select: { navigate(.project($0.id), model: model, project: $0) },
+                             showVMs: { navigate(.inventory, model: model) },
+                             showNetworks: { navigate(.networks, model: model) },
+                             showImages: { navigate(.images, model: model) },
+                             didForget: { _ in model.refresh() })
         case .project:
             if let project = model.selectedProject {
                 ProjectOperationsView(model: host.operations.operations(for: project, client: client),
