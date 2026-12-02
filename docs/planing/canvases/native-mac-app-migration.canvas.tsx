@@ -164,6 +164,7 @@ export default function NativeMacMigrationCanvas() {
       <p className="meta">Der Test nutzte den echten Supervisor mit SQLite und Jobrunner. Docker und der Image-Bau liefen über einen kontrollierten Worker. <a href={github + "/blob/bc7c494/docs/planing/native-app-m3-ressourcen.md"}>Prüfschritte und Laboraufbau</a></p>
       <h2>M3 · Projektbetrieb und Wiederaufnahme abgenommen</h2>
       <p>Der Apply blieb auch nach dem Wechsel zum Dashboard bei derselben Job-ID. Eine aktive Lease sperrte Resume und Abort. Nach ihrem Ablauf zeigte die App den Resume-Fehler der geänderten Konfiguration. Der bestätigte Abort schloss das Journal. Eine in der App angelegte Projektdatei bestand <code>vzctl validate</code>. <a href={github + "/blob/1ed2be2/docs/planing/native-app-m3-abnahme.md"}>Bediennachweis mit Testdaten</a></p>
+      <p>Für #128 durchliefen zwei registrierte Laborprojekte die Socketprüfung. Down erhielt das VM-Bundle, Purge löschte nur die verwaltete Test-VM. Der Gaststart war simuliert. Der Bediennachweis für die vier bestätigten Aktionen auf macOS 26 steht aus.</p>
       <h2>M3 · VM-Verwaltung am echten Gast</h2>
       <p>Im zweiten Ubuntu-Labor bestätigte <code>nproc</code> nach einem Neustart den Wechsel von zwei auf drei vCPUs und zurück. Nach Live-Mount und Unmount blieb die Datei im bestehenden Mount lesbar. Die native App unterschied zwei gleichnamige VMs aus verschiedenen Projekten. <a href={github + "/pull/154"}>VM-Verwaltung und Dienstaktionen</a></p>
       <h2>M4 · Konsole und Shell am echten Gast</h2>

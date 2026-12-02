@@ -124,6 +124,21 @@ func latestServerIndex(lab: URL) throws -> Int {
 struct WindowUI {
     let root: AXUIElement
 
+    func hasLabel(_ node: AXUIElement, _ label: String) -> Bool {
+        [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute].contains { read(node, $0) as? String == label }
+    }
+
+    func confirmationSheet(title: String, runLabel: String) throws -> WindowUI {
+        let panel = try waitFor(title) {
+            guard let window = read(root, kAXFocusedWindowAttribute) as! AXUIElement? else { return nil }
+            let sheet = (read(window, "AXSheets") as? [AXUIElement])?.last ?? window
+            return find(in: sheet, where: { hasLabel($0, title) }) != nil ? sheet : nil
+        }
+        let sheet = WindowUI(root: panel)
+        guard hasLabel(try sheet.control("stack.confirm.run"), runLabel) else { throw Failure("Wrong action for " + title) }
+        return sheet
+    }
+
     func control(_ identifier: String, seconds: Double = 20) throws -> AXUIElement {
         try waitFor(identifier, seconds: seconds) {
             find(in: root) { read($0, kAXIdentifierAttribute) as? String == identifier }
@@ -315,21 +330,11 @@ func checkOperations(_ ui: WindowUI, lab: URL) throws {
     }
     func cancelStackAction(_ control: String, title: String, explanation: String, runLabel: String) throws {
         try pressEnabled(control)
-        func hasLabel(_ node: AXUIElement, _ label: String) -> Bool {
-            [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute].contains { read(node, $0) as? String == label }
-        }
-        let panel = try waitFor(title) {
-            guard let window = read(ui.root, kAXFocusedWindowAttribute) as! AXUIElement? else { return nil }
-            let sheet = (read(window, "AXSheets") as? [AXUIElement])?.last ?? window
-            guard find(in: sheet, where: { hasLabel($0, title) }) != nil,
-                  find(in: sheet, where: { hasLabel($0, explanation) }) != nil else { return nil }
-            return sheet
-        }
-        let sheet = WindowUI(root: panel)
-        guard hasLabel(try sheet.control("stack.confirm.run"), runLabel) else { throw Failure("Wrong action for " + title) }
+        let sheet = try ui.confirmationSheet(title: title, runLabel: runLabel)
+        _ = try waitFor(explanation) { find(in: sheet.root) { ui.hasLabel($0, explanation) } }
         try sheet.press("stack.confirm.cancel")
         _ = try waitFor("dismiss " + title) {
-            find(in: ui.root, where: { hasLabel($0, title) }) == nil ? ui.root : nil
+            find(in: ui.root, where: { ui.hasLabel($0, title) }) == nil ? ui.root : nil
         }
         guard !FileManager.default.fileExists(atPath: lab.appendingPathComponent("unexpected-call").path),
               !FileManager.default.fileExists(atPath: lab.appendingPathComponent("calls").path) else {
@@ -714,6 +719,8 @@ func run(app: URL, lab: URL, tool: URL, mode: String, number: Int, language: Str
     switch mode {
     case "operations":
         try checkOperations(WindowUI(root: target), lab: lab)
+    case "lifecycle":
+        try checkLifecycle(WindowUI(root: target), lab: lab)
     case "logs":
         guard let language else { throw Failure("Missing smoke-test language") }
         try checkLogBrowser(target, ui: ui, lab: lab, language: language)
@@ -754,12 +761,16 @@ func run(app: URL, lab: URL, tool: URL, mode: String, number: Int, language: Str
 
 func runMeasurements() async throws {
     let args = CommandLine.arguments
-    guard args.count == 5 else { throw Failure("usage: measure APP LAB LAB.SH {runs|operations|management|units|logs|recovery|windows}") }
+    guard args.count == 5 else { throw Failure("usage: measure APP LAB LAB.SH {runs|operations|lifecycle|management|units|logs|recovery|windows}") }
     let app = URL(fileURLWithPath: args[1]).standardizedFileURL
     let lab = URL(fileURLWithPath: args[2]).standardizedFileURL
     let marker = try String(contentsOf: lab.appendingPathComponent(".vzctl-native-app-lab"), encoding: .utf8)
-    guard marker.trimmingCharacters(in: .whitespacesAndNewlines) == lab.path,
-          Bundle(url: app)?.bundleIdentifier == "dev.vzctl.ui.native-beta",
+    guard marker.trimmingCharacters(in: .whitespacesAndNewlines) == lab.path else { throw Failure("Expected private lab") }
+    if args[1] == "--probe", args[4] == "lifecycle" {
+        try checkLifecycle(nil, lab: lab)
+        return
+    }
+    guard Bundle(url: app)?.bundleIdentifier == "dev.vzctl.ui.native-beta",
           AXIsProcessTrusted() else { throw Failure("Expected private lab, native beta and Accessibility permission") }
     let count = Int(args[4]) ?? 1
     let tool = URL(fileURLWithPath: args[3])
@@ -770,7 +781,7 @@ func runMeasurements() async throws {
         return
     }
     for n in 1...count {
-        try await run(app: app, lab: lab, tool: tool, mode: args[4], number: n, language: args[4] == "units" ? "de" : nil)
+        try await run(app: app, lab: lab, tool: tool, mode: args[4], number: n, language: ["units", "operations", "lifecycle"].contains(args[4]) ? "de" : nil)
     }
 }
 

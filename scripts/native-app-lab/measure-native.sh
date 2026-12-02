@@ -1,6 +1,9 @@
 #!/bin/bash
 set -euo pipefail
-[[ $# == 1 || $# == 2 ]] || { echo "usage: $0 'vzctl Native Beta.app' [runs|operations|management|units|logs]" >&2; exit 2; }
+[[ $# == 1 || $# == 2 ]] || { echo "usage: $0 'vzctl Native Beta.app' [runs|operations|lifecycle|management|units|logs] | --probe lifecycle" >&2; exit 2; }
+if [[ ${2:-} == lifecycle && $1 != --probe && ( ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted || ${RUNNER_OS:-} != macOS ) ]]; then
+    echo "Lifecycle window acceptance runs on the hosted macOS runner. Use --probe lifecycle locally." >&2; exit 2
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 m0=${VZCTL_M0_LAB_DIR:-$here}
@@ -22,13 +25,44 @@ trap cleanup EXIT
 if [[ ! -f "$lab/project/edge-dmz/hypernetwork.config.yaml" ]]; then
     git -C "$repo" archive HEAD:examples/edge-dmz | tar -xf - -C "$lab/project/edge-dmz"
 fi
-swiftc -warnings-as-errors -module-cache-path "$lab/module-cache" "$here/owned-app.swift" "$here/measure-native.swift" -o "$lab/measure"
-if [[ ${2:-} == operations ]]; then
+swiftc -warnings-as-errors -module-cache-path "$lab/module-cache" "$here/owned-app.swift" "$here/measure-native.swift" "$here/measure-lifecycle.swift" -o "$lab/measure"
+if [[ ${2:-} == operations || ${2:-} == lifecycle ]]; then
     validator=$VZCTL_LAB_CLI_BIN
     [[ -x "$validator" ]] || { echo "Build the CLI for scaffold validation: $validator" >&2; exit 2; }
     export VZCTL_LAB_CLI_BIN="$lab/operations-worker"
     swiftc -warnings-as-errors -module-cache-path "$lab/module-cache" "$here/operations-worker.swift" \
         "$repo/daemon/Sources/VzDaemonKit/SocketIO.swift" -o "$VZCTL_LAB_CLI_BIN"
+    if [[ $2 == lifecycle ]]; then
+        # Run the real CLI under the existing lab-only file and socket policy.
+        cp "$validator" "$lab/lifecycle-cli"
+        cp "$m0/lab.sh" "$m0/supervisor.sb" "$lab/"
+        echo '(allow process-exec* (literal (string-append (param "LAB") "/lifecycle-cli")))' >> "$lab/supervisor.sb"
+        touch "$lab/lifecycle-argv.jsonl"
+        mkdir "$lab/project/cycle"
+        cp "$here/lifecycle.config.yaml" "$lab/project/cycle/hypernetwork.config.yaml"
+        VZCTL_STATE_DIR="$lab/state" "$validator" validate -C "$lab/project/cycle" --format json
+        for id in cycle/web edge-dmz/web cycle/unmanaged; do
+            bundle="$lab/state/vms/$id"
+            mkdir -p "$bundle"
+            owner=vzctl
+            [[ $id != cycle/unmanaged ]] || owner=manual
+            printf '{"vm_id":"%s","managed-by":"%s"}\n' "$id" "$owner" > "$bundle/vm.json"
+            printf 'lab disk %s %s\n' "$id" "$(uuidgen)" > "$bundle/data.raw"
+        done
+        python3 "$here/check-workspace-fixture.py" "$lab" dataplane &
+        primary=$!
+        for ((i=0; i<100; i++)); do
+            [[ -S "$lab/state/edge.sock" ]] && break
+            sleep 0.05
+        done
+        [[ -S "$lab/state/edge.sock" ]] || { echo "Missing private dataplane socket" >&2; exit 1; }
+        "$lab/lab.sh" start "$lab"
+        /usr/bin/curl -q -fsS --noproxy '*' --unix-socket "$lab/state/api.sock" --max-time 3 \
+            -H 'Content-Type: application/json' --data "{\"id\":\"cycle\",\"name\":\"cycle\",\"path\":\"$lab/project/cycle\"}" \
+            http://localhost/v1/stacks >/dev/null
+        "$lab/measure" "$1" "$lab" "$m0/lab.sh" lifecycle
+        exit 0
+    fi
     "$m0/lab.sh" start "$lab"
     "$lab/measure" "$1" "$lab" "$m0/lab.sh" operations
     VZCTL_STATE_DIR="$lab/state" "$validator" validate -C "$lab/project/native-created" --format json
