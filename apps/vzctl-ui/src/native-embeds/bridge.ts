@@ -18,7 +18,7 @@ export function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-export function bind(tool: Tool, receive: (type: string, payload: Record<string, unknown>) => void) {
+export function bind(tool: Tool, receive: (type: string, payload: Record<string, unknown>) => void | Promise<void>) {
   const page = window as HostPage;
   const context = page.vzctlEmbed;
   const handler = page.webkit?.messageHandlers?.vzctlEmbed;
@@ -31,7 +31,7 @@ export function bind(tool: Tool, receive: (type: string, payload: Record<string,
     if (!record(message) || message.v !== 1 || message.tool !== tool || message.windowID !== windowID ||
         message.scopeID !== scopeID || message.sessionID !== sessionID ||
         typeof message.type !== "string" || !record(message.payload)) return;
-    receive(message.type, message.payload);
+    return receive(message.type, message.payload);
   };
   return {
     send(type: string, payload: Record<string, unknown> = {}) {
