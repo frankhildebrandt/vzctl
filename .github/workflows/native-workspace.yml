@@ -1,0 +1,91 @@
+name: Native window acceptance
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/native-workspace.yml'
+      - 'apps/vzctl-macos/**'
+      - 'apps/vzctl-ui/src/native-embeds/**'
+      - 'daemon/Sources/VzSupervisor/**'
+      - 'scripts/native-app-lab/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-workspace-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workspace:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      VZCTL_LAB_SUPERVISOR_BIN: ${{ github.workspace }}/daemon/.build/debug/vz-supervisor
+      VZCTL_LAB_CLI_BIN: ${{ github.workspace }}/target/debug/vzctl
+      APP: ${{ github.workspace }}/apps/vzctl-macos/.build/vzctl Native Beta.app
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/vzctl-ui/package-lock.json
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+
+      - name: Build the CLI, supervisor and signed native window
+        id: build
+        env:
+          RUSTFLAGS: '-D warnings'
+        run: |
+          cargo build --locked -p vzctl --bin vzctl
+          swift build --package-path daemon --product vz-supervisor -Xswiftc -warnings-as-errors
+          npm --prefix apps/vzctl-ui ci
+          apps/vzctl-macos/build-app.sh
+
+      - name: Verify the workspace fixtures and ingress handler
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 4
+        run: scripts/native-app-lab/check-workspace.sh --probe
+
+      - name: Read both topology projects through the private supervisor
+        id: topology
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 4
+        run: |
+          swiftc -warnings-as-errors scripts/native-app-lab/owned-app.swift scripts/native-app-lab/check-debug-topology.swift -o "$RUNNER_TEMP/check-debug-topology"
+          "$RUNNER_TEMP/check-debug-topology" --probe
+
+      - name: Dashboard, project navigation and ingress browser
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 7
+        env:
+          VZCTL_LAB_OPEN_INGRESS: '1'
+        run: scripts/native-app-lab/check-workspace.sh "$APP"
+
+      - name: Stack actions and confirmation dialogs
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: scripts/native-app-lab/measure-native.sh "$APP" operations
+
+      - name: Guest service filter and stop confirmation
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: scripts/native-app-lab/measure-native.sh "$APP" units
+
+      - name: Switch from Debug to Topology twice in each project
+        if: ${{ !cancelled() && steps.topology.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$RUNNER_TEMP/check-debug-topology" "$APP"'
+
+      - name: Diagnostics, settings and project OIDC overrides
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: scripts/native-app-lab/verify-diagnostics.sh

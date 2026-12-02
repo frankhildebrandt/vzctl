@@ -35,10 +35,15 @@ final class DiagnosticsFixture: Sendable {
             return json(["stacks":[["id":"fixture","name":"Fixture","path":folders[0].path],
                                    ["id":"other","name":"Fixture","path":folders[1].path]]])
         case ("GET", "/v1/images"): return json(["images":[],"catalog":[]])
+        case ("GET", "/v1/nets"): return json(["networks":[],"attachments":[]])
         case ("GET", "/v1/vms"): return json(["vms":[["id":"fixture/vm","state":"running"]]])
         case ("GET", "/v1/stacks/fixture/status"), ("GET", "/v1/stacks/other/status"):
             let name = request.path.contains("/other/") ? "other" : "fixture"
             return json(["sections":["stack":["ok":true,"data":["project":name,"phase":"running","items":[]]]]])
+        case ("GET", "/v1/stacks/fixture/config"):
+            let config = folders[0].appendingPathComponent("hypernetwork.config.yaml")
+            guard let yaml = try? String(contentsOf: config, encoding: .utf8) else { return .http(404, "{}") }
+            return .http(200, yaml, mime: "text/yaml")
         case ("GET", "/v1/projects/fixture/oidc/secret/capabilities"): return json(["staging": 1])
         case ("POST", "/v1/projects/fixture/oidc/secret"):
             do {

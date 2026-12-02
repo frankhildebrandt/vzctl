@@ -113,12 +113,30 @@ spec:
     return report
 }
 
-private func checkRequests(_ requests: [WireRequest]) throws {
+private let projectSecretRoute = "/v1/projects/fixture/oidc/secret"
+
+private func readProjectConfig(_ fixture: WireFixture) throws -> String {
+    let response = Pipe()
+    let curl = Process()
+    curl.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+    curl.arguments = ["-qfsS", "--noproxy", "*", "--max-time", "3", "--unix-socket",
+                      fixture.state.appendingPathComponent("api.sock").path, "http://localhost/v1/stacks/fixture/config"]
+    curl.standardOutput = response
+    try curl.run()
+    let data = response.fileHandleForReading.readDataToEndOfFile()
+    curl.waitUntilExit()
+    guard curl.terminationStatus == 0, let yaml = String(data: data, encoding: .utf8) else {
+        throw Failure("Could not read the project document through the fixture socket")
+    }
+    return yaml
+}
+
+private func checkRequests(_ requests: [WireRequest], projectSecret: String) throws {
     let debug = "/v1/stacks/fixture/debug/"
     let expectedPosts = [
         "/v1/dns/bind-helper":2, "/v1/certs/ca/init":1, "/v1/certs/ca/install":1,
         "/v1/services/edge/restart":1, debug + "postgres/query":2, debug + "mysql/query":1,
-        debug + "nats/sub":1, debug + "nats/kv/get":1,
+        debug + "nats/sub":1, debug + "nats/kv/get":1, projectSecretRoute:1,
     ]
     let writes = requests.filter { $0.method != "GET" }
     guard writes.allSatisfy({ $0.method == "POST" }), Dictionary(grouping: writes, by: \.path).mapValues(\.count) == expectedPosts,
@@ -126,6 +144,11 @@ private func checkRequests(_ requests: [WireRequest]) throws {
           requests.contains(where: { $0.method == "GET" && $0.path == debug + "nats/streams?source=nats%2Fmain" }) else {
         throw Failure("Unexpected request method, count or project")
     }
+    let secretTraffic = requests.filter { $0.path.hasPrefix("/v1/projects/") && $0.path.contains("/oidc/secret") }
+    guard secretTraffic.map({ $0.method + " " + $0.path }) == [
+        "GET " + projectSecretRoute + "/capabilities", "POST " + projectSecretRoute,
+    ], let upload = try? JSONDecoder().decode(ProjectSecretUpload.self, from: secretTraffic[1].body),
+       upload.content == projectSecret + "\n" else { throw Failure("Unexpected project secret traffic") }
     for req in writes where req.path.hasPrefix(debug) {
         let values = try JSONSerialization.jsonObject(with: req.body) as? [String:Any]
         let source = values?["source"] as? String
@@ -166,9 +189,10 @@ private func checkRequests(_ requests: [WireRequest]) throws {
         let dir = URL(fileURLWithPath: CommandLine.arguments[2])
         let folders = ["project-a","project-b"].map { dir.appendingPathComponent($0) }
         let configs = folders.map { $0.appendingPathComponent("hypernetwork.config.yaml") }
-        for (folder, config) in zip(folders, configs) {
+        let otherYAML = initialYAML.replacingOccurrences(of: "project: fixture", with: "project: other")
+        for (folder, source) in zip(folders, [initialYAML, otherYAML]) {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-            try initialYAML.write(to: config, atomically: true, encoding: .utf8)
+            try source.write(to: folder.appendingPathComponent("hypernetwork.config.yaml"), atomically: true, encoding: .utf8)
         }
         let state = dir.appendingPathComponent("state")
         let replies = DiagnosticsFixture(folders: folders, state: state)
@@ -250,17 +274,18 @@ private func checkRequests(_ requests: [WireRequest]) throws {
 
         try activate(node(second, id: "workspace.project.fixture"))
         try activate(node(second, id: "nav.uplink"))
+        let projectSecret = UUID().uuidString
         try type(second, "Issuer (HTTPS)", "https://issuer.fixture.invalid", pid: app.processIdentifier)
         try type(second, "Client ID", "fixture-client", pid: app.processIdentifier)
         try activate(control(second, "Use host secret", ["AXCheckBox","AXSwitch"]))
-        try type(second, "New client secret", "fixture-only-secret", pid: app.processIdentifier)
+        try type(second, "New client secret", projectSecret, pid: app.processIdentifier)
         try activate(control(second, "Save"))
         _ = try named(second, "Saved")
-        let updated = try String(contentsOf: configs[0], encoding: .utf8)
+        let updated = try readProjectConfig(fixture)
         let secretPath = fixture.state.appendingPathComponent("projects/fixture/oidc/uplink-secret")
         guard updated.contains("fixture-client"), updated.contains("https://issuer.fixture.invalid"), updated.contains("# preserve neighbour"),
-              updated.contains("uplink-secret"), !updated.contains("fixture-only-secret"),
-              try String(contentsOf: secretPath, encoding: .utf8) == "fixture-only-secret\n",
+              updated.contains("uplink-secret"), !updated.contains(projectSecret),
+              try String(contentsOf: secretPath, encoding: .utf8) == projectSecret + "\n",
               try FileManager.default.attributesOfItem(atPath: secretPath.path)[.posixPermissions] as? Int == 0o600 else {
             throw Failure("Project YAML/secret mismatch")
         }
@@ -268,20 +293,41 @@ private func checkRequests(_ requests: [WireRequest]) throws {
         try activate(node(second, id: "nav.uplink"))
         _ = try named(second, "fixture-client")
         _ = try named(second, "Secret configured. Leave empty to keep it.")
+        try type(second, "Client ID", "fixture-client-updated", pid: app.processIdentifier)
+        try activate(control(second, "Save"))
+        _ = try named(second, "Saved")
+        let kept = try readProjectConfig(fixture)
+        guard kept.contains("fixture-client-updated"), kept.contains("uplink-secret"), !kept.contains(projectSecret),
+              try String(contentsOf: secretPath, encoding: .utf8) == projectSecret + "\n" else {
+            throw Failure("Saving a different client ID with an empty secret field did not preserve the secret")
+        }
+        try activate(node(second, id: "nav.debug"))
+        try activate(node(second, id: "nav.uplink"))
+        _ = try named(second, "fixture-client-updated")
+        _ = try named(second, "Secret configured. Leave empty to keep it.")
         try activate(control(second, "Remove overrides…"))
         try answer(second, "Cancel")
-        guard try String(contentsOf: configs[0], encoding: .utf8) == updated else { throw Failure("Cancelled remove changed YAML") }
+        guard try readProjectConfig(fixture) == kept else { throw Failure("Cancelled remove changed YAML") }
         try activate(control(second, "Remove overrides…"))
         try answer(second, "Remove")
         _ = try named(second, "Saved")
-        let restored = try String(contentsOf: configs[0], encoding: .utf8)
-        guard restored == initialYAML, try String(contentsOf: configs[1], encoding: .utf8) == initialYAML,
+        let restored = try readProjectConfig(fixture)
+        guard restored == initialYAML, try String(contentsOf: configs[1], encoding: .utf8) == otherYAML,
+              !FileManager.default.fileExists(atPath: fixture.state.appendingPathComponent("projects/other/oidc/uplink-secret").path),
               try Data(contentsOf: hostConfig) == hostYAML,
               try String(contentsOf: hostSecret, encoding: .utf8) == "fixture-only-host-secret\n",
-              try String(contentsOf: secretPath, encoding: .utf8) == "fixture-only-secret\n" else {
+              try String(contentsOf: secretPath, encoding: .utf8) == projectSecret + "\n" else {
             throw Failure("Removing the override changed adjacent YAML or a different project")
         }
-        print("Project OIDC: saved signed-window override, 0600 separate secret, reopened, cancelled and confirmed removal.")
+        try activate(node(second, id: "nav.debug"))
+        try activate(node(second, id: "nav.uplink"))
+        let inherit = try control(second, "Use host secret", ["AXCheckBox", "AXSwitch"])
+        let clientID = try control(second, "Client ID", ["AXTextField"])
+        guard (attribute(inherit, kAXValueAttribute) as? NSNumber)?.boolValue == true,
+              attribute(clientID, kAXValueAttribute) as? String == "" else {
+            throw Failure("Reopened project did not select host defaults after override removal")
+        }
+        print("Project OIDC: project-scoped upload, 0600 secret retained on edit, cancel and confirm removal, host defaults on reopen.")
         try activate(node(second, id: "nav.debug"))
         let sql = try node(second, id: "debug.sql")
         guard AXUIElementSetAttributeValue(sql, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else {
@@ -327,7 +373,7 @@ private func checkRequests(_ requests: [WireRequest]) throws {
         try activate(control(second, "Clear"))
         try answer(second, "Clear")
         _ = try named(second, "No errors")
-        try checkRequests(fixture.requests)
+        try checkRequests(fixture.requests, projectSecret: projectSecret)
         print("Postgres, MySQL, NATS streams/subject/KV in the selected project; single/all clipboard reports redacted; clear cancel/confirm OK.")
 
         fixture.close()

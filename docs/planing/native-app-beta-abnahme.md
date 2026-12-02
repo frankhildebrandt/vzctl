@@ -119,3 +119,11 @@ Das private Einzel-VM-Labor erzeugte eine echte APFS-Kopie mit NoCloud-ISO aus e
 Die zehn grafischen Labortreiber prüfen das Ende jeder von ihnen gestarteten App. Der Regressionstest verwendete eigene Prozesse ohne Fenster. Er bestätigte den normalen Abschluss, den Abbau nach einem Testfehler und den gezielten zweiten Beendigungsversuch per SIGTERM. Ein bereits laufender Prozess desselben Binärpfads blieb aktiv. [Lebenszyklusprüfung](../../scripts/native-app-lab/check-owned-app.swift)
 
 Der Standardwechsel ist offen. Die noch ausstehenden Bedientests laufen auf einem separaten macOS-26-Runner. [Funktionsmatrix](native-app-funktionsmatrix.md)
+
+### Gemeinsamer Stand für Gestaltung, Topologie und Projektkonfiguration
+
+Der Abnahmebuild vom 3. Dezember 2026 enthält das gestaltete Projektfenster, den Topologietreiber für beide Beispielprojekte und den Projekt-Secret-Endpunkt. Auf diesem Stand bestanden 96 reguläre native Swift-Tests sowie 273 Daemon-Tests mit strengem kooperativem Threadpool. Der optionale Bildexport und die externe DNS-Probe gehören zu getrennten Läufen. Das signierte Release-Bundle bestand die Signaturprüfung.
+
+Die fensterlosen Proben liefen mit dem Supervisor und der CLI aus demselben Quellstand. Sie bestätigten beide Topologieprojekte mit unveränderten Dateien, den Pfad zum Ingress-Ziel und die VM-Verwaltung im privaten Labor. Der frühere Sperrentest blockierte unter derselben CI-Einstellung bis zum Timeout. Mit getrennten Threads für Lockhalter und REST-Aufrufer liefert er den erwarteten Konflikt (HTTP 409).
+
+Die [Fensterprüfung](../../.github/workflows/native-workspace.yml) läuft separat auf macOS 26. Sie prüft Dashboard und Ingress, Down und Purge, Dienstaktionen, den zweimaligen Wechsel von Debug zur Topologie in jedem der beiden Projekte sowie Diagnose und Einstellungen. Beim Projekt-OIDC prüft der Treiber Setzen und Behalten des Secrets, Abbrechen und Bestätigen beim Entfernen des Overrides sowie die Host-Vorgaben nach erneutem Öffnen. Die Abnahme dieser Bedienwege erfordert einen erfolgreichen Klicklauf.
