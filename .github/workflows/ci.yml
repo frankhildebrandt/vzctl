@@ -123,9 +123,18 @@ jobs:
         if: github.event_name == 'pull_request' && github.head_ref == 'native-app/beta-abnahme' && github.event.pull_request.head.repo.full_name == github.repository
         timeout-minutes: 7
         env:
+          VZCTL_LAB_OPEN_INGRESS: "1"
           VZCTL_LAB_SUPERVISOR_BIN: ${{ github.workspace }}/daemon/.build/debug/vz-supervisor
           VZCTL_LAB_CLI_BIN: ${{ github.workspace }}/target/debug/vzctl
         run: scripts/native-app-lab/check-workspace.sh 'apps/vzctl-macos/.build/vzctl Native Beta.app'
+
+      - name: Native guest service filter and stop confirmation (private simulated unit)
+        if: github.event_name == 'pull_request' && github.head_ref == 'native-app/beta-abnahme' && github.event.pull_request.head.repo.full_name == github.repository
+        timeout-minutes: 5
+        env:
+          VZCTL_LAB_SUPERVISOR_BIN: ${{ github.workspace }}/daemon/.build/debug/vz-supervisor
+          VZCTL_LAB_CLI_BIN: ${{ github.workspace }}/target/debug/vzctl
+        run: scripts/native-app-lab/measure-native.sh "$GITHUB_WORKSPACE/apps/vzctl-macos/.build/vzctl Native Beta.app" units
 
       - name: Tauri clippy and tests
         timeout-minutes: 15

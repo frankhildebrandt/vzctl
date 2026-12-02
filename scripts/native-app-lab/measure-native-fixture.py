@@ -15,6 +15,40 @@ import sys
 from urllib.parse import parse_qs, urlsplit
 
 
+class FixtureUnits:
+    def __init__(self, audit):
+        self.audit = audit
+        self.audit.write_text("")
+        self.rows = {
+            "lab.service": {"active": "active", "sub": "running", "description": "Labordienst Messprobe"},
+            "other.service": {"active": "active", "sub": "running", "description": "Hintergrunddienst"},
+            "interval.timer": {"active": "active", "sub": "waiting", "description": "Labortimer"},
+        }
+
+    def reply(self, method, params):
+        if method == "agent.systemd.status":
+            return {"available": True, "version": "lab"}
+        if method == "agent.systemd.list":
+            return {"units": [dict(name=name, **row) for name, row in self.rows.items()
+                              if params.get("type") in (None, name.rsplit(".", 1)[1])]}
+        name = params.get("unit")
+        if name not in self.rows:
+            raise ValueError("unknown fixture unit")
+        row = self.rows[name]
+        if method == "agent.systemd.show":
+            return {"unit": dict(name=name, **row)}
+        action = params.get("action")
+        if method != "agent.systemd.control" or action not in ("start", "restart", "stop"):
+            raise ValueError("unknown fixture unit action")
+        if action == "stop":
+            row.update(active="inactive", sub="dead")
+        else:
+            row.update(active="active", sub="waiting" if name.endswith(".timer") else "running")
+        with self.audit.open("a") as out:
+            out.write(f"{action} {name}\n")
+        return {"ok": True}
+
+
 def register_second(lab):
     project = lab / "project" / "edge-alt"
     shutil.copytree(lab / "project" / "edge-dmz", project)
@@ -82,21 +116,17 @@ def main():
     class CountedSource(fixture.LogSource):
         active = 0
 
+        def __init__(self, stream_path):
+            super().__init__(stream_path)
+            self.units = FixtureUnits(lab / (args.role + ".unit-actions"))
+
         def reply(self, method, params):
             if method == "agent.version":
                 return {"agent_version": "lab", "capabilities": ["guest_publish", "stats", "systemd"]}
             if method == "agent.stats":
                 return {"cpu": {"percent": 2}, "memory": {"used_mib": 100, "total_mib": 2048}}
-            if method == "agent.systemd.status":
-                return {"available": True, "version": "lab"}
-            unit = {"name": "lab.service", "active": "active", "sub": "running", "description": "Labordienst"}
-            if method == "agent.systemd.list":
-                return {"units": [unit]}
-            if method == "agent.systemd.show" and params.get("unit") == unit["name"]:
-                return {"unit": unit}
-            if method == "agent.systemd.control" and params.get("unit") == unit["name"]:
-                (lab / (args.role + ".unit-action")).write_text(params["action"])
-                return {"ok": True}
+            if method.startswith("agent.systemd."):
+                return self.units.reply(method, params)
             if method == "agent.services.http" and params.get("name") == fixture.SOURCE and params.get("method") == "GET":
                 url = urlsplit(params["path"])
                 query = parse_qs(url.query)

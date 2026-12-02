@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-[[ $# == 1 || $# == 2 ]] || { echo "usage: $0 'vzctl Native Beta.app' [runs|operations|management|logs]" >&2; exit 2; }
+[[ $# == 1 || $# == 2 ]] || { echo "usage: $0 'vzctl Native Beta.app' [runs|operations|management|units|logs]" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 m0=${VZCTL_M0_LAB_DIR:-$here}
@@ -47,6 +47,10 @@ wait_for_source() {
 python3 "$here/measure-native-fixture.py" primary "$lab" "$m0" >"$lab/primary.log" 2>&1 &
 primary=$!
 wait_for_source edge-dmz native-app-lab
+if [[ ${2:-} == units ]]; then
+    "$lab/measure" "$1" "$lab" "$m0/lab.sh" units
+    exit 0
+fi
 if [[ ${2:-} != management && ${2:-} != logs ]]; then
     "$lab/measure" "$1" "$lab" "$m0/lab.sh" "${2:-5}"
 fi

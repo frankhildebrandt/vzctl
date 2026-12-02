@@ -3,6 +3,12 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 app=${1:-"$repo/apps/vzctl-macos/.build/vzctl Native Beta.app"}
+if [[ $app != --probe && ${VZCTL_LAB_OPEN_INGRESS:-} == 1 ]]; then
+    [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == macOS ]] || {
+        echo 'Ingress browser acceptance requires an explicitly opted-in GitHub-hosted macOS runner.' >&2
+        exit 2
+    }
+fi
 export VZCTL_LAB_SUPERVISOR_BIN=${VZCTL_LAB_SUPERVISOR_BIN:-$repo/daemon/.build/release/vz-supervisor}
 export VZCTL_LAB_CLI_BIN=${VZCTL_LAB_CLI_BIN:-$repo/target/release/vzctl}
 [[ -x $VZCTL_LAB_SUPERVISOR_BIN && -x $VZCTL_LAB_CLI_BIN ]] || { echo 'Build the supervisor and CLI or set VZCTL_LAB_SUPERVISOR_BIN and VZCTL_LAB_CLI_BIN.' >&2; exit 2; }
@@ -38,9 +44,15 @@ cat >> "$lab/supervisor.sb" <<'PROFILE'
 PROFILE
 "$lab/lab.sh" start "$lab"
 python3 "$here/check-workspace-fixture.py" "$lab" empty
+if [[ $app == --probe || ${VZCTL_LAB_OPEN_INGRESS:-} == 1 ]]; then
+    swiftc -module-cache-path "$lab/module-cache" -warnings-as-errors \
+        "$here/accessibility.swift" "$here/owned-app.swift" "$here/check-ingress-browser.swift" \
+        "$repo/apps/vzctl-macos/Tests/SupervisorKitTests/WireFixture.swift" -o "$lab/check-ingress"
+fi
 if [[ $app == --probe ]]; then
     python3 "$here/check-workspace-fixture.py" "$lab" populate
     python3 "$here/check-workspace-fixture.py" "$lab" probe
+    "$lab/check-ingress" --probe
     exit 0
 fi
 copy="$lab/Workspace.app"
@@ -48,5 +60,10 @@ ditto "$app" "$copy"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier dev.vzctl.fixture.workspace.$(uuidgen)" "$copy/Contents/Info.plist"
 codesign --force --sign - --timestamp=none "$copy"
 codesign --verify --deep --strict "$copy"
+browser_status=0
+if [[ ${VZCTL_LAB_OPEN_INGRESS:-} == 1 ]]; then
+    "$lab/check-ingress" --browser "$copy" || browser_status=$?
+fi
 swiftc -module-cache-path "$lab/module-cache" -warnings-as-errors "$here/accessibility.swift" "$here/owned-app.swift" "$here/check-workspace.swift" -o "$lab/check"
 "$lab/check" "$copy" "$lab" "$here/check-workspace-fixture.py"
+exit "$browser_status"
