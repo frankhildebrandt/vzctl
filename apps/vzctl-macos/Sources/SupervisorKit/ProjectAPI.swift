@@ -5,11 +5,24 @@ public struct SupervisorProject: Decodable, Hashable, Identifiable, Sendable {
     public let id: String
     public let path: String
     public let name: String
+    public let openedAt: String?
 
-    public init(id: String, path: String, name: String) {
+    public init(id: String, path: String, name: String, openedAt: String? = nil) {
         self.id = id
         self.path = path
         self.name = name
+        self.openedAt = openedAt
+    }
+
+    // A changed MRU timestamp must not invalidate an open project's navigation or tasks.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.path == rhs.path && lhs.name == rhs.name
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+        hasher.combine(path)
+        hasher.combine(name)
     }
 }
 
