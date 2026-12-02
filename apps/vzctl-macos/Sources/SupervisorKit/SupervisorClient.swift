@@ -165,7 +165,8 @@ public struct SupervisorClient: Sendable {
                 let fallback = isJSON || response.body.isEmpty
                     ? "Supervisor request failed (HTTP \(status))."
                     : String(decoding: response.body.prefix(1024), as: UTF8.self)
-                message = error?["message"] as? String ?? summary?["message"] as? String
+                let validation = (fields["errors"] as? [[String: Any]])?.first?["message"] as? String
+                message = error?["message"] as? String ?? validation ?? summary?["message"] as? String
                     ?? fields["message"] as? String ?? fallback
             }
             throw SupervisorAPIError(

@@ -44,6 +44,8 @@ extension RestRouter {
 
         if rest.count == 3 {
             switch (rest[2], method) {
+            case ("check-replacement", "POST"):
+                return try createVM(request, checking: vmId)
             case ("start", "POST"):
                 return try workerJSON(["vm", "start", vmId, "--format", "json"])
             case ("stop", "POST"):
@@ -67,6 +69,10 @@ extension RestRouter {
             default:
                 break
             }
+        }
+
+        if rest.count == 4, rest[2] == "logs", rest[3] == "serial", method == "GET" {
+            return try workerJSON(["vm", "logs", vmId, "--source", "serial", "--tail", "400", "--format", "json"])
         }
 
         if rest.count == 4, rest[2] == "mounts", method == "DELETE" {
@@ -122,7 +128,7 @@ extension RestRouter {
             return try rpcOK("vm.agent.systemd.list", params: .object(params))
         }
         guard rest.count >= 3 else { return nil }
-        let unit = decodePathSegment(rest[2])
+        let unit = rest[2]
         if rest.count == 3, method == "GET" {
             return try rpcOK(
                 "vm.agent.systemd.show",
@@ -149,7 +155,7 @@ extension RestRouter {
         value.removingPercentEncoding ?? value
     }
 
-    func createVM(_ request: RestHTTPRequest) throws -> RestHTTPResponse {
+    func createVM(_ request: RestHTTPRequest, checking: String? = nil) throws -> RestHTTPResponse {
         let obj = try bodyObject(request)
         guard case let .string(id)? = obj["id"], !id.isEmpty else {
             throw RestRouteError(400, .badRequest, "id required")
@@ -157,7 +163,8 @@ extension RestRouter {
         guard case let .string(from)? = obj["from"], !from.isEmpty else {
             throw RestRouteError(400, .badRequest, "from required")
         }
-        var args = ["vm", "create", id, "--from", from, "--format", "json"]
+        guard checking == nil || checking == id else { throw RestRouteError(400, .badRequest, "VM ID mismatch") }
+        var args = ["vm", checking == nil ? "create" : "check-create", id, "--from", from, "--format", "json"]
         var stdin: Data?
         if case let .number(disk)? = obj["diskGib"] ?? obj["dataDiskGib"] {
             args += ["--disk", String(Int(disk))]

@@ -16,6 +16,10 @@ Der Beta-Client hat die eigene Bundle-ID `dev.vzctl.ui.native-beta` und kann neb
 
 Unter **Netze** stehen das Standardnetz und die zugeordneten VMs. Ein ausgewähltes Projekt begrenzt die Netzliste und öffnet **Container** für seinen Docker-Kontext. **Host → Images** zeigt den gemeinsamen Katalog, lokale Tags und das Log des zuletzt gestarteten Image-Jobs. Ein laufender Auftrag bleibt beim Seiten- oder Fensterwechsel unter derselben Job-ID sichtbar.
 
+**VM erstellen** legt im Projekt eine Deklaration an. Der nächste Stack-Apply erstellt ihr Bundle. Unter **Alle VMs** lässt sich eine eigenständige VM aus einem versiegelten Image erstellen. **VM verwalten** bietet Lifecycle, Ressourcen, Mounts, Dienste, serielles Log und Inspect. Beim Ersetzen einer vorhandenen VM wird das alte Bundle nach Bestätigung gelöscht. Bei einer deklarierten VM übernimmt der nächste Stack-Apply die Neuanlage.
+
+Ressourcen und Mounts einer deklarierten VM werden zuerst in der Projektdatei gespeichert und dann auf ihr vorhandenes Bundle angewendet. Gleichzeitige Änderungen derselben Deklaration erkennt der Editor an ihrer Revision. Live-Logs verwenden die vom Gast veröffentlichten Quellen und die im Projekt deklarierten Journald-Units. VM-Verwaltung benötigt App, Supervisor und CLI aus demselben Stand.
+
 ## Bauen und starten
 
 Ab Repository-Stamm mit der Swift-6.2-Toolchain oder neuer ausführen.
@@ -78,4 +82,13 @@ Die Fensterabnahme für die Topologie startet einen eigenen Supervisor und prüf
 
 ```sh
 scripts/native-app-lab/check-topology.sh
+```
+
+Für den nativen UI-Test mit zwei Projekten werden die M0-Laborskripte, Release-Builds von Supervisor und CLI sowie das signierte App-Bundle benötigt. Der Test bedient die Fenster per macOS-Bedienungshilfen. Er prüft die Projektdateien, VM-Manifeste, Dienstaktionen und die verbundenen Logstreams.
+
+```sh
+mkdir -p apps/vzctl-macos/.build/m0-tools
+git archive 021189a scripts/native-app-lab | tar -xf - -C apps/vzctl-macos/.build/m0-tools
+VZCTL_M0_LAB_DIR="$PWD/apps/vzctl-macos/.build/m0-tools/scripts/native-app-lab" \
+  scripts/native-app-lab/measure-native.sh "$PWD/apps/vzctl-macos/.build/vzctl Native Beta.app" management
 ```

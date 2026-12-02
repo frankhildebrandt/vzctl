@@ -57,11 +57,24 @@ public struct VMInspection: Equatable, Sendable {
     public let agentState: String?
     public let ips: [String]
     public let roles: [String]
+    public let capabilities: Set<String>?
+    public let journalUnits: [String]
+    public let inspectJSON: String
+    public var guestReady: Bool {
+        vm.present && vm.state == "running" && agentError == nil && (agentState == nil || agentState == "ready")
+    }
+    public func supports(_ capability: String) -> Bool {
+        guestReady && (capabilities?.contains(capability) ?? true)
+    }
     public let agentError: String?
     public let warnings: [String]
 
     public init(vm: ProjectVM, cpus: Int? = nil, memoryMiB: Int? = nil, agentState: String? = nil,
-                ips: [String] = [], roles: [String] = [], agentError: String? = nil, warnings: [String] = []) {
+                ips: [String] = [], roles: [String] = [], agentError: String? = nil, warnings: [String] = [],
+                capabilities: Set<String>? = nil, journalUnits: [String] = [], inspectJSON: String = "") {
+        self.capabilities = capabilities
+        self.journalUnits = journalUnits
+        self.inspectJSON = inspectJSON
         self.vm = vm
         self.cpus = cpus
         self.memoryMiB = memoryMiB
@@ -178,7 +191,7 @@ extension SupervisorClient: ProjectAPI {
     }
 
     public func listVMs(project: SupervisorProject?) async throws -> [ProjectVM] {
-        guard let project else { return try await runtimeVMs() }
+        guard let project else { return try await runtimeVMs().rows }
         async let inventory = runtimeVMs()
         var status: StackInventory?
         do {
@@ -200,8 +213,16 @@ extension SupervisorClient: ProjectAPI {
             if namespace == nil && status?.items == nil { throw ProjectReadError.ambiguousInventory }
         }
         var rows: [String: ProjectVM] = [:]
-        for declared in status?.items ?? [] { rows[declared.id] = declared }
-        for vm in try await inventory {
+        let runtime = try await inventory
+        for declared in status?.items ?? [] {
+            // Stack health synthesizes "stopped" even for declarations without
+            // bundles. Only the worker inventory includes all on-disk bundles.
+            let id = declared.id.contains("/") ? declared.id : namespace.map { $0 + "/" + declared.id } ?? declared.id
+            if let namespace, !id.hasPrefix(namespace + "/") { continue }
+            rows[id] = ProjectVM(id: id, state: runtime.includesBundles ? "missing" : declared.state,
+                                 name: declared.name, present: !runtime.includesBundles && declared.present)
+        }
+        for vm in runtime.rows {
             let belongs = namespace.map { vm.id.hasPrefix($0 + "/") } ?? false
             if belongs || rows[vm.id] != nil {
                 rows[vm.id] = ProjectVM(id: vm.id, state: vm.state, name: rows[vm.id]?.name ?? vm.name, present: vm.present)
@@ -210,25 +231,32 @@ extension SupervisorClient: ProjectAPI {
         return rows.values.sorted { $0.id < $1.id }
     }
 
-    private func runtimeVMs() async throws -> [ProjectVM] {
+    private func runtimeVMs() async throws -> (rows: [ProjectVM], includesBundles: Bool) {
         struct Inventory: Decodable { let vms: [ProjectVM] }
         guard case let .json(data) = try await request(path: "/v1/vms") else {
             throw SupervisorProtocolError.unexpectedResponse
         }
         let decoder = JSONDecoder()
         // REST falls back to the raw RPC array when its CLI worker cannot provide a list.
-        if let wrapped = try? decoder.decode(Inventory.self, from: data) { return wrapped.vms }
-        return try decoder.decode([ProjectVM].self, from: data)
+        if let wrapped = try? decoder.decode(Inventory.self, from: data) { return (wrapped.vms, true) }
+        return (try decoder.decode([ProjectVM].self, from: data), false)
     }
 
     public func inspectVM(_ id: String) async throws -> VMInspection {
-        let response = try await get("/v1/vms/\(Self.segment(id))", as: InspectEnvelope.self)
+        guard case let .json(bytes) = try await request(path: "/v1/vms/\(Self.segment(id))") else {
+            throw SupervisorProtocolError.unexpectedResponse
+        }
+        let response = try JSONDecoder().decode(InspectEnvelope.self, from: bytes)
+        let pretty = try JSONSerialization.data(withJSONObject: JSONSerialization.jsonObject(with: bytes),
+                                                options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         let vm = response.vm
         guard vm.id == id else { throw SupervisorProtocolError.unexpectedResponse }
         return VMInspection(vm: ProjectVM(id: vm.id, state: vm.state ?? "unknown"),
                             cpus: vm.resources?.cpus, memoryMiB: vm.resources?.memory_mib,
                             agentState: response.agent?.state, ips: response.networks?.compactMap(\.ip) ?? [],
-                            roles: vm.roles ?? [], agentError: response.agent?.error, warnings: response.warnings ?? [])
+                            roles: vm.roles ?? [], agentError: response.agent?.error, warnings: response.warnings ?? [],
+                            capabilities: response.agent?.capabilities, journalUnits: response.logs?.journald ?? [],
+                            inspectJSON: String(decoding: pretty, as: UTF8.self))
     }
 
     public func logSources(vmID: String) async throws -> [GuestLogSource] {
@@ -299,7 +327,9 @@ private struct InspectEnvelope: Decodable {
         let roles: [String]?
         let resources: Resources?
     }
-    struct Agent: Decodable { let state: String?; let error: String? }
+    struct Agent: Decodable { let state: String?; let error: String?; let capabilities: Set<String>? }
+    struct Logs: Decodable { let journald: [String]? }
+    let logs: Logs?
     struct Network: Decodable { let ip: String? }
     let vm: VM
     let agent: Agent?

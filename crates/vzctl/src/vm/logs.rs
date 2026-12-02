@@ -184,7 +184,9 @@ pub(super) fn journald_units_for_vm(id: &str, socket_path: &Path) -> Vec<String>
         if path.is_empty() {
             continue;
         }
-        if let Ok(environment) = crate::config::validate_path(Path::new(path)) {
+        if let Ok(environment) =
+            crate::config::validate_path(&crate::config::config_path(Path::new(path)))
+        {
             if environment.spec.project == project {
                 return crate::config::journald_units_for_runtime_vm(&environment, id);
             }

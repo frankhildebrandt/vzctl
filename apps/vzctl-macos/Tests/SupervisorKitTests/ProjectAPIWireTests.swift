@@ -73,6 +73,7 @@ func projectInventoryMergesDeclaredAndRuntimeVMs(rpcArray: Bool) async throws {
     #expect(scoped.map(\.id) == ["scope/a", "scope/down", "scope/extra", "scope/waiting"])
     #expect(scoped.first?.state == "running" && scoped.first?.name == "A")
     #expect(scoped.last?.present == false)
+    #expect(scoped.first { $0.id == "scope/down" }?.present == rpcArray)
     #expect(fixture.requests.allSatisfy { $0.method == "GET" })
 }
 

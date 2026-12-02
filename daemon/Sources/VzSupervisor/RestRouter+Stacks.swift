@@ -38,6 +38,8 @@ extension RestRouter {
 
         if rest.count == 3 {
             switch (rest[2], method) {
+            case ("vm-config", "GET"):
+                return try workerJSON(["stack", "vm", "config", "-C", stack.path, "--format", "json"])
             case ("config", "GET"):
                 let text = try RestStackStore.readText(at: RestStackStore.configURL(for: stack.path))
                 return RestHTTPResponse.text(200, text, contentType: "text/yaml; charset=utf-8")
@@ -81,6 +83,13 @@ extension RestRouter {
             }
         }
 
+        if rest.count == 4, rest[2] == "vm-config", method == "PATCH" {
+            let id = rest[3]
+            guard id.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._-]{0,62}\/[A-Za-z0-9][A-Za-z0-9._-]{0,62}/) != nil else {
+                throw RestRouteError(400, .badRequest, "expected project/vm")
+            }
+            return try workerJSON(["stack", "vm", "edit", id, "-C", stack.path, "--format", "json"], stdin: request.body)
+        }
         if rest.count >= 4, rest[2] == "debug" {
             return try routeStackDebug(
                 stackPath: stack.path,

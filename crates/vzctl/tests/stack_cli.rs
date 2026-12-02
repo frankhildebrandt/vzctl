@@ -267,3 +267,64 @@ fn stack_volume_and_mount_round_trip() {
     let after = fs::read_to_string(&config_path).unwrap();
     assert!(!after.contains("target: /srv/app"));
 }
+
+#[test]
+fn scoped_vm_edits_preserve_yaml_and_reject_stale_or_foreign_targets() {
+    use serde_json::json;
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let root = std::env::temp_dir().join(format!("vzctl-stack-edit-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    assert!(vzctl()
+        .args(["stack", "init", "--name", "lab"])
+        .arg(&root)
+        .status()
+        .unwrap()
+        .success());
+    let file = root.join("hypernetwork.config.yaml");
+    fs::write(
+        &file,
+        format!(
+            "# retain this header\n{}",
+            fs::read_to_string(&file).unwrap()
+        ),
+    )
+    .unwrap();
+    let edit = |id: &str, body: Value| {
+        let mut cli = vzctl()
+            .args(["stack", "vm", "edit", id, "--format", "json", "-C"])
+            .arg(&root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        cli.stdin
+            .take()
+            .unwrap()
+            .write_all(body.to_string().as_bytes())
+            .unwrap();
+        let reply = cli.wait_with_output().unwrap();
+        serde_json::from_slice::<Value>(&reply.stdout).unwrap()
+    };
+    let created = edit(
+        "lab/host",
+        json!({"action":"create","from":"ubuntu-base","disk":"8G","cpus":2,
+        "memory":"1GiB","network":"lan","roles":[]}),
+    );
+    let revision = created["vms"]["host"]["revision"].as_str().unwrap();
+    let new = json!({"action":"replace","revision":revision,"from":"ubuntu-base","disk":"16G","cpus":3,"memory":"2GiB"});
+    let before = fs::read_to_string(&file).unwrap();
+    assert_eq!(edit("other/host", new.clone())["status"], "fail");
+    assert_eq!(fs::read_to_string(&file).unwrap(), before);
+    assert_eq!(edit("lab/host", new)["vms"]["host"]["disk"], "16G");
+    let changed = fs::read_to_string(&file).unwrap();
+    assert!(changed.starts_with("# retain this header"));
+    assert!(changed.contains("10.80.0.10"));
+    assert_eq!(
+        edit("lab/host", json!({"action":"delete","revision":revision}))["status"],
+        "fail"
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), changed);
+    fs::remove_dir_all(&root).unwrap();
+}

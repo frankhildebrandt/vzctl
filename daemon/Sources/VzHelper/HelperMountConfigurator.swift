@@ -37,8 +37,7 @@ enum HelperMountConfigurator {
         } else {
             next.append(mount)
         }
-        try await runtime.applyShare(next)
-        try await guestMount(mount: mount, runtime: runtime, token: token)
+        try await updateShare(next, runtime: runtime, token: token)
         return list(runtime: runtime)
     }
 
@@ -80,8 +79,19 @@ enum HelperMountConfigurator {
         for mount in removed {
             try await guestUnmount(mount: mount, runtime: runtime, token: token)
         }
-        try await runtime.applyShare(next)
+        try await updateShare(next, runtime: runtime, token: token)
         return list(runtime: runtime)
+    }
+
+    private static func updateShare(
+        _ mounts: [VirtioFSMountSpec],
+        runtime: VirtualMachineRuntime,
+        token: String
+    ) async throws {
+        try await runtime.applyShare(mounts)
+        // A VZ share swap can invalidate the Linux bind of an unchanged directory.
+        // The guest bind helper detects stale roots and reattaches them.
+        try await applyManifestMounts(runtime: runtime, token: token)
     }
 
     static func applyManifestMounts(

@@ -217,7 +217,7 @@ private struct ProjectWindow: View {
                                       refreshID: refreshID).id(project)
             }
         case .inventory, .projectVMs:
-            WorkspaceDetail(model: model, terminals: terminals)
+            WorkspaceDetail(model: model, terminals: terminals, client: client)
         case .networks: NetworkResourcesView(project: model.selectedProject, client: client).id(refreshID)
         case .containers: ContainerResourcesView(project: model.selectedProject, client: client, terminals: terminals).id(refreshID)
         case .images: ImageResourceView(model: host.images)
