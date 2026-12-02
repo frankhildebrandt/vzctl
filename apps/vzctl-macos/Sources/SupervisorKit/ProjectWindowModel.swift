@@ -68,7 +68,7 @@ public final class ProjectWindowModel {
         }
     }
 
-    public func openProject(folder: URL) {
+    public func openProject(folder: URL, onOpen: ((SupervisorProject) -> Void)? = nil) {
         guard active else { return }
         inventoryTask?.cancel()
         clearVMSelection()
@@ -79,7 +79,13 @@ public final class ProjectWindowModel {
                 // actions invoke it, including after an ambiguous interruption.
                 let project = try await api.openProject(folder: folder)
                 try Task.checkCancellation()
-                self?.selectProject(project)
+                if let onOpen {
+                    // A dirty editor can decline the switch after registration.
+                    self?.loadInventory()
+                    onOpen(project)
+                } else {
+                    self?.selectProject(project)
+                }
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.inventoryState = ProjectWindowState(error: error)

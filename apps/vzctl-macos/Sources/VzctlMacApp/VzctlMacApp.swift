@@ -1,3 +1,4 @@
+import NativeToolsKit
 import SupervisorKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -48,6 +49,10 @@ private struct ProjectWindow: View {
     @State private var model: ProjectWindowModel?
     @State private var client: SupervisorClient?
     @State private var setupError: String?
+    @Environment(\.controlActiveState) private var activation
+    @State private var windowID = UUID()
+    @State private var editor: NativeToolSession?
+    @State private var pendingNavigation: Navigation?
     @State private var selectingFolder = false
     @State private var showingStatus = false
 
@@ -58,7 +63,49 @@ private struct ProjectWindow: View {
                     sidebar(model)
                         .navigationSplitViewColumnWidth(min: 190, ideal: 225, max: 300)
                 } detail: {
-                    WorkspaceDetail(model: model)
+                    VStack(alignment: .leading, spacing: 0) {
+                        if let project = model.selectedProject, let client {
+                            Picker("Projektbereich", selection: Binding(
+                                get: { editor != nil },
+                                set: { show in
+                                    if show && editor == nil {
+                                        editor = NativeToolSession(project: project, windowID: windowID, client: client)
+                                    } else if !show {
+                                        navigate(.inventoryTab, model: model)
+                                    }
+                                })) {
+                                Text("Virtuelle Maschinen").tag(false)
+                                Text("Topologie").tag(true)
+                            }
+                            .disabled(editor?.topology?.saving == true)
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .accessibilityIdentifier("workspace.project-tabs")
+                            .padding(8)
+                        }
+                        if let editor {
+                            if let error = editor.error {
+                                ContentUnavailableView("Topologie nicht verfügbar", systemImage: "exclamationmark.triangle",
+                                                       description: Text(error))
+                            } else {
+                                NativeToolView(session: editor)
+                                    .accessibilityIdentifier("workspace.topology")
+                            }
+                        } else {
+                            WorkspaceDetail(model: model)
+                        }
+                    }
+                    .onChange(of: activation) { _, state in
+                        if state == .key { editor?.fitTopology() }
+                    }
+                }
+                .alert("Ungespeicherte Änderungen verwerfen?", isPresented: Binding(
+                    get: { pendingNavigation != nil }, set: { if !$0 { pendingNavigation = nil } }
+                ), presenting: pendingNavigation) { destination in
+                    Button("Abbrechen", role: .cancel) {}
+                    Button("Verwerfen", role: .destructive) { perform(destination, model: model) }
+                } message: { _ in
+                    Text("Die Änderungen an der Topologie gehen beim Wechsel verloren.")
                 }
                 .navigationTitle(model.selectedProject?.name ?? "Alle VMs")
                 .toolbar {
@@ -73,7 +120,9 @@ private struct ProjectWindow: View {
                 .focusedSceneValue(\.chooseProjectFolder) { selectingFolder = true }
                 .fileImporter(isPresented: $selectingFolder, allowedContentTypes: [.folder]) { result in
                     do {
-                        model.openProject(folder: try result.get())
+                        model.openProject(folder: try result.get()) { project in
+                            navigate(.project(project), model: model)
+                        }
                     } catch let error as CocoaError where error.code == .userCancelled {
                         return
                     } catch {
@@ -87,6 +136,7 @@ private struct ProjectWindow: View {
                 ProgressView()
             }
         }
+        .windowDismissBehavior(editor?.topology?.saving == true ? .disabled : .automatic)
         .frame(minWidth: 650, minHeight: 420)
         .task {
             guard model == nil else { return }
@@ -100,7 +150,7 @@ private struct ProjectWindow: View {
                 setupError = error.localizedDescription
             }
         }
-        .onDisappear { model?.close() }
+        .onDisappear { editor?.close(); model?.close() }
         .alert("Projektordner konnte nicht geöffnet werden",
                isPresented: Binding(get: { model != nil && setupError != nil },
                                     set: { if !$0 { setupError = nil } })) {
@@ -113,16 +163,16 @@ private struct ProjectWindow: View {
             get: { model.selectedProject.map { SidebarItem.project($0.id) } ?? .inventory },
             set: { item in
                 switch item {
-                case .inventory: model.selectProject(nil)
+                case .inventory: navigate(.project(nil), model: model)
                 case .project(let id):
                     if let project = model.projects.first(where: { $0.id == id }) {
-                        model.selectProject(project)
+                        navigate(.project(project), model: model)
                     }
                 case nil: break
                 }
             }
         )) {
-            Button { model.selectProject(nil) } label: {
+            Button { navigate(.project(nil), model: model) } label: {
                 Label("Alle VMs", systemImage: "desktopcomputer")
             }
             .buttonStyle(.plain)
@@ -130,7 +180,7 @@ private struct ProjectWindow: View {
             .accessibilityIdentifier("workspace.show-vms")
             Section("Projekte") {
                 ForEach(model.projects, id: \.id) { project in
-                    Button { model.selectProject(project) } label: {
+                    Button { navigate(.project(project), model: model) } label: {
                         Label(project.name, systemImage: "folder")
                     }
                     .buttonStyle(.plain)
@@ -141,6 +191,29 @@ private struct ProjectWindow: View {
             }
         }
         .listStyle(.sidebar)
+        .disabled(editor?.topology?.saving == true)
+    }
+
+    private enum Navigation {
+        case project(SupervisorProject?), inventoryTab
+    }
+
+    private func navigate(_ destination: Navigation, model: ProjectWindowModel) {
+        if case .project(let project) = destination, project == model.selectedProject, editor != nil { return }
+        guard let current = editor else { perform(destination, model: model); return }
+        current.checkTopologyChanges { dirty in
+            guard current === editor, current.topology?.saving != true else { return }
+            if dirty { pendingNavigation = destination } else { perform(destination, model: model) }
+        }
+    }
+
+    private func perform(_ destination: Navigation, model: ProjectWindowModel) {
+        editor?.close()
+        editor = nil
+        switch destination {
+        case .project(let project): model.selectProject(project)
+        case .inventoryTab: break
+        }
     }
 
     private enum SidebarItem: Hashable {

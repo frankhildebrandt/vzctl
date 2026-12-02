@@ -10,6 +10,6 @@ it("preserves saved positions on load and fills missing nodes without marking di
   useEditorStore.getState().load("/saved", env, diagram);
   const state = useEditorStore.getState();
   expect(state.diagram.nodes["net:lan"]).toEqual(diagram.nodes["net:lan"]);
-  expect(state.diagram.nodes["igw:lan"]).toBeDefined();
+  expect(state.diagram.nodes["igw:lan"]).toEqual({ x: 1450, y: 708, width: 100, height: 68 });
   expect(state.ui.dirty).toBe(false);
 });

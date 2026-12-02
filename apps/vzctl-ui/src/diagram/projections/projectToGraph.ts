@@ -1,3 +1,4 @@
+import { gatewayAbove } from "./layout";
 import type { Graph, Node } from "@antv/x6";
 import type { Environment } from "@/domain/hypernetwork/schema";
 import type { DiagramState } from "@/domain/diagram/types";
@@ -296,12 +297,7 @@ export function projectToGraph(
       const gid = `igw:${name}`;
       nodeIds.add(gid);
       const internetLabel = getT()("topo.gatewayLabel");
-      const gpos = defaultPos(diagram, gid, {
-        x: pos.x + width / 2 - 50,
-        y: pos.y - 92,
-        width: 100,
-        height: 68,
-      });
+      const gpos = defaultPos(diagram, gid, gatewayAbove(pos.x, pos.y, width));
       let gNode = graph.getCellById(gid) as Node | null;
       if (!gNode?.isNode()) {
         gNode = graph.addNode({

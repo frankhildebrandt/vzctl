@@ -1,13 +1,7 @@
 import { isDemoMode } from "@/lib/demo";
 import { ApiError, api, encodeId } from "@/lib/api";
-import {
-  configPath,
-  diagramPath,
-  parseDiagramState,
-  parseEnvironmentYaml,
-  serializeDiagramState,
-  serializeEnvironmentYaml,
-} from "@/application/services/yaml";
+import { configPath, diagramPath } from "@/application/services/yaml";
+import { ProjectDocument } from "./projectDocument";
 import type { Environment } from "@/domain/hypernetwork/schema";
 import type { DiagramState } from "@/domain/diagram/types";
 import { scaffoldFiles } from "@/application/services/scaffold";
@@ -15,12 +9,7 @@ import { ensureStackId } from "@/lib/vzctl";
 
 const MEMORY_KEY = "vzctl.ui.topology.memory.v1";
 
-/**
- * Last YAML text loaded from / written to each stack. Saves are applied to
- * this source (YAML Document API) so comments and keys unknown to the UI
- * schema survive an editor save.
- */
-const configSources = new Map<string, string>();
+const documents = new Map<string, ProjectDocument>();
 
 type MemoryEntry = { env: Environment; diagram: DiagramState };
 
@@ -54,8 +43,6 @@ export async function loadProject(projectDir: string): Promise<{
   }
   const stackId = await ensureStackId(projectDir);
   const yaml = await api.getText(`/v1/stacks/${encodeId(stackId)}/config`);
-  const env = parseEnvironmentYaml(yaml);
-  configSources.set(projectDir, yaml);
   let diagramRaw: string | null = null;
   try {
     diagramRaw = await api.getText(`/v1/stacks/${encodeId(stackId)}/diagram`);
@@ -67,7 +54,10 @@ export async function loadProject(projectDir: string): Promise<{
       && error.code === "internal" && error.message === `not found: ${diagramPath(projectDir)}`;
     if (!(error instanceof ApiError) || (error.status !== 404 && !legacyMissing)) throw error;
   }
-  return { env, diagram: parseDiagramState(diagramRaw) };
+  const document = new ProjectDocument();
+  const model = document.load(yaml, diagramRaw);
+  documents.set(projectDir, document);
+  return model;
 }
 
 export async function saveProject(
@@ -82,18 +72,13 @@ export async function saveProject(
     return;
   }
   const stackId = await ensureStackId(projectDir);
-  const yaml = serializeEnvironmentYaml(env, configSources.get(projectDir));
-  await api.putText(
-    `/v1/stacks/${encodeId(stackId)}/config`,
-    yaml,
-    "text/yaml; charset=utf-8",
-  );
-  configSources.set(projectDir, yaml);
-  await api.putText(
-    `/v1/stacks/${encodeId(stackId)}/diagram`,
-    serializeDiagramState(diagram),
-    "application/json; charset=utf-8",
-  );
+  const base = `/v1/stacks/${encodeId(stackId)}`;
+  const document = documents.get(projectDir) ?? new ProjectDocument();
+  documents.set(projectDir, document);
+  await document.save(env, diagram, {
+    writeConfig: (yaml) => api.putText(`${base}/config`, yaml, "text/yaml; charset=utf-8"),
+    writeDiagram: (json) => api.putText(`${base}/diagram`, json, "application/json; charset=utf-8"),
+  });
 }
 
 export async function createProject(
