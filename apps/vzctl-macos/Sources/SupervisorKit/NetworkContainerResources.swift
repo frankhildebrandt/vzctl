@@ -1,0 +1,235 @@
+import Foundation
+
+public struct NetworkResource: Identifiable, Sendable {
+    public let name: String
+    public let project: String?
+    public let cidr: String?
+    public let backend: String?
+    public let state: String?
+    public let attachments: Int?
+    public let attachmentVMs: [String]
+    public let isDefault: Bool
+    fileprivate let deleteID: String?
+    public var id: String { [project, name].compactMap { $0 }.joined(separator: "/") }
+    public var canDelete: Bool { deleteID != nil && attachments == 0 }
+}
+
+public struct NetworkResources: Sendable {
+    public let networks: [NetworkResource]
+    public let defaultName: String?
+    public let defaultCIDR: String?
+}
+
+public struct ProjectContainer: Decodable, Identifiable, Sendable {
+    public let id: String
+    public let names: String?
+    public let image: String?
+    public let status: String?
+    public let state: String?
+    public let ports: String?
+    public let ip: String?
+    public var running: Bool {
+        [state, status].compactMap { $0?.lowercased() }.contains { $0 == "running" || $0.hasPrefix("up") }
+    }
+}
+
+public enum ContainerHostState: Equatable, Sendable { case missing, inactive(String), running }
+public struct ContainerResources: Sendable {
+    public let projectName: String
+    public let host: ContainerHostState
+    public let containers: [ProjectContainer]
+}
+public struct ContainerRunRequest: Encodable, Sendable {
+    public var image: String
+    public var name: String?
+    public var env: [String]
+    public var ports: [String]
+    public var cmd: [String]
+    public init(image: String, name: String? = nil, env: [String] = [], ports: [String] = [], cmd: [String] = []) {
+        self.image = image
+        self.name = name
+        self.env = env
+        self.ports = ports
+        self.cmd = cmd
+    }
+}
+public enum ContainerAction: String, Sendable { case start, stop, restart }
+
+private enum ResourceIssue: String, LocalizedError {
+    case scope = "Das Projekt lässt sich keinem eindeutigen Laufzeit-Kontext zuordnen."
+    case network = "Das Netz fehlt, ist belegt oder lässt sich nicht eindeutig zuordnen."
+    case reply = "Unerwartete Antwort des Supervisors."
+    var errorDescription: String? { rawValue }
+}
+
+private struct Net: Decodable {
+    let id: String?
+    let name: String
+    let cidr: String?
+    let project: String?
+    let backend: String?
+    let runtime_state: String?
+}
+private struct Attachment: Decodable {
+    let network_id: String?
+    let network: String?
+    let network_name: String?
+    let vm_id: String?
+    let project: String?
+}
+private struct NetSnapshot: Decodable {
+    let networks: [Net]
+    let attachments: [Attachment]
+    enum CodingKeys: CodingKey { case networks, attachments }
+    init(from decoder: any Decoder) throws {
+        if (try? decoder.unkeyedContainer()) != nil {
+            networks = try [Net](from: decoder)
+            attachments = []
+        } else {
+            let obj = try decoder.container(keyedBy: CodingKeys.self)
+            networks = try obj.decode([Net].self, forKey: .networks)
+            attachments = try obj.decodeIfPresent([Attachment].self, forKey: .attachments) ?? []
+        }
+    }
+}
+
+extension SupervisorClient {
+    private func runtimeProject(for project: SupervisorProject) async throws -> String {
+        struct Status: Decodable {
+            struct Sections: Decodable {
+                struct Stack: Decodable {
+                    struct Inventory: Decodable { let project: String?; let stack_id: String? }
+                    let data: Inventory?
+                }
+                let stack: Stack?
+            }
+            let sections: Sections?
+        }
+        do {
+            let bundle = try await get("/v1/stacks/\(Self.segment(project.id))/status", as: Status.self)
+            if let data = bundle.sections?.stack?.data {
+                if let scope = data.project, !scope.isEmpty { return scope }
+                if let stack = data.stack_id, let colon = stack.firstIndex(of: ":"), colon != stack.startIndex {
+                    return String(stack[..<colon])
+                }
+            }
+        } catch let error as SupervisorAPIError where error.status == 404 || error.status == 501 {}
+        let matches = try await listProjects().filter { $0.name == project.name }
+        guard matches.count == 1, matches[0].id == project.id else { throw ResourceIssue.scope }
+        return project.name
+    }
+
+    public func networkResources(project: SupervisorProject?) async throws -> NetworkResources {
+        let scope: String?
+        if let project { scope = try await runtimeProject(for: project) } else { scope = nil }
+        async let snapshot = get("/v1/nets", as: NetSnapshot.self)
+        async let defaultNet = get("/v1/nets/default", as: Net?.self)
+        let (all, standard) = try await (snapshot, defaultNet)
+        // Resolve against the complete host inventory. Filtering first would
+        // make an ambiguous legacy short name appear unique inside a project.
+        let byName = Dictionary(grouping: all.networks.indices, by: { all.networks[$0].name })
+        let byID = Dictionary(grouping: all.networks.indices, by: { all.networks[$0].id ?? all.networks[$0].name })
+        var counts: [Int: Int] = [:]
+        var attachedVMs: [Int: [String]] = [:]
+        var ambiguous: Set<Int> = []
+        for attachment in all.attachments {
+            let matches: [Int]
+            if let id = attachment.network_id {
+                matches = byID[id] ?? []
+            } else if let name = attachment.network_name ?? attachment.network {
+                matches = (byName[name] ?? []).filter { attachment.project == nil || all.networks[$0].project == attachment.project }
+            } else { continue }
+            if matches.count == 1, let index = matches.first {
+                counts[index, default: 0] += 1
+                if let vm = attachment.vm_id { attachedVMs[index, default: []].append(vm) }
+            } else {
+                ambiguous.formUnion(matches)
+            }
+        }
+        let rows = all.networks.enumerated().compactMap { index, net -> NetworkResource? in
+            guard scope == nil || net.project == scope else { return nil }
+            let key = net.id ?? net.name
+            let isUnique = byID[key]?.count == 1 && (net.id != nil || byName[net.name]?.count == 1)
+            let deleteID = isUnique ? key : nil
+            let isDefault = standard.map { value in
+                if let a = value.id, let b = net.id { return a == b && deleteID != nil }
+                return value.project == nil && net.project == nil && net.name == (value.id ?? value.name) && deleteID != nil
+            } ?? false
+            return NetworkResource(name: net.name, project: net.project, cidr: net.cidr, backend: net.backend,
+                                   state: net.runtime_state, attachments: ambiguous.contains(index) ? nil : counts[index, default: 0],
+                                   attachmentVMs: attachedVMs[index, default: []].sorted(),
+                                   isDefault: isDefault, deleteID: deleteID)
+        }
+        let visibleDefault = standard.flatMap { net in
+            net.project == nil || scope == nil || net.project == scope ? net : nil
+        }
+        return NetworkResources(networks: rows, defaultName: visibleDefault?.name, defaultCIDR: visibleDefault?.cidr)
+    }
+
+    public func deleteNetwork(_ row: NetworkResource) async throws {
+        guard row.canDelete, let key = row.deleteID else { throw ResourceIssue.network }
+        let scope = row.project.map { "?project=" + Self.segment($0) } ?? ""
+        _ = try await request(.delete, path: "/v1/nets/" + Self.segment(key) + scope)
+    }
+
+    public func containerResources(project: SupervisorProject) async throws -> ContainerResources {
+        struct VM: Decodable {
+            let id: String?
+            let vm_id: String?
+            let roles: [String]?
+            let state: String?
+        }
+        struct Inventory: Decodable { let vms: [VM] }
+        let scope = try await runtimeProject(for: project)
+        guard case let .json(data) = try await request(path: "/v1/vms") else { throw ResourceIssue.reply }
+        let decoder = JSONDecoder()
+        let rows: [VM]
+        if let inventory = try? decoder.decode(Inventory.self, from: data) { rows = inventory.vms }
+        else { rows = try decoder.decode([VM].self, from: data) }
+        var host: ContainerHostState = .missing
+        for vm in rows {
+            guard let id = vm.id ?? vm.vm_id, id.hasPrefix(scope + "/") else { continue }
+            let roles: [String]
+            if let known = vm.roles { roles = known } else { roles = try await inspectVM(id).roles }
+            guard roles.contains("docker") else { continue }
+            let state = vm.state ?? "unknown"
+            if state == "running" { host = .running; break }
+            host = .inactive(state)
+        }
+        guard host == .running else { return ContainerResources(projectName: scope, host: host, containers: []) }
+        struct Reply: Decodable {
+            struct Summary: Decodable { let containers: [ProjectContainer]? }
+            let summary: Summary?
+            let containers: [ProjectContainer]?
+        }
+        let response = try await get(containersPath(scope), as: Reply.self)
+        guard let containers = response.summary?.containers ?? response.containers else { throw ResourceIssue.reply }
+        return ContainerResources(projectName: scope, host: host, containers: containers)
+    }
+
+    private func containersPath(_ project: String) -> String { "/v1/projects/" + Self.segment(project) + "/containers" }
+
+    public func inspectContainer(projectName: String, id: String) async throws -> String {
+        guard case let .json(data) = try await request(path: containersPath(projectName) + "/" + Self.segment(id)),
+              let envelope = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let inspect = ((envelope["summary"] as? [String: Any])?["inspect"] ?? envelope["inspect"]) as? [String: Any]
+        else { throw ResourceIssue.reply }
+        return String(decoding: try JSONSerialization.data(withJSONObject: inspect, options: [.prettyPrinted, .sortedKeys]), as: UTF8.self)
+    }
+
+    public func updateContainer(_ action: ContainerAction, projectName: String, id: String) async throws {
+        _ = try await request(.post, path: containersPath(projectName) + "/" + Self.segment(id) + "/" + action.rawValue)
+    }
+
+    public func runContainer(_ input: ContainerRunRequest, projectName: String) async throws -> String {
+        struct Reply: Decodable {
+            struct Summary: Decodable { let container_id: String }
+            let summary: Summary
+        }
+        guard case let .json(data) = try await request(.post, path: containersPath(projectName), body: JSONEncoder().encode(input))
+        else { throw ResourceIssue.reply }
+        let id = try JSONDecoder().decode(Reply.self, from: data).summary.container_id
+        guard !id.isEmpty else { throw ResourceIssue.reply }
+        return id
+    }
+}

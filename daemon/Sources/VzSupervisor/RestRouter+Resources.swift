@@ -106,15 +106,30 @@ extension RestRouter {
                     ])
                 }
                 if method == "POST" {
-                    let obj = try bodyObject(request)
-                    var args = ["docker", "run", "--project", project, "--format", "json"]
-                    if case let .string(image)? = obj["image"] {
-                        args.append(image)
+                    struct Run: Decodable {
+                        let image: String
+                        let name: String?
+                        let env: [String]?
+                        let ports: [String]?
+                        let cmd: [String]?
                     }
-                    if case let .array(cmd)? = obj["cmd"] {
-                        for part in cmd {
-                            if case let .string(s) = part { args.append(s) }
-                        }
+                    guard let input = try? JSONDecoder().decode(Run.self, from: request.body) else {
+                        throw RestRouteError(400, .badRequest, "invalid container run fields")
+                    }
+                    let options = [input.image] + [input.name].compactMap { $0 } + (input.env ?? []) + (input.ports ?? [])
+                    guard options.allSatisfy({ !$0.isEmpty && !$0.hasPrefix("-") && !$0.utf8.contains(0) }),
+                          (input.cmd ?? []).allSatisfy({ !$0.utf8.contains(0) }) else {
+                        throw RestRouteError(400, .badRequest, "invalid container run argument")
+                    }
+                    var args = ["docker", "run", "--project", project, "--format", "json"]
+                    if let name = input.name { args += ["--name", name] }
+                    for entry in input.env ?? [] { args += ["--env", entry] }
+                    for port in input.ports ?? [] { args += ["-p", port] }
+                    args += ["--image", input.image]
+                    // Global CLI flags are parsed before this boundary. The guest
+                    // command must keep its own --project and --format arguments.
+                    if let cmd = input.cmd, !cmd.isEmpty {
+                        args += ["--"] + cmd
                     }
                     return try workerJSON(args)
                 }

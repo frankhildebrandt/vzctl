@@ -198,7 +198,7 @@ destruktive Aktionen gesperrt.
 | `GET` | `/v1/projects/{project}/containers` | `docker ps` |
 | `GET` | `/v1/projects/{project}/containers/{id}` | Inspect |
 | `POST` | `…/start\|stop\|restart` | Lifecycle |
-| `POST` | `/v1/projects/{project}/containers` | Run |
+| `POST` | `/v1/projects/{project}/containers` | Run with required `image`, optional `name`, and string arrays `env`, `ports`, `cmd`. Each command element is a separate guest argument. |
 
 ### Host / Doctor / Certs / DNS / OIDC
 
