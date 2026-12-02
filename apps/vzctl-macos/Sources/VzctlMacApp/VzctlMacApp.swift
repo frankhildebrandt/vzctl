@@ -4,12 +4,14 @@ import UniformTypeIdentifiers
 
 @main
 struct VzctlMacApp: App {
+    @State private var recent = RecentProjects()
     @State private var preferences = NativePreferences()
     @State private var session = SessionDiagnostics()
 
     var body: some Scene {
         WindowGroup("vzctl Native Beta", id: "workspace") {
             ProjectWindow()
+                .environment(recent)
                 .environment(preferences)
                 .environment(session)
                 .environment(\.language, preferences.language)
@@ -22,7 +24,7 @@ struct VzctlMacApp: App {
     }
 }
 
-private enum Page: Hashable { case workspace, settings, doctor, errors, debug, uplink }
+private enum Page: Hashable { case workspace, recent, settings, doctor, errors, debug, uplink }
 private struct WindowActions {
     let folder: () -> Void
     let navigate: (Page) -> Void
@@ -55,6 +57,7 @@ private struct ProjectCommands: Commands {
 
 private struct ProjectWindow: View {
     @Environment(\.language) private var l
+    @Environment(RecentProjects.self) private var recent
     @Environment(SessionDiagnostics.self) private var session
     @State private var model: ProjectWindowModel?
     @State private var client: SupervisorClient?
@@ -70,9 +73,13 @@ private struct ProjectWindow: View {
                     nav(l("Alle VMs", "All VMs"), "desktopcomputer", "workspace.show-vms",
                         selected: page == .workspace && model?.selectedProject == nil) { model?.selectProject(nil); page = .workspace }
                     Section(l("Projekte", "Projects")) {
+                        nav(l("Zuletzt geöffnet", "Recent projects"), "clock", "nav.recent", selected: page == .recent) {
+                            navigate(.recent)
+                        }
                         ForEach(model?.projects ?? []) { project in
                             nav(project.name, "folder", "workspace.project." + project.id,
                                 selected: model?.selectedProject?.id == project.id && page == .workspace) {
+                                recent.remember(path: project.path, name: project.name)
                                 model?.selectProject(project)
                                 page = .workspace
                             }.help(project.path)
@@ -115,8 +122,7 @@ private struct ProjectWindow: View {
         .fileImporter(isPresented: $selectingFolder, allowedContentTypes: [.folder]) { result in
             do {
                 let folder = try result.get()
-                page = .workspace
-                model?.openProject(folder: folder)
+                openFolder(folder)
             } catch let error as CocoaError where error.code == .userCancelled { return }
             catch {
                 setupIssue = DiagnosticIssue(error)
@@ -150,6 +156,7 @@ private struct ProjectWindow: View {
     private var windowTitle: String {
         switch page {
         case .workspace: model?.selectedProject?.name ?? l("Alle VMs", "All VMs")
+        case .recent: l("Zuletzt geöffnet", "Recent projects")
         case .doctor: "Doctor"
         case .settings: l("Einstellungen", "Settings")
         case .errors: l("Fehler dieser Sitzung", "Session errors")
@@ -160,6 +167,10 @@ private struct ProjectWindow: View {
 
     @ViewBuilder private var detail: some View {
         switch page {
+        case .recent:
+            RecentProjectsView { project in
+                openFolder(URL(fileURLWithPath: project.path, isDirectory: true), name: project.name)
+            }
         case .settings: HostSettingsView()
         case .errors: ErrorHistoryView()
         case .doctor:
@@ -182,6 +193,13 @@ private struct ProjectWindow: View {
 
     @ViewBuilder private var connectionState: some View {
         if let setupIssue { IssueNotice(issue: setupIssue) } else { ProgressView() }
+    }
+
+    private func openFolder(_ folder: URL, name: String? = nil) {
+        page = .workspace
+        model?.openProject(folder: folder) { project in
+            recent.remember(path: folder.path, name: name ?? project.name)
+        }
     }
 
     private func navigate(_ target: Page) {
