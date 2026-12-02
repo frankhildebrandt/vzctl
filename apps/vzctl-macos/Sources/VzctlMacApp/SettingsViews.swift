@@ -21,6 +21,9 @@ struct HostSettingsView: View {
                 }
                 .accessibilityIdentifier("settings.theme")
             }
+            Section(l("Tauri-Profil", "Tauri profile")) {
+                ProfileImportButton()
+            }
             UplinkEditor(scope: .host)
         }
         .formStyle(.grouped)

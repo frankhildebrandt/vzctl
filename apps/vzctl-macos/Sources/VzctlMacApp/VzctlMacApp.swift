@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 @main
 struct VzctlMacApp: App {
     @State private var connection = Result { try HostResources() }
+    @State private var recent = RecentProjects()
     @State private var preferences = NativePreferences()
     @State private var session = SessionDiagnostics()
 
@@ -17,6 +18,7 @@ struct VzctlMacApp: App {
                 case .failure(let error): OfflineWorkspace(issue: DiagnosticIssue(error))
                 }
             }
+                .environment(recent)
                 .environment(preferences)
                 .environment(session)
                 .environment(\.language, preferences.language)
@@ -33,6 +35,7 @@ struct VzctlMacApp: App {
             .defaultSize(width: 980, height: 500)
         WindowGroup("Demo · edge-dmz", id: "demo") {
             DemoProjectWindow()
+                .environment(recent)
                 .environment(preferences)
                 .environment(session)
                 .environment(\.language, preferences.language)
@@ -58,7 +61,7 @@ struct VzctlMacApp: App {
 
 private enum Page: Hashable {
     case dashboard, inventory, project(String), projectVMs(String), networks, containers, images
-    case settings, doctor, errors, debug, uplink, topology
+    case recent, settings, doctor, errors, debug, uplink, topology
 
     var showsVMs: Bool {
         switch self {
@@ -100,6 +103,7 @@ private struct ProjectCommands: Commands {
 }
 
 private struct ProjectWindow: View {
+    @Environment(RecentProjects.self) private var recent
     @Environment(\.language) private var l
     @Environment(SessionDiagnostics.self) private var session
     let host: HostResources
@@ -161,9 +165,7 @@ private struct ProjectWindow: View {
                 .fileImporter(isPresented: $selectingFolder, allowedContentTypes: [.folder]) { result in
                     switch result {
                     case .success(let folder):
-                        model.openProject(folder: folder, loadVMs: false, onOpen: { project in
-                            navigate(.project(project.id), model: model, project: project)
-                        }, onError: { setupIssue = DiagnosticIssue($0) })
+                        open(folder, model: model)
                     case .failure(let error as CocoaError) where error.code == .userCancelled: break
                     case .failure(let error):
                         let issue = DiagnosticIssue(error)
@@ -203,6 +205,7 @@ private struct ProjectWindow: View {
     private func title(_ model: ProjectWindowModel) -> String {
         switch page {
         case .dashboard: "Dashboard"
+        case .recent: l("Zuletzt geöffnet", "Recent projects")
         case .images: "Images"
         case .containers: l("Container", "Containers")
         case .networks: l("Netze", "Networks")
@@ -225,7 +228,8 @@ private struct ProjectWindow: View {
                              showVMs: { navigate(.inventory, model: model) },
                              showNetworks: { navigate(.networks, model: model) },
                              showImages: { navigate(.images, model: model) },
-                             didForget: { _ in model.refresh() })
+                             didForget: { recent.forget(path: $0) },
+                             localOpenedAt: recent.visitDates)
         case .project:
             if let project = model.selectedProject {
                 ProjectOperationsView(model: host.operations.operations(for: project, client: client),
@@ -245,6 +249,8 @@ private struct ProjectWindow: View {
                     NativeToolView(session: editor).accessibilityIdentifier("workspace.topology")
                 }
             }
+        case .recent:
+            RecentProjectsView { item in open(URL(fileURLWithPath: item.path, isDirectory: true), model: model) }
         case .settings: HostSettingsView()
         case .errors: ErrorHistoryView()
         case .doctor: DoctorView(client: client, project: model.selectedProject)
@@ -269,6 +275,12 @@ private struct ProjectWindow: View {
         return nil
     }
 
+    private func open(_ folder: URL, model: ProjectWindowModel) {
+        model.openProject(folder: folder, loadVMs: false, onOpen: { project in
+            navigate(.project(project.id), model: model, project: project)
+        }, onError: { setupIssue = DiagnosticIssue($0) })
+    }
+
     private struct Destination {
         let page: Page
         let project: SupervisorProject?
@@ -291,6 +303,9 @@ private struct ProjectWindow: View {
         if destination.page == .topology, let project = destination.project {
             editor = NativeToolSession(project: project, windowID: windowID, client: client)
         }
+        if case .project = destination.page, let project = destination.project {
+            recent.remember(path: project.path, name: project.name)
+        }
         page = destination.page
     }
 
@@ -307,7 +322,7 @@ private struct ProjectWindow: View {
         List(selection: Binding<Page?>(get: { page }, set: { item in
             guard let item, item != page else { return }
             switch item {
-            case .dashboard, .inventory: navigate(item, model: model)
+            case .dashboard, .inventory, .recent: navigate(item, model: model)
             case .networks, .containers, .images, .settings, .doctor, .errors, .debug, .uplink, .topology: navigate(item, model: model, project: model.selectedProject)
             case .project(let id), .projectVMs(let id):
                 if let project = model.projects.first(where: { $0.id == id }) {
@@ -318,6 +333,7 @@ private struct ProjectWindow: View {
             row("Dashboard", icon: "square.grid.2x2", id: "workspace.dashboard", page: .dashboard, model: model)
             row(l("Alle VMs", "All VMs"), icon: "desktopcomputer", id: "workspace.show-vms", page: .inventory, model: model)
             Section(l("Projekte", "Projects")) {
+                row(l("Zuletzt geöffnet", "Recent projects"), icon: "clock", id: "nav.recent", page: .recent, model: model)
                 ForEach(model.projects) { project in
                     row(project.name, icon: "folder", id: "workspace.project." + project.id,
                         page: .project(project.id), model: model, project: project).help(project.path)

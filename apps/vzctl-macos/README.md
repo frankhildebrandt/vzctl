@@ -63,7 +63,16 @@ swiftc -warnings-as-errors scripts/native-app-lab/check-web-tools.swift -o "$lab
 
 **Einstellungen** am unteren Rand der Seitenleiste oder **⌘,** öffnet die App- und Host-Einstellungen. Die OIDC-Host-Defaults liegen unter `$VZCTL_STATE_DIR/config/oidc-uplink.yaml`, das Host-Secret unter `config/oidc/client-secret`. Der Projekteinstieg **OIDC** bearbeitet `spec.oidc.uplink` in der jeweiligen `hypernetwork.config.yaml`. Die App erkennt zwischenzeitliche Dateiänderungen und verwendet dieselbe Projektsperre wie die CLI. Ein eigenes Stack-Secret liegt unter `$VZCTL_STATE_DIR/projects/<spec.project>/oidc/uplink-secret`. Neue Secret-Dateien und Ersatzdateien haben Modus `0600`.
 
-### Persistenter Vertrag für den Import in #127
+### Tauri-Profil übernehmen
+
+Unter **Einstellungen → Tauri-Profil** oder **Projekte → Zuletzt geöffnet** öffnet **Tauri-Profil importieren** den Dateidialog. Der Schritt ist freiwillig und wiederholbar. **Zuletzt geöffnet** führt auch die in der Beta geöffneten Projekte auf.
+
+Der Import liest das JSON-Austauschformat in Version 1 (UTF-8, maximal 4 MiB einschließlich Zeilenende). Er prüft die ganze Datei vor der Übernahme. Ein leeres gültiges Profil lässt den Bestand unverändert. Eine andere Version oder ein ungültiges Feld zeigt die App als Fehler an.
+
+- Pro Pfad bleibt der Eintrag mit dem neuesten `openedAt` (Epoch-Millisekunden). Bei Gleichstand bleibt der vorhandene Eintrag. Gleiche Zeitstempel sortiert die Liste nach Pfad.
+- **Ordner zuordnen** verbindet einen fehlenden Eintrag mit einem vorhandenen Ordner mit `hypernetwork.config.yaml`. Die Zuordnung gilt auch beim nächsten Import derselben Quelle.
+- Sprache und Farbschema werden einzeln übernommen, wenn die Beta für das jeweilige Feld noch keine Auswahl gespeichert hat. Auch eine gespeicherte Wahl von **Systemstandard** bleibt erhalten.
+- Verlauf, Zuordnungen und Einstellungen liegen lokal in den Preferences der Beta. Erst **Öffnen** verwendet die Projektregistrierung des Supervisors.
 
 `NativePreferences` verwendet im UserDefaults-Bereich `dev.vzctl.ui.native-beta` den Schlüssel `vzctl.ui.settings.v1`. Der Wert ist ein Property-List-Dictionary mit zwei Strings.
 
@@ -72,7 +81,7 @@ swiftc -warnings-as-errors scripts/native-app-lab/check-web-tools.swift -o "$lab
 | `locale` | `system`, `deDE`, `enUS` | `system` |
 | `theme` | `system`, `light`, `dark`, `crt`, `hot-pink`, `business-gray` | `system` |
 
-Ein Import kann die Tauri-Werte unverändert über `NativeLanguage(rawValue:)` und `NativeTheme(rawValue:)` validieren und auf der gemeinsamen `NativePreferences`-Instanz setzen. Die Instanz schreibt die Auswahl sofort und aktualisiert offene Fenster und App-Menübefehle. Beim Lesen fällt jedes fehlende oder unbekannte Feld einzeln auf `system` zurück. Die Systemsprache folgt der bevorzugten macOS-Sprache mit Deutsch oder Englisch. Das Systemfarbschema folgt der macOS-Darstellung.
+Die gemeinsame Instanz schreibt die Auswahl sofort und aktualisiert offene Fenster und App-Menübefehle. Beim Lesen fällt jedes fehlende oder unbekannte Feld einzeln auf `system` zurück. Die Systemsprache folgt der bevorzugten macOS-Sprache mit Deutsch oder Englisch. Das Systemfarbschema folgt der macOS-Darstellung.
 
 ### Fensterabnahme
 
@@ -92,3 +101,5 @@ git archive 021189a scripts/native-app-lab | tar -xf - -C apps/vzctl-macos/.buil
 VZCTL_M0_LAB_DIR="$PWD/apps/vzctl-macos/.build/m0-tools/scripts/native-app-lab" \
   scripts/native-app-lab/measure-native.sh "$PWD/apps/vzctl-macos/.build/vzctl Native Beta.app" management
 ```
+
+`scripts/native-app-lab/verify-profile-import.sh` prüft den Import über echte macOS-Dateidialoge in einer separaten signierten Testkopie. Optional akzeptiert der Test eine Tauri-Exportdatei mit einem verfügbaren Projekt, Sprache `deDE` und Theme `business-gray`. Er verwendet eine Kopie der Datei und einen eigenen REST-Testsocket.
