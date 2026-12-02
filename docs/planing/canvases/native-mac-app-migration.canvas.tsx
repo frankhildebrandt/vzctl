@@ -98,7 +98,7 @@ export default function NativeMacMigrationCanvas() {
         <nav className="sources" aria-label="GitHub-Planung">
           <a href={github + "/milestone/9"}>Milestone NativeApp</a>
           <a href={github + "/issues/116"}>Epic #116</a>
-          <a href={github + "/issues/117"}>Start mit #117</a>
+          <a href={github + "/issues/118"}>Aktuell #118 · Nativer Client</a>
         </nav>
       </header>
       <h2>Investition in zwei Entscheidungen teilen</h2>
@@ -121,7 +121,12 @@ export default function NativeMacMigrationCanvas() {
         </details>
       ))}
       <h2>Stand der Referenzaufnahme</h2>
-      <p>Die <a href={github + "/blob/main/docs/planing/native-app-funktionsmatrix.md"}>Funktionsmatrix</a> ordnet 22 Router-Einträge, vier Projekt-Tabs und 13 Tauri-Kommandos ihren Vergleichstests zu. M0 ist offen, bis der Bedienablauf vom Projekt zum Live-Log, der Neustart des Test-Supervisors und fünf Messläufe dokumentiert sind.</p>
+      <p>Die <a href={github + "/blob/375f4c3/docs/planing/native-app-funktionsmatrix.md"}>Funktionsmatrix</a> deckt 22 Router-Einträge, vier Projekt-Tabs und 13 Tauri-Kommandos ab. Fünf Starts auf dem M1 Pro ergaben im Median 830 ms bis zur bedienbaren VM-Liste und 170,21 MiB für App und WebKit. Bei 20 Logzeilen/s nutzten sie 40,60 % eines CPU-Kerns.</p>
+      <p>Nach dem Supervisor-Neustart stand die Anzeige acht Sekunden still. Erst das erneute Öffnen der Quelle brachte laufende Zeilen zurück. M1 übernimmt den Bedienablauf und prüft die automatische Wiederverbindung im selben Labor.</p>
+      <nav className="sources" aria-label="Abnahme M0">
+        <a href={github + "/blob/81e6b43/docs/planing/native-app-labor.md"}>Labor nachbauen</a>
+        <a href={github + "/blob/021189a/docs/planing/native-app-referenzmessung.md"}>Messprotokoll mit Einzelwerten</a>
+      </nav>
       <h2>Referenzen im Repository</h2>
       <nav className="sources" aria-label="Quellen">
         {sources.map(([name, path]) => <a href={repo + path} key={path}>{name}</a>)}
