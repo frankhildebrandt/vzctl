@@ -51,6 +51,12 @@ public extension NativeLanguage {
         case "ambiguousInventory": self("Die VMs lassen sich dem Projekt nicht eindeutig zuordnen.", "The VMs could not be matched to a unique project.")
         case "cli_failed": self("Der CLI-Aufruf ist fehlgeschlagen.", "The CLI command failed.")
         case "noOIDC": self("In der Projektdatei fehlt spec.oidc.", "The project file has no spec.oidc section.")
+        case "secretStagingUnsupported":
+            self("Bitte aktualisiere den Supervisor, um Projekt-Secret und Konfiguration gemeinsam zu speichern.",
+                 "Update the supervisor to save the project secret and configuration together.")
+        case "secretSaveFailed":
+            self("Das Projekt-Secret konnte nicht gespeichert werden. Bitte erneut versuchen.",
+                 "The project secret could not be saved. Please try again.")
         case "missingSecret": self("Bitte ein Client-Secret eingeben.", "Enter a client secret.")
         case "invalidClient": self("Die Client-ID fehlt.", "Enter a client ID.")
         case "invalidTenant": self("Der Microsoft-Tenant fehlt.", "Enter a Microsoft tenant.")

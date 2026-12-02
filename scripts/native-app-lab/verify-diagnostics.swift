@@ -170,8 +170,9 @@ private func checkRequests(_ requests: [WireRequest]) throws {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
             try initialYAML.write(to: config, atomically: true, encoding: .utf8)
         }
-        let replies = DiagnosticsFixture(folders: folders)
-        let fixture = try WireFixture { request, attempt in replies.reply(request, attempt) }
+        let state = dir.appendingPathComponent("state")
+        let replies = DiagnosticsFixture(folders: folders, state: state)
+        let fixture = try WireFixture(stateDirectory: state) { request, attempt in replies.reply(request, attempt) }
         var closed = false
         defer {
             if !closed {
