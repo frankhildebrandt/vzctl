@@ -311,6 +311,19 @@ private struct ProjectWindow: View {
 
     private func sidebar(_ model: ProjectWindowModel) -> some View {
         VStack(spacing: 0) {
+            Button { navigate(.dashboard, model: model) } label: {
+                Label("vzctl", systemImage: "square.grid.2x2")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Dashboard")
+            .accessibilityLabel("vzctl – Dashboard")
+            .accessibilityIdentifier("workspace.dashboard")
+            .disabled(editor?.topology?.saving == true)
+            .padding(12)
+            Divider()
             projectList(model)
             Divider()
             row(l("Einstellungen", "Settings"), icon: "gearshape", id: "nav.settings", page: .settings,
@@ -330,7 +343,6 @@ private struct ProjectWindow: View {
                 }
             }
         })) {
-            row("Dashboard", icon: "square.grid.2x2", id: "workspace.dashboard", page: .dashboard, model: model)
             row(l("Alle VMs", "All VMs"), icon: "desktopcomputer", id: "workspace.show-vms", page: .inventory, model: model)
             Section(l("Projekte", "Projects")) {
                 row(l("Zuletzt geöffnet", "Recent projects"), icon: "clock", id: "nav.recent", page: .recent, model: model)

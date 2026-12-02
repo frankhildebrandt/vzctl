@@ -193,6 +193,7 @@ private struct VMManagement: View {
                 do {
                     message = try await client.editVM(editing.mode.action, id: id, stack: editing.stack, fields: fields,
                                                       present: editing.inspection?.vm.present == true)
+                    if editing.mode == .mount { section = .overview }
                     refresh()
                 } catch {
                     refresh()
