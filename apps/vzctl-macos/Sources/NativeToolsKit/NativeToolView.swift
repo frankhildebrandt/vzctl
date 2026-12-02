@@ -1,24 +1,27 @@
+import SupervisorKit
 import SwiftUI
 import WebKit
 
 public struct NativeToolView: NSViewRepresentable {
     public let session: NativeToolSession
+    public let language: NativeLanguage
     public let active: Bool
-    public init(session: NativeToolSession, active: Bool = true) {
+    public init(session: NativeToolSession, language: NativeLanguage = .system, active: Bool = true) {
         self.session = session
+        self.language = language
         self.active = active
     }
 
     public func makeNSView(context: Context) -> NSView {
         let host = NativeToolHost(directory: Bundle.main.resourceURL?.appendingPathComponent("NativeEmbeds"))
         host.isHidden = !active
-        host.mount(session)
+        host.mount(session, language: language)
         return host
     }
 
     public func updateNSView(_ nsView: NSView, context: Context) {
         nsView.isHidden = !active
-        (nsView as? NativeToolHost)?.mount(session)
+        (nsView as? NativeToolHost)?.mount(session, language: language)
     }
 
     public static func dismantleNSView(_ nsView: NSView, coordinator: Void) {
@@ -43,8 +46,15 @@ final class NativeToolHost: NSView, WKNavigationDelegate, WKUIDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    func mount(_ new: NativeToolSession) {
-        guard session !== new else { return }
+    func mount(_ new: NativeToolSession, language: NativeLanguage = .system) {
+        let changed = new.language != language
+        new.language = language
+        guard session !== new else {
+            if changed && (new.ready || new.closed) {
+                send("ui.locale", ["locale": language("deDE", "enUS")])
+            }
+            return
+        }
         unmount()
         session = new
         guard !new.closed, new.error == nil else { return }
@@ -55,7 +65,7 @@ final class NativeToolHost: NSView, WKNavigationDelegate, WKUIDelegate {
         }
         new.host = self
         guard let directory else {
-            new.fail("Die lokalen Werkzeugdateien fehlen.")
+            new.fail(NativeMessage("Die lokalen Werkzeugdateien fehlen.", "Local tool files are missing."))
             return
         }
         let assets = EmbedAssets(tool: new.tool, directory: directory)
@@ -69,13 +79,14 @@ final class NativeToolHost: NSView, WKNavigationDelegate, WKUIDelegate {
         do {
             let json = try JSONSerialization.data(withJSONObject: new.contextFields, options: [.sortedKeys])
             let source = """
+            Object.defineProperty(window, 'vzctlLocale', { value: '\(language("deDE", "enUS"))' });
             Object.defineProperty(window, 'vzctlEmbed', {
               value: Object.freeze(\(String(decoding: json, as: UTF8.self))), writable: false, configurable: false
             });
             """
             controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         } catch {
-            new.fail("Der Werkzeugkontext konnte nicht geladen werden.")
+            new.fail(NativeMessage("Der Werkzeugkontext konnte nicht geladen werden.", "Could not load the tool context."))
             return
         }
 
@@ -90,13 +101,13 @@ final class NativeToolHost: NSView, WKNavigationDelegate, WKUIDelegate {
                 let rules = try await EmbedAssets.offlineRules.value
                 guard !Task.isCancelled, let view, self?.webView === view, new?.closed == false else { return }
                 guard let rules else {
-                    new?.fail("Der Offline-Schutz konnte nicht geladen werden.")
+                    new?.fail(NativeMessage("Der Offline-Schutz konnte nicht geladen werden.", "Could not load the offline protection rules."))
                     return
                 }
                 controller.add(rules)
                 view.load(URLRequest(url: assets.page))
             } catch {
-                if !Task.isCancelled { new?.fail("Der Offline-Schutz konnte nicht geladen werden.") }
+                if !Task.isCancelled { new?.fail(NativeMessage("Der Offline-Schutz konnte nicht geladen werden.", "Could not load the offline protection rules.")) }
             }
         }
     }
@@ -146,7 +157,7 @@ final class NativeToolHost: NSView, WKNavigationDelegate, WKUIDelegate {
             switch result {
             case .success(let value): completion?(value)
             case .failure:
-                if session?.closed == false { session?.fail("Das lokale Werkzeug konnte die Nachricht nicht verarbeiten.") }
+                if session?.closed == false { session?.fail(NativeMessage("Das lokale Werkzeug konnte die Nachricht nicht verarbeiten.", "The local tool could not process the message.")) }
                 completion?(nil)
             }
         }
@@ -180,11 +191,11 @@ final class NativeToolHost: NSView, WKNavigationDelegate, WKUIDelegate {
     private func navigationFailed(_ view: WKWebView, error: any Error) {
         let failure = error as NSError
         if failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled { return }
-        if view === webView { session?.fail("Die lokale Werkzeugseite konnte nicht geladen werden.") }
+        if view === webView { session?.fail(NativeMessage("Die lokale Werkzeugseite konnte nicht geladen werden.", "Could not load the local tool page.")) }
     }
 
     func webViewWebContentProcessDidTerminate(_ view: WKWebView) {
-        if view === webView { session?.fail("Der Webprozess des Werkzeugs wurde beendet.") }
+        if view === webView { session?.fail(NativeMessage("Der Webprozess des Werkzeugs wurde beendet.", "The tool’s web process terminated.")) }
     }
 
     private final class Inbox: NSObject, WKScriptMessageHandler {

@@ -29,9 +29,13 @@ struct VzctlMacApp: App {
         .defaultSize(width: 940, height: 600)
         .commands {
             ProjectCommands(l: preferences.language)
-            ToolCommands()
+            ToolCommands(l: preferences.language)
         }
-        WindowGroup("Web-Werkzeuge", id: "native-web-tools") { ToolWindow() }
+        WindowGroup(preferences.language("Web-Werkzeuge", "Web tools"), id: "native-web-tools") {
+            ToolWindow()
+                .environment(\.language, preferences.language)
+                .environment(\.locale, Locale(identifier: preferences.language("de-DE", "en-US")))
+        }
             .defaultSize(width: 980, height: 500)
         WindowGroup("Demo · edge-dmz", id: "demo") {
             DemoProjectWindow()
@@ -244,9 +248,9 @@ private struct ProjectWindow: View {
             if let editor {
                 if let error = editor.error {
                     ContentUnavailableView(l("Topologie nicht verfügbar", "Topology unavailable"), systemImage: "exclamationmark.triangle",
-                                           description: Text(error))
+                                           description: Text(error.text(l)))
                 } else {
-                    NativeToolView(session: editor).accessibilityIdentifier("workspace.topology")
+                    NativeToolView(session: editor, language: l).accessibilityIdentifier("workspace.topology")
                 }
             }
         case .recent:

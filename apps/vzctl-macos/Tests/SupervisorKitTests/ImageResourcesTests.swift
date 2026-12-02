@@ -83,7 +83,7 @@ struct ImageResourcesTests {
         #expect(host.busy && host.proposal(.pull, alias: "ubuntu", tag: "") == nil)
         finish.withLock { $0 = true }
         try await awaitState { host.runState == .succeeded && !host.loading }
-        #expect(host.jobMessage == "Image fertig")
+        #expect(host.jobMessage?.text(.enUS) == "Image fertig")
         #expect(host.log == ["begin", "[builder-serial] ready", "end"])
         #expect(!host.start(request, confirmed: true))
         let posts = fixture.requests.filter { $0.method == "POST" }
@@ -126,7 +126,8 @@ struct ImageResourcesTests {
         #expect(host.start(request))
         try await awaitState { host.runState == .unavailable }
         #expect(host.jobID == nil)
-        #expect(host.jobMessage?.contains("Annahme") == true)
+        #expect(host.jobMessage?.text(.deDE).contains("Annahme") == true)
+        #expect(host.jobMessage?.text(.enUS).contains("may have accepted") == true)
         await host.reload()
         #expect(!host.start(request))
         #expect(fixture.requests.filter { $0.method == "POST" }.count == 1)
@@ -155,7 +156,7 @@ struct ImageResourcesTests {
         let request = try #require(host.proposal(.seal, alias: "ubuntu", tag: "draft"))
         #expect(host.start(request))
         try await awaitState { host.runState == .failed && !host.loading }
-        #expect(host.jobMessage == "Build fehlgeschlagen")
+        #expect(host.jobMessage?.text(.enUS) == "Build fehlgeschlagen")
         #expect(host.log == second + tail)
         #expect(!host.logMayHaveGap)
         #expect(fixture.requests.filter { $0.method == "POST" }.count == 1)

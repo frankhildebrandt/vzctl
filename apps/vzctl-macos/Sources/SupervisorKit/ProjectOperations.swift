@@ -22,11 +22,11 @@ public final class ProjectOperationStore {
 public final class ProjectOperations {
     public let project: SupervisorProject
     public private(set) var status: StackStatus?
-    public private(set) var statusError: String?
+    public private(set) var statusError: NativeMessage?
     public private(set) var jobID: String?
     public private(set) var job: SupervisorJob?
     public private(set) var operation: StackOperation?
-    public private(set) var operationError: String?
+    public private(set) var operationError: NativeMessage?
     public private(set) var busy = false
     public private(set) var statusIsCurrent = false
     private var changedConfigJournalID: String?
@@ -52,7 +52,7 @@ public final class ProjectOperations {
             discover(snapshot)
         } catch {
             guard !Task.isCancelled, revision == statusRevision else { return }
-            statusError = error.localizedDescription
+            statusError = NativeMessage(error)
             statusIsCurrent = false
         }
     }
@@ -101,14 +101,14 @@ public final class ProjectOperations {
                     return
                 }
                 guard permits(action, recovery: latest.recovery), journalID == latest.recovery?.journal?.id else {
-                    operationError = "Journal oder Lease hat sich geändert. Bitte den aktuellen Vorgang prüfen."
+                    operationError = NativeMessage("Journal oder Lease hat sich geändert. Bitte den aktuellen Vorgang prüfen.", "The journal or lease changed. Check the current operation.")
                     busy = false
                     return
                 }
             } catch {
-                operationError = "Auftrag nicht gesendet. " + error.localizedDescription
+                operationError = NativeMessage("Auftrag nicht gesendet.", "Job was not submitted.").appending(NativeMessage(error))
                 statusIsCurrent = false
-                statusError = error.localizedDescription
+                statusError = NativeMessage(error)
                 busy = false
                 return
             }
@@ -118,9 +118,9 @@ public final class ProjectOperations {
                 await follow(id, journalID: journalID)
             } catch {
                 if let failure = error as? SupervisorAPIError, (400..<500).contains(failure.status) {
-                    operationError = failure.localizedDescription
+                    operationError = NativeMessage(failure)
                 } else {
-                    operationError = "Auftrag unbestätigt. Bitte Journal und Lease prüfen. " + error.localizedDescription
+                    operationError = NativeMessage("Auftrag unbestätigt. Bitte Journal und Lease prüfen.", "Job submission was not confirmed. Check the journal and lease.").appending(NativeMessage(error))
                 }
             }
             await finishMonitoring()
@@ -164,17 +164,17 @@ public final class ProjectOperations {
                 operationError = nil
                 switch current.status {
                 case .failed:
-                    operationError = current.error ?? "Der Supervisor meldet einen fehlgeschlagenen Auftrag."
+                    operationError = current.error.map(NativeMessage.init(verbatim:)) ?? NativeMessage("Der Supervisor meldet einen fehlgeschlagenen Auftrag.", "The supervisor reported that the job failed.")
                     if current.error?.contains("desired config changed") == true { changedConfigJournalID = journalID }
                     return
                 case .succeeded: return
                 case .queued, .running: break
                 }
             } catch let error as SupervisorAPIError where error.status == 404 {
-                operationError = "Job beim Supervisor nicht mehr vorhanden. Bitte Journal und Lease prüfen."
+                operationError = NativeMessage("Job beim Supervisor nicht mehr vorhanden. Bitte Journal und Lease prüfen.", "The supervisor no longer has this job. Check the journal and lease.")
                 return
             } catch {
-                operationError = "Jobstatus unterbrochen. " + error.localizedDescription
+                operationError = NativeMessage("Jobstatus unterbrochen.", "Job status updates interrupted.").appending(NativeMessage(error))
             }
             do { try await Task.sleep(for: pollInterval) } catch { return }
         }

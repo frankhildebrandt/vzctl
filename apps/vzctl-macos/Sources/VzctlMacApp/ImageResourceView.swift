@@ -2,6 +2,7 @@ import SupervisorKit
 import SwiftUI
 
 struct ImageResourceView: View {
+    @Environment(\.language) private var l
     let model: ImageResourceModel
     @State private var selection = "ubuntu-latest"
     @State private var tag = "v1"
@@ -18,14 +19,14 @@ struct ImageResourceView: View {
                 HStack {
                     Text("Images").font(.title.bold())
                     Spacer()
-                    Button("Aktualisieren", systemImage: "arrow.clockwise") {
+                    Button(l("Aktualisieren", "Refresh"), systemImage: "arrow.clockwise") {
                         Task { await model.reload() }
                     }
                     .accessibilityIdentifier("images.refresh")
                     .disabled(model.loading)
                 }
                 if let error = model.inventoryError {
-                    Label(error, systemImage: "exclamationmark.triangle")
+                    Label(error.text(l), systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange).textSelection(.enabled)
                 }
                 if let inventory = model.inventory {
@@ -33,30 +34,30 @@ struct ImageResourceView: View {
                     if model.operation != nil { job }
                     local(inventory)
                 } else if model.loading {
-                    ProgressView("Image-Katalog wird geladen …")
+                    ProgressView(l("Image-Katalog wird geladen …", "Loading image catalog…"))
                 }
             }
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .task { await model.reload() }
-        .alert("Image-Tag ersetzen?", isPresented: Binding(
+        .alert(l("Image-Tag ersetzen?", "Replace image tag?"), isPresented: Binding(
             get: { replacement != nil }, set: { if !$0 { replacement = nil } }
         ), presenting: replacement) { operation in
-            Button("Abbrechen", role: .cancel) {}
+            Button(l("Abbrechen", "Cancel"), role: .cancel) {}
                 .accessibilityIdentifier("images.replacement.cancel")
-            Button("Ersetzen", role: .destructive) { model.start(operation, confirmed: true) }
+            Button(l("Ersetzen", "Replace"), role: .destructive) { model.start(operation, confirmed: true) }
                 .accessibilityIdentifier("images.replacement.confirm")
         } message: { operation in
-            Text("\(operation.action.title) ersetzt die vorhandenen Artefakte für \(operation.target).")
+            Text(l("\(operation.action.title) ersetzt die vorhandenen Artefakte für \(operation.target).", "\(operation.action.title) will replace the existing artifacts for \(operation.target)."))
         }
     }
 
     private func actions(_ inventory: ImageInventory) -> some View {
-        GroupBox("Katalog") {
+        GroupBox(l("Katalog", "Catalog")) {
             VStack(alignment: .leading, spacing: 10) {
                 if inventory.aliases.isEmpty {
-                    Text("Der Supervisor meldet keine Image-Aliase.").foregroundStyle(.secondary)
+                    Text(l("Der Supervisor meldet keine Image-Aliase.", "The supervisor reported no image aliases.")).foregroundStyle(.secondary)
                 } else {
                     HStack {
                         Picker("Image", selection: Binding(get: { alias }, set: { selection = $0 })) {
@@ -79,7 +80,7 @@ struct ImageResourceView: View {
                             actionButton(.rebake)
                         }
                         if !ImageResourceModel.validTag(tag.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                            Text("Ein Tag hat 1–64 ASCII-Zeichen, beginnt mit Buchstabe oder Ziffer und erlaubt Punkt, Unterstrich und Bindestrich.")
+                            Text(l("Ein Tag hat 1–64 ASCII-Zeichen, beginnt mit Buchstabe oder Ziffer und erlaubt Punkt, Unterstrich und Bindestrich.", "Use 1–64 ASCII characters. Start with a letter or digit. Dots, underscores and hyphens are also allowed."))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -102,10 +103,10 @@ struct ImageResourceView: View {
     }
 
     private func local(_ inventory: ImageInventory) -> some View {
-        GroupBox("Lokale Images") {
+        GroupBox(l("Lokale Images", "Local images")) {
             VStack(alignment: .leading, spacing: 10) {
                 if inventory.images.isEmpty {
-                    Text("Noch keine lokalen Images.").foregroundStyle(.secondary)
+                    Text(l("Noch keine lokalen Images.", "No local images yet.")).foregroundStyle(.secondary)
                 }
                 ForEach(inventory.images) { image in
                     VStack(alignment: .leading, spacing: 4) {
@@ -117,17 +118,17 @@ struct ImageResourceView: View {
                             Text(path).font(.caption.monospaced()).textSelection(.enabled)
                         }
                         if image.tags?.isEmpty != false {
-                            Text(image.sealed == true ? "Versiegelt" : image.baked == true ? "Gebacken" : "Heruntergeladen")
+                            Text(image.sealed == true ? l("Versiegelt", "Sealed") : image.baked == true ? l("Gebacken", "Baked") : l("Heruntergeladen", "Downloaded"))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         ForEach(image.tags ?? []) { pin in
                             HStack {
                                 Button(pin.tag) { selection = image.alias; tag = pin.tag }
-                                    .help("\(image.alias)@\(pin.tag) auswählen")
-                                Text(pin.sealed ? "Versiegelt" : pin.baked ? "Gebacken" : "Lokal")
+                                    .help(l("\(image.alias)@\(pin.tag) auswählen", "Select \(image.alias)@\(pin.tag)"))
+                                Text(pin.sealed ? l("Versiegelt", "Sealed") : pin.baked ? l("Gebacken", "Baked") : l("Lokal", "Local"))
                                 if let agent = pin.agent_version { Text("Agent \(agent)").foregroundStyle(.secondary) }
                                 if pin.sealed, let host = inventory.summary?.host_agent_version, pin.agent_version != host {
-                                    Text("Host-Agent \(host)").foregroundStyle(.secondary)
+                                    Text(l("Host-Agent \(host)", "Host agent \(host)")).foregroundStyle(.secondary)
                                 }
                             }
                             .font(.caption)
@@ -146,24 +147,24 @@ struct ImageResourceView: View {
 
     @ViewBuilder private var job: some View {
         if let operation = model.operation, let state = model.runState {
-            GroupBox("Image-Job") {
+            GroupBox(l("Image-Job", "Image job")) {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text("\(operation.action.title) · \(operation.target)").font(.headline)
                         Spacer()
                         if model.busy { ProgressView().controlSize(.small) }
-                        Text(state.rawValue).accessibilityIdentifier("images.job.status")
+                        Text(state.label(l)).accessibilityIdentifier("images.job.status")
                     }
                     if let id = model.jobID {
-                        LabeledContent("Job-ID") { Text(id).textSelection(.enabled).accessibilityIdentifier("images.job.id") }
+                        LabeledContent(l("Job-ID", "Job ID")) { Text(id).textSelection(.enabled).accessibilityIdentifier("images.job.id") }
                     }
                     if let message = model.jobMessage {
-                        Text(message)
+                        Text(message.text(l))
                             .foregroundStyle(state == .failed || state == .unavailable ? Color.orange : .secondary)
                             .textSelection(.enabled)
                     }
                     if model.logMayHaveGap {
-                        Text("Der Supervisor hält 500 Logzeilen vor. Ein älterer Abschnitt kann fehlen.")
+                        Text(l("Der Supervisor hält 500 Logzeilen vor. Ein älterer Abschnitt kann fehlen.", "The supervisor retains 500 log lines. Earlier output may be missing."))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if !model.log.isEmpty {

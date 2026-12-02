@@ -38,7 +38,7 @@ struct ProjectDashboard: View {
             Text(showsAll ? l("Alle Projekte", "All projects") : l("Zuletzt geöffnet", "Recently opened"))
                 .font(.headline)
             switch model.inventoryState {
-            case .offline(let message), .failed(let message): Label(message, systemImage: "exclamationmark.triangle")
+            case .offline(let message), .failed(let message): Label(l.message(message), systemImage: "exclamationmark.triangle")
             case .loading: ProgressView().controlSize(.small)
             default: EmptyView()
             }
@@ -83,10 +83,10 @@ struct ProjectDashboard: View {
             metric(l("Projekte", "Projects"), value: model.inventoryState == .ready ? String(model.projects.count) : "—",
                    icon: "folder", id: "projects") { showsAll = true }
             metric(l("Virtuelle Maschinen", "Virtual machines"), value: vmValue, icon: "desktopcomputer",
-                   id: "vms", error: counts?.machines.failureDescription, action: showVMs)
+                   id: "vms", error: counts?.machines.failureDescription(l), action: showVMs)
             metric(l("Netze", "Networks"), value: nil, icon: "network", id: "networks", action: showNetworks)
             metric("Images", value: counts?.images.successValue.map(String.init) ?? "—", icon: "externaldrive",
-                   id: "images", error: counts?.images.failureDescription, action: showImages)
+                   id: "images", error: counts?.images.failureDescription(l), action: showImages)
         }
     }
 
@@ -138,15 +138,15 @@ struct ProjectDashboard: View {
                                 "The registration changed. Please check the project list again.")
                 model.refresh()
             } catch {
-                forgetError = error.localizedDescription
+                forgetError = NativeMessage(error).text(l)
             }
         }
     }
 }
 
 private extension Result {
-    var failureDescription: String? {
-        if case .failure(let error) = self { return error.localizedDescription }
+    func failureDescription(_ l: NativeLanguage) -> String? {
+        if case .failure(let error) = self { return NativeMessage(error).text(l) }
         return nil
     }
     var successValue: Success? { try? get() }
@@ -170,9 +170,9 @@ private struct DashboardProjectRow: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if let error = operations.statusError {
-                    Label(error, systemImage: "exclamationmark.triangle")
+                    Label(error.text(l), systemImage: "exclamationmark.triangle")
                 } else if let status = operations.status {
-                    Text([phaseLabel(status), healthLabel(status)].compactMap { $0 }.joined(separator: " · "))
+                    Text([status.phaseLabel(l), healthLabel(status)].compactMap { $0 }.joined(separator: " · "))
                 }
                 if operations.busy, let operation = operations.operation {
                     Text(operation.rawValue + (operations.job?.progress.map { " · \($0.percent) %" } ?? " …"))
@@ -186,19 +186,6 @@ private struct DashboardProjectRow: View {
                 await operations.refreshStatus()
                 do { try await Task.sleep(for: .seconds(15)) } catch { return }
             }
-        }
-    }
-
-    private func phaseLabel(_ status: StackStatus) -> String {
-        switch status.inventory?.phase {
-        case "down": l("Gestoppt", "Stopped")
-        case "running": l("Läuft", "Running")
-        case "starting": l("Startet", "Starting")
-        case "stopping": l("Stoppt", "Stopping")
-        case "reconciling": l("Wird abgeglichen", "Reconciling")
-        case "partial": l("Läuft teilweise", "Partially running")
-        case "failed": l("Fehlgeschlagen", "Failed")
-        default: l("Stackzustand unbekannt", "Stack state unknown")
         }
     }
 
@@ -264,7 +251,7 @@ struct CreateProjectView: View {
                                 l("Projekt in \($0.path) angelegt. Über „Projektordner öffnen“ erneut registrieren. ",
                                   "Project created at \($0.path). Use “Open project folder” to register it again. ")
                             } ?? ""
-                            self.error = location + error.localizedDescription
+                            self.error = location + NativeMessage(error).text(l)
                         }
                     }
                 }
@@ -278,7 +265,7 @@ struct CreateProjectView: View {
             switch result {
             case .success(let url): parentPath = url.path
             case .failure(let error as CocoaError) where error.code == .userCancelled: break
-            case .failure(let failure): error = failure.localizedDescription
+            case .failure(let failure): error = NativeMessage(failure).text(l)
             }
         }
         .padding(24).frame(width: 440)

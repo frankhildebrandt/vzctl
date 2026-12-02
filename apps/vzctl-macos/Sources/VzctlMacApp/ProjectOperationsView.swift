@@ -2,18 +2,19 @@ import SupervisorKit
 import SwiftUI
 
 struct ProjectOperationsView: View {
+    @Environment(\.language) private var l
     let model: ProjectOperations
     let refreshID: Int
     @State private var confirmation: Confirmation?
     @State private var plan: StackPlan?
-    @State private var planError: String?
+    @State private var planError: NativeMessage?
     @State private var reading: PlanRead?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Projektbetrieb").font(.title2.bold())
+                    Text(l("Projektbetrieb", "Project operations")).font(.title2.bold())
                     Text(model.project.path).foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 stackState
@@ -22,13 +23,13 @@ struct ProjectOperationsView: View {
                     HStack { actions }
                     VStack(alignment: .leading) { actions }
                 }
-                if let planError { warning(planError) }
+                if let planError { warning(planError.text(l)) }
                 if let plan, let reading {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("\(reading.title) · \(plan.actions.count) " + (plan.actions.count == 1 ? "Änderung" : "Änderungen")).font(.headline)
+                        Text("\(reading.title) · \(plan.actions.count) " + (plan.actions.count == 1 ? l("Änderung", "change") : l("Änderungen", "changes"))).font(.headline)
                         ForEach(Array(plan.actions.enumerated()), id: \.offset) { _, action in
                             Text("\(action.action)  \(action.kind) / \(action.name)").font(.body.monospaced())
-                            if action.breaking { Label("Destruktive Änderung", systemImage: "exclamationmark.triangle") }
+                            if action.breaking { Label(l("Destruktive Änderung", "Destructive change"), systemImage: "exclamationmark.triangle") }
                             if reading.details { Text(action.reason).foregroundStyle(.secondary) }
                         }
                     }
@@ -50,7 +51,7 @@ struct ProjectOperationsView: View {
                 let fresh = try await model.readPlan()
                 try Task.checkCancellation()
                 plan = fresh
-            } catch { if !Task.isCancelled { planError = error.localizedDescription } }
+            } catch { if !Task.isCancelled { planError = NativeMessage(error) } }
         }
         .sheet(item: $confirmation) { selected in
             ConfirmStackOperation(action: selected.action, project: model.project.name,
@@ -63,12 +64,12 @@ struct ProjectOperationsView: View {
     }
 
     @ViewBuilder private var stackState: some View {
-        if let message = model.statusError { warning(message) }
+        if let message = model.statusError { warning(message.text(l)) }
         if let status = model.status {
             let vmCount = status.inventory?.items.count
             let phase = status.inventory?.phase ?? "unknown"
             HStack {
-                Label(status.phaseLabel, systemImage: phase == "down" ? "pause.circle" : "desktopcomputer")
+                Label(status.phaseLabel(l), systemImage: phase == "down" ? "pause.circle" : "desktopcomputer")
                     .font(.headline)
                 if let vmCount { Text("\(vmCount) VMs").foregroundStyle(.secondary) }
             }
@@ -76,19 +77,19 @@ struct ProjectOperationsView: View {
                 switch health {
                 case "ok":
                     if report.summary.checks == "skipped" {
-                        Text("Gastprüfungen pausiert").foregroundStyle(.secondary)
+                        Text(l("Gastprüfungen pausiert", "Guest checks paused")).foregroundStyle(.secondary)
                     }
-                case "degraded": warning("Dienstzustand eingeschränkt")
-                case "critical": warning("Kritischer Dienstzustand")
-                default: warning("Unbekannter Dienstzustand (\(health))")
+                case "degraded": warning(l("Dienstzustand eingeschränkt", "Degraded service health"))
+                case "critical": warning(l("Kritischer Dienstzustand", "Critical service health"))
+                default: warning(l("Unbekannter Dienstzustand (\(health))", "Unknown service health (\(health))"))
                 }
                 ForEach(Array((report.warnings ?? []).enumerated()), id: \.offset) { _, item in warning(item.message) }
             } else {
                 warning(status.health?.summary.message ?? status.healthError.flatMap { $0.isEmpty ? nil : $0 }
-                        ?? "Dienstzustand unbekannt.")
+                        ?? l("Dienstzustand unbekannt.", "Unknown service health."))
             }
         } else if model.statusError == nil {
-            ProgressView("Stackstatus wird geladen …")
+            ProgressView(l("Stackstatus wird geladen …", "Loading stack status…"))
         }
     }
 
@@ -110,11 +111,13 @@ struct ProjectOperationsView: View {
     @ViewBuilder private var recovery: some View {
         if let snapshot = model.status {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Apply-Journal").font(.headline)
+                Text(l("Apply-Journal", "Apply journal")).font(.headline)
                 if let state = snapshot.recovery {
                     if let lease = state.lease {
-                        Label(lease.blocks(at: Date()) ? "Lease belegt" : "Lease abgelaufen", systemImage: "lock")
-                        Text("\(lease.holder ?? "Inhaber unbekannt") · bis \(lease.expires_at ?? "unbekannt")")
+                        Label(lease.blocks(at: Date()) ? l("Lease belegt", "Lease held") : l("Lease abgelaufen", "Lease expired"), systemImage: "lock")
+                        let holder = lease.holder ?? l("Inhaber unbekannt", "Unknown holder")
+                        let expiry = lease.expires_at ?? l("unbekannt", "unknown")
+                        Text(l("\(holder) · bis \(expiry)", "\(holder) · until \(expiry)"))
                             .textSelection(.enabled)
                     }
                     if let journal = state.journal {
@@ -122,49 +125,49 @@ struct ProjectOperationsView: View {
                         Text([journal.mode, journal.status, journal.step].compactMap { $0 }.joined(separator: " · "))
                         if let reason = journal.error { warning(reason) }
                         HStack { actionButton(.resume); actionButton(.abort) }
-                    } else { Text("Kein offener Vorgang").foregroundStyle(.secondary) }
-                } else { warning("Journal und Lease konnten nicht ermittelt werden.") }
+                    } else { Text(l("Kein offener Vorgang", "No pending operation")).foregroundStyle(.secondary) }
+                } else { warning(l("Journal und Lease konnten nicht ermittelt werden.", "Could not determine journal and lease status.")) }
             }
         }
     }
 
     private func actionButton(_ action: StackOperation) -> some View {
-        Button(action.label) { confirmation = Confirmation(action: action, journalID: model.status?.recovery?.journal?.id) }
+        Button(action.label(l)) { confirmation = Confirmation(action: action, journalID: model.status?.recovery?.journal?.id) }
             .disabled(!model.allows(action)).accessibilityIdentifier("stack." + action.rawValue)
     }
 
     private func jobSection(_ operation: StackOperation) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Divider()
-            Text(operation.label).font(.headline)
+            Text(operation.label(l)).font(.headline)
             if let id = model.jobID {
-                Text("Job-ID · " + id).font(.body.monospaced()).textSelection(.enabled)
+                Text(l("Job-ID · ", "Job ID · ") + id).font(.body.monospaced()).textSelection(.enabled)
                     .accessibilityIdentifier("stack.job-id")
             }
             if let job = model.job {
                 let label = switch job.status {
-                case .queued: "In Warteschlange"
-                case .running: "Läuft"
-                case .succeeded: "Abgeschlossen"
-                case .failed: "Fehlgeschlagen"
+                case .queued: l("In Warteschlange", "Queued")
+                case .running: l("Läuft", "Running")
+                case .succeeded: l("Abgeschlossen", "Completed")
+                case .failed: l("Fehlgeschlagen", "Failed")
                 }
                 let lastKnown = model.operationError != nil && (job.status == .running || job.status == .queued)
-                Text(lastKnown ? "Letzter bekannter Stand · " + label : label).accessibilityIdentifier("stack.job-status")
+                Text(lastKnown ? l("Letzter bekannter Stand · ", "Last known status · ") + label : label).accessibilityIdentifier("stack.job-status")
                 if let progress = job.progress {
                     ProgressView(value: Double(progress.percent), total: 100) {
-                        Text(progress.label ?? "Fortschritt")
+                        Text(progress.label ?? l("Fortschritt", "Progress"))
                     } currentValueLabel: { Text("\(progress.percent) %") }
                 }
                 if !job.log.isEmpty {
-                    Text("Fortschrittslog").font(.subheadline.bold())
+                    Text(l("Fortschrittslog", "Progress log")).font(.subheadline.bold())
                     LazyVStack(alignment: .leading, spacing: 3) {
                         ForEach(Array(job.log.enumerated()), id: \.offset) { _, line in
                             Text(verbatim: line).font(.caption.monospaced()).textSelection(.enabled)
                         }
                     }
                 }
-            } else if model.busy { ProgressView("Auftrag wird geladen …").controlSize(.small) }
-            if let message = model.operationError { warning(message) }
+            } else if model.busy { ProgressView(l("Auftrag wird geladen …", "Loading job…")).controlSize(.small) }
+            if let message = model.operationError { warning(message.text(l)) }
         }
     }
 
@@ -185,30 +188,31 @@ struct ProjectOperationsView: View {
 }
 
 private extension StackOperation {
-    var label: String {
+    func label(_ l: NativeLanguage) -> String {
         switch self {
         case .up: "Up"
         case .apply: "Apply"
         case .down: "Down"
-        case .purge: "Stack entfernen …"
-        case .resume: "Journal fortsetzen"
-        case .abort: "Journal abbrechen"
+        case .purge: l("Stack entfernen …", "Remove stack…")
+        case .resume: l("Journal fortsetzen", "Resume journal")
+        case .abort: l("Journal abbrechen", "Abort journal")
         }
     }
 
-    var explanation: String {
+    func explanation(_ l: NativeLanguage) -> String {
         switch self {
-        case .up: "Fehlende Ressourcen anlegen und gestoppte VMs starten."
-        case .apply: "Den gewünschten Zustand aus hypernetwork.config.yaml anwenden."
-        case .down: "Die VMs des Stacks geordnet herunterfahren. Ihre Daten bleiben erhalten."
-        case .purge: "down --purge beendet die VMs sofort und löscht die verwalteten Ressourcen. VM-Daten gehen dabei verloren."
-        case .resume: "Den unterbrochenen Vorgang mit dem gespeicherten Modus und seinen ursprünglichen Optionen fortsetzen."
-        case .abort: "Das offene Journal verwerfen. Bereits ausgeführte Änderungen bleiben bestehen."
+        case .up: l("Fehlende Ressourcen anlegen und gestoppte VMs starten.", "Create missing resources and start stopped VMs.")
+        case .apply: l("Den gewünschten Zustand aus hypernetwork.config.yaml anwenden.", "Apply the desired state from hypernetwork.config.yaml.")
+        case .down: l("Die VMs des Stacks geordnet herunterfahren. Ihre Daten bleiben erhalten.", "Shut down the stack’s VMs gracefully and keep their data.")
+        case .purge: l("down --purge beendet die VMs sofort und löscht die verwalteten Ressourcen. VM-Daten gehen dabei verloren.", "down --purge immediately stops the VMs and deletes managed resources, including VM data.")
+        case .resume: l("Den unterbrochenen Vorgang mit dem gespeicherten Modus und seinen ursprünglichen Optionen fortsetzen.", "Resume the interrupted operation using its saved mode and original options.")
+        case .abort: l("Das offene Journal verwerfen. Bereits ausgeführte Änderungen bleiben bestehen.", "Discard the open journal. Changes already applied will be kept.")
         }
     }
 }
 
 private struct ConfirmStackOperation: View {
+    @Environment(\.language) private var l
     let action: StackOperation
     let project: String
     let journalID: String?
@@ -219,17 +223,17 @@ private struct ConfirmStackOperation: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(action.label + " · " + project).font(.title2.bold())
-            Text(action.explanation)
+            Text(action.label(l) + " · " + project).font(.title2.bold())
+            Text(action.explanation(l))
             if let journalID { Text("Journal " + journalID).font(.callout.monospaced()) }
             if [.up, .apply, .resume].contains(action) {
-                Toggle("Auch destruktive Änderungen zulassen (--force)", isOn: $force)
+                Toggle(l("Auch destruktive Änderungen zulassen (--force)", "Allow destructive changes (--force)"), isOn: $force)
             }
             HStack {
                 Spacer()
-                Button("Abbrechen") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(l("Abbrechen", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("stack.confirm.cancel")
-                Button(action == .purge ? "Endgültig entfernen" : action.label,
+                Button(action == .purge ? l("Endgültig entfernen", "Permanently remove") : action.label(l),
                        role: action == .purge || action == .abort || force ? .destructive : nil) { confirm(force) }
                     .disabled(!allowed).accessibilityIdentifier("stack.confirm.run")
             }
@@ -238,16 +242,16 @@ private struct ConfirmStackOperation: View {
 }
 
 extension StackStatus {
-    var phaseLabel: String {
+    func phaseLabel(_ l: NativeLanguage) -> String {
         switch inventory?.phase {
-        case "down": "Gestoppt"
-        case "running": "Läuft"
-        case "starting": "Startet"
-        case "stopping": "Stoppt"
-        case "reconciling": "Wird abgeglichen"
-        case "partial": "Läuft teilweise"
-        case "failed": "Fehlgeschlagen"
-        default: "Stackzustand unbekannt"
+        case "down": l("Gestoppt", "Stopped")
+        case "running": l("Läuft", "Running")
+        case "starting": l("Startet", "Starting")
+        case "stopping": l("Stoppt", "Stopping")
+        case "reconciling": l("Wird abgeglichen", "Reconciling")
+        case "partial": l("Läuft teilweise", "Partially running")
+        case "failed": l("Fehlgeschlagen", "Failed")
+        default: l("Stackzustand unbekannt", "Stack state unknown")
         }
     }
 }
