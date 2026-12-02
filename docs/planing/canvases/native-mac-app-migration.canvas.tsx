@@ -4,9 +4,9 @@ const repo = "https://github.com/frankhildebrandt/vzctl/blob/81ed86c010afa723391
 
 const github = "https://github.com/frankhildebrandt/vzctl";
 const results = [
-  { title: "VM-Liste bedienbar", tauri: 830, native: 613, unit: "ms" },
-  { title: "Speicher bei bedienbarer Liste", tauri: 170.21, native: 37.16, unit: "MiB" },
-  { title: "CPU bei 20 Logzeilen/s", tauri: 40.60, native: 26.45, unit: "% eines Kerns" },
+  { title: "VM-Liste bedienbar", tauri: 830, native: 613, beta: 794, unit: "ms" },
+  { title: "Speicher bei bedienbarer Liste", tauri: 170.21, native: 37.16, beta: 45.25, unit: "MiB" },
+  { title: "CPU bei 20 Logzeilen/s", tauri: 40.60, native: 26.45, beta: 24.58, unit: "% eines Kerns" },
 ];
 const issuesByPhase: Record<string, number[]> = {
   M0: [117],
@@ -92,8 +92,9 @@ const style = `
 .vz-mac-plan a {color:inherit;text-underline-offset:3px}
 .vz-mac-plan figure {margin:12px 0}
 .vz-mac-plan figcaption {font-weight:600}
-.vz-mac-plan .metric {display:grid;grid-template-columns:4rem minmax(40px,190px) auto;align-items:center;gap:8px;margin:3px 0}
+.vz-mac-plan .metric {display:grid;grid-template-columns:5rem minmax(40px,190px) auto;align-items:center;gap:8px;margin:3px 0}
 .vz-mac-plan .bar {height:7px;background:var(--chart-1,#3773ad);border-radius:4px}
+.vz-mac-plan .metric:last-of-type .bar {background:var(--chart-2,#38846d)}
 .vz-mac-plan .metric:first-of-type .bar {background:var(--muted-foreground,#80858a)}
 `;
 
@@ -108,14 +109,14 @@ export default function NativeMacMigrationCanvas() {
         <nav className="sources" aria-label="GitHub-Planung">
           <a href={github + "/milestone/9"}>Milestone NativeApp</a>
           <a href={github + "/issues/116"}>Epic #116</a>
-          <a href={github + "/issues/121"}>Projektbetrieb</a>
+          <a href={github + "/issues/124"}>Diagnose und Einstellungen</a>
           <a href={github + "/issues/122"}>VM-Verwaltung</a>
-          <a href={github + "/issues/125"}>VM-Terminal</a>
+          <a href={github + "/pull/150"}>Abgenommenes VM-Terminal</a>
           <a href={github + "/issues/126"}>Topologie</a>
         </nav>
       </header>
       <h2>Entscheidung für den nativen Ausbau</h2>
-      <p>Mit M1 sind die Betriebsansichten freigegeben. M2 hat X6 und xterm.js in signierten Mac-Fenstern bestätigt. Die produktive Anbindung von Editor und Terminal kann parallel zu den Betriebsansichten beginnen. Tauri bleibt die ausgelieferte App bis zur Paketabnahme.</p>
+      <p>Projektbetrieb, VM-Verwaltung, Diagnose und Terminal sind einzeln abgenommen. Der Editor speichert YAML und Layout im signierten Fenster. Die Beta-Prüfung verbindet diese Ansichten und prüft den Wechsel zwischen Tauri und SwiftUI. Tauri bleibt bis zur Paketabnahme die ausgelieferte App.</p>
       <p className="meta">Für M3 bis M6 sind weiterhin 23–39 Personentage veranschlagt. Die Web-Komponenten können übernommen werden. Der größte offene Prüfaufwand liegt bei den VM-Sitzungen, dem YAML-Rundlauf und dem Rückwechsel auf einem sauberen Test-Mac. Die Beobachtungszeit der Übergangsversion kommt hinzu.</p>
       <h2>Etappen und Abnahme</h2>
       {phases.map((phase, index) => (
@@ -145,7 +146,7 @@ export default function NativeMacMigrationCanvas() {
       {results.map(metric => (
         <figure key={metric.title}>
           <figcaption>{metric.title}</figcaption>
-          {([["Tauri", metric.tauri], ["SwiftUI", metric.native]] as const).map(([name, value]) => (
+          {([["Tauri", metric.tauri], ["SwiftUI M1", metric.native], ["Beta M5", metric.beta]] as const).map(([name, value]) => (
             <div className="metric" key={name}>
               <span>{name}</span>
               <span className="bar" aria-hidden="true" style={{width: (value / metric.tauri * 100) + "%"}} />
@@ -154,13 +155,29 @@ export default function NativeMacMigrationCanvas() {
           ))}
         </figure>
       ))}
-      <p className="meta">Median aus je fünf Prozessstarts mit warmen Dateicaches auf demselben M1 Pro. SwiftUI öffnet die VM-Liste direkt, Tauri startet im Dashboard. <a href={github + "/blob/b3c5f7e/docs/planing/native-app-m1-abnahme.md"}>Einzelwerte und Abnahme</a></p>
+      <p className="meta">Median aus je fünf Prozessstarts mit warmen Dateicaches auf demselben M1 Pro. Der M1-Prototyp öffnet die VM-Liste direkt. Tauri und die integrierte Beta starten im Dashboard. <a href={github + "/blob/b3c5f7e/docs/planing/native-app-m1-abnahme.md"}>Einzelwerte und Abnahme</a></p>
       <h2>M2 · X6 und xterm.js im signierten Fenster</h2>
       <p>Der X6-Knoten ließ sich von (64, 64) nach (144, 128) ziehen und blieb nach einem Fensterwechsel dort. Das zweite Fenster behielt seine eigene Position. Beide Werkzeuge liefen aus dem lokalen Bundle bei gesperrtem IP-Netz.</p>
-      <p>Zwei Terminals zeigten jeweils das Echo ihrer eigenen Tastatureingabe. Eine Größenänderung von 54 × 20 auf 62 × 24 erreichte Swift. Nach dem Schließen des zweiten Fensters war das erste weiterhin bedienbar. Der Test verwendete lokale Echo-Sitzungen. Die echten Helper-Sockets folgen in #125, das Speichern von YAML und Layout in #126. <a href={github + "/blob/01d67a2/docs/planing/native-app-m2-web-tools.md"}>Befunde und Reproduktion</a></p>
+      <p>Zwei Terminals zeigten jeweils das Echo ihrer eigenen Tastatureingabe. Eine Größenänderung von 54 × 20 auf 62 × 24 erreichte Swift. Nach dem Schließen des zweiten Fensters war das erste weiterhin bedienbar. Der Test verwendete lokale Echo-Sitzungen. <a href={github + "/blob/01d67a2/docs/planing/native-app-m2-web-tools.md"}>Befunde und Reproduktion</a></p>
       <h2>M3 · Ressourcenansichten abgenommen</h2>
       <p>Im signierten Fenster blieben gleichnamige Netze und die Docker-Inventare zweier Projekte getrennt. Das Abbrechen der Netzlöschung und des Tag-Ersatzes ließ beide Ressourcen bestehen. Ein bestätigter Rebake behielt beim Wechsel zur Netzansicht seine Job-ID. Nach der Rückkehr zeigte das Fenster das letzte Builder-Log und den erfolgreichen Abschluss.</p>
       <p className="meta">Der Test nutzte den echten Supervisor mit SQLite und Jobrunner. Docker und der Image-Bau liefen über einen kontrollierten Worker. <a href={github + "/blob/bc7c494/docs/planing/native-app-m3-ressourcen.md"}>Prüfschritte und Laboraufbau</a></p>
+      <h2>M3 · Projektbetrieb und Wiederaufnahme abgenommen</h2>
+      <p>Der Apply blieb auch nach dem Wechsel zum Dashboard bei derselben Job-ID. Eine aktive Lease sperrte Resume und Abort. Nach ihrem Ablauf zeigte die App den Resume-Fehler der geänderten Konfiguration. Der bestätigte Abort schloss das Journal. Eine in der App angelegte Projektdatei bestand <code>vzctl validate</code>. <a href={github + "/blob/1ed2be2/docs/planing/native-app-m3-abnahme.md"}>Bediennachweis mit Testdaten</a></p>
+      <h2>M3 · VM-Verwaltung am echten Gast</h2>
+      <p>Im zweiten Ubuntu-Labor bestätigte <code>nproc</code> nach einem Neustart den Wechsel von zwei auf drei vCPUs und zurück. Nach Live-Mount und Unmount blieb die Datei im bestehenden Mount lesbar. Die native App unterschied zwei gleichnamige VMs aus verschiedenen Projekten. <a href={github + "/pull/154"}>VM-Verwaltung und Dienstaktionen</a></p>
+      <h2>M4 · Konsole und Shell am echten Gast</h2>
+      <p>Die signierte Beta öffnete Konsole und Shell auf einem eigens geklonten Ubuntu-24.04-Gast. Unicode-Einfügen, Scrollback und Ctrl-P Ctrl-Q funktionierten. Nach dem Vergrößern meldete der Gast 104 statt 87 Spalten bei 19 Zeilen. Zwei Fenster konnten unabhängig arbeiten. Nach dem letzten Fenster waren alle Exec-Sockets freigegeben. <a href={github + "/pull/150"}>Implementierung und Abnahme</a></p>
+      <h2>M3 · Diagnose und Einstellungen</h2>
+      <p>Die signierte App wechselte Sprache und Theme in zwei Fenstern. Der Abbruch des Admin-Dialogs war im Fenster sichtbar. Der SQL-Fehler erschien genau einmal in der Historie. Die kopierte Diagnose enthielt den Secret-Testwert nicht. Rollen und Beschriftungen wurden über die macOS-Bedienungshilfen geprüft. Eine Hörprüfung mit VoiceOver steht aus. <a href={github + "/pull/151"}>Diagnose-Abnahme</a></p>
+      <h2>M4 · Topologie</h2>
+      <p>Der signierte Editor speicherte Netz und Firewall-Regel in einer gültigen Projektdatei. Kommentare, unbekannte Felder und Layout blieben erhalten. Schreibfehler in YAML und Layout ließen sich getrennt beheben. Auch nach zweimaligem direktem Wechsel von Debug zur Topologie waren Netz, Host und Verbindung im sichtbaren Ausschnitt. YAML und Layout blieben dabei bytegleich. <a href={github + "/pull/153"}>Editor-Abnahme</a></p>
+      <h2>M5 · Übernahme des Tauri-Profils</h2>
+      <p>Die laufende Tauri-App exportierte Projekte, Öffnungszeitpunkte, Sprache und Theme in eine JSON-Datei. Abbrechen ließ das Ziel unverändert. Die signierte Beta importierte die Datei über den Dateidialog. Eine erneute Übernahme bewahrte die native Sprachwahl und einen neu zugeordneten Ordner. Danach öffnete Tauri das Projekt mit seinem ursprünglichen Theme und seiner Sprache. <a href={github + "/pull/152"}>Profilexport</a> · <a href={github + "/pull/156"}>Import und Rückkehr</a></p>
+      <h2>M5 · Gemeinsame Beta im Test</h2>
+      <p>Die integrierte App startet im Dashboard. Eine offene Shell behielt ihren Scrollback über Images, Dashboard und Projekt hinweg. Zwei identische Container-IDs aus verschiedenen Projekten wurden im Fenster an die jeweilige Docker-VM geleitet. Die Tests verwendeten private Unix-Sockets mit simuliertem Gast. Beide Clients speicherten nacheinander je ein Netz. Die gemeinsame YAML bestand die CLI-Prüfung. Bei drei Clientwechseln blieb die Job-ID identisch. Der Worker erhielt genau einen Apply. <a href={github + "/pull/155"}>Integration und Prüfliste</a></p>
+      <p>Die neue Logansicht filtert nach Text und Stufe. Bei iwatch lässt sich die Historie nachladen, während neue Zeilen eintreffen. Details, Kopieren und Teilen verwenden die gewählte Zeile. <a href={github + "/pull/157"}>Fenstertest in Deutsch und Englisch</a></p>
+      <p className="meta">Bei 20 Logzeilen pro Sekunde nutzte die integrierte Beta im Median 24,58 % eines Kerns. Nach einem Supervisor-Neustart lief genau ein Stream wieder an. <a href={github + "/blob/17fa64b/docs/planing/native-app-beta-abnahme.md"}>Fünf Einzelmessungen und Testaufbau</a></p>
       <h2>Referenzen im Repository</h2>
       <nav className="sources" aria-label="Quellen">
         {sources.map(([name, path]) => <a href={repo + path} key={path}>{name}</a>)}
