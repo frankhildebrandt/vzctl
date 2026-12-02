@@ -108,7 +108,8 @@ export default function NativeMacMigrationCanvas() {
         <nav className="sources" aria-label="GitHub-Planung">
           <a href={github + "/milestone/9"}>Milestone NativeApp</a>
           <a href={github + "/issues/116"}>Epic #116</a>
-          <a href={github + "/issues/123"}>Betriebsansichten</a>
+          <a href={github + "/issues/121"}>Projektbetrieb</a>
+          <a href={github + "/issues/122"}>VM-Verwaltung</a>
           <a href={github + "/issues/125"}>VM-Terminal</a>
           <a href={github + "/issues/126"}>Topologie</a>
         </nav>
@@ -157,6 +158,9 @@ export default function NativeMacMigrationCanvas() {
       <h2>M2 · X6 und xterm.js im signierten Fenster</h2>
       <p>Der X6-Knoten ließ sich von (64, 64) nach (144, 128) ziehen und blieb nach einem Fensterwechsel dort. Das zweite Fenster behielt seine eigene Position. Beide Werkzeuge liefen aus dem lokalen Bundle bei gesperrtem IP-Netz.</p>
       <p>Zwei Terminals zeigten jeweils das Echo ihrer eigenen Tastatureingabe. Eine Größenänderung von 54 × 20 auf 62 × 24 erreichte Swift. Nach dem Schließen des zweiten Fensters war das erste weiterhin bedienbar. Der Test verwendete lokale Echo-Sitzungen. Die echten Helper-Sockets folgen in #125, das Speichern von YAML und Layout in #126. <a href={github + "/blob/01d67a2/docs/planing/native-app-m2-web-tools.md"}>Befunde und Reproduktion</a></p>
+      <h2>M3 · Ressourcenansichten abgenommen</h2>
+      <p>Im signierten Fenster blieben gleichnamige Netze und die Docker-Inventare zweier Projekte getrennt. Das Abbrechen der Netzlöschung und des Tag-Ersatzes ließ beide Ressourcen bestehen. Ein bestätigter Rebake behielt beim Wechsel zur Netzansicht seine Job-ID. Nach der Rückkehr zeigte das Fenster das letzte Builder-Log und den erfolgreichen Abschluss.</p>
+      <p className="meta">Der Test nutzte den echten Supervisor mit SQLite und Jobrunner. Docker und der Image-Bau liefen über einen kontrollierten Worker. <a href={github + "/blob/bc7c494/docs/planing/native-app-m3-ressourcen.md"}>Prüfschritte und Laboraufbau</a></p>
       <h2>Referenzen im Repository</h2>
       <nav className="sources" aria-label="Quellen">
         {sources.map(([name, path]) => <a href={repo + path} key={path}>{name}</a>)}
