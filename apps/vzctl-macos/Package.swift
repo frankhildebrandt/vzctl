@@ -13,5 +13,6 @@ let package = Package(
         .target(name: "SupervisorKit", dependencies: ["CHTTPTransport"]),
         .executableTarget(name: "VzctlMacApp", dependencies: ["SupervisorKit"]),
         .testTarget(name: "SupervisorKitTests", dependencies: ["SupervisorKit"]),
+        .testTarget(name: "VzctlMacAppTests", dependencies: ["VzctlMacApp", "SupervisorKit"]),
     ]
 )

@@ -18,6 +18,7 @@ private actor WindowAPI: ProjectAPI {
     var reads: [String] = []
     var attempts: [String: Int] = [:]
     private var streams: [String: [UUID: Stream.Continuation]] = [:]
+    var page: [GuestLogLine] = []
     private var snapshots: [String: [GuestLogLine]] = [:]
     private var delayed: Set<String> = []
     private var waiting: [String: CheckedContinuation<Void, Never>] = [:]
@@ -42,7 +43,7 @@ private actor WindowAPI: ProjectAPI {
         guard let vm = inventory.first(where: { $0.id == id && $0.present }) else {
             throw WindowTestFailure("inspect requested for missing VM")
         }
-        return VMInspection(vm: vm)
+        return VMInspection(vm: vm, journalUnits: ["z.service"])
     }
 
     func logSources(vmID: String) async throws -> [GuestLogSource] {
@@ -54,6 +55,16 @@ private actor WindowAPI: ProjectAPI {
     func logSnapshot(vmID: String, source: String) async throws -> [GuestLogLine] {
         try connected()
         return snapshots[vmID + "/" + source] ?? [record(1)]
+    }
+
+    func setPage(_ lines: [GuestLogLine]) { page = lines }
+
+    func olderLogLines(vmID: String, source: String, before: Int) async throws -> [GuestLogLine] {
+        let key = "page:\(vmID)/\(source)/\(before)"
+        reads.append(key)
+        await pause(key)
+        reads.append((Task.isCancelled ? "cancelled:" : "returned:") + key)
+        return page
     }
 
     func subscribeLogs(vmID: String, source: String,
@@ -242,4 +253,75 @@ private struct WindowTestFailure: Error {
     await api.publish(record(1, session: 2), to: key)
     try await waitFor("new publisher session") { model.lines.last?.session == 2 }
     #expect(model.lines.count == 400)
+}
+
+@MainActor @Test func historyPagesStayBoundedAndLiveKeepsReceiving() async throws {
+    let api = WindowAPI()
+    let model = ProjectWindowModel(api: api)
+    defer { model.close() }
+    let stream = firstVM + "/main"
+    await api.setSnapshot((101...500).map { record($0) }, for: stream)
+    model.start()
+    model.selectVM(firstVM)
+    try await waitFor("live snapshot") { model.canLoadOlder }
+
+    // One request despite repeated clicks. Its response overlaps the snapshot,
+    // repeats a row and includes a stale publisher session.
+    let page = "page:" + stream + "/101"
+    await api.setPage([record(7, session: 9)] + (1...101).map { record($0) } + [record(100)])
+    await api.delay(page)
+    model.loadOlder()
+    model.loadOlder()
+    try await waitFor("page request") { await api.suspended(page) }
+    await api.publish(record(501), to: stream)
+    try await waitFor("live advance during read") { model.lines.last?.index == 501 }
+    await api.release(page)
+    try await waitFor("older page visible") { model.history != nil }
+    #expect(model.displayedLines.compactMap(\.index) == Array(1...400))
+    #expect(await api.reads.filter { $0 == page }.count == 1)
+
+    await api.setPage([record(1)]) // Publisher ignores before=1.
+    model.loadOlder()
+    try await waitFor("no cursor progress") { model.historyState == .ready }
+    #expect(!model.canLoadOlder)
+    #expect(model.displayedLines.first?.index == 1)
+    model.returnToLive()
+    #expect(model.displayedLines.compactMap(\.index) == Array(102...501))
+    #expect(await api.attempts[stream] == 1)
+    model.selectSource("z.service")
+    try await waitFor("journald snapshot") { model.logState == .ready }
+    #expect(!model.canLoadOlder)
+}
+
+@MainActor @Test(arguments: ["source", "vm", "close", "reconnect"])
+func latePageCannotReplaceANewLogSelection(action: String) async throws {
+    let api = WindowAPI()
+    let model = ProjectWindowModel(api: api, pollInterval: .seconds(5), retryInterval: .milliseconds(10))
+    defer { model.close() }
+    model.start()
+    model.selectVM(firstVM)
+    try await waitFor("live") { model.canLoadOlder }
+    let page = "page:" + firstVM + "/main/1"
+    await api.delay(page)
+    await api.setPage([record(0)])
+    model.loadOlder()
+    try await waitFor("pending page") { await api.suspended(page) }
+    switch action {
+    case "source":
+        model.selectSource("other")
+    case "vm":
+        model.selectVM(secondVM)
+    case "reconnect":
+        await api.setOnline(false)
+        try await waitFor("offline") { if case .offline = model.logState { true } else { false } }
+        await api.setOnline(true)
+    default:
+        model.close()
+    }
+    if action != "close" { try await waitFor("replacement snapshot") { model.logState == .ready } }
+    await api.release(page)
+    try await waitFor("cancelled page returned") { await api.reads.contains("cancelled:" + page) }
+    #expect(model.historyState == .idle)
+    #expect(model.history == nil)
+    #expect(model.lines.map(\.index) == (action == "close" ? [] : [1]))
 }

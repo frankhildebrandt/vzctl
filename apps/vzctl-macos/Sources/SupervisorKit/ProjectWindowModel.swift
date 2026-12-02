@@ -20,6 +20,8 @@ public final class ProjectWindowModel {
     public private(set) var sources: [GuestLogSource] = []
     public private(set) var selectedSource: String?
     public private(set) var lines: [GuestLogLine] = []
+    public private(set) var history: [GuestLogLine]?
+    public private(set) var historyState: ProjectWindowState = .idle
     public private(set) var inventoryState: ProjectWindowState = .idle
     public private(set) var detailState: ProjectWindowState = .idle
     public private(set) var logState: ProjectWindowState = .idle
@@ -30,6 +32,8 @@ public final class ProjectWindowModel {
     @ObservationIgnored private var active = false
     @ObservationIgnored private var inventoryTask: Task<Void, Never>?
     @ObservationIgnored private var detailTask: Task<Void, Never>?
+    private var exhaustedCursor: GuestLogLine.ID?
+    @ObservationIgnored private var historyTask: Task<Void, Never>?
     @ObservationIgnored private var logTask: Task<Void, Never>?
     @ObservationIgnored private var streamID = UUID()
     @ObservationIgnored private var preferredSource: String?
@@ -109,6 +113,56 @@ public final class ProjectWindowModel {
         setSource(name)
     }
 
+    public var displayedLines: [GuestLogLine] { history ?? lines }
+
+    public var supportsLogHistory: Bool {
+        sources.first { $0.name == selectedSource }?.kind == .iwatch
+    }
+
+    public var canLoadOlder: Bool {
+        guard supportsLogHistory, logState == .ready, historyState != .loading,
+              let first = displayedLines.first, let index = first.index else { return false }
+        return index > 0 && first.id != exhaustedCursor
+    }
+
+    public func loadOlder() {
+        let window = displayedLines
+        guard canLoadOlder, let vmID = selectedVMID, let source = selectedSource,
+              let first = window.first, let before = first.index else { return }
+        historyState = .loading
+        historyTask = Task { [weak self, api] in
+            do {
+                let page = try await api.olderLogLines(vmID: vmID, source: source, before: before)
+                try Task.checkCancellation()
+                guard let self else { return }
+                // Publishers may ignore the cursor, overlap pages or restart their index.
+                var seen = Set(window.map(\.id))
+                let older = page.filter { line in
+                    guard line.session == first.session, let index = line.index, index >= 0, index < before
+                    else { return false }
+                    return seen.insert(line.id).inserted
+                }
+                if older.isEmpty {
+                    exhaustedCursor = first.id
+                } else {
+                    history = Array((older.suffix(100) + window).prefix(400))
+                }
+                historyState = .ready
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.historyState = ProjectWindowState(error: error)
+            }
+        }
+    }
+
+    public func returnToLive() {
+        historyTask?.cancel()
+        historyTask = nil
+        history = nil
+        exhaustedCursor = nil
+        historyState = .idle
+    }
+
     private func clearVMSelection() {
         detailTask?.cancel()
         detailTask = nil
@@ -170,8 +224,10 @@ public final class ProjectWindowModel {
                     try Task.checkCancellation()
                     self?.detailState = .ready
                     let journals = latest.supports("systemd") ? latest.journalUnits : []
-                    let names = Set(journals + published.map(\.name))
-                    self?.reconcileSources(names.sorted().map(GuestLogSource.init(name:)))
+                    let publishedNames = Set(published.map(\.name))
+                    let builtins = Set(journals).subtracting(publishedNames)
+                    let available = published + builtins.map { GuestLogSource(name: $0, kind: .journald) }
+                    self?.reconcileSources(available.sorted { $0.name < $1.name })
                 } catch {
                     guard !Task.isCancelled, self != nil else { return }
                     self?.detailState = ProjectWindowState(error: error)
@@ -183,8 +239,12 @@ public final class ProjectWindowModel {
     }
 
     private func reconcileSources(_ available: [GuestLogSource]) {
-        sources = available
         let current = preferredSource ?? selectedSource
+        if let old = sources.first(where: { $0.name == selectedSource }),
+           let new = available.first(where: { $0.name == old.name }), old.kind != new.kind {
+            endStream()
+        }
+        sources = available
         if let current, available.contains(where: { $0.name == current }) {
             setSource(current)
         } else {
@@ -193,6 +253,7 @@ public final class ProjectWindowModel {
     }
 
     private func endStream() {
+        returnToLive()
         streamID = UUID()
         logTask?.cancel()
         logTask = nil
@@ -243,6 +304,7 @@ public final class ProjectWindowModel {
     private func receive(snapshot: [GuestLogLine], generation: UUID) throws {
         try Task.checkCancellation()
         guard streamID == generation else { throw CancellationError() }
+        returnToLive()
         var seen = Set<GuestLogLine.ID>()
         lines = Array(snapshot.filter { seen.insert($0.id).inserted }.suffix(400))
         logState = .ready
