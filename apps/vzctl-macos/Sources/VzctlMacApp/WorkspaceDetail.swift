@@ -2,6 +2,7 @@ import SupervisorKit
 import SwiftUI
 
 struct WorkspaceDetail: View {
+    @Environment(\.language) private var l
     let model: ProjectWindowModel
 
     var body: some View {
@@ -10,19 +11,19 @@ struct WorkspaceDetail: View {
                 Button {
                     model.selectVM(nil)
                 } label: {
-                    Label("Zur VM-Liste", systemImage: "chevron.backward")
+                    Label(l("Zur VM-Liste", "Back to VMs"), systemImage: "chevron.backward")
                 }
                 .buttonStyle(.borderless)
                 .padding([.top, .horizontal], 20)
                 .accessibilityIdentifier("workspace.back")
                 vmDetail(vmID)
             } else {
-                Text("Virtuelle Maschinen")
+                Text(l("Virtuelle Maschinen", "Virtual machines"))
                     .font(.title2.bold())
                     .padding(20)
                 LoadStatus(state: model.inventoryState)
                 if model.vms.isEmpty && model.inventoryState == .ready {
-                    ContentUnavailableView("Keine virtuellen Maschinen", systemImage: "desktopcomputer")
+                    ContentUnavailableView(l("Keine virtuellen Maschinen", "No virtual machines"), systemImage: "desktopcomputer")
                 } else {
                     List(model.vms, id: \.id) { vm in
                         Button {
@@ -49,12 +50,12 @@ struct WorkspaceDetail: View {
     }
 
     private func stateLabel(_ vm: ProjectVM) -> String {
-        guard vm.present else { return "Noch nicht angelegt" }
+        guard vm.present else { return l("Noch nicht angelegt", "Not created") }
         switch vm.state {
-        case "running": return "Läuft"
-        case "starting": return "Startet"
-        case "stopped": return "Gestoppt"
-        case "failed": return "Fehlgeschlagen"
+        case "running": return l("Läuft", "Running")
+        case "starting": return l("Startet", "Starting")
+        case "stopped": return l("Gestoppt", "Stopped")
+        case "failed": return l("Fehlgeschlagen", "Failed")
         default: return vm.state
         }
     }
@@ -90,7 +91,7 @@ struct WorkspaceDetail: View {
         LoadStatus(state: model.detailState)
         Divider()
         HStack(spacing: 12) {
-            Text("Live-Logs").font(.headline)
+            Text(l("Live-Logs", "Live logs")).font(.headline)
             ScrollView(.horizontal) {
                 HStack {
                     ForEach(model.sources, id: \.id) { source in
@@ -110,11 +111,11 @@ struct WorkspaceDetail: View {
             LiveLogList(lines: model.lines)
         } else if model.detailState == .ready {
             if let vm, !vm.present {
-                ContentUnavailableView("VM ist noch nicht angelegt", systemImage: "desktopcomputer")
+                ContentUnavailableView(l("VM ist noch nicht angelegt", "VM has not been created"), systemImage: "desktopcomputer")
             } else if vm?.state == "stopped" {
-                ContentUnavailableView("VM ist gestoppt", systemImage: "pause.circle")
+                ContentUnavailableView(l("VM ist gestoppt", "VM is stopped"), systemImage: "pause.circle")
             } else {
-                ContentUnavailableView("Keine Logquelle verfügbar", systemImage: "text.alignleft")
+                ContentUnavailableView(l("Keine Logquelle verfügbar", "No log source available"), systemImage: "text.alignleft")
             }
         }
     }
@@ -146,6 +147,7 @@ private struct LiveLogList: View {
 }
 
 private struct LoadStatus: View {
+    @Environment(\.language) private var l
     let state: ProjectWindowState
 
     @ViewBuilder var body: some View {
@@ -154,13 +156,13 @@ private struct LoadStatus: View {
             EmptyView()
         case .loading:
             ProgressView().controlSize(.small).padding(.horizontal, 20).padding(.bottom, 8)
-                .accessibilityLabel("Wird geladen")
+                .accessibilityLabel(l("Wird geladen", "Loading"))
         case .offline(let message):
-            Label(message, systemImage: "bolt.horizontal.circle")
+            Label(l.message(message), systemImage: "bolt.horizontal.circle")
                 .padding(.horizontal, 20).padding(.bottom, 8)
                 .accessibilityIdentifier("workspace.offline")
         case .failed(let message):
-            Label(message, systemImage: "exclamationmark.triangle")
+            Label(l.message(message), systemImage: "exclamationmark.triangle")
                 .padding(.horizontal, 20).padding(.bottom, 8)
         }
     }

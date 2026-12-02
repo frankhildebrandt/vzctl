@@ -76,7 +76,7 @@ public struct SupervisorClient: Sendable {
                     contentType: contentType ?? (body == nil ? nil : "application/json")
                 )
                 try Task.checkCancellation()
-                return try Self.interpret(response)
+                return try Self.interpret(response, doctorReport: method == .get && path == "/v1/doctor")
             } catch {
                 guard method == .get else { throw error }
                 try await Self.waitToRetry(error, after: &retries)
@@ -123,7 +123,7 @@ public struct SupervisorClient: Sendable {
         try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed])
     }
 
-    private static func interpret(_ response: HTTPResponse) throws -> SupervisorResponse {
+    private static func interpret(_ response: HTTPResponse, doctorReport: Bool) throws -> SupervisorResponse {
         let status = response.status
         let mime = response.contentType?.components(separatedBy: ";").first?
             .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -142,6 +142,9 @@ public struct SupervisorClient: Sendable {
         }
         let exit = fields["exit_code"] as? Int
         let cliStatus = fields["status"] as? String
+        // Failed checks are the result of a Doctor run. Preserve them for remediation.
+        if doctorReport, success, isJSON, fields["command"] as? String == "doctor",
+           fields["checks"] is [[String: Any]] { return .json(response.body) }
         if !success || cliStatus == "fail" || (exit ?? 0) != 0 {
             let error = fields["error"] as? [String: Any]
             let code = error?["code"] as? String ?? (success ? "cli_failed" : "http_\(status)")
