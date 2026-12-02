@@ -1,0 +1,26 @@
+# vzctl Native Beta
+
+Die SwiftUI-App läuft ab macOS 26. Jedes Fenster fragt die Version des Supervisors ab. Der Beta-Client hat die eigene Bundle-ID `dev.vzctl.ui.native-beta` und kann neben Tauri geöffnet werden.
+
+## Bauen und starten
+
+Ab Repository-Stamm mit der Swift-6.2-Toolchain oder neuer ausführen.
+
+```sh
+swift test --package-path apps/vzctl-macos -Xswiftc -warnings-as-errors
+apps/vzctl-macos/build-app.sh
+open 'apps/vzctl-macos/.build/vzctl Native Beta.app'
+```
+
+Das Skript baut ein lokal signiertes Release-Bundle. SwiftPM und die mit dem macOS-SDK ausgelieferte libcurl genügen. Für den Standardstart muss der Supervisor seinen Unix-Socket unter `~/Library/Application Support/vzctl/api.sock` anbieten.
+
+## Im Labor verwenden
+
+Das [Referenzlabor](https://github.com/frankhildebrandt/vzctl/blob/81e6b43/docs/planing/native-app-labor.md) hat eigene Sockets. Einer neuen App-Instanz lässt sich der vom Labor ausgegebene Pfad direkt mitgeben.
+
+```sh
+open -n --env "VZCTL_STATE_DIR=$lab/state" --env "VZCTL_API_LISTEN=unix:$lab/state/api.sock" \
+  'apps/vzctl-macos/.build/vzctl Native Beta.app'
+```
+
+Bei Loopback-TCP `VZCTL_API_LISTEN=tcp:127.0.0.1:PORT` und dasselbe `VZCTL_STATE_DIR` wie beim Supervisor setzen. Das dortige `api.token` authentifiziert die Verbindung. Das [REST-Protokoll](../../docs/specs/supervisor-rest-v1.md) beschreibt Antworten, Jobs und Ereignisse.
