@@ -1,6 +1,12 @@
 # vzctl Native Beta
 
-Die SwiftUI-App läuft ab macOS 26. Ihre Startansicht zeigt die VMs des Hosts. In der Seitenleiste lässt sich ein registriertes Projekt auswählen. **Ablage → Projektordner öffnen** öffnet einen Stack aus seinem Ordner. Jedes Fenster verwaltet seine VM, die Logquelle und deren Verbindung. **⌘N** öffnet ein weiteres Fenster. Über die Info-Schaltfläche lässt sich die Supervisor-Version prüfen.
+Die SwiftUI-App läuft ab macOS 26. Das Dashboard zeigt registrierte Projekte mit Stack- und Dienstzustand. **Projekt anlegen** schreibt eine `hypernetwork.config.yaml` in einen neuen Unterordner und registriert diesen beim Supervisor. **Ablage → Projektordner öffnen** öffnet vorhandene Stacks.
+
+Ein Projekt in der Seitenleiste öffnet den Betrieb. **Plan** zeigt die geplanten Aktionen, **Diff** zusätzlich deren Gründe. Beide lesen den Maßnahmenplan über den REST-Endpunkt `/diff`. **Up**, **Apply** und **Down** zeigen vor dem Start den betroffenen Stack. **Stack entfernen** führt nach Bestätigung `down --purge` aus.
+
+Die Job-ID, der letzte Fortschritt und das Log bleiben beim Wechsel zwischen Projekten, VM-Ansicht und Fenstern erhalten. Nach Verbindungsverlust fragt die App denselben Job erneut ab. Bei verlorenem Startbeleg oder entferntem Job zeigt sie den unklaren Ausgang. Das Apply-Journal kommt aus dem Supervisor und ist auch nach einem App-Neustart verfügbar. Eine aktive oder unlesbare Lease sperrt die Recovery. Fortsetzen und Abbrechen haben eigene Bestätigungen.
+
+**Alle VMs** öffnet das Host-Inventar, **Virtuelle Maschinen** unter einem Projekt dessen VM-Liste. Jedes Fenster verwaltet seine VM und Logquelle. **⌘N** öffnet ein weiteres Fenster.
 
 Der Beta-Client hat die eigene Bundle-ID `dev.vzctl.ui.native-beta` und kann neben Tauri geöffnet werden.
 
@@ -31,3 +37,5 @@ open -n --env "VZCTL_STATE_DIR=$lab/state" --env "VZCTL_API_LISTEN=unix:$lab/sta
 ```
 
 Bei Loopback-TCP `VZCTL_API_LISTEN=tcp:127.0.0.1:PORT` und dasselbe `VZCTL_STATE_DIR` wie beim Supervisor setzen. Das dortige `api.token` authentifiziert die Verbindung. Das [REST-Protokoll](../../docs/specs/supervisor-rest-v1.md) beschreibt Antworten, Jobs und Ereignisse.
+
+Der reproduzierbare [M3-App-Test](../../docs/planing/native-app-m3-abnahme.md) prüft Projektanlage, Navigation während Apply und Journal-Recovery in einem eigenen Labor.

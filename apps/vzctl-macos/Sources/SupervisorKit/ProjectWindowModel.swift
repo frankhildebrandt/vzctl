@@ -28,6 +28,7 @@ public final class ProjectWindowModel {
     private let pollInterval: Duration
     private let retryInterval: Duration
     @ObservationIgnored private var active = false
+    @ObservationIgnored private var loadsVMs = true
     @ObservationIgnored private var inventoryTask: Task<Void, Never>?
     @ObservationIgnored private var detailTask: Task<Void, Never>?
     @ObservationIgnored private var logTask: Task<Void, Never>?
@@ -45,9 +46,10 @@ public final class ProjectWindowModel {
         self.retryInterval = retryInterval
     }
 
-    public func start() {
+    public func start(loadVMs: Bool = true) {
         guard !active else { return }
         active = true
+        loadsVMs = loadVMs
         refresh()
     }
 
@@ -68,7 +70,9 @@ public final class ProjectWindowModel {
         }
     }
 
-    public func openProject(folder: URL) {
+    public func openProject(folder: URL, loadVMs: Bool = true,
+                            onOpen: ((SupervisorProject) -> Void)? = nil,
+                            onError: ((any Error) -> Void)? = nil) {
         guard active else { return }
         inventoryTask?.cancel()
         clearVMSelection()
@@ -79,17 +83,20 @@ public final class ProjectWindowModel {
                 // actions invoke it, including after an ambiguous interruption.
                 let project = try await api.openProject(folder: folder)
                 try Task.checkCancellation()
-                self?.selectProject(project)
+                self?.selectProject(project, loadVMs: loadVMs)
+                onOpen?(project)
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.inventoryState = ProjectWindowState(error: error)
+                onError?(error)
             }
         }
     }
 
-    public func selectProject(_ project: SupervisorProject?) {
+    public func selectProject(_ project: SupervisorProject?, loadVMs: Bool = true) {
         guard active else { return }
         clearVMSelection()
+        loadsVMs = loadVMs
         selectedProject = project
         vms = []
         loadInventory()
@@ -124,19 +131,21 @@ public final class ProjectWindowModel {
     private func loadInventory() {
         inventoryTask?.cancel()
         inventoryState = .loading
-        inventoryTask = Task { [weak self, api, selectedProject, pollInterval, retryInterval] in
+        inventoryTask = Task { [weak self, api, selectedProject, loadsVMs, pollInterval, retryInterval] in
             while !Task.isCancelled {
                 var interval = pollInterval
                 do {
                     async let registry = api.listProjects()
-                    let rows = try await api.listVMs(project: selectedProject)
-                    try Task.checkCancellation()
-                    guard self != nil else { return }
-                    self?.vms = rows
-                    self?.inventoryState = .ready
+                    if loadsVMs {
+                        let rows = try await api.listVMs(project: selectedProject)
+                        try Task.checkCancellation()
+                        self?.vms = rows
+                    }
                     let entries = try await registry
                     try Task.checkCancellation()
+                    guard self != nil else { return }
                     self?.projects = entries
+                    self?.inventoryState = .ready
                 } catch {
                     guard !Task.isCancelled, self != nil else { return }
                     self?.inventoryState = ProjectWindowState(error: error)
