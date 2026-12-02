@@ -160,7 +160,7 @@ public final class ProjectWindowModel {
                 historyState = .ready
             } catch {
                 guard !Task.isCancelled else { return }
-                self?.historyState = ProjectWindowState(error: error)
+                self?.failure(error, operation: .liveLogs, state: \.historyState)
             }
         }
     }
