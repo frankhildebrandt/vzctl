@@ -107,6 +107,10 @@ jobs:
       - name: UI lint
         run: npm --prefix apps/vzctl-ui run lint
 
+      - name: Build signed native beta with local WebKit assets
+        timeout-minutes: 5
+        run: apps/vzctl-macos/build-app.sh
+
       - name: Tauri clippy and tests
         timeout-minutes: 15
         env:

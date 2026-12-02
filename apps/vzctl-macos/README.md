@@ -12,11 +12,14 @@ Ab Repository-Stamm mit der Swift-6.2-Toolchain oder neuer ausführen.
 
 ```sh
 swift test --package-path apps/vzctl-macos -Xswiftc -warnings-as-errors
+npm ci --prefix apps/vzctl-ui
 apps/vzctl-macos/build-app.sh
 open 'apps/vzctl-macos/.build/vzctl Native Beta.app'
 ```
 
-Das Skript baut ein lokal signiertes Release-Bundle. SwiftPM und die mit dem macOS-SDK ausgelieferte libcurl genügen. Für den Standardstart muss der Supervisor seinen Unix-Socket unter `~/Library/Application Support/vzctl/api.sock` anbieten.
+Das Skript baut ein lokal signiertes Release-Bundle. SwiftPM verwendet die libcurl des macOS-SDK. Node baut die lokalen Web-Werkzeuge aus dem eingecheckten npm-Lockfile. Für den Standardstart muss der Supervisor seinen Unix-Socket unter `~/Library/Application Support/vzctl/api.sock` anbieten.
+
+**Werkzeuge → Web-Werkzeuge öffnen** (⌘⌥T) öffnet ein Testfenster mit X6 und xterm.js. Der Graph enthält einen verschiebbaren Knoten. Das Terminal gibt Eingaben lokal zurück. Jedes Werkzeugfenster hat eigene Sitzungen. Beide Werkzeuge funktionieren auch ohne Supervisor.
 
 ## Im Labor verwenden
 

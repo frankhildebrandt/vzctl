@@ -11,7 +11,9 @@ let package = Package(
     targets: [
         .target(name: "CHTTPTransport", linkerSettings: [.linkedLibrary("curl")]),
         .target(name: "SupervisorKit", dependencies: ["CHTTPTransport"]),
-        .executableTarget(name: "VzctlMacApp", dependencies: ["SupervisorKit"]),
+        .target(name: "NativeToolsKit"),
+        .executableTarget(name: "VzctlMacApp", dependencies: ["SupervisorKit", "NativeToolsKit"]),
         .testTarget(name: "SupervisorKitTests", dependencies: ["SupervisorKit"]),
+        .testTarget(name: "NativeToolsKitTests", dependencies: ["NativeToolsKit"]),
     ]
 )
