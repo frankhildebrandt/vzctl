@@ -87,23 +87,36 @@ private struct Attachment: Decodable {
     let vm_id: String?
     let project: String?
 }
-private struct NetSnapshot: Decodable {
+private struct NetRows: Decodable {
     let networks: [Net]
-    let attachments: [Attachment]
-    enum CodingKeys: CodingKey { case networks, attachments }
+    enum CodingKeys: CodingKey { case networks }
     init(from decoder: any Decoder) throws {
         if (try? decoder.unkeyedContainer()) != nil {
             networks = try [Net](from: decoder)
-            attachments = []
         } else {
             let obj = try decoder.container(keyedBy: CodingKeys.self)
             networks = try obj.decode([Net].self, forKey: .networks)
-            attachments = try obj.decodeIfPresent([Attachment].self, forKey: .attachments) ?? []
         }
     }
 }
 
+private struct NetSnapshot: Decodable {
+    let networks: [Net]
+    let attachments: [Attachment]
+    enum CodingKeys: CodingKey { case attachments }
+
+    init(from decoder: any Decoder) throws {
+        networks = try NetRows(from: decoder).networks
+        let obj = try? decoder.container(keyedBy: CodingKeys.self)
+        attachments = try obj?.decodeIfPresent([Attachment].self, forKey: .attachments) ?? []
+    }
+}
+
 extension SupervisorClient {
+    func networkCount() async throws -> Int {
+        try await get("/v1/nets", as: NetRows.self).networks.count
+    }
+
     private func runtimeProject(for project: SupervisorProject) async throws -> String {
         struct Status: Decodable {
             struct Sections: Decodable {

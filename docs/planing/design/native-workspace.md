@@ -1,0 +1,26 @@
+# Gestaltung des nativen Projektfensters
+
+Im täglichen Betrieb braucht man zuerst den Projektnamen, den Zustand des Stacks und den Fortschritt des letzten Befehls. ImageGen hat dafür eine dunkle Arbeitsfläche mit violettem Akzent und einem Stapelsymbol vorgeschlagen. Das Motiv verbindet Dashboard, Projektnavigation und Betrieb. Im hellen Modus trägt ein dunkleres Violett dieselbe Bedeutung.
+
+| Entwurf | Aus der App |
+| --- | --- |
+| [Designboard mit den drei Anmerkungen von ImageGen](native-workspace-konzept.png) | [Projektbetrieb, dunkel](native-betrieb-dunkel.png) · [Dashboard, hell](native-dashboard-hell.png) |
+
+## Was die Gestaltung beim Arbeiten verändert
+
+- **Projekt erkennen.** Der Name steht über den Werkzeugen in der Seitenleiste. Im Arbeitsbereich stehen Name und Ordnerpfad zusammen. Auf dem Dashboard öffnet die ganze Projektzeile das Projekt. Der sekundäre Knopf zum Vergessen hat eine eigene Bestätigung.
+- **Die passende Aktion wählen.** Plan und Diff stehen als lesende Befehle zusammen. Apply erhält den Akzent. Down und „Stack entfernen …“ erklären ihre jeweilige Wirkung vor dem Ausführen. Ein gestoppter Stack erhält ein Pausensymbol und die Beschriftung „Gestoppt“.
+- **Einen Auftrag verfolgen.** Schritt, Prozentwert und Log stehen zusammen, vor der VM-Liste und den Ingress-Adressen. Ein Fensterwechsel kann den laufenden Auftrag wieder anzeigen. Die Daten stammen aus dem bestehenden Supervisor. Bei 725 Punkten Fensterbreite rücken Aktionen in zwei Zeilen und Dashboard-Kacheln in zwei Spalten.
+
+## Die Ansichten nachstellen
+
+`python3 scripts/native-app-lab/render-design.py /private/tmp/vz-design-bilder` rendert die SwiftUI-Ansichten für Dashboard und Betrieb in Hell und Dunkel bei 1100 und 725 Punkten Breite. Ein privater Test-Supervisor liefert reproduzierbare Zustände. Die AppKit-Fenster bleiben für diesen Bildtest unsichtbar. Die beiden Bilder oben zeigen Fensterinhalte bei 1100 × 730 Punkten.
+
+<details>
+<summary>Originalbriefing für das integrierte ImageGen</summary>
+
+Use case: ui-mockup. Design a genuinely distinctive, shippable native macOS 26 interface for "vzctl", a local hypervisor and declarative DevStack workbench for developers. You are the product designer. Choose a coherent visual direction yourself for an app that is currently a plain list of grey buttons. The app manages local projects (YAML), virtual machines, networks, images, jobs, diagnostics, consoles and terminals. A user opens a project, runs Plan or Diff, then Apply, and watches its progress and log. They must immediately recognize which project is selected, whether its VMs are running or stopped, and whether an operation needs intervention. A stopped project is a normal state. Destructive operations require confirmation. Audience: daily Mac user who likes useful density, precise typography, keyboard navigation and considered visual details.
+
+Deliver one high-fidelity landscape design board. Most of the image is ONE front-facing macOS app window with readable German UI in the selected project's "Betrieb" screen, shown in your chosen appearance. Preserve recognizable native macOS window chrome, a compact contextual sidebar (vzctl brand -> Dashboard at top, selected project "edge-dmz", project tools, Settings at bottom), and clear hierarchy. Show a credible project title and path, stack status, safe/read-only commands Plan and Diff, lifecycle actions Up, Apply, Down, a visible running job with percentage and a few lines of monospaced log. Find an elegant way to demote dangerous "Purge" yet keep it discoverable. Keep everything legible and realistically implementable with SwiftUI, system symbols and flat/native shapes. Data and labels should be useful; no invented metrics or sparklines, slogans, fake notifications, sci-fi graphics, background photography, or marketing. A second dashboard layout does not need to be drawn. Outside the app frame, along the bottom of the design board, include exactly three short German designer annotations, giving your visual and usability rationale for your specific choices. These are design notes outside the product. Give the app a recognizable visual signature and offer a practical direction that also translates to light/dark appearance.
+
+</details>

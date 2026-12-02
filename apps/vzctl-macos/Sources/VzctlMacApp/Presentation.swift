@@ -15,15 +15,6 @@ extension NativeTheme {
         }
     }
 
-    var tint: Color? {
-        switch self {
-        case .crt: .green
-        case .hotPink: .pink
-        case .businessGray: .gray
-        default: nil
-        }
-    }
-
     func label(_ l: NativeLanguage) -> String {
         switch self {
         case .system: l("Systemstandard", "System default")

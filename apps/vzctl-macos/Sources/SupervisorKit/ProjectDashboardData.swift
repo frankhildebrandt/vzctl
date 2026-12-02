@@ -5,6 +5,7 @@ public struct DashboardCounts: Sendable {
         public let total, active: Int
     }
     public let machines: Result<Machines, any Error>
+    public let networks: Result<Int, any Error>
     public let images: Result<Int, any Error>
 }
 
@@ -41,7 +42,8 @@ extension SupervisorClient {
         async let images = dashboardResult {
             try await get("/v1/images", as: ImageInventory.self).images.count
         }
-        return await DashboardCounts(machines: machines, images: images)
+        async let networks = dashboardResult { try await networkCount() }
+        return await DashboardCounts(machines: machines, networks: networks, images: images)
     }
 
     public func forgetProject(_ project: SupervisorProject) async throws {
