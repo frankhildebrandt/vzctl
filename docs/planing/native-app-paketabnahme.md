@@ -12,3 +12,9 @@ Am 2. Dezember 2026 prüfte ein frischer GitHub-Runner mit macOS 26.7.2 (25G332)
 Die Apps und Binärdateien wurden für diesen Lauf ad hoc signiert. Die PKGs waren unsigniert. Developer-ID-Signierung und Notarisierung bleiben unter #108 offen. Der produktive Standardwechsel unter #129 wartet auf die Beta-Freigabe in #128. Dieser Lauf belegt den Wechsel beider Oberflächen innerhalb derselben Paketversion.
 
 Im [CI-Artefakt](https://github.com/frankhildebrandt/vzctl/actions/runs/46989243389/artifacts/15665731122) liegen sechs Pakete, Prüfsummen und die Installationsprotokolle. GitHub bewahrt dieses Artefakt bis zum 9. Dezember 2026 auf. Der [Testablauf im Repository](https://github.com/frankhildebrandt/vzctl/blob/2ae5a0b/scripts/smoke-package-runner.sh) ist reproduzierbar.
+
+## Übernahme bestehender Projekte aus veröffentlichten Versionen
+
+Am 3. Dezember wurden die veröffentlichten Tauri-Pakete `v0.2.0-alpha3` und `v0.3.0-alpha4` anhand ihrer SHA-256-Summen geprüft. Für jeden Lauf registrierte der aus dem Originalpaket entpackte Supervisor zwei Projekte in einer privaten Datenbank. Nach dem Beenden öffnete der neue Supervisor dieselbe Datenbank. In beiden Läufen blieben IDs, Namen, Pfade und Öffnungszeitpunkte identisch. Beide YAML-Dateien und beide Diagramme waren über die API und im Dateisystem bytegleich. Eine geänderte YAML, ein vertauschtes Diagramm und eine entfernte Registrierung führten im Gegentest zum erwarteten Fehler.
+
+Der Prozesswechsel wurde lokal ohne Paketinstallation geprüft. Die Installerhooks für beide historischen Ausgangsversionen, den Wechsel zur nativen App und den Rückwechsel zu Tauri prüft ein eigener GitHub-Lauf. [Upgrade-PR](https://github.com/frankhildebrandt/vzctl/pull/169) · [Installationslauf](https://github.com/frankhildebrandt/vzctl/actions/runs/46997154740)
