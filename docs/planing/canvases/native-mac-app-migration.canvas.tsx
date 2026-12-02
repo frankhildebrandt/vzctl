@@ -1,0 +1,131 @@
+import * as React from "react";
+
+const repo = "https://github.com/frankhildebrandt/vzctl/blob/81ed86c010afa723391684d9b2593467203d87e5/";
+
+const github = "https://github.com/frankhildebrandt/vzctl";
+const issuesByPhase: Record<string, number[]> = {
+  M0: [117],
+  M1: [118, 119],
+  M2: [120],
+  M3: [121, 122, 123, 124],
+  M4: [125, 126],
+  M5: [127, 128],
+  M6: [129, 130],
+};
+
+const phases = [
+  {
+    id: "M0", title: "Referenz und Testlabor", days: "2–3", needs: "Start",
+    build: "Jede Route, jeden Projekt-Tab und alle 13 Tauri-Kommandos einer Funktion und einem Abnahmetest zuordnen. Mit einer Kopie von examples/edge-dmz, eigenem State-Verzeichnis und Test-Supervisor arbeiten.",
+    check: "Die heutige App liefert Referenzwerte für Kaltstart bis zur bedienbaren VM-Liste, RAM inklusive WebKit-Prozessen und CPU bei Live-Logs. Auf demselben Mac jeweils fünf Läufe erfassen. Gestoppte Nutzer-VMs bleiben für alle Tests gestoppt.",
+    result: "Funktionsmatrix, reproduzierbare Testdaten und Messprotokoll für beide Clients.",
+  },
+  {
+    id: "M1", title: "Erster nativer Bedienablauf", days: "5–8", needs: "M0",
+    build: "Vorgeschlagener Ort: apps/vzctl-macos/. Eine separat installierbare SwiftUI-App öffnet einen Projektordner, listet seine VMs und zeigt Live-Logs. Ein Swift-Client kapselt REST über api.sock, Loopback-TCP mit Bearer-Token und Ereignisströme.",
+    check: "projekt/vm bleibt im URL-Pfad korrekt kodiert. Nach einem Neustart des Test-Supervisors lädt die App den aktuellen Zustand und setzt den Stream einmal fort. Zwei Fenster behalten ihre eigene VM-Auswahl. Startzeit und RAM mit M0 vergleichen.",
+    result: "Entscheidung über die Portierung der Betriebsansichten. Voraussetzung sind der vollständige Bedienablauf und ein erklärbarer Ressourcenverbrauch.",
+  },
+  {
+    id: "M2", title: "Web-Komponenten im nativen Fenster erproben", days: "3–5", needs: "M1",
+    build: "X6 und xterm.js als lokale Web-Bundles in zwei WKWebViews laden. Tauri-Aufrufe hinter typisierten Adaptern bündeln. Swift prüft Nachrichtentyp, Herkunft und zugehöriges Projekt oder Terminal. Zugangstoken liegen im Host.",
+    check: "Einen Knoten verschieben und nach Fensterwechsel wiederfinden. Im Terminal Eingabe, Resize und Ausgabe prüfen. Nach Schließen des Fensters sind Streams und Sitzungen freigegeben. Unbekannte Nachrichten werden abgewiesen.",
+    result: "Entscheidung über beide Einbettungen einzeln. Scheitert eine, bleibt die betreffende Funktion im Tauri-Client, bis ein Ersatz separat bewertet ist.",
+  },
+  {
+    id: "M3", title: "Projektbetrieb und Host-Verwaltung", days: "8–13", needs: "M1 · nach Entscheidung",
+    build: "Dashboard, Projekte, VM-Details, Dienste, Mounts, Netze, Container, Images, Doctor, Debug und Fehlerhistorie in SwiftUI umsetzen. Plan, Diff, Apply, Down und Wiederaufnahme nutzen die bestehenden Supervisor-Jobs. Einstellungen, Sprache und kontextuelle Sidebar mitführen.",
+    check: "Apply im Testprojekt einmal starten, Ansicht wechseln, Fortschritt und Ergebnis derselben Job-ID wiederfinden. Unterbrochenen Lauf fortsetzen oder abbrechen. Löschen und Purge verlangen Bestätigung. Gestoppte VMs erscheinen neutral, ein ausgefallener Dienst einer laufenden VM als Fehler.",
+    result: "Jeder native Betriebsablauf ist mit seiner Referenz aus M0 abgeglichen, einschließlich Admin-Dialogen, DE/EN und Tastaturbedienung.",
+  },
+  {
+    id: "M4", title: "Terminal und Topologie vervollständigen", days: "8–14", needs: "M2 · parallel zu M3 möglich",
+    build: "Swift verwaltet Console-UDS und Exec-TTY mit Resize, Detach und Sitzungsende. X6 behält Auswahl, Palette, Verbindungen, Firewall-Regeln und Layout. Der Editor schreibt fachliche Änderungen über die Stack-API in hypernetwork.config.yaml, das Layout in .vzctl/diagram.json.",
+    check: "Console und Exec getrennt prüfen, einschließlich Ctrl-P Ctrl-Q, Scrollback und erneutem Öffnen. Projekt mit Kommentaren und unbekannten YAML-Feldern bearbeiten und mit vzctl validate prüfen. Bei Schreibfehler bleiben die Änderungen zur Wiederholung erhalten. Fit View nach Hintergrundwechsel mit sichtbaren Knoten prüfen.",
+    result: "Beide Werkzeuge bestehen ihre bisherigen Fachtests und einen Test im installierten Mac-Fenster.",
+  },
+  {
+    id: "M5", title: "Beta, Datenübernahme und Rückweg", days: "4–7", needs: "M3 + M4",
+    build: "Beta mit eigener Bundle-ID neben Tauri installieren. Die bisherige App exportiert auf Wunsch zuletzt geöffnete Projekte, Sprache und Theme aus ihrem Web-Speicher. Swift importiert die Werte einmalig und wiederholbar. Beide Clients lesen dieselben Projektdateien.",
+    check: "Upgrade mit bestehenden sowie fehlenden Einstellungen prüfen. Dasselbe Projekt abwechselnd in beiden Clients öffnen und speichern. Zur Tauri-App zurückwechseln und einen gestarteten Job über den Supervisor wiederfinden. Alle Zeilen der M0-Matrix erhalten einen Abnahmebeleg oder eine explizite Entscheidung.",
+    result: "Freigabe für den Wechsel, sobald Bedienabläufe, Datenübernahme und Rückkehr zur bisherigen App im Testlabor funktionieren.",
+  },
+  {
+    id: "M6", title: "Als Standard ausliefern", days: "3–5", needs: "M5",
+    build: "make package auf das native App-Bundle umstellen. Produktname, produktive Bundle-ID dev.vzctl.ui, Lizenzhinweise, Installationspfad und CLI-Artefakte prüfen. Die zuletzt kompatible Tauri-App für eine Übergangsversion als Rückfallpaket vorhalten.",
+    check: "Auf einem sauberen macOS-26-System DMG-Erststart und PKG-Installation prüfen, auf einem bestehenden System Update und Rückwechsel. Signatur und gegebenenfalls Notarisierung nach Releaseprofil prüfen. Supervisor, Helpers und CLI bestehen ihren bisherigen Pakettest.",
+    result: "Tauri nach erfolgreicher Übergangsversion aus dem Standard-Build entfernen. Die Web-Builds und Tests für X6 und xterm.js laufen weiter.",
+  },
+];
+
+const sources = [
+  ["UI-Routen", "apps/vzctl-ui/src/routes.tsx"],
+  ["Tauri-Kommandos", "apps/vzctl-ui/src-tauri/src/lib.rs"],
+  ["REST und Ereignisse", "docs/specs/supervisor-rest-v1.md"],
+  ["Terminaltransport", "apps/vzctl-ui/src-tauri/src/terminal.rs"],
+  ["Projektdateien", "apps/vzctl-ui/src/features/persistence/projectIo.ts"],
+  ["WebKit-Abnahme", "docs/planing/ui-native-rendering-2026-10-20.md"],
+  ["Apply-Abnahme", "docs/planing/ui-native-apply-2026-10-20.md"],
+  ["Paketbau", "scripts/package-macos.sh"],
+];
+
+const style = `
+.vz-mac-plan {font: 14px/1.5 var(--font-sans,system-ui);color:inherit;max-width:900px;margin:auto}
+.vz-mac-plan h1 {font-size:clamp(23px,4vw,32px);line-height:1.15;margin:0 0 8px}
+.vz-mac-plan h2 {font-size:18px;margin:20px 0 6px}
+.vz-mac-plan p {margin:5px 0 10px}
+.vz-mac-plan .meta {color:var(--muted-foreground,inherit);font-size:13px}
+.vz-mac-plan details {border-top:1px solid var(--border,#81818166)}
+.vz-mac-plan summary {cursor:pointer;padding:10px 0;font-weight:600}
+.vz-mac-plan summary:focus-visible {outline:2px solid var(--ring,currentColor);outline-offset:2px}
+.vz-mac-plan summary small {font-weight:400;white-space:nowrap}
+.vz-mac-plan .phase {color:var(--chart-1,inherit);margin-right:7px}
+.vz-mac-plan dl {margin:0 0 16px 18px}
+.vz-mac-plan dt {font-weight:650;margin:6px 0 1px}
+.vz-mac-plan dd {margin:0}
+.vz-mac-plan .sources {display:flex;flex-wrap:wrap;gap:4px 15px}
+.vz-mac-plan a {color:inherit;text-underline-offset:3px}
+`;
+
+export default function NativeMacMigrationCanvas() {
+  return (
+    <article className="vz-mac-plan" lang="de">
+      <style>{style}</style>
+      <header>
+        <h1>vzctl als native Mac-App</h1>
+        <p>SwiftUI für Projektfenster, Navigation und Betrieb. X6 und xterm.js bleiben als eingebettete Werkzeuge. CLI und Supervisor führen Änderungen aus und verwalten den Zustand.</p>
+        <p className="meta">Stand 2. Dezember 2026 · Mindestversion macOS 26</p>
+        <nav className="sources" aria-label="GitHub-Planung">
+          <a href={github + "/milestone/9"}>Milestone NativeApp</a>
+          <a href={github + "/issues/116"}>Epic #116</a>
+          <a href={github + "/issues/117"}>Start mit #117</a>
+        </nav>
+      </header>
+      <h2>Investition in zwei Entscheidungen teilen</h2>
+      <p>Nach <b>7–11 Personentagen</b> zeigt M1, wie sich ein echter Betriebsablauf nativ bedienen lässt. Nach weiteren <b>3–5 Tagen</b> zeigt M2, ob Editor und Terminal im Mac-Fenster tragfähig sind. Bis dahin bleibt Tauri die ausgelieferte App.</p>
+      <p className="meta">Grobe Schätzung für eine mit vzctl vertraute Person: insgesamt 33–55 Personentage. Wartezeit auf Beta-Rückmeldungen und einen sauberen Test-Mac kommt hinzu. Nach M2 neu schätzen.</p>
+      <h2>Etappen und Abnahme</h2>
+      {phases.map((phase, index) => (
+        <details key={phase.id} open={index === 0}>
+          <summary><span className="phase">{phase.id}</span>{phase.title} <small>· {phase.days} PT</small></summary>
+          <dl>
+            <dt>Voraussetzung</dt><dd>{phase.needs}</dd>
+            <dt>Umsetzung</dt><dd>{phase.build}</dd>
+            <dt>Abnahme</dt><dd>{phase.check}</dd>
+            <dt>Ergebnis</dt><dd>{phase.result}</dd>
+            <dt>GitHub-Issues</dt>
+            <dd className="sources">{issuesByPhase[phase.id].map(number => (
+              <a key={number} href={github + "/issues/" + number}>#{number}</a>
+            ))}</dd>
+          </dl>
+        </details>
+      ))}
+      <h2>Stand der Referenzaufnahme</h2>
+      <p>Die <a href={github + "/blob/main/docs/planing/native-app-funktionsmatrix.md"}>Funktionsmatrix</a> ordnet 22 Router-Einträge, vier Projekt-Tabs und 13 Tauri-Kommandos ihren Vergleichstests zu. M0 ist offen, bis der Bedienablauf vom Projekt zum Live-Log, der Neustart des Test-Supervisors und fünf Messläufe dokumentiert sind.</p>
+      <h2>Referenzen im Repository</h2>
+      <nav className="sources" aria-label="Quellen">
+        {sources.map(([name, path]) => <a href={repo + path} key={path}>{name}</a>)}
+      </nav>
+    </article>
+  );
+}
