@@ -108,12 +108,14 @@ export default function NativeMacMigrationCanvas() {
         <nav className="sources" aria-label="GitHub-Planung">
           <a href={github + "/milestone/9"}>Milestone NativeApp</a>
           <a href={github + "/issues/116"}>Epic #116</a>
-          <a href={github + "/issues/120"}>Aktuell #120 · Web-Werkzeuge</a>
+          <a href={github + "/issues/123"}>Betriebsansichten</a>
+          <a href={github + "/issues/125"}>VM-Terminal</a>
+          <a href={github + "/issues/126"}>Topologie</a>
         </nav>
       </header>
-      <h2>Investition in zwei Entscheidungen teilen</h2>
-      <p>Nach <b>7–11 Personentagen</b> zeigt M1, wie sich ein echter Betriebsablauf nativ bedienen lässt. Nach weiteren <b>3–5 Tagen</b> zeigt M2, ob Editor und Terminal im Mac-Fenster tragfähig sind. Bis dahin bleibt Tauri die ausgelieferte App.</p>
-      <p className="meta">Grobe Schätzung für eine mit vzctl vertraute Person: insgesamt 33–55 Personentage. Wartezeit auf Beta-Rückmeldungen und einen sauberen Test-Mac kommt hinzu. Nach M2 neu schätzen.</p>
+      <h2>Entscheidung für den nativen Ausbau</h2>
+      <p>Mit M1 sind die Betriebsansichten freigegeben. M2 hat X6 und xterm.js in signierten Mac-Fenstern bestätigt. Die produktive Anbindung von Editor und Terminal kann parallel zu den Betriebsansichten beginnen. Tauri bleibt die ausgelieferte App bis zur Paketabnahme.</p>
+      <p className="meta">Für M3 bis M6 sind weiterhin 23–39 Personentage veranschlagt. Die Web-Komponenten können übernommen werden. Der größte offene Prüfaufwand liegt bei den VM-Sitzungen, dem YAML-Rundlauf und dem Rückwechsel auf einem sauberen Test-Mac. Die Beobachtungszeit der Übergangsversion kommt hinzu.</p>
       <h2>Etappen und Abnahme</h2>
       {phases.map((phase, index) => (
         <details key={phase.id} open={index === 0}>
@@ -152,6 +154,9 @@ export default function NativeMacMigrationCanvas() {
         </figure>
       ))}
       <p className="meta">Median aus je fünf Prozessstarts mit warmen Dateicaches auf demselben M1 Pro. SwiftUI öffnet die VM-Liste direkt, Tauri startet im Dashboard. <a href={github + "/blob/b3c5f7e/docs/planing/native-app-m1-abnahme.md"}>Einzelwerte und Abnahme</a></p>
+      <h2>M2 · X6 und xterm.js im signierten Fenster</h2>
+      <p>Der X6-Knoten ließ sich von (64, 64) nach (144, 128) ziehen und blieb nach einem Fensterwechsel dort. Das zweite Fenster behielt seine eigene Position. Beide Werkzeuge liefen aus dem lokalen Bundle bei gesperrtem IP-Netz.</p>
+      <p>Zwei Terminals zeigten jeweils das Echo ihrer eigenen Tastatureingabe. Eine Größenänderung von 54 × 20 auf 62 × 24 erreichte Swift. Nach dem Schließen des zweiten Fensters war das erste weiterhin bedienbar. Der Test verwendete lokale Echo-Sitzungen. Die echten Helper-Sockets folgen in #125, das Speichern von YAML und Layout in #126. <a href={github + "/blob/01d67a2/docs/planing/native-app-m2-web-tools.md"}>Befunde und Reproduktion</a></p>
       <h2>Referenzen im Repository</h2>
       <nav className="sources" aria-label="Quellen">
         {sources.map(([name, path]) => <a href={repo + path} key={path}>{name}</a>)}
