@@ -35,6 +35,10 @@ struct ProjectOperationsView: View {
                 }
                 recovery
                 if let operation = model.operation { jobSection(operation) }
+                if let ingress = model.status?.ingress, ingress.enabled, !ingress.routes.isEmpty {
+                    Divider()
+                    ProjectIngressView(ingress: ingress)
+                }
             }
             .padding(20).frame(maxWidth: .infinity, alignment: .leading)
         }

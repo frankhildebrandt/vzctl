@@ -12,7 +12,7 @@ export VZCTL_LAB_CLI_BIN="$lab/resource-worker"
 swiftc -warnings-as-errors -module-cache-path "$lab/modules" "$here/check-resources-worker.swift" -o "$VZCTL_LAB_CLI_BIN"
 if [[ $1 != --probe ]]; then
     codesign --verify --deep --strict "$1"
-    swiftc -warnings-as-errors -module-cache-path "$lab/modules" "$here/check-resources.swift" -o "$lab/check"
+    swiftc -warnings-as-errors -module-cache-path "$lab/modules" "$here/owned-app.swift" "$here/check-resources.swift" -o "$lab/check"
 fi
 mkdir "$lab/project/edge-alt"
 for project in edge-dmz edge-alt; do

@@ -145,3 +145,23 @@ private func document(_ rows: String = "", settings: String = "{}", version: Str
     #expect(restored.projects == [RecentProject(path: root.path, name: missing.name, openedAt: missing.openedAt)])
     #expect(try Data(contentsOf: config) == original)
 }
+
+@Test @MainActor func restoringRecentProjectsSkipsMissingPathsAndInvalidRelocations() throws {
+    let domain = "dev.vzctl.fixture." + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let missingFolder = "/lab/moved"
+    let rows: [[String: Any]] = [
+        ["name": "No path", "openedAt": 1],
+        ["path": "", "name": "Empty path", "openedAt": 2],
+        ["path": "relative", "name": "Relative path", "openedAt": 3],
+        ["path": missingFolder, "name": "Moved project", "openedAt": 4],
+    ]
+    defaults.set(["projects": rows, "relocated": [missingFolder: ""]], forKey: RecentProjects.key)
+
+    let recent = RecentProjects(defaults: defaults)
+    #expect(recent.projects.map(\.path) == [missingFolder])
+    let profile = try UIProfile.decode(document(#"{"path":"/lab/moved","name":"Imported","openedAt":5}"#))
+    recent.apply(profile, preferences: NativePreferences(defaults: defaults))
+    #expect(recent.projects == [RecentProject(path: missingFolder, name: "Imported", openedAt: 5)])
+}

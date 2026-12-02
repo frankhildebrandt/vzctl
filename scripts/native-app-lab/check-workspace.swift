@@ -1,0 +1,335 @@
+import AppKit
+import ApplicationServices
+
+private typealias JSON = [String: Any]
+
+private func ensure(_ message: String, _ match: () throws -> Bool) throws {
+    let deadline = Date().addingTimeInterval(10)
+    repeat {
+        if try match() { return }
+        Thread.sleep(forTimeInterval: 0.1)
+    } while Date() < deadline
+    throw Failure(message)
+}
+
+private func command(_ executable: String, _ arguments: [String]) throws -> Data {
+    let p = Process(), pipe = Pipe()
+    p.executableURL = URL(fileURLWithPath: executable)
+    p.arguments = arguments
+    p.standardOutput = pipe
+    try p.run()
+    let output = pipe.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    guard p.terminationStatus == 0 else { throw Failure("Command failed: " + executable) }
+    return output
+}
+
+private struct Lab {
+    let dir: URL
+    let seed: String
+    var folder: URL { dir.appending(path: "project/picker-project") }
+    var manifest: URL { dir.appending(path: "state/vms/solo/vm.json") }
+    func setup(_ mode: String) throws { _ = try command("/usr/bin/env", ["python3", seed, dir.path, mode]) }
+    func get(_ path: String) throws -> JSON {
+        let args = ["-qfsS", "--noproxy", "*", "--max-time", "5", "--unix-socket", dir.appending(path: "state/api.sock").path]
+        let bytes = try command("/usr/bin/curl", args + ["http://localhost/v1/" + path])
+        return (try JSONSerialization.jsonObject(with: bytes)) as? JSON ?? [:]
+    }
+    func projects() throws -> [[String: String]] { try get("stacks")["stacks"] as? [[String: String]] ?? [] }
+    func image(_ key: String) throws -> String { try String(contentsOf: dir.appending(path: key + ".path"), encoding: .utf8) }
+}
+
+private struct UI {
+    let app: NSRunningApplication
+    let root, win: AXUIElement
+
+    func control(_ id: String) throws -> AXUIElement { try node(root, id: id) }
+    func click(_ id: String) throws {
+        let item = try wait("enabled " + id) {
+            find(root) { attribute($0, kAXIdentifierAttribute) as? String == id && attribute($0, kAXEnabledAttribute) as? Bool != false }
+        }
+        if AXUIElementPerformAction(item, kAXPressAction as CFString) != .success {
+            guard AXUIElementSetAttributeValue(item, kAXSelectedAttribute as CFString, kCFBooleanTrue) == .success else { throw Failure(id) }
+        }
+    }
+    func labels(_ item: AXUIElement) -> [String] {
+        [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute, kAXPlaceholderValueAttribute]
+            .compactMap { attribute(item, $0) as? String }
+    }
+    func text(_ label: String, under parent: AXUIElement? = nil) throws -> AXUIElement {
+        try wait(label) { find(parent ?? root) { labels($0).contains { $0.contains(label) } } }
+    }
+    func button(_ label: String) throws -> AXUIElement {
+        try wait(label) { find(root) { labels($0).contains(label) && ["AXButton", "AXRadioButton", "AXCheckBox"].contains(attribute($0, kAXRoleAttribute) as? String) } }
+    }
+    func key(_ code: CGKeyCode, flags: CGEventFlags = [], text: String? = nil, systemPicker: Bool = false) throws {
+        if systemPicker {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { throw Failure("Native folder picker lost focus") }
+        }
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+            event?.flags = flags
+            if let text {
+                let utf16 = Array(text.utf16)
+                event?.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
+            }
+            if systemPicker { event?.post(tap: .cghidEventTap) } else { event?.postToPid(app.processIdentifier) }
+        }
+    }
+    func change(_ label: String, to value: String) throws {
+        let item = try wait("editor field " + label) {
+            find(root) { field in
+                guard attribute(field, kAXRoleAttribute) as? String == kAXTextFieldRole else { return false }
+                if attribute(field, kAXIdentifierAttribute) as? String == label || labels(field).contains(label) { return true }
+                guard let title = attribute(field, kAXTitleUIElementAttribute) else { return false }
+                return labels(title as! AXUIElement).contains(label)
+            }
+        }
+        guard AXUIElementSetAttributeValue(item, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else { throw Failure(label) }
+        try key(0, flags: .maskCommand)
+        try key(0, text: value)
+        try key(48)
+        try ensure("Could not edit " + label) { attribute(item, kAXValueAttribute) as? String == value }
+    }
+    func openFolder(_ url: URL?) throws {
+        try press(button("Ordner öffnen …"))
+        let panel = try wait("NSOpenPanel") { find(root) { attribute($0, kAXIdentifierAttribute) as? String == "OpenPanel" ||
+            (attribute($0, kAXRoleAttribute) as? String == kAXSheetRole && find($0, matching: { attribute($0, kAXIdentifierAttribute) as? String == "OKButton" }) != nil) } }
+        guard let url else {
+            try press(node(panel, id: "CancelButton"))
+            try ensure("Cancelled file picker still open") { find(root) { attribute($0, kAXIdentifierAttribute) as? String == "OKButton" } == nil }
+            return
+        }
+        _ = try wait("ready picker") { find(panel) { attribute($0, kAXSubroleAttribute) as? String == kAXSearchFieldSubrole } }
+        Thread.sleep(forTimeInterval: 0.3)
+        try key(5, flags: [.maskCommand, .maskShift], systemPicker: true)
+        let field = try node(panel, id: "PathTextField")
+        guard AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, (url.path + " ") as CFString) == .success else { throw Failure("Cannot enter directory") }
+        var end = CFRange(location: url.path.utf16.count + 1, length: 0)
+        if let range = AXValueCreate(.cfRange, &end) { AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, range) }
+        try key(51, systemPicker: true)
+        let go = try node(panel, id: "GoToWindow")
+        _ = try wait("directory completion") { find(go) { attribute($0, kAXRoleAttribute) as? String == kAXStaticTextRole && labels($0).contains { $0.contains(url.lastPathComponent) } } }
+        try key(36, systemPicker: true)
+        let ok = try wait("enabled directory selection") { find(panel) { attribute($0, kAXIdentifierAttribute) as? String == "OKButton" && attribute($0, kAXEnabledAttribute) as? Bool == true } }
+        try press(ok)
+    }
+    func dashboardIDs() -> [String] {
+        var result: [String] = []
+        _ = find(win) { item in
+            if let id = attribute(item, kAXIdentifierAttribute) as? String, id.hasPrefix("dashboard.forget.") {
+                result.append(String(id.dropFirst("dashboard.forget.".count)))
+            }
+            return false
+        }
+        return result
+    }
+    func metric(_ key: String, _ value: String) throws {
+        let metric = try control("dashboard." + key)
+        _ = try text(value, under: metric)
+    }
+}
+
+private func dashboard(_ ui: UI, _ lab: Lab) throws {
+    let yaml = lab.folder.appending(path: "hypernetwork.config.yaml")
+    let original = try Data(contentsOf: yaml)
+    try ui.metric("projects", "0")
+    try ui.metric("vms", "0 · 0 aktiv")
+    try ui.metric("images", "0")
+    _ = try ui.text("Noch keine Projekte")
+    try ui.openFolder(nil)
+    guard try lab.projects().isEmpty else { throw Failure("Cancel changed registry") }
+    try ui.openFolder(lab.folder)
+    _ = try ui.control("workspace.project-vms")
+    guard let registered = try lab.projects().first(where: { $0["path"] == lab.folder.path }), let id = registered["id"] else { throw Failure("Folder not registered") }
+    try ui.click("nav.recent")
+    _ = try ui.control("recent.open." + lab.folder.path)
+    try ui.click("workspace.dashboard")
+    try ui.click("dashboard.forget." + id)
+    try press(ui.button("Abbrechen"))
+    guard try lab.projects().count == 1 else { throw Failure("Forget cancel changed registry") }
+    try ui.click("dashboard.forget." + id)
+    try press(ui.button("Vergessen"))
+    try ui.metric("projects", "0")
+    try ui.click("nav.recent")
+    _ = try ui.text("Keine zuletzt geöffneten Projekte")
+    try ensure("Forgotten project still visible") {
+        find(ui.win) { attribute($0, kAXIdentifierAttribute) as? String == "recent.open." + lab.folder.path } == nil
+    }
+    guard try lab.projects().isEmpty, try Data(contentsOf: yaml) == original else { throw Failure("Forget changed folder or kept registry") }
+    print("Registry: folder cancel; open; cancel forget; confirm forget removes registry and MRU; YAML byte-identical")
+    try lab.setup("populate")
+    try ui.click("workspace.dashboard")
+    try ui.key(15, flags: .maskCommand)
+    try ui.metric("projects", "6")
+    try ui.metric("vms", "2 · 1 aktiv")
+    try ui.metric("images", "2")
+    let latest = (2...6).reversed().map { "project-\($0)" }
+    try ensure("Dashboard recent order: " + ui.dashboardIDs().joined(separator: ",")) { ui.dashboardIDs() == latest }
+    try ui.click("dashboard.projects")
+    try ensure("All projects did not show six") { Set(ui.dashboardIDs()) == Set((1...6).map { "project-\($0)" }) }
+    try ui.click("dashboard.back")
+    let recent = try wait("recent project-6") {
+        find(ui.win) { item in
+            attribute(item, kAXRoleAttribute) as? String == kAXButtonRole &&
+                ui.labels(item).contains { $0.contains(lab.dir.appending(path: "project/project-6").path) }
+        }
+    }
+    try press(recent)
+    _ = try ui.control("workspace.project-vms")
+    _ = try ui.text("project-6")
+    print("Dashboard: empty 0/0/0; populated 6 projects, 2 VMs (1 active), 2 images; latest 6/5/4/3/2; six in all; recent opens")
+}
+
+private func management(_ ui: UI, _ lab: Lab) throws {
+    let foreign = lab.dir.appending(path: "state/vms/project-1/solo/vm.json")
+    let before = try Data(contentsOf: foreign)
+    try ui.click("workspace.show-vms")
+    _ = try ui.control("workspace.vm.project-1/solo")
+    try ui.click("vm.create")
+    try ui.change("vm.editor.name", to: "solo")
+    try ui.change("Versiegeltes Image", to: lab.image("one"))
+    try ui.change("Disk-Größe (GiB)", to: "1")
+    try ui.click("vm.editor.save")
+    try ensure("Standalone create did not write vm.json") { FileManager.default.fileExists(atPath: lab.manifest.path) }
+    let initial = try Data(contentsOf: lab.manifest)
+    let created = try JSONSerialization.jsonObject(with: initial) as? JSON
+    guard let base = created?["base"] as? JSON, base["path"] as? String == (try lab.image("one")),
+          let disks = created?["disks"] as? JSON, (disks["root"] as? JSON)?["clone"] as? String == "linked",
+          FileManager.default.fileExists(atPath: lab.manifest.deletingLastPathComponent().appending(path: "cidata.iso").path)
+    else { throw Failure("Expected an APFS linked clone with NoCloud seed") }
+    _ = try ui.control("vm.manage")
+    _ = try ui.text("10.230.1.10")
+    _ = try ui.text("10.230.2.10")
+    print("Global create: real bundle, 2 NICs visible, project-1/solo still exists")
+    let share = lab.dir.appending(path: "project").path
+    try ui.click("vm.manage")
+    try press(ui.button("Inspect"))
+    let expected = try lab.get("vms/solo")
+    _ = try wait("inspect for solo matching its REST inventory") {
+        find(ui.root) { item in
+            ui.labels(item).contains { value in
+                guard value.hasPrefix("{"), let data = value.data(using: .utf8),
+                      let shown = try? JSONSerialization.jsonObject(with: data) as? NSDictionary else { return false }
+                let keys = ["vm", "networks", "logs", "agent", "warnings"]
+                return keys.allSatisfy { (shown[$0] as? NSObject) == (expected[$0] as? NSObject) }
+            }
+        }
+    }
+    try press(ui.button("Mounts"))
+    try ui.click("vm.mount")
+    try ui.change("Host-Verzeichnis", to: share)
+    try ui.change("Tag (optional)", to: "src")
+    try ui.change("vm.editor.target", to: "/mnt/src")
+    try press(ui.button("Schreibgeschützt"))
+    try ui.click("vm.editor.save")
+    _ = try ui.control("vm.resources") // Successful add returns to the VM overview.
+    try press(ui.button("Mounts"))
+    _ = try ui.text("src · " + share + " → /mnt/src")
+    _ = try ui.control("vm.unmount.src")
+    guard let mounted = try lab.get("vms/solo/mounts")["mounts"] as? [JSON],
+          mounted.contains(where: { $0["source"] as? String == share && $0["target"] as? String == "/mnt/src" && $0["read_only"] as? Bool == true })
+    else { throw Failure("Mounted source, target or RO flag differ") }
+    try ui.click("vm.unmount.src")
+    _ = try ui.text("/mnt/src von solo")
+    try ui.click("vm.confirm.cancel")
+    _ = try ui.control("vm.unmount.src")
+    guard let mounts = try lab.get("vms/solo/mounts")["mounts"] as? [JSON], mounts.contains(where: { $0["name"] as? String == "src" }) else { throw Failure("Cancelled unmount removed the source") }
+    try ui.click("vm.unmount.src")
+    try ui.click("vm.confirm.accept")
+    try ensure("Unmount kept the live mount") { (try lab.get("vms/solo/mounts")["mounts"] as? [JSON])?.isEmpty == true }
+    try press(ui.button("Übersicht"))
+    try lab.setup("running")
+    try ui.click("vm.resources")
+    try ui.change("Arbeitsspeicher (MiB oder Größe)", to: "1536")
+    try ui.click("vm.editor.save")
+    _ = try ui.text("Die Änderung wird beim nächsten VM-Start wirksam.")
+    _ = try ui.text("1536 MiB")
+    try lab.setup("stopped")
+    try ui.click("vm.manage.close")
+    try ui.click("workspace.back")
+    try ui.click("workspace.vm.solo")
+    _ = try ui.text("1536 MiB")
+    try ui.click("vm.manage")
+    let initialToken = try Data(contentsOf: lab.manifest.deletingLastPathComponent().appending(path: "agent.token"))
+    let beforeReplace = try Data(contentsOf: lab.manifest)
+    try ui.click("vm.replace")
+    try ui.change("Versiegeltes Image", to: lab.image("two"))
+    try ui.change("Disk-Größe (GiB)", to: "1")
+    try ui.change("vm.editor.cpus", to: "3")
+    try ui.click("vm.editor.save")
+    try ui.click("vm.confirm.cancel")
+    guard try Data(contentsOf: lab.manifest) == beforeReplace else { throw Failure("Cancelled replacement changed bundle") }
+    try ui.click("vm.editor.save")
+    try ui.click("vm.confirm.accept")
+    let token = lab.manifest.deletingLastPathComponent().appending(path: "agent.token")
+    try ensure("Replacement kept previous identity") { (try? Data(contentsOf: token)).map { $0 != initialToken } == true }
+    _ = try ui.text("3 vCPU")
+    try ui.click("vm.manage.close")
+    try ui.click("workspace.back")
+    try ui.click("workspace.vm.solo")
+    _ = try ui.text("3 vCPU")
+    let replacement = try Data(contentsOf: lab.manifest)
+    let replaced = try JSONSerialization.jsonObject(with: replacement) as? JSON
+    guard let base = replaced?["base"] as? JSON, base["path"] as? String == (try lab.image("two"))
+    else { throw Failure("Replacement did not use the requested image") }
+    try ui.click("vm.manage")
+    try ui.click("vm.delete")
+    _ = try ui.text("solo und die zugehörigen VM-Daten")
+    try ui.click("vm.confirm.cancel")
+    guard try Data(contentsOf: lab.manifest) == replacement else { throw Failure("Cancelled delete changed bundle") }
+    try ui.click("vm.delete")
+    try ui.click("vm.confirm.accept")
+    try ensure("Standalone bundle survives confirmed delete") { !FileManager.default.fileExists(atPath: lab.manifest.deletingLastPathComponent().path) }
+    _ = try ui.control("workspace.vm.project-1/solo")
+    guard try Data(contentsOf: foreign) == before else { throw Failure("Same-name guest in a project changed") }
+    print("Global detail: 1024→1536 MiB, restart message, RO mount cancel/confirm; replace cancel/confirm, 3 vCPU after reopen, fresh token; delete cancel/confirm; other guest unchanged")
+}
+
+@main private struct CheckWorkspace {
+    @MainActor static func main() async {
+        do { try await run() }
+        catch { FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8)); exit(1) }
+    }
+    @MainActor static func run() async throws {
+        guard CommandLine.arguments.count == 4, AXIsProcessTrusted() else { throw Failure("Expected fixture app, marked lab, helper and Accessibility access") }
+        let url = URL(fileURLWithPath: CommandLine.arguments[1])
+        let lab = Lab(dir: URL(fileURLWithPath: CommandLine.arguments[2]).resolvingSymlinksInPath(), seed: CommandLine.arguments[3])
+        guard let id = Bundle(url: url)?.bundleIdentifier, id.hasPrefix("dev.vzctl.fixture.workspace."),
+              (try String(contentsOf: lab.dir.appending(path: ".vzctl-native-app-lab"), encoding: .utf8)).trimmingCharacters(in: .whitespacesAndNewlines) == CommandLine.arguments[2] else { throw Failure("Expected private fixture") }
+        UserDefaults.standard.setPersistentDomain(["vzctl.ui.settings.v1": ["locale": "deDE"], "NSNavLastRootDirectory": lab.dir.appending(path: "project").path], forName: id)
+        defer { UserDefaults.standard.removePersistentDomain(forName: id) }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = true
+        cfg.createsNewApplicationInstance = true
+        cfg.arguments = ["-ApplePersistenceIgnoreState", "YES", "-NSQuitAlwaysKeepsWindows", "NO"]
+        cfg.environment = ["VZCTL_STATE_DIR": lab.dir.appending(path: "state").path,
+                           "VZCTL_API_LISTEN": "unix:" + lab.dir.appending(path: "state/api.sock").path]
+        let (app, owned) = try await OwnedLabApp.open(url, configuration: cfg)
+        defer { owned.closeAfterError() }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        let win = try window(root)
+        var size = CGSize(width: 1050, height: 760)
+        if let value = AXValueCreate(.cgSize, &size) { AXUIElementSetAttributeValue(win, kAXSizeAttribute as CFString, value) }
+        let ui = UI(app: app, root: root, win: win)
+        do {
+            try dashboard(ui, lab)
+            try management(ui, lab)
+        } catch {
+            var entries = [String]()
+            // A system picker may contain personal filenames. Only report app-owned controls.
+            _ = find(root) { item in
+                var owner: pid_t = -1
+                AXUIElementGetPid(item, &owner)
+                guard owner == app.processIdentifier else { return false }
+                guard let role = attribute(item, kAXRoleAttribute) as? String, [kAXSheetRole, kAXButtonRole, kAXTextFieldRole, kAXStaticTextRole, kAXRadioButtonRole].contains(role) else { return false }
+                let description = ui.labels(item).joined(separator: " / ")
+                if !description.isEmpty { entries.append(String(description.prefix(150))) }
+                return false
+            }
+            FileHandle.standardError.write(Data(("Fixture controls: " + entries.suffix(70).joined(separator: " | ") + "\n").utf8))
+            throw error
+        }
+        try owned.close()
+    }
+}

@@ -1,0 +1,52 @@
+#!/bin/bash
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+app=${1:-"$repo/apps/vzctl-macos/.build/vzctl Native Beta.app"}
+export VZCTL_LAB_SUPERVISOR_BIN=${VZCTL_LAB_SUPERVISOR_BIN:-$repo/daemon/.build/release/vz-supervisor}
+export VZCTL_LAB_CLI_BIN=${VZCTL_LAB_CLI_BIN:-$repo/target/release/vzctl}
+[[ -x $VZCTL_LAB_SUPERVISOR_BIN && -x $VZCTL_LAB_CLI_BIN ]] || { echo 'Build the supervisor and CLI or set VZCTL_LAB_SUPERVISOR_BIN and VZCTL_LAB_CLI_BIN.' >&2; exit 2; }
+if [[ $app != --probe ]]; then codesign --verify --deep --strict "$app"; fi
+lab=$("$here/lab.sh" create)
+/bin/sleep 600 &
+standin=$!
+/bin/sleep 600 &
+solo=$!
+python3 "$here/check-workspace-fixture.py" "$lab" dataplane &
+dataplane=$!
+cleanup() {
+    for pid in "$solo" "$standin" "$dataplane"; do
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+    done
+    "$here/lab.sh" destroy "$lab"
+}
+trap cleanup EXIT
+printf '%s\n' "$standin" > "$lab/stand-in.pid"
+printf '%s\n' "$solo" > "$lab/solo.pid"
+for ((i=0; i<100; i++)); do
+    [[ -S "$lab/state/net.sock" && -S "$lab/state/edge.sock" ]] && break
+    sleep 0.05
+done
+[[ -S "$lab/state/net.sock" && -S "$lab/state/edge.sock" ]] || { echo 'Missing fixture sockets.' >&2; exit 1; }
+# Same file and UDS restrictions as M0. The CLI queries APFS via stat/mount
+# and creates its disposable NoCloud ISO using hdiutil makehybrid.
+cp "$here/lab.sh" "$lab/lab.sh"
+cp "$here/supervisor.sb" "$lab/supervisor.sb"
+cat >> "$lab/supervisor.sb" <<'PROFILE'
+(allow process-exec* (literal "/usr/bin/stat") (literal "/sbin/mount") (literal "/usr/bin/hdiutil"))
+PROFILE
+"$lab/lab.sh" start "$lab"
+python3 "$here/check-workspace-fixture.py" "$lab" empty
+if [[ $app == --probe ]]; then
+    python3 "$here/check-workspace-fixture.py" "$lab" populate
+    python3 "$here/check-workspace-fixture.py" "$lab" probe
+    exit 0
+fi
+copy="$lab/Workspace.app"
+ditto "$app" "$copy"
+/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier dev.vzctl.fixture.workspace.$(uuidgen)" "$copy/Contents/Info.plist"
+codesign --force --sign - --timestamp=none "$copy"
+codesign --verify --deep --strict "$copy"
+swiftc -module-cache-path "$lab/module-cache" -warnings-as-errors "$here/accessibility.swift" "$here/owned-app.swift" "$here/check-workspace.swift" -o "$lab/check"
+"$lab/check" "$copy" "$lab" "$here/check-workspace-fixture.py"

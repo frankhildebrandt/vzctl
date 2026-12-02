@@ -10,6 +10,10 @@ public struct RecentProject: Equatable, Identifiable, Sendable {
     public let openedAt: Int64
     public var id: String { path }
 
+    static func isAbsolutePath(_ path: String) -> Bool {
+        path.utf8.first == UInt8(ascii: "/") && !path.utf8.contains(0)
+    }
+
     public static func isAvailable(_ folder: URL) -> Bool {
         guard folder.isFileURL else { return false }
         let config = folder.appending(path: "hypernetwork.config.yaml").resolvingSymlinksInPath()
@@ -48,8 +52,7 @@ public struct UIProfile: Decodable, Sendable {
                 let blankName = name.unicodeScalars.allSatisfy {
                     ($0.properties.isWhitespace && $0.value != 0x85) || $0.value == 0xFEFF
                 }
-                guard path.utf8.first == UInt8(ascii: "/"), !path.utf8.contains(0), !name.utf8.contains(0),
-                      !blankName,
+                guard RecentProject.isAbsolutePath(path), !name.utf8.contains(0), !blankName,
                       time >= 0, time <= 9_007_199_254_740_991 else { throw ProfileError.invalidProject }
                 let millis = NSDecimalNumber(decimal: time).int64Value
                 guard Decimal(millis) == time else { throw ProfileError.invalidProject }

@@ -1,4 +1,4 @@
-// Build with swiftc measure-native.swift -o measure. Intended for a logged-in macOS session.
+// Built by measure-native.sh. Intended for a logged-in macOS session.
 import AppKit
 import ApplicationServices
 import Darwin
@@ -78,7 +78,7 @@ func appGroup(_ appPID: pid_t) throws -> Set<pid_t> {
     return group
 }
 
-func launch(_ url: URL, state: String, language: String?) async throws -> NSRunningApplication {
+func launch(_ url: URL, state: String, language: String?) async throws -> (NSRunningApplication, OwnedLabApp) {
     let configuration = NSWorkspace.OpenConfiguration()
     configuration.createsNewApplicationInstance = true
     configuration.activates = true
@@ -90,7 +90,7 @@ func launch(_ url: URL, state: String, language: String?) async throws -> NSRunn
         "VZCTL_STATE_DIR": state,
         "VZCTL_API_LISTEN": "unix:\(state)/api.sock",
     ]
-    return try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+    return try await OwnedLabApp.open(url, configuration: configuration)
 }
 
 func command(_ executable: URL, _ args: [String]) throws -> Data {
@@ -323,6 +323,8 @@ func checkOperations(_ ui: WindowUI, lab: URL) throws {
     }
     let project = "workspace.project.edge-dmz"
     try ui.press(project)
+    _ = try ui.control("stack.ingress.web.svc.edge-dmz.vz.test")
+    _ = try ui.control("stack.ingress.web.localhost")
     try visible("Gestoppt")
     try visible("Gastprüfungen pausiert")
     try ui.press("stack.plan")
@@ -544,6 +546,8 @@ func management(_ ui: WindowUI, lab: URL) throws {
         let actual = try get("/v1/vms/edge-dmz%2Fweb/mounts")["mounts"] as? [[String: Any]]
         return desired?.first?["target"] as? String == "/mnt/native-test" && actual?.first?["target"] as? String == "/mnt/native-test"
     }
+    _ = try ui.control("vm.resources")
+    try pressTitle("Mounts")
     try ui.press("vm.unmount.lab-share")
     try ui.press("vm.confirm.accept")
     try waitUntil("unmount YAML and manifest") {
@@ -616,8 +620,8 @@ func checkLogBrowser(_ app: AXUIElement, ui: WindowUI, lab: URL, language: Strin
 
 func run(app: URL, lab: URL, tool: URL, mode: String, number: Int, language: String? = nil) async throws {
     let start = ProcessInfo.processInfo.systemUptime
-    let instance = try await launch(app, state: lab.appendingPathComponent("state").path, language: language)
-    defer { if !instance.isTerminated { instance.terminate() } }
+    let (instance, owned) = try await launch(app, state: lab.appendingPathComponent("state").path, language: language)
+    defer { owned.closeAfterError() }
     let pid = instance.processIdentifier
     let target = AXUIElementCreateApplication(pid)
     let ui = try window(in: target)
@@ -659,15 +663,10 @@ func run(app: URL, lab: URL, tool: URL, mode: String, number: Int, language: Str
                      cpu, group.count - 1, first, last))
         fflush(stdout)
     }
-    guard instance.terminate() else { throw Failure("could not close lab instance") }
-    for _ in 0..<100 {
-        if instance.isTerminated { return }
-        try await Task.sleep(for: .milliseconds(50))
-    }
-    throw Failure("lab instance did not exit")
+    try owned.close()
 }
 
-func main() async throws {
+func runMeasurements() async throws {
     let args = CommandLine.arguments
     guard args.count == 5 else { throw Failure("usage: measure APP LAB LAB.SH {runs|operations|management|logs|recovery|windows}") }
     let app = URL(fileURLWithPath: args[1]).standardizedFileURL
@@ -687,7 +686,11 @@ func main() async throws {
     for n in 1...count { try await run(app: app, lab: lab, tool: tool, mode: args[4], number: n) }
 }
 
-do { try await main() } catch {
-    FileHandle.standardError.write(Data("measure-native: \(error.localizedDescription)\n".utf8))
-    exit(1)
+@main private enum Runner {
+    static func main() async {
+        do { try await runMeasurements() } catch {
+            FileHandle.standardError.write(Data("measure-native: \(error.localizedDescription)\n".utf8))
+            exit(1)
+        }
+    }
 }

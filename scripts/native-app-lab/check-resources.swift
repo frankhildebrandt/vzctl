@@ -217,8 +217,8 @@ func run() async throws {
     config.activates = true
     config.environment = ["VZCTL_STATE_DIR": lab.file("state").path, "VZCTL_API_LISTEN": "unix:" + lab.file("state/api.sock").path]
     config.arguments = ["-ApplePersistenceIgnoreState", "YES", "-NSQuitAlwaysKeepsWindows", "NO"]
-    let instance = try await NSWorkspace.shared.openApplication(at: app, configuration: config)
-    defer { instance.terminate() }
+    let (instance, owned) = try await OwnedLabApp.open(app, configuration: config)
+    defer { owned.closeAfterError() }
     let ui = Window(app: AXUIElementCreateApplication(instance.processIdentifier))
     do {
         try networks(ui, lab: lab)
@@ -234,9 +234,14 @@ func run() async throws {
         FileHandle.standardError.write(Data(diagnostics.joined(separator: "\n").utf8))
         throw error
     }
+    try owned.close()
 }
 
-do { try await run() } catch {
-    FileHandle.standardError.write(Data(("\n" + error.localizedDescription + "\n").utf8))
-    exit(1)
+@main private enum Runner {
+    static func main() async {
+        do { try await run() } catch {
+            FileHandle.standardError.write(Data(("\n" + error.localizedDescription + "\n").utf8))
+            exit(1)
+        }
+    }
 }

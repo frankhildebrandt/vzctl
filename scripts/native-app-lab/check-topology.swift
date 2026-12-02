@@ -228,12 +228,17 @@ func run() throws {
     process.executableURL = binary
     process.arguments = ["-ApplePersistenceIgnoreState", "YES", "-NSQuitAlwaysKeepsWindows", "NO", "-AppleLanguages", "(de)"]
     process.environment = ["PATH": "/usr/bin:/bin", "VZCTL_STATE_DIR": state, "VZCTL_API_LISTEN": "unix:" + state + "/api.sock"]
-    try process.run()
-    defer { if process.isRunning { process.terminate() }; process.waitUntilExit() }
+    let owned = try OwnedLabApp.start(process, executable: binary)
+    defer { owned.closeAfterError() }
     try checkWindow(process, projects: ids, folders: folders)
+    try owned.close()
 }
 
-do { try run() } catch {
-    FileHandle.standardError.write(Data("check-topology: \(error.localizedDescription)\n".utf8))
-    exit(1)
+@main private enum Runner {
+    static func main() {
+        do { try run() } catch {
+            FileHandle.standardError.write(Data("check-topology: \(error.localizedDescription)\n".utf8))
+            exit(1)
+        }
+    }
 }

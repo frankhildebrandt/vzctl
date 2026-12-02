@@ -1,4 +1,4 @@
-// swiftc -warnings-as-errors check-web-tools.swift -o check-web-tools
+// swiftc -warnings-as-errors owned-app.swift check-web-tools.swift -o check-web-tools
 import AppKit
 import ApplicationServices
 
@@ -408,8 +408,8 @@ func run() async throws {
                          binary.path, "-ApplePersistenceIgnoreState", "YES", "-NSQuitAlwaysKeepsWindows", "NO"]
     process.environment = ["PATH": "/usr/bin:/bin", "VZCTL_STATE_DIR": state.path,
                            "VZCTL_API_LISTEN": "unix:" + state.appendingPathComponent("api.sock").path]
-    try process.run()
-    defer { if process.isRunning { process.terminate() }; process.waitUntilExit() }
+    let owned = try OwnedLabApp.start(process, executable: binary)
+    defer { owned.closeAfterError() }
     let app: NSRunningApplication = try wait("running native beta") {
         guard let app = NSRunningApplication(processIdentifier: process.processIdentifier),
               app.bundleIdentifier == "dev.vzctl.ui.native-beta", app.isFinishedLaunching else { return nil }
@@ -418,9 +418,14 @@ func run() async throws {
     _ = app.activate()
     if guestCheck { try checkGuest(app, state: state, vm: CommandLine.arguments[3]) }
     else { try verify(app) }
+    try owned.close()
 }
 
-do { try await run() } catch {
-    FileHandle.standardError.write(Data("check-web-tools: \(error.localizedDescription)\n".utf8))
-    exit(1)
+@main private enum Runner {
+    static func main() async {
+        do { try await run() } catch {
+            FileHandle.standardError.write(Data("check-web-tools: \(error.localizedDescription)\n".utf8))
+            exit(1)
+        }
+    }
 }

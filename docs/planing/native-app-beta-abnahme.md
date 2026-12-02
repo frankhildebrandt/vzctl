@@ -63,7 +63,8 @@ Mit lokal gebauten Release-Binaries für CLI und Supervisor die beiden Prüfunge
 ```sh
 app="$PWD/apps/vzctl-macos/.build/vzctl Native Beta.app"
 scripts/native-app-lab/measure-native.sh "$app" 5
-swift scripts/native-app-lab/check-debug-topology.swift "$app"
+swiftc -warnings-as-errors scripts/native-app-lab/{owned-app,check-debug-topology}.swift -o /tmp/vz-check-debug-topology
+/tmp/vz-check-debug-topology "$app"
 ```
 
 ## Wechsel zwischen Tauri und nativer App
@@ -92,3 +93,19 @@ tauri="$PWD/apps/vzctl-ui/src-tauri/target/release/bundle/macos/vzctl Switchtest
 codesign --verify --deep --strict "$tauri" || codesign --force --sign - --timestamp=none "$tauri"
 scripts/native-app-lab/check-client-switch.sh "$PWD/apps/vzctl-macos/.build/vzctl Native Beta.app" "$tauri"
 ```
+
+## Doctor, OIDC, Projekt-Debug und Fehlerhistorie
+
+Am 2. Dezember 2026 unter macOS 27.2.1 bediente der Accessibility-Treiber zwei Fenster einer signierten Release-Kopie mit eigenem App-Profil. Der Treiber legte zwei temporäre Projekte an. Ein lokaler Unix-Socket lieferte kontrollierte Supervisor-Antworten für Doctor, PostgreSQL, MySQL und NATS. Host-Dienste, Schlüsselbund und Datenbanken des Nutzers blieben unberührt. [Fenstertest](../../scripts/native-app-lab/verify-diagnostics.swift) · [Antworten und Aufrufzähler](../../scripts/native-app-lab/diagnostics-fixture.swift)
+
+| Bedienung im Fenster | Geprüftes Ergebnis |
+| --- | --- |
+| Doctor | Der erste Bind-Installationsversuch zeigte einen simulierten Abbruch des Admin-Dialogs. Der zweite gelang. CA initialisieren, CA vertrauen und Edge neu starten lösten jeweils genau einen Aufruf aus. Der aktualisierte Bericht zeigte drei erfolgreiche Checks, null Warnungen und null Fehler. |
+| Host-OIDC | Der Treiber speicherte Issuer, Client-ID und ein synthetisches Secret. Beim erneuten Öffnen der Einstellungen waren Client-ID und der Hinweis auf das gespeicherte Secret sichtbar. Der Inhalt lag nur unter `config/oidc/client-secret` mit Modus `0600`. |
+| Stack-OIDC | Das Fenster speicherte den Override in `hypernetwork.config.yaml` und das synthetische Secret separat unter `projects/fixture/oidc/uplink-secret` mit Modus `0600`. Nach erneuter Navigation erschienen Client-ID und Secret-Hinweis wieder. Abbrechen ließ die gespeicherte YAML unverändert. Nach bestätigtem Entfernen entsprach sie einschließlich Kommentar und Nachbarfeldern wieder dem Original. Die YAML des zweiten Projekts, die Host-Konfiguration und beide Secret-Dateien blieben erhalten. |
+| SQL und NATS | PostgreSQL und MySQL lieferten je eine sichtbare Ergebniszeile für `SELECT 1` mit `maxRows=100` aus den Quellen `pg-read` und `mysql-read`. Die Quelle `nats/main` lieferte die Streamliste, eine Nachricht zu `orders.fixture` und einen Wert für Bucket `sessions`, Key `one`. Sämtliche Debug-Aufrufe gehörten zum ausgewählten Projekt `fixture`. |
+| Fehlerhistorie | Ein zweiter PostgreSQL-Aufruf lieferte HTTP 400 mit einem synthetischen Passwort in der Fehlermeldung. „Eintrag kopieren“ enthielt die Operation und den HTTP-Status. „Alle kopieren“ enthielt zusätzlich den abgebrochenen Bind-Versuch. Beide Kopien bestanden die Prüfung auf Redaktion. Nach Abbruch des Leerens blieb der Eintrag sichtbar, nach Bestätigung erschien die leere Ansicht. |
+
+**Speichervertrag beim Clientwechsel.** Tauri schreibt ein neu eingegebenes Projekt-Secret über `PUT /v1/projects/{project}/oidc/secret`. Die Route ersetzt die Secret-Datei atomar, setzt danach per `chmod` den Modus und wertet dessen Rückgabewert nicht aus. Die native App schreibt denselben Pfad direkt. Sie legt die neue Secret-Datei bereits mit Modus `0600` an, sperrt die Änderung und stellt bei fehlgeschlagenem YAML-Commit den vorherigen Secret-Zustand wieder her. Beim Entfernen des YAML-Overrides bleibt ein früher gespeichertes Secret in beiden Clients erhalten. Für diese Aktion gibt es keinen DELETE-Endpunkt. [Supervisor-Route](../../daemon/Sources/VzSupervisor/RestRouter+Resources.swift) · [Native OIDC-Konfiguration](../../apps/vzctl-macos/Sources/SupervisorKit/UplinkSettings.swift) · [Dateisperre und Rollback](../../apps/vzctl-macos/Sources/SupervisorKit/ScopedFiles.swift)
+
+Zum Wiederholen das integrierte Release-Bundle lokal bauen und im Repository-Stamm `scripts/native-app-lab/verify-diagnostics.sh` ausführen. Die grafische Sitzung braucht Bedienungshilfe-Zugriff. Das Skript prüft die Signatur, signiert eine Kopie mit neuer Profilkennung und entfernt nach dem Test das private Labor. [Startskript](../../scripts/native-app-lab/verify-diagnostics.sh)
