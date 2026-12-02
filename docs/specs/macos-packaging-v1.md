@@ -49,6 +49,17 @@ Nach jedem Schritt prüft er beide App-Kopien, CLI, Supervisor, LaunchAgents
 und ein erhaltenes Beispielprojekt. Die Artefakte, Prüfsummen und Protokolle
 liegen sieben Tage am Actions-Lauf. Die lokalen Befehle oben installieren nichts.
 
+Zwei weitere frische Runner beginnen mit den veröffentlichten Tauri-Paketen
+`v0.2.0-alpha3` und `v0.3.0-alpha4`. Der Workflow prüft die SHA-256-Summe
+jedes Installers vor dem Start. Der historische Supervisor registriert zwei
+Projekte aus dem zugehörigen Quellstand. Nach Installation des nativen
+Kandidaten, Rückwechsel zu Tauri und erneuter nativer Installation liest die
+Prüfung die ursprünglichen IDs, Namen, Pfade und Öffnungszeitpunkte wieder aus.
+YAML und Diagramm werden je Projekt auf der Platte und über die REST-API
+bytegenau mit dem Ausgangszustand verglichen. Jeder Lauf liefert ein eigenes
+Installationsprotokoll. Damit sind der Versionssprung ab alpha3 und der Wechsel
+vom veröffentlichten alpha4 zum aktuellen Build derselben Version unterscheidbar.
+
 Für den Rückwechsel die App beenden und das `-tauri-compat.pkg` derselben
 Version installieren. Beide Varianten verwenden die regulären Installerhooks.
 Developer ID, Gatekeeper und Notarisierung brauchen das Releaseprofil (#108).
