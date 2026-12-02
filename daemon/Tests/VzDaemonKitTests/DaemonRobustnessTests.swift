@@ -164,29 +164,38 @@ struct UDSJSONRPCServerTests {
 struct EventFanoutTests {
     @Test func stuckSubscriberIsDroppedWithoutBlockingEmitter() throws {
         let fanout = EventFanout(maxPendingPerSubscriber: 4)
-        let release = DispatchSemaphore(value: 0)
+        let release = DispatchGroup()
+        release.enter()
+        defer { release.leave() }
+        let slowEntered = DispatchSemaphore(value: 0)
+        let fastDelivered = DispatchSemaphore(value: 0)
         let dropped = DispatchSemaphore(value: 0)
         let fastCount = Counter()
         let filter = try EventFilter(nil)
         _ = fanout.add(filter: filter, onDrop: { dropped.signal() }) { _, _ in
+            slowEntered.signal()
             release.wait()
             return true
         }
         _ = fanout.add(filter: filter) { _, _ in
             fastCount.increment()
+            fastDelivered.signal()
             return true
         }
-        let started = Date()
-        for index in 0..<50 {
-            let event = EventEnvelope(type: "vm.state", data: ["n": .number(Double(index))])
-            fanout.emit(event, encoded: Data())
+        let emitter = DispatchWorkItem {
+            for index in 0..<50 {
+                let event = EventEnvelope(type: "vm.state", data: ["n": .number(Double(index))])
+                fanout.emit(event, encoded: Data())
+                // Only the blocked subscriber should build a backlog. Let the
+                // healthy writer consume each event before submitting the next.
+                if index == 0, slowEntered.wait(timeout: .now() + 5) != .success { return }
+                guard fastDelivered.wait(timeout: .now() + 5) == .success else { return }
+            }
         }
-        #expect(Date().timeIntervalSince(started) < 1, "emit must never wait for a subscriber")
+        DispatchQueue.global().async(execute: emitter)
+        try #require(emitter.wait(timeout: .now() + 5) == .success, "emit stalled behind the blocked subscriber")
         #expect(dropped.wait(timeout: .now() + 2) == .success)
         #expect(fanout.count == 1)
-        release.signal()
-        let deadline = Date().addingTimeInterval(2)
-        while fastCount.value < 50, Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
         #expect(fastCount.value == 50)
     }
 
