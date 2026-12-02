@@ -314,6 +314,7 @@ func checkGuest(_ app: NSRunningApplication, state: URL, vm: String) throws {
         _ = try label(win, "terminal.status") { $0 == "Verbunden" }
     }
     let one = try wait("VM window") { windows().first }
+    try press(one, "workspace.show-vms")
     try press(one, "workspace.vm." + vm)
     try press(one, "terminal.shell")
     try connected(one)
@@ -340,6 +341,15 @@ func checkGuest(_ app: NSRunningApplication, state: URL, vm: String) throws {
     let after = try guestSize(one, marker: "NEW")
     guard before != after else { throw CheckFailure("Guest PTY did not resize: " + before) }
     try press(one, "workspace.back")
+    try press(one, "workspace.images")
+    try press(one, "workspace.dashboard")
+    if let project = tree(one, { (attr($0, kAXIdentifierAttribute) as? String)?.hasPrefix("workspace.project.") == true }) {
+        guard AXUIElementPerformAction(project, kAXPressAction as CFString) == .success else {
+            throw CheckFailure("Could not open the lab project")
+        }
+    }
+    try socketCount(1)
+    try press(one, "workspace.show-vms")
     try press(one, "workspace.vm." + vm)
     try textInWebView(one, "M4-Grüße")
     try focus(one)
@@ -354,6 +364,7 @@ func checkGuest(_ app: NSRunningApplication, state: URL, vm: String) throws {
     try socketCount(1)
     keyboard(pid, key: 45, flags: [.maskCommand])
     let two = try wait("second VM window") { windows().first { !CFEqual($0, one) } }
+    try press(two, "workspace.show-vms")
     try press(two, "workspace.vm." + vm)
     try press(two, "terminal.shell")
     try connected(two)

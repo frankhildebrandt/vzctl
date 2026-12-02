@@ -1,7 +1,27 @@
 import Foundation
 import Network
 
-public enum TerminalMode: Sendable { case console, shell }
+public struct DockerContainerID: Hashable, Sendable {
+    public let value: String
+
+    public init?(_ value: String) {
+        guard (12...64).contains(value.utf8.count),
+              value.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        self.value = value
+    }
+}
+
+public enum TerminalMode: Equatable, Sendable {
+    case console, shell, container(DockerContainerID)
+
+    fileprivate var command: [String]? {
+        switch self {
+        case .console: nil
+        case .shell: ["/bin/sh"]
+        case .container(let id): ["docker", "exec", "-it", id.value, "/bin/sh"]
+        }
+    }
+}
 
 private struct TerminalError: LocalizedError {
     let message: String
@@ -44,7 +64,9 @@ final class TerminalTransport {
     func run(columns: Int, rows: Int, connected: () -> Void,
              output: (Data) async throws -> Void) async throws -> Int32? {
         guard !closed else { throw CancellationError() }
-        let path = mode == .console ? consolePath() : try await shellPath(columns, rows)
+        let path: String
+        if let command = mode.command { path = try await shellPath(columns, rows, command: command) }
+        else { path = consolePath() }
         let wire = try Self.socket(path)
         // If a detach raced vm.exec_tty, collect and retire the one-shot helper
         // socket as soon as the outstanding RPC returns.
@@ -62,7 +84,7 @@ final class TerminalTransport {
         try await Self.waitUntilReady(wire)
         timeout.cancel()
         guard !closed else { throw CancellationError() }
-        if mode == .shell {
+        if mode != .console {
             let size = lastSize ?? (columns, rows)
             submit(Self.resizeFrame(size.0, size.1), to: wire)
         }
@@ -104,7 +126,7 @@ final class TerminalTransport {
 
     func resize(columns: Int, rows: Int) {
         lastSize = (columns, rows)
-        if let stream, writable, !closed, mode == .shell {
+        if let stream, writable, !closed, mode != .console {
             submit(Self.resizeFrame(columns, rows), to: stream)
         }
     }
@@ -123,7 +145,7 @@ final class TerminalTransport {
         // The final send follows all previously submitted input. Bound the
         // drain time even when a peer has stopped reading.
         let timeout = Self.deadline(wire, seconds: 1)
-        let eof = mode == .shell ? Self.frame(0x06, Data()) : nil
+        let eof = mode == .console ? nil : Self.frame(0x06, Data())
         wire.send(content: eof, contentContext: .finalMessage, isComplete: true,
                   completion: .contentProcessed { _ in timeout.cancel(); wire.cancel() })
     }
@@ -149,14 +171,14 @@ final class TerminalTransport {
         return frame(0x04, size.withUnsafeBytes { Data($0) })
     }
 
-    private func shellPath(_ columns: Int, _ rows: Int) async throws -> String {
+    private func shellPath(_ columns: Int, _ rows: Int, command: [String]) async throws -> String {
         let rpc = try Self.socket(state.appendingPathComponent("vz.sock").path)
         openingRPC = rpc
         let timeout = Self.deadline(rpc, seconds: 65) // helper RPC budget is 60 s
         defer { timeout.cancel(); rpc.cancel(); openingRPC = nil }
         let request: [String: Any] = [
             "jsonrpc": "2.0", "id": 1, "method": "vm.exec_tty",
-            "params": ["vm_id": vmID, "cmd": ["/bin/sh"], "cols": columns,
+            "params": ["vm_id": vmID, "cmd": command, "cols": columns,
                        "rows": rows, "env": ["TERM": "xterm-256color"]] as [String: Any]
         ]
         let line = try JSONSerialization.data(withJSONObject: request) + Data([10])

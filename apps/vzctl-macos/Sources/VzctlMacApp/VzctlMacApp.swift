@@ -65,6 +65,8 @@ private struct ProjectWindow: View {
     private var client: SupervisorClient { host.client }
     @State private var page: Page = .dashboard
     @State private var model: ProjectWindowModel?
+    @State private var terminals = TerminalDock()
+    @State private var containerTerminal: ContainerTerminalPreference.Selection?
     @State private var setupError: String?
     @State private var selectingFolder = false
     @State private var creatingProject = false
@@ -78,23 +80,14 @@ private struct ProjectWindow: View {
                     sidebar(model)
                         .navigationSplitViewColumnWidth(min: 190, ideal: 225, max: 300)
                 } detail: {
-                    switch page {
-                    case .dashboard:
-                        ProjectDashboard(model: model, operations: host.operations, client: client, refreshID: refreshID,
-                                         create: { creatingProject = true },
-                                         open: { selectingFolder = true },
-                                         select: { navigate(.project($0.id), model: model, project: $0) })
-                    case .project:
-                        if let project = model.selectedProject {
-                            ProjectOperationsView(model: host.operations.operations(for: project, client: client),
-                                                  refreshID: refreshID).id(project)
-                        }
-                    case .inventory, .projectVMs:
-                        WorkspaceDetail(model: model)
-                    case .networks: NetworkResourcesView(project: model.selectedProject, client: client).id(refreshID)
-                    case .containers: ContainerResourcesView(project: model.selectedProject, client: client).id(refreshID)
-                    case .images: ImageResourceView(model: host.images)
+                    VStack(spacing: 0) {
+                        pageContent(model)
+                            .onPreferenceChange(ContainerTerminalPreference.self) { containerTerminal = $0 }
+                        // Keep the WK slots outside the page switch. Hiding a tab must
+                        // preserve its document, scrollback and existing helper connection.
+                        WindowTerminals(dock: terminals, selected: visibleTerminal(model))
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
                 .navigationTitle(page.title ?? model.selectedProject?.name ?? "Alle VMs")
                 .toolbar {
@@ -130,6 +123,7 @@ private struct ProjectWindow: View {
             } else { ProgressView() }
         }
         .frame(minWidth: 700, minHeight: 450)
+        .background { TerminalWindowLifetime(dock: terminals) }
         .task {
             if model == nil { model = ProjectWindowModel(api: client) }
             model?.start(loadVMs: page.showsVMs)
@@ -140,6 +134,33 @@ private struct ProjectWindow: View {
                                     set: { if !$0 { setupError = nil } })) {
             Button("OK") { setupError = nil }
         } message: { Text(setupError ?? "") }
+    }
+
+    @ViewBuilder private func pageContent(_ model: ProjectWindowModel) -> some View {
+        switch page {
+        case .dashboard:
+            ProjectDashboard(model: model, operations: host.operations, client: client, refreshID: refreshID,
+                             create: { creatingProject = true }, open: { selectingFolder = true },
+                             select: { navigate(.project($0.id), model: model, project: $0) })
+        case .project:
+            if let project = model.selectedProject {
+                ProjectOperationsView(model: host.operations.operations(for: project, client: client),
+                                      refreshID: refreshID).id(project)
+            }
+        case .inventory, .projectVMs:
+            WorkspaceDetail(model: model, terminals: terminals)
+        case .networks: NetworkResourcesView(project: model.selectedProject, client: client).id(refreshID)
+        case .containers: ContainerResourcesView(project: model.selectedProject, client: client, terminals: terminals).id(refreshID)
+        case .images: ImageResourceView(model: host.images)
+        }
+    }
+
+    private func visibleTerminal(_ model: ProjectWindowModel) -> UUID? {
+        if page.showsVMs, let vm = model.selectedVMID { return terminals.selected(.vm(vm)) }
+        if page == .containers, let containerTerminal, containerTerminal.projectID == model.selectedProject?.id {
+            return containerTerminal.tabID
+        }
+        return nil
     }
 
     private func navigate(_ next: Page, model: ProjectWindowModel, project: SupervisorProject? = nil) {

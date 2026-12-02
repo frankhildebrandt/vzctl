@@ -69,8 +69,29 @@ private func client(_ fixture: WireFixture) throws -> SupervisorClient {
     #expect(a.host == .inactive("stopped") && a.containers.isEmpty)
     #expect(!fixture.requests.contains { $0.path.contains("/containers") })
     let b = try await api.containerResources(project: red)
+    #expect(b.host == .running(vmID: "red/engine"))
     #expect(b.projectName == "red" && b.containers.first?.names == "red-name" && b.containers.first?.running == true)
     #expect(fixture.requests.allSatisfy { $0.method == "GET" && !$0.path.contains("/projects/blue/") })
+}
+
+@Test func shellHostMustBeUniqueAndContainerPrefixesUnambiguous() async throws {
+    let fixture = try WireFixture { request, _ in
+        switch request.path {
+        case "/v1/stacks/blue-registry/status": .http(200, blueStatus)
+        case "/v1/stacks/red-registry/status": .http(200, redStatus)
+        case "/v1/vms": .http(200, #"[{"vm_id":"blue/a","roles":["docker"],"state":"stopped"},{"vm_id":"blue/b","roles":["docker"],"state":"running"},{"vm_id":"red/c","roles":["docker"],"state":"running"}]"#)
+        case "/v1/projects/red/containers": .http(200, #"{"containers":[{"id":"0123456789ab"},{"id":"0123456789ac"}]}"#)
+        default: .http(404, "{}")
+        }
+    }
+    defer { fixture.close() }
+    let api = try client(fixture)
+    await #expect(throws: (any Error).self) { try await api.containerResources(project: blue) }
+    let value = try await api.containerResources(project: red)
+    #expect(value.host == .running(vmID: "red/c"))
+    #expect(value.container(matching: "0123456789") == nil)
+    #expect(value.container(matching: "0123456789ab" + String(repeating: "1", count: 52))?.id == "0123456789ab")
+    #expect(!fixture.requests.contains { $0.path == "/v1/projects/blue/containers" })
 }
 
 @Test func dockerMutationsAndInspectUseExactScopedIDAndRunOptions() async throws {

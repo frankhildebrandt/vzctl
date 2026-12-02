@@ -3,7 +3,7 @@ import SwiftUI
 
 struct WorkspaceDetail: View {
     let model: ProjectWindowModel
-    @State private var terminals = TerminalDock()
+    let terminals: TerminalDock
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -45,10 +45,8 @@ struct WorkspaceDetail: View {
                     .accessibilityIdentifier("workspace.vm-list")
                 }
             }
-            WindowTerminals(dock: terminals, vm: model.selectedVMID)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .onDisappear { terminals.close() }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
     private func stateLabel(_ vm: ProjectVM) -> String {
@@ -93,7 +91,7 @@ struct WorkspaceDetail: View {
         .padding(20)
         LoadStatus(state: model.detailState)
         Divider()
-        if terminals.selected(id) == nil {
+        if terminals.selected(.vm(id)) == nil {
             logs(vm)
         }
     }

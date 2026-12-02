@@ -176,6 +176,35 @@ private final class TerminalLab {
     }
 }
 
+@Test @MainActor func containerShellUsesOnlyItsVMAndFixedDockerArguments() async throws {
+    let id = try #require(DockerContainerID("abcdef123456"))
+    #expect(DockerContainerID("--privileged") == nil)
+    #expect(DockerContainerID("abcdef123456 /bin/bash") == nil)
+    for vm in ["red/engine", "blue/other-engine"] {
+        let lab = try TerminalLab()
+        let shell = TerminalTransport(mode: .container(id), vmID: vm, state: lab.state)
+        let path = lab.state.appendingPathComponent("helpers/container.sock").path
+        try lab.listen("vz.sock") { peer in
+            let params = try peer.rpc()
+            #expect(params["vm_id"] as? String == vm)
+            #expect(params["cmd"] as? [String] == ["docker", "exec", "-it", id.value, "/bin/sh"])
+            try peer.write(Data("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"socket\":\"\(path)\"}}\n".utf8))
+        }
+        try lab.listen("helpers/container.sock") { peer in
+            #expect(try peer.read(9) == Data([4,4,0,0,0,80,0,24,0]))
+            #expect(try peer.read(6) == Data([1,1,0,0,0,65]))
+            try peer.write(Data([2,1,0,0,0,66,5,4,0,0,0,0,0,0,0]))
+            #expect(peer.eof())
+        }
+        var output = Data()
+        let status = try await shell.run(columns: 80, rows: 24) {
+            try? shell.write(Data([65]))
+        } output: { output.append($0) }
+        #expect(output == Data([66]) && status == 0)
+        await lab.done()
+    }
+}
+
 @Test @MainActor func detachFlushesPriorInputAndEOFOnItsOwnConnection() async throws {
     let lab = try TerminalLab()
     let path = lab.state.appendingPathComponent("helpers/t.sock").path
