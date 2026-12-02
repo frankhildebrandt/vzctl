@@ -57,8 +57,13 @@ struct UplinkEditor: View {
             if !isHost { Text(verbatim: "hypernetwork.config.yaml · spec.oidc.uplink").foregroundStyle(.secondary) }
             if snapshot != nil {
                 if isHost {
-                    Picker(l("Anbieter", "Provider"), selection: Binding(get: { provider }, set: selectProvider)) {
-                        ForEach(UplinkProvider.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    Picker(l("Anbieter", "Provider"), selection: Binding(
+                        get: { provider.rawValue },
+                        set: { value in
+                            if let next = UplinkProvider(rawValue: value) { selectProvider(next) }
+                        }
+                    )) {
+                        ForEach(UplinkProvider.allCases, id: \.self) { Text($0.rawValue).tag($0.rawValue) }
                     }
                     if let link = providerLink {
                         Button(l("App beim Anbieter registrieren", "Register an application with the provider"),
