@@ -45,12 +45,12 @@ private struct ProjectWindow: View {
 
     var body: some View {
         Group {
-            if let model {
+            if let model, let client {
                 NavigationSplitView {
                     sidebar(model)
                         .navigationSplitViewColumnWidth(min: 190, ideal: 225, max: 300)
                 } detail: {
-                    WorkspaceDetail(model: model)
+                    WorkspaceDetail(model: model, client: client)
                 }
                 .navigationTitle(model.selectedProject?.name ?? "Alle VMs")
                 .toolbar {
@@ -59,7 +59,7 @@ private struct ProjectWindow: View {
                         .keyboardShortcut("r")
                     Button("Supervisor-Verbindung", systemImage: "info.circle") { showingStatus.toggle() }
                         .popover(isPresented: $showingStatus) {
-                            if let client { SupervisorStatusView(client: client) }
+                            SupervisorStatusView(client: client)
                         }
                 }
                 .focusedSceneValue(\.chooseProjectFolder) { selectingFolder = true }

@@ -5,39 +5,24 @@ pub(super) fn guest_mount_unsupported(failure: &Failure) -> bool {
     message.contains("unsupported") && message.contains("method")
 }
 
-/// Bind a virtiofs share into PID 1's mount namespace (visible to Docker).
-///
-/// After a live share swap, previous guest mounts may show `//deleted` in
-/// mountinfo until cleared. Always clear + remount in the init mount ns.
-pub(super) fn guest_virtiofs_bind_mount(
+/// Older helpers may apply the share but return an unsupported fs.mount
+/// method. The installed bind helper enters PID 1's mount namespace itself.
+fn guest_virtiofs_bind_mount(
     id: &str,
     mount: &crate::mounts::ResolvedMount,
     socket_path: &Path,
 ) -> Result<(), Failure> {
-    // Deploy the current helper (PrivateTmp hides /tmp from PID 1) then bind.
-    let script = crate::guest_utils::VIRTIOFS_BIND_SCRIPT;
-    let deploy_and_bind = format!(
-        r#"set -eu
-helper=/usr/local/lib/vzctl/virtiofs-bind
-cat >"$helper.new" <<'VZCTL_VIRTIOFS_BIND_EOF'
-{script}
-VZCTL_VIRTIOFS_BIND_EOF
-chmod 0755 "$helper.new"
-mv -f "$helper.new" "$helper"
-nsenter -t 1 -m -- "$helper" mount {name} {target}{mode_arg}
-"#,
-        script = script,
-        name = sh_escape(&mount.name),
-        target = sh_escape(&mount.target),
-        mode_arg = if mount.read_only { " ro" } else { "" },
-    );
-    let args = vec![
+    let mut args = vec![
         "sudo".into(),
         "-n".into(),
-        "sh".into(),
-        "-c".into(),
-        deploy_and_bind,
+        "/usr/local/lib/vzctl/virtiofs-bind".into(),
+        "mount".into(),
+        mount.name.clone(),
+        mount.target.clone(),
     ];
+    if mount.read_only {
+        args.push("ro".into());
+    }
     let result = exec_vm(id, &args, None, &BTreeMap::new(), 60_000, socket_path)?;
     let exit = result["exit_code"].as_u64().unwrap_or(1);
     if exit != 0 {
@@ -64,10 +49,6 @@ nsenter -t 1 -m -- "$helper" mount {name} {target}{mode_arg}
         ));
     }
     Ok(())
-}
-
-pub(super) fn sh_escape(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\"'\"'"))
 }
 
 pub(super) fn mount_vm(
@@ -137,15 +118,11 @@ pub(super) fn mount_vm(
         let result = match rpc_result {
             Ok(value) => value,
             Err(failure) if guest_mount_unsupported(&failure) => {
-                // Helper applies the share before agent fs.mount; old agents
-                // lack fs.mount — guest_virtiofs_bind_mount below still binds.
+                guest_virtiofs_bind_mount(id, &mount, socket_path)?;
                 json!({ "mounts": mounts.iter().map(crate::mounts::ResolvedMount::to_json).collect::<Vec<_>>() })
             }
             Err(failure) => return Err(failure),
         };
-        // Agent may run under PrivateTmp (own mount ns). Docker uses PID 1's
-        // namespace — always ensure the bind there (clears //deleted after share swap).
-        guest_virtiofs_bind_mount(id, &mount, socket_path)?;
         return Ok(json!({
             "apiVersion": API_VERSION,
             "command": "vm.mount",

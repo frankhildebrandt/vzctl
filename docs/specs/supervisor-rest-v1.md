@@ -122,6 +122,8 @@ SSE. stdout bleibt das JSON-Ergebnis.
 | `DELETE` | `/v1/stacks/{id}` | Aus Registry entfernen (kein FS-Delete) |
 | `GET` | `/v1/stacks/{id}` | Meta + path |
 | `GET`/`PUT` | `/v1/stacks/{id}/config` | `hypernetwork.config.yaml` (text/plain oder JSON `{content}`) |
+| `GET` | `/v1/stacks/{id}/vm-config` | Editierbare VM-Felder, Revision je VM, Image- und Netzwerkschlüssel sowie Volumes des registrierten Stacks |
+| `PATCH` | `/v1/stacks/{id}/vm-config/{project%2Fvm}` | Validierte, atomare Änderung in `hypernetwork.config.yaml` über `stack vm edit` |
 | `GET`/`PUT` | `/v1/stacks/{id}/diagram` | `.vzctl/diagram.json` |
 | `POST` | `/v1/stacks/{id}/validate` | `vzctl validate` |
 | `GET` | `/v1/stacks/{id}/diff` | `vzctl diff` |
@@ -131,6 +133,8 @@ SSE. stdout bleibt das JSON-Ergebnis.
 | `POST` | `/v1/stacks/{id}/down` | Body `{purge?}` → Job |
 
 Stack-`id` ist ein stabiler Key (Default: Directory-Basename); Registry in SQLite.
+
+Der Body von `PATCH …/vm-config/{project%2Fvm}` enthält `action`. Bei `create` heißen die Felder `from`, `disk`, `cpus`, `memory`, `roles` und optional `network`. Für bestehende VMs ist die zuletzt gelesene `revision` erforderlich. `resources` setzt `cpus` und `memory`, `replace` zusätzlich `from` und `disk`. `mount` erwartet den Volume-Schlüssel `source`, den Gastpfad `target` und `readOnly`. `unmount` erwartet `target`. `delete` entfernt die Deklaration. Der Worker prüft Projekt, Revision und das resultierende Dokument unter der Schreibsperre. Als Antwort liefert er die aktualisierte Projektion. Ein Stack-Apply ist eine gesonderte Aktion.
 
 ### VMs
 
@@ -142,6 +146,8 @@ Stack-`id` ist ein stabiler Key (Default: Directory-Basename); Registry in SQLit
 | `POST` | `/v1/vms/{id}/start` | Start |
 | `POST` | `/v1/vms/{id}/stop` | Stop |
 | `POST` | `/v1/vms/{id}/restart` | Restart (`stop --wait` + `start`) |
+| `POST` | `/v1/vms/{id}/check-replacement` | Prüft Create-Body, versiegeltes Image und Disk-Größe vor dem Löschen. Keine Runtime-Mutation. |
+| `GET` | `/v1/vms/{id}/logs/serial` | Bis zu 400 redigierte serielle Logzeilen aus dem Logverzeichnis des Supervisors |
 | `GET` | `/v1/vms/{id}/stats` | Guest-Agent CPU/RAM/IOPS (`vm.agent.stats`) |
 | `GET` | `/v1/vms/{id}/guest-services` | Named guest publishers (`vm.agent.services.list`) |
 | `*` | `/v1/vms/{id}/guest-services/{name}/api/...` | Proxy onto the published loopback API (`services.http`; SSE via `services.stream`). Includes iwatch `POST /api/restart`. |

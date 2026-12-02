@@ -3,6 +3,7 @@ import SwiftUI
 
 struct WorkspaceDetail: View {
     let model: ProjectWindowModel
+    let client: SupervisorClient
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -17,9 +18,12 @@ struct WorkspaceDetail: View {
                 .accessibilityIdentifier("workspace.back")
                 vmDetail(vmID)
             } else {
-                Text("Virtuelle Maschinen")
-                    .font(.title2.bold())
-                    .padding(20)
+                HStack {
+                    Text("Virtuelle Maschinen").font(.title2.bold())
+                    Spacer()
+                    VMManagementButton(model: model, client: client, vmID: nil)
+                        .id(model.selectedProject?.id)
+                }.padding(20)
                 LoadStatus(state: model.inventoryState)
                 if model.vms.isEmpty && model.inventoryState == .ready {
                     ContentUnavailableView("Keine virtuellen Maschinen", systemImage: "desktopcomputer")
@@ -62,7 +66,11 @@ struct WorkspaceDetail: View {
     @ViewBuilder private func vmDetail(_ id: String) -> some View {
         let vm = model.inspection?.vm ?? model.vms.first { $0.id == id }
         VStack(alignment: .leading, spacing: 8) {
-            Text(id).font(.title2.bold()).textSelection(.enabled)
+            HStack {
+                Text(id).font(.title2.bold()).textSelection(.enabled)
+                Spacer()
+                VMManagementButton(model: model, client: client, vmID: id).id(id)
+            }
             if let vm {
                 HStack(spacing: 16) {
                     Text(stateLabel(vm))
@@ -74,8 +82,8 @@ struct WorkspaceDetail: View {
             if let ips = model.inspection?.ips, !ips.isEmpty {
                 Text(ips.joined(separator: " · ")).font(.body.monospaced()).textSelection(.enabled)
             }
-            if vm?.state == "running", let inspection = model.inspection {
-                if let agentError = inspection.agentError {
+            if let inspection = model.inspection {
+                if vm?.state != "stopped", let agentError = inspection.agentError {
                     Label(agentError, systemImage: "exclamationmark.triangle")
                         .textSelection(.enabled)
                 }

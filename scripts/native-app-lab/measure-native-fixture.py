@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -14,7 +15,7 @@ import sys
 
 def register_second(lab):
     project = lab / "project" / "edge-alt"
-    project.mkdir()
+    shutil.copytree(lab / "project" / "edge-dmz", project)
     original = lab / "project" / "edge-dmz" / "hypernetwork.config.yaml"
     (project / "hypernetwork.config.yaml").write_text(original.read_text().replace("edge-dmz", "edge-alt"))
     subprocess.run([
@@ -78,6 +79,23 @@ def main():
 
     class CountedSource(fixture.LogSource):
         active = 0
+
+        def reply(self, method, params):
+            if method == "agent.version":
+                return {"agent_version": "lab", "capabilities": ["guest_publish", "stats", "systemd"]}
+            if method == "agent.stats":
+                return {"cpu": {"percent": 2}, "memory": {"used_mib": 100, "total_mib": 2048}}
+            if method == "agent.systemd.status":
+                return {"available": True, "version": "lab"}
+            unit = {"name": "lab.service", "active": "active", "sub": "running", "description": "Labordienst"}
+            if method == "agent.systemd.list":
+                return {"units": [unit]}
+            if method == "agent.systemd.show" and params.get("unit") == unit["name"]:
+                return {"unit": unit}
+            if method == "agent.systemd.control" and params.get("unit") == unit["name"]:
+                (lab / (args.role + ".unit-action")).write_text(params["action"])
+                return {"ok": True}
+            return super().reply(method, params)
 
         async def stream(self, reader, writer):
             self.active += 1

@@ -20,6 +20,35 @@ pub(crate) fn vm_command(mut args: impl Iterator<Item = String>) -> ExitCode {
             ExitCode::from(EXIT_USAGE)
         }
         Some("create") => vm_create_command(args.collect()),
+        Some("check-create") => {
+            let args: Vec<_> = args.collect();
+            let format = requested_output_format(&args);
+            match parse_vm_create_options(args.into_iter()).and_then(|options| {
+                check_create_image(&options, &images_dir())?;
+                Ok(options.id)
+            }) {
+                Ok(id) => {
+                    match format {
+                        OutputFormat::Json => println!(
+                            "{}",
+                            json!({"command":"vm.check-create", "apiVersion":"vzctl.dev/v1",
+                            "status":"ok", "exit_code":0, "vm_id":id, "summary":{"message":"creation inputs valid"}})
+                        ),
+                        OutputFormat::Human => println!("creation inputs valid for {id}"),
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(failure) => {
+                    crate::emit_command_failure(
+                        format == OutputFormat::Json,
+                        "vm.check-create",
+                        failure.code,
+                        &failure.message,
+                    );
+                    ExitCode::from(failure.code)
+                }
+            }
+        }
         Some(command) => vm::command(
             std::iter::once(command.to_string()).chain(args),
             &supervisor_socket_path(),
@@ -469,6 +498,47 @@ pub(crate) fn create_vm_bundle_in_dirs(
     images_directory: &Path,
     vms_directory: &Path,
 ) -> Result<VmCreateResult, Failure> {
+    let (source, size_bytes) = check_create_image(options, images_directory)?;
+    fs::create_dir_all(vms_directory).map_err(|error| {
+        Failure::new(
+            EXIT_VM_DISK,
+            format!(
+                "cannot create VM directory {}: {error}",
+                vms_directory.display()
+            ),
+        )
+    })?;
+    let bundle_path = vms_directory.join(&options.id);
+    if bundle_path.exists() {
+        return Err(Failure::new(
+            EXIT_INVALID_INPUT,
+            format!("VM bundle already exists: {}", bundle_path.display()),
+        ));
+    }
+    fs::create_dir_all(&bundle_path).map_err(|error| {
+        Failure::new(
+            EXIT_VM_DISK,
+            format!("cannot create VM bundle {}: {error}", bundle_path.display()),
+        )
+    })?;
+
+    let result = prepare_vm_disks(
+        options,
+        backend,
+        source,
+        VmBundlePaths::new(bundle_path),
+        size_bytes,
+    );
+    if result.is_err() {
+        let _ = fs::remove_dir_all(vms_directory.join(&options.id));
+    }
+    result
+}
+
+fn check_create_image(
+    options: &VmCreateOptions,
+    images_directory: &Path,
+) -> Result<(ImageSealResult, u64), Failure> {
     let source_path = resolve_vm_image_input(&options.from, images_directory)?;
     let source_path = fs::canonicalize(&source_path).map_err(|error| {
         Failure::new(
@@ -528,40 +598,7 @@ pub(crate) fn create_vm_bundle_in_dirs(
             ),
         ));
     }
-    fs::create_dir_all(vms_directory).map_err(|error| {
-        Failure::new(
-            EXIT_VM_DISK,
-            format!(
-                "cannot create VM directory {}: {error}",
-                vms_directory.display()
-            ),
-        )
-    })?;
-    let bundle_path = vms_directory.join(&options.id);
-    if bundle_path.exists() {
-        return Err(Failure::new(
-            EXIT_INVALID_INPUT,
-            format!("VM bundle already exists: {}", bundle_path.display()),
-        ));
-    }
-    fs::create_dir_all(&bundle_path).map_err(|error| {
-        Failure::new(
-            EXIT_VM_DISK,
-            format!("cannot create VM bundle {}: {error}", bundle_path.display()),
-        )
-    })?;
-
-    let result = prepare_vm_disks(
-        options,
-        backend,
-        source,
-        VmBundlePaths::new(bundle_path),
-        size_bytes,
-    );
-    if result.is_err() {
-        let _ = fs::remove_dir_all(vms_directory.join(&options.id));
-    }
-    result
+    Ok((source, size_bytes))
 }
 
 /// Files inside one VM bundle directory (`vms/{project}/{vm}/`).

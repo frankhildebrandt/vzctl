@@ -165,11 +165,13 @@ public final class ProjectWindowModel {
                     self?.inspection = latest
                     // A stopped or missing guest is a normal inventory entry.
                     // Probe guest services only on a running VM.
-                    let available = latest.vm.present && latest.vm.state == "running"
+                    let published = latest.supports("guest_publish")
                         ? try await api.logSources(vmID: id) : []
                     try Task.checkCancellation()
                     self?.detailState = .ready
-                    self?.reconcileSources(available)
+                    let journals = latest.supports("systemd") ? latest.journalUnits : []
+                    let names = Set(journals + published.map(\.name))
+                    self?.reconcileSources(names.sorted().map(GuestLogSource.init(name:)))
                 } catch {
                     guard !Task.isCancelled, self != nil else { return }
                     self?.detailState = ProjectWindowState(error: error)
