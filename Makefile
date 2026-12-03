@@ -146,7 +146,7 @@ install: release ui-build ## CLI, Daemons und Tauri-App installieren/aktualisier
 	fi
 	@test -d "$(TAURI_APP)" || { echo "missing Tauri app: $(TAURI_APP)" >&2; exit 3; }
 	@mkdir -p "$(APPLICATIONS_DIR)"
-	@ditto "$(TAURI_APP)" "$(APPLICATIONS_DIR)/vzctl.app"
+	@. ./packaging/macos/installer-common.sh && replace_app_bundle "$(TAURI_APP)" "$(APPLICATIONS_DIR)"
 	@echo "installed: $(APPLICATIONS_DIR)/vzctl.app"
 	@echo "note: guest DNS :53 → sudo $(BINDIR)/vzctl dns install-bind-helper"
 
