@@ -13,6 +13,12 @@ trap 'rm -rf "$work"' EXIT
 payload="$work/pkg/Payload"
 (cd "$(dirname "$pkg")" && shasum -a 256 -c "$name.pkg.sha256" "$name.dmg.sha256" "$name.tar.gz.sha256")
 hdiutil verify "$stem.dmg" >/dev/null
+if [[ -n ${APPLE_INSTALLER_SIGNING_IDENTITY:-} ]]; then
+    pkgutil --check-signature "$pkg"
+fi
+if [[ -n ${APPLE_SIGNING_IDENTITY:-} ]]; then
+    codesign --verify --strict "$stem.dmg"
+fi
 tar -xpzf "$stem.tar.gz" -C "$work"
 tar_payload="$work/$name"
 share="$payload/usr/local/share/vzctl"

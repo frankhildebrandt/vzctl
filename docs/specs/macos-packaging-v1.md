@@ -120,14 +120,30 @@ Live-Update-Abnahme erfolgt separat; diese Tests installieren nichts.
 
 Veröffentlicht wird ausschließlich durch `.github/workflows/release.yml`
 (Push eines `v*`-Tags oder `workflow_dispatch` mit vorhandenem Tag; der Workflow
-erzeugt keine Tags). Ablauf im Build-Job (`contents: read`, `id-token`/
-`attestations: write`): `make ci lint` → Signiermodus bestimmen → Zertifikate
-in einen temporären Keychain importieren → `make release` →
-`make package-ui` (Tauri) → `QEMU_IMG_BUILD=source make
-vendor` → `sign-macos.sh vendor|verify` → App notarisieren → Paketbau →
-pkg/dmg notarisieren und stapeln → `make corresponding-source` →
-`SHA256SUMS` → `actions/attest-build-provenance`. Der Publish-Job hat als
-einziger `contents: write` und ist idempotent: fehlendes Release wird als Draft
+erzeugt keine Tags). Der Workflow verwendet heute `PACKAGE_UI: tauri` und
+liefert die drei bisherigen Paketnamen ohne UI-Suffix. Für den Wechsel in #129
+wird nach dem Beta-GO aus #128 dieser Wert auf `native` gesetzt. Dann enthält
+derselbe Release je ein TAR, PKG und DMG mit `-native` und `-tauri-compat`. Der Tag
+bestimmt für beide dieselbe Version.
+
+Der Build-Job hat `contents: read`, `id-token: write` und `attestations: write`.
+Nach `make ci lint` wählt er den Signiermodus und importiert vorhandene
+Zertifikate in einen temporären Schlüsselbund. Er baut und signiert CLI,
+Daemons und Vendor-Binaries einmal (`QEMU_IMG_BUILD=source`).
+Für jede UI baut er die App mit ihren eigenen
+Lizenzhinweisen, prüft den von `--app-path` gemeldeten Bundle-Pfad und
+notarisiert die Apps gemäß Releaseprofil vor dem Verpacken. Die Paketprüfung
+protokolliert je Variante den Inhalt und die Metadaten. Bei gesetzter
+Signieridentität prüft sie auch die Signatur des jeweiligen PKG oder DMG.
+Nach dem Stapling aller PKGs und DMGs aktualisiert er deren SHA-256-Dateien.
+Ein gemeinsames
+Quellarchiv deckt die gebündelten GPL-/LGPL-Komponenten ab. `SHA256SUMS`
+und die Provenienz-Attestierung umfassen alle Pakete und das Quellarchiv.
+Die schlüssellosen Pakettests und der macOS-Smoke decken Auswahl, Paketinhalte
+und Rückwechsel ab. Developer ID, Notartickets und Gatekeeper erfordern die
+Abnahme mit dem Releaseprofil aus #108.
+
+Der Publish-Job hat als einziger `contents: write`. Ein fehlendes Release wird als Draft
 angelegt (`--verify-tag`), Assets werden mit `--clobber` hochgeladen, danach
 veröffentlicht. Ein erneuter Lauf für denselben Tag ersetzt nur die Assets.
 Attestierungen brauchen ein öffentliches Repository oder GitHub Enterprise

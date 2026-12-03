@@ -54,20 +54,14 @@ jobs:
           for formula in meson ninja pkg-config glib; do
             brew list --versions "$formula" >/dev/null 2>&1 || brew install "$formula"
           done
-      - name: Build native candidate and inspect real payloads
+      - name: Build and inspect native and fallback release packages
         env:
           PACKAGE_UI: native
         run: |
-          make test-packaging package
-          scripts/check-package-macos.sh dist/*-native.pkg | tee dist/check-native.log
-      - name: Build fallback with the same signed binaries
-        env:
-          PACKAGE_UI: tauri-compat
-        run: |
-          make package-ui
-          scripts/sign-macos.sh verify "$(scripts/package-macos.sh --app-path)"
-          scripts/package-macos.sh
-          scripts/check-package-macos.sh dist/*-tauri-compat.pkg | tee dist/check-tauri-compat.log
+          make test-packaging release vendor
+          scripts/sign-macos.sh vendor
+          scripts/package-release-macos.sh build-apps
+          scripts/package-release-macos.sh package
       - name: DMG launch, clean install, fallback and native upgrade
         run: scripts/smoke-package-runner.sh | tee dist/install-smoke.log
       - name: Keep candidate artefacts and evidence

@@ -31,7 +31,8 @@ jobs:
   build:
     name: Build, sign and attest
     runs-on: macos-26
-    timeout-minutes: 150
+    # A native release submits two apps, two PKGs and two DMGs to the notary.
+    timeout-minutes: 240
     permissions:
       contents: read
       id-token: write
@@ -143,18 +144,17 @@ jobs:
       - name: Build and sign release binaries
         run: make release
 
-      - name: Build and sign UI app with third-party notices
-        run: make package-ui
-
       - name: Build vendored runtime dependencies (pinned; qemu-img from source)
         env:
           QEMU_IMG_BUILD: source
         run: |
           make vendor
           scripts/sign-macos.sh vendor
-          scripts/sign-macos.sh verify "$(scripts/package-macos.sh --app-path)"
 
-      - name: Notarize app
+      - name: Build and verify signed release apps with their third-party notices
+        run: scripts/package-release-macos.sh build-apps
+
+      - name: Notarize release apps
         id: app_ticket
         env:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
@@ -162,10 +162,10 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: scripts/sign-macos.sh notarize "$(scripts/package-macos.sh --app-path)"
+        run: scripts/package-release-macos.sh notarize-apps
 
-      - name: Package tar.gz / pkg / dmg
-        run: ./scripts/package-macos.sh
+      - name: Build and inspect release TAR, PKG and DMG files
+        run: scripts/package-release-macos.sh package
 
       - name: Notarize pkg and dmg
         id: tickets
@@ -189,6 +189,7 @@ jobs:
 
       - name: Checksums
         working-directory: dist
+        shell: bash
         run: |
           shasum -a 256 ./*.tar.gz ./*.pkg ./*.dmg | sed 's| \./| |' > SHA256SUMS
           cat SHA256SUMS
@@ -256,6 +257,9 @@ jobs:
             exit 1
           fi
           notes="Built by the Release workflow from ${RELEASE_TAG} (${BUILT_COMMIT}). Signing: ${SIGNING}; notarized: ${NOTARIZED}. The corresponding source of the bundled GPL/LGPL components is the *-corresponding-source.tar.gz asset."
+          if [ "${PACKAGE_UI}" = native ]; then
+            notes="${notes} Install the -native.pkg for the native app. To switch back, quit vzctl and install the -tauri-compat.pkg from this release."
+          fi
           if [ "${SIGNING}" != "developer-id" ]; then
             notes="> [!WARNING]
           > UNSIGNED (ad-hoc) build: no Developer ID signature, no hardened runtime, not notarized.
