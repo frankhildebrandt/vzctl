@@ -124,6 +124,28 @@ func latestServerIndex(lab: URL) throws -> Int {
     return index
 }
 
+typealias RenderedLogRow = (index: Int, element: AXUIElement)
+
+// AX reads the scrolling LazyVStack across process boundaries. A stream event can
+// rebuild its visible children mid-traversal. Only a complete, unique sample counts.
+func waitForLogViewport(phase: String, before: Int? = nil, seconds: Double = 20,
+                        sample: () -> [RenderedLogRow]) throws -> [RenderedLogRow] {
+    let deadline = ProcessInfo.processInfo.systemUptime + seconds
+    var indices: [Int] = []
+    repeat {
+        let rows = autoreleasepool(invoking: sample)
+        indices = rows.map(\.index)
+        if indices.count >= 2, Set(indices).count == indices.count, let first = indices.min(),
+           before.map({ first < $0 }) ?? true {
+            return rows
+        }
+        if ProcessInfo.processInfo.systemUptime >= deadline { break }
+        Thread.sleep(forTimeInterval: 0.05)
+    } while true
+    let expected = before.map { ", expected an index before \($0)" } ?? ""
+    throw Failure("\(phase): expected at least two unique visible log buttons\(expected); last indices: \(indices)")
+}
+
 struct WindowUI {
     let root: AXUIElement
 
@@ -189,7 +211,15 @@ struct WindowUI {
         _ = try control("workspace.log")
     }
 
-    func visibleLogRows(prefix: String) throws -> [(index: Int, element: AXUIElement)] {
+    func visibleLogRows(prefix: String, phase: String, before: Int? = nil) throws -> [RenderedLogRow] {
+        try waitForLogViewport(phase: phase, before: before) {
+            guard let logs = find(in: root, where: { read($0, kAXIdentifierAttribute) as? String == "workspace.log" })
+            else { return [] }
+            return sampleLogRows(in: logs, prefix: prefix)
+        }
+    }
+
+    private func sampleLogRows(in logs: AXUIElement, prefix: String) -> [RenderedLogRow] {
         func frame(_ node: AXUIElement) -> CGRect? {
             var origin = CGPoint.zero
             var size = CGSize.zero
@@ -199,27 +229,27 @@ struct WindowUI {
                   AXValueGetValue(dimensions as! AXValue, .cgSize, &size), size.width > 0, size.height > 0 else { return nil }
             return CGRect(origin: origin, size: size)
         }
-        let logs = try control("workspace.log")
-        guard let viewport = frame(logs) else { throw Failure("No log viewport") }
+        guard let viewport = frame(logs) else { return [] }
         var pending = [logs]
         var visited = Set<AXUIElement>()
         var rows: [(index: Int, element: AXUIElement)] = []
         while let node = pending.popLast() {
             guard visited.insert(node).inserted else { continue }
-            let labels = [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute]
-                .compactMap { read(node, $0) as? String }
-            if let text = labels.first(where: { $0.hasPrefix(prefix) }),
-               let index = Int(text.dropFirst(prefix.count)) {
-                if let bounds = frame(node), viewport.intersects(bounds) { rows.append((index, node)) }
-                // AX can expose the same row text on its child. Count the row once.
+            if read(node, kAXRoleAttribute) as? String == kAXButtonRole {
+                // VMLogView exposes each row as a button. Its child text can repeat the label.
+                let attributes = [kAXDescriptionAttribute, kAXTitleAttribute, kAXValueAttribute]
+                if let text = attributes.lazy.compactMap({ read(node, $0) as? String }).first(where: { $0.hasPrefix(prefix) }),
+                   let index = Int(text.dropFirst(prefix.count)),
+                   let bounds = frame(node), viewport.intersects(bounds) {
+                    rows.append((index, node))
+                }
                 continue
             }
-            let children = read(node, kAXVisibleChildrenAttribute) as? [AXUIElement]
-                ?? read(node, kAXChildrenAttribute) as? [AXUIElement] ?? []
+            // Some SwiftUI containers return an empty AXVisibleChildren even when
+            // AXChildren has on-screen buttons. The frame check above clips both paths.
+            let visible = read(node, kAXVisibleChildrenAttribute) as? [AXUIElement] ?? []
+            let children = visible.isEmpty ? (read(node, kAXChildrenAttribute) as? [AXUIElement] ?? []) : visible
             pending.append(contentsOf: children.reversed())
-        }
-        guard rows.count > 1, Set(rows.map(\.index)).count == rows.count else {
-            throw Failure("Expected unique rendered log rows for " + prefix)
         }
         return rows
     }
@@ -289,7 +319,7 @@ func recover(_ ui: WindowUI, lab: URL, tool: URL) throws {
     let resumed = try ui.logNumber(after: watermark + 60)
     let advancing = try ui.logNumber(after: max(resumed + 30, try latestServerIndex(lab: lab)))
     try activeStreams("primary", lab: lab, expected: 1)
-    _ = try ui.visibleLogRows(prefix: "native-app-log ")
+    _ = try ui.visibleLogRows(prefix: "native-app-log ", phase: "recovery")
     try confirmStopped(lab)
     print("recovery,offline=visible,stopped=stopped,streams=1,log=\(watermark)->\(resumed)->\(advancing)")
 }
@@ -318,7 +348,7 @@ func checkWindows(_ app: AXUIElement, instance: NSRunningApplication, first: Win
     try second.openLogs("edge-alt", source: "native-app-alt")
     try activeStreams("second", lab: lab, expected: 1)
     _ = try second.logNumber(after: other + 40, prefix: "second-app-log ")
-    _ = try second.visibleLogRows(prefix: "second-app-log ")
+    _ = try second.visibleLogRows(prefix: "second-app-log ", phase: "second window")
     var closeButton: CFTypeRef?
     guard AXUIElementCopyAttributeValue(second.root, kAXCloseButtonAttribute as CFString, &closeButton) == .success,
           let closeButton,
@@ -757,7 +787,73 @@ func management(_ ui: WindowUI, lab: URL, unitsOnly: Bool = false) throws {
     print("management,create+replace+delete=YAML,confirm-cancel=preserved,resources=3/4,systemd=2,mount+unmount=YAML+manifest,web=stopped")
 }
 
-func checkLogPause(ui: WindowUI, lab: URL, language: String) throws {
+func pageUpInLogs(_ app: AXUIElement, ui: WindowUI, prefix: String) throws {
+    var pid: pid_t = -1
+    var windowPID: pid_t = -1
+    guard AXUIElementGetPid(app, &pid) == .success, pid > 0,
+          AXUIElementGetPid(ui.root, &windowPID) == .success, windowPID == pid else {
+        throw Failure("Log window does not belong to the launched app")
+    }
+
+    func targetWindowIsFocused() -> Bool {
+        read(app, kAXFocusedWindowAttribute).map { CFEqual($0, ui.root) } == true
+    }
+    func element(_ node: AXUIElement, _ key: String) -> AXUIElement? {
+        guard let value = read(node, key), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+    func focusedLogControl() -> AXUIElement? {
+        var focusPID: pid_t = -1
+        guard targetWindowIsFocused(),
+              let focus = element(app, kAXFocusedUIElementAttribute), AXUIElementGetPid(focus, &focusPID) == .success, focusPID == pid,
+              let logs = find(in: ui.root, where: { read($0, kAXIdentifierAttribute) as? String == "workspace.log" })
+        else { return nil }
+        var current = focus
+        var seen = Set<AXUIElement>()
+        while seen.insert(current).inserted {
+            if CFEqual(current, logs) { return focus }
+            guard let parent = element(current, kAXParentAttribute) else { break }
+            current = parent
+        }
+        return find(in: logs) { CFEqual($0, focus) }
+    }
+
+    if read(app, kAXFrontmostAttribute) as? Bool != true {
+        _ = AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    }
+    _ = try waitFor("focused log window in the launched app", seconds: 4) {
+        targetWindowIsFocused() ? ui.root : nil
+    }
+    var attempts: [String] = []
+    func requestFocus(_ control: AXUIElement, name: String) throws -> Bool {
+        guard targetWindowIsFocused() else { throw Failure("Log window lost focus before selecting " + name) }
+        let result = AXUIElementSetAttributeValue(control, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        attempts.append("\(name)=\(result.rawValue)")
+        // SwiftUI can acknowledge AXFocused on the scroll area without moving keyboard focus.
+        return (try? waitFor("keyboard focus in the log view", seconds: 2, focusedLogControl)) != nil
+    }
+    let logs = try ui.control("workspace.log")
+    if try !requestFocus(logs, name: "scroll area") {
+        let rows = try ui.visibleLogRows(prefix: prefix, phase: "before focusing a row")
+        guard try requestFocus(rows[rows.count / 2].element, name: "visible row") else {
+            let focus = element(app, kAXFocusedUIElementAttribute)
+            let role = focus.flatMap { read($0, kAXRoleAttribute) as? String } ?? "unavailable"
+            let id = focus.flatMap { read($0, kAXIdentifierAttribute) as? String } ?? "unavailable"
+            throw Failure("Missing log focus: \(attempts.joined(separator: ", ")), focused role=\(role) id=\(id), target window=\(targetWindowIsFocused())")
+        }
+    }
+
+    let earliest = try ui.visibleLogRows(prefix: prefix, phase: "before Page Up").map(\.index).min()!
+    // Both events are addressed to the owned PID. Recheck its exact window and first responder after sampling.
+    guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 116, keyDown: true),
+          let up = CGEvent(keyboardEventSource: nil, virtualKey: 116, keyDown: false),
+          focusedLogControl() != nil else { throw Failure("Page Up could not be sent to the focused log view") }
+    down.postToPid(pid)
+    up.postToPid(pid)
+    _ = try ui.visibleLogRows(prefix: prefix, phase: "after Page Up", before: earliest)
+}
+
+func checkLogPause(_ app: AXUIElement, ui: WindowUI, lab: URL, language: String) throws {
     try ui.chooseProject("edge-dmz")
     try ui.openLogs("edge-dmz", source: "native-app-lab")
     _ = try ui.logNumber(after: latestServerIndex(lab: lab))
@@ -774,32 +870,7 @@ func checkLogPause(ui: WindowUI, lab: URL, language: String) throws {
             throw Failure("Could not press the log pause button")
         }
     } else {
-        let logs = try ui.control("workspace.log")
-        let rows = try ui.visibleLogRows(prefix: prefix)
-        // A scroll area or one of its visible row buttons can be the key-view loop target.
-        let targets = [logs, rows[rows.count / 2].element]
-        guard targets.contains(where: {
-            AXUIElementSetAttributeValue($0, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
-        }) else { throw Failure("Could not focus the log view for Page Up") }
-        var pid: pid_t = -1
-        guard AXUIElementGetPid(ui.root, &pid) == .success, pid > 0 else { throw Failure("No lab app PID") }
-        let app = AXUIElementCreateApplication(pid)
-        _ = try waitFor("keyboard focus in the log view") {
-            guard read(app, kAXFrontmostAttribute) as? Bool == true,
-                  let window = read(app, kAXFocusedWindowAttribute), CFEqual(window, ui.root),
-                  let focus = read(app, kAXFocusedUIElementAttribute) else { return nil }
-            return find(in: logs) { CFEqual($0, focus) }
-        }
-        let earliest = try ui.visibleLogRows(prefix: prefix).map(\.index).min()!
-        for down in [true, false] {
-            guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 116, keyDown: down) else {
-                throw Failure("Could not create Page Up event")
-            }
-            event.postToPid(pid)
-        }
-        _ = try waitFor("Page Up reveals earlier log rows") {
-            (try? ui.visibleLogRows(prefix: prefix))?.first { $0.index < earliest }?.element
-        }
+        try pageUpInLogs(app, ui: ui, prefix: prefix)
     }
 
     func waitForPendingLines(_ minimum: Int) throws -> Int {
@@ -822,9 +893,9 @@ func checkLogPause(ui: WindowUI, lab: URL, language: String) throws {
     }
     // Sample the held viewport after the initial burst of pending lines.
     let firstPending = try waitForPendingLines(10)
-    let frozen = try ui.visibleLogRows(prefix: prefix).map(\.index)
+    let frozen = try ui.visibleLogRows(prefix: prefix, phase: "\(language) paused").map(\.index)
     let lastPending = try waitForPendingLines(firstPending + 10)
-    guard try ui.visibleLogRows(prefix: prefix).map(\.index) == frozen else {
+    guard try ui.visibleLogRows(prefix: prefix, phase: "\(language) after pending lines").map(\.index) == frozen else {
         throw Failure("Displayed log rows changed during the reading pause")
     }
     let watermark = try latestServerIndex(lab: lab)
@@ -843,7 +914,7 @@ func checkLogPause(ui: WindowUI, lab: URL, language: String) throws {
 
 // Exercise history and native row actions with the exact row returned by the private guest.
 func checkLogBrowser(_ app: AXUIElement, ui: WindowUI, lab: URL, language: String) throws {
-    try checkLogPause(ui: ui, lab: lab, language: language)
+    try checkLogPause(app, ui: ui, lab: lab, language: language)
     try ui.press("logs.older")
     _ = try ui.control("logs.live")
     let marker = try String(contentsOf: lab.appendingPathComponent("primary.older"), encoding: .utf8)
@@ -910,7 +981,7 @@ func run(app: URL, lab: URL, tool: URL, mode: String, number: Int, language: Str
         try checkLifecycle(WindowUI(root: target), lab: lab)
     case "log-pause":
         guard let language else { throw Failure("Missing smoke-test language") }
-        try checkLogPause(ui: ui, lab: lab, language: language)
+        try checkLogPause(target, ui: ui, lab: lab, language: language)
     case "logs":
         guard let language else { throw Failure("Missing smoke-test language") }
         try checkLogBrowser(target, ui: ui, lab: lab, language: language)
