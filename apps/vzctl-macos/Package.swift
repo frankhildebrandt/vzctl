@@ -8,12 +8,19 @@ let package = Package(
         .executable(name: "vzctl-macos", targets: ["VzctlMacApp"]),
         .library(name: "SupervisorKit", targets: ["SupervisorKit"]),
     ],
-    dependencies: [.package(url: "https://github.com/jpsim/Yams.git", exact: "6.2.2")],
+    dependencies: [
+        .package(url: "https://github.com/jpsim/Yams.git", exact: "6.2.2"),
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
+    ],
     targets: [
         .target(name: "CHTTPTransport", linkerSettings: [.linkedLibrary("curl")]),
         .target(name: "SupervisorKit", dependencies: ["CHTTPTransport", "Yams"]),
         .target(name: "NativeToolsKit", dependencies: ["SupervisorKit"]),
-        .executableTarget(name: "VzctlMacApp", dependencies: ["SupervisorKit", "NativeToolsKit"]),
+        .executableTarget(
+            name: "VzctlMacApp",
+            dependencies: ["SupervisorKit", "NativeToolsKit", .product(name: "Sparkle", package: "Sparkle")],
+            linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
+        ),
         .testTarget(name: "SupervisorKitTests", dependencies: ["SupervisorKit"], resources: [.copy("Fixtures")]),
         .testTarget(name: "NativeToolsKitTests", dependencies: ["NativeToolsKit", "SupervisorKit"]),
         .testTarget(name: "VzctlMacAppTests", dependencies: ["VzctlMacApp", "SupervisorKit"]),

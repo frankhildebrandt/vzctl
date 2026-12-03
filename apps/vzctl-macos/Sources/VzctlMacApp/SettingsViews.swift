@@ -4,6 +4,7 @@ import SwiftUI
 
 struct HostSettingsView: View {
     @Environment(NativePreferences.self) private var preferences
+    @EnvironmentObject private var updates: AppUpdates
     @Environment(\.language) private var l
     var body: some View {
         @Bindable var settings = preferences
@@ -23,6 +24,12 @@ struct HostSettingsView: View {
             }
             Section(l("Tauri-Profil", "Tauri profile")) {
                 ProfileImportButton()
+            }
+            if updates.isConfigured {
+                Section(l("Updates", "Updates")) {
+                    Toggle(l("Automatisch nach Updates suchen", "Automatically check for updates"),
+                           isOn: $updates.automaticallyChecksForUpdates)
+                }
             }
             UplinkEditor(scope: .host)
         }

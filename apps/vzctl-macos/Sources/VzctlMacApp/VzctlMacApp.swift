@@ -10,6 +10,7 @@ struct VzctlMacApp: App {
     @State private var recent = RecentProjects()
     @State private var preferences = NativePreferences()
     @State private var session = SessionDiagnostics()
+    @StateObject private var updates = AppUpdates()
 
     var body: some Scene {
         WindowGroup(Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "vzctl Native Beta", id: "workspace") {
@@ -22,6 +23,7 @@ struct VzctlMacApp: App {
                 .environment(recent)
                 .environment(preferences)
                 .environment(session)
+                .environmentObject(updates)
                 .environment(\.language, preferences.language)
                 .environment(\.locale, Locale(identifier: preferences.language("de-DE", "en-US")))
                 .workspaceAppearance(preferences.theme)
@@ -30,6 +32,13 @@ struct VzctlMacApp: App {
         .commands {
             ProjectCommands(l: preferences.language)
             ToolCommands(l: preferences.language)
+            CommandGroup(after: .appInfo) {
+                if updates.isConfigured {
+                    Button(preferences.language("Nach Updates suchen …", "Check for Updates…")) {
+                        updates.check()
+                    }.disabled(!updates.canCheck)
+                }
+            }
         }
         WindowGroup(preferences.language("Web-Werkzeuge", "Web tools"), id: "native-web-tools") {
             ToolWindow()
@@ -43,6 +52,7 @@ struct VzctlMacApp: App {
                 .environment(recent)
                 .environment(preferences)
                 .environment(session)
+                .environmentObject(updates)
                 .environment(\.language, preferences.language)
                 .environment(\.locale, Locale(identifier: preferences.language("de-DE", "en-US")))
                 .workspaceAppearance(preferences.theme)

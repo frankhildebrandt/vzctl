@@ -14,7 +14,10 @@ destination="$package/.build/$product.app"
 stage=$(mktemp -d "$package/.build/native-bundle.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 app="$stage/$product.app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
+sparkle="$package/.build/artifacts/sparkle/Sparkle"
+ditto "$sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
+install -m 644 "$sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
 install -m 755 "$bin/vzctl-macos" "$app/Contents/MacOS/vzctl-macos"
 install -m 644 "$package/Info.plist" "$app/Contents/Info.plist"
 install -m 644 "$package/../vzctl-ui/src-tauri/icons/icon.icns" "$app/Contents/Resources/icon.icns"
@@ -31,11 +34,13 @@ if [[ "$product" == vzctl ]]; then
     plutil -replace CFBundleName -string vzctl "$plist"
     plutil -replace CFBundleShortVersionString -string "$version" "$plist"
     plutil -replace CFBundleVersion -string "$version" "$plist"
+    if [[ -n ${SPARKLE_PUBLIC_KEY:-} ]]; then
+        python3 "$root/scripts/sparkle_update.py" configure "$plist"
+    fi
     install -m 644 "$root/dist/native/THIRD_PARTY_LICENSES" "$app/Contents/Resources/"
     "$root/scripts/sign-macos.sh" app "$app"
 else
-    codesign --force --sign - --timestamp=none "$app"
-    codesign --verify --strict "$app"
+    APPLE_SIGNING_IDENTITY= "$root/scripts/sign-macos.sh" app "$app"
 fi
 # Both directories are on the same volume. Only publish a complete signed bundle.
 swift -e '

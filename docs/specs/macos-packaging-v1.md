@@ -164,6 +164,32 @@ aktualisiert die Angaben zu Signaturen, Notartickets und Gatekeeper im Release-T
 Attestierungen brauchen ein öffentliches Repository oder GitHub Enterprise
 Cloud; in privaten Repositories ist der Schritt nicht blockierend.
 
+## Sparkle-Updates für die native App
+
+Die native Release-App verwendet den signierten Appcast unter
+`https://frankhildebrandt.github.io/vzctl/appcast.xml`. Vorabversionen nutzen
+`appcast-preview.xml`. Sparkle prüft alle 24 Stunden, solange die App läuft. Im App-Menü gibt es die manuelle Prüfung.
+Unter **Einstellungen → Updates** lässt sich die automatische Prüfung ausschalten.
+Sparkle installiert nach Bestätigung das reguläre native PKG mit den bestehenden
+Installerhooks. Automatische Downloads und Installationen sind deaktiviert.
+
+Einmalig das EdDSA-Schlüsselpaar mit
+`bin/generate_keys --account dev.vzctl.ui` erzeugen. Sparkle speichert den
+privaten Schlüssel unter diesem Account im macOS-Schlüsselbund. Den öffentlichen
+Schlüssel als GitHub-Actions-Variable `SPARKLE_PUBLIC_KEY` hinterlegen. Den
+privaten Schlüssel mit `bin/generate_keys --account dev.vzctl.ui -x DATEI`
+exportieren und als GitHub-Actions-Secret `SPARKLE_PRIVATE_KEY` hinterlegen.
+Für Folge-Updates denselben Schlüssel verwenden. Releases mit diesem Profil
+benötigen Developer-ID-Signierung und Notarisierung für App und Installer.
+
+Die Release-CI signiert nach der Gatekeeper-Prüfung das fertige native PKG
+und den Appcast. Die Doku-CI veröffentlicht den höchsten signierten Stand
+jeweils für stabile Versionen und für Vorabversionen. Der Feed für
+Vorabversionen bietet auch Nachfolger aus stabilen Releases an. Pro Release
+wird das Paket über SHA-256 und Sparkles EdDSA-Signatur geprüft. Sparkle nutzt eine numerische Bundle-Version, die
+Alpha-, Beta- und RC-Stände vor der zugehörigen stabilen Version sortiert.
+Builds ohne gesetzten öffentlichen Schlüssel verwenden kein Update-Profil.
+
 ## Signierung und Notarisierung
 
 `scripts/sign-macos.sh` kapselt Signatur, Prüfung und Notarisierung. Der

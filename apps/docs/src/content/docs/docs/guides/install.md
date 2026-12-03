@@ -43,6 +43,17 @@ State-Verzeichnis (Default):
 
 Override: `VZCTL_STATE_DIR`.
 
+### Updates in der nativen App
+
+Bei Releases mit eingerichtetem Sparkle prüft vzctl standardmäßig täglich auf
+Updates, solange die App läuft. Du kannst die Prüfung unter **Einstellungen →
+Updates** ausschalten oder unter **vzctl → Nach Updates suchen …** selbst starten.
+Die Installation braucht deine Bestätigung und macOS-Admin-Rechte. Das Update
+installiert das reguläre PKG mit App, CLI und Host-Diensten. Schließe vorher
+laufende Jobs ab und fahre Gäste geordnet herunter.
+
+Von einer älteren App ohne Sparkle wechselst du einmal manuell per PKG.
+
 ## Vendor
 
 Caddy/Dex für Ingress/OIDC, plus `qemu-img` für Image-Pull:

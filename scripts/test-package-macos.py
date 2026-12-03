@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Package/installer contract tests using fake binaries, services and package tools."""
+import base64
 import hashlib
 import json
 import os
@@ -12,6 +13,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from sparkle_update import build_version, configure, latest_feed
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LIBYAML_NOTICE = (
@@ -178,7 +180,7 @@ class PackagingTests(unittest.TestCase):
         self.env = dict(os.environ, PACKAGE_TEST_ROOT=str(self.root), PACKAGE_UI="tauri",
                         APPLE_SIGNING_IDENTITY="", APPLE_INSTALLER_SIGNING_IDENTITY="",
                         PATH=f"{self.tools}:{os.environ['PATH']}", RELEASE_TAG="dev")
-        for path in ["scripts/package-macos.sh", "scripts/package-metadata.py",
+        for path in ["scripts/package-macos.sh", "scripts/package-metadata.py", "scripts/sparkle_update.py",
                      "packaging/macos/preinstall", "packaging/macos/postinstall",
                      "packaging/macos/installer-common.sh", "daemon/scripts/stop-vz-helpers.sh",
                      "scripts/sign-macos.sh", "scripts/package-release-macos.sh",
@@ -228,8 +230,11 @@ class PackagingTests(unittest.TestCase):
             resources.mkdir(exist_ok=True)
             body = "fixture third-party notices\n"
             if executable == "vzctl-macos":
-                for component in ("Yams", "@antv/x6", "@xterm/xterm", "@xterm/addon-fit"):
+                for component in ("Yams", "Sparkle", "@antv/x6", "@xterm/xterm", "@xterm/addon-fit"):
                     body += f"{component} 1.0 — MIT — fixture\n"
+                (resources / "Sparkle-LICENSE.txt").write_text("fixture Sparkle license\n")
+                body += "fixture Sparkle license\n"
+                self.executable(app / "Frameworks/Sparkle.framework/Sparkle", "#!/bin/sh\nexit 0\n")
                 libyaml = self.project / "apps/vzctl-macos/Licenses/LibYAML-LICENSE.txt"
                 shutil.copyfile(libyaml, resources / libyaml.name)
                 body += LIBYAML_NOTICE + "\n" + libyaml.read_text()
@@ -271,6 +276,8 @@ class PackagingTests(unittest.TestCase):
         self.executable(self.project / "daemon/scripts/install.sh", "#!/bin/sh\nexit 0\n")
         tauri = self.project / "apps/vzctl-ui/src-tauri/target/release/bundle/macos/vzctl.app"
         native = self.project / "apps/vzctl-macos/.build/vzctl.app"
+        # The packaging fixture uses a shell stub for the framework. App replacement uses signed fixtures.
+        shutil.rmtree(native / "Contents/Frameworks")
         for app in (tauri, native):
             executable, = (app / "Contents/MacOS").iterdir()
             shutil.copyfile("/usr/bin/true", executable)
@@ -650,6 +657,39 @@ exec /bin/mv "$@"
         for notice in [contents / "Resources/THIRD_PARTY_LICENSES", self.project / "dist/native/THIRD_PARTY_LICENSES"]:
             notice.write_text("missing Yams\n")
         self.assertIn("missing Yams", self.package(PACKAGE_UI="native").stderr)
+
+    def test_sparkle_uses_numeric_build_versions_for_prerelease_updates(self):
+        releases = ["0.3.0-alpha5", "0.3.0-alpha6", "0.3.0-beta.1", "0.3.0-rc1", "0.3.0", "0.3.1-alpha1"]
+        build_numbers = [tuple(map(int, build_version(version).split("."))) for version in releases]
+        self.assertEqual(build_numbers, sorted(set(build_numbers)))
+
+        self.populate("0.3.0-alpha5")
+        plist = self.project / "apps/vzctl-macos/.build/vzctl.app/Contents/Info.plist"
+        configure(plist, base64.b64encode(bytes(32)).decode())
+        info = plistlib.loads(plist.read_bytes())
+        self.assertEqual(info["CFBundleShortVersionString"], "0.3.0-alpha5")
+        self.assertEqual(info["CFBundleVersion"], "0.3.5")
+        self.assertTrue(info["SUEnableAutomaticChecks"])
+        self.assertEqual(info["SUScheduledCheckInterval"], 86400)
+        self.assertFalse(info["SUAllowsAutomaticUpdates"])
+        self.assertTrue(info["SURequireSignedFeed"])
+        result = self.package(PACKAGE_UI="native")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_pages_chooses_highest_published_sparkle_feed(self):
+        repository = "example/vzctl"
+
+        def release(tag, draft=False, signed=True):
+            url = f"https://github.com/{repository}/releases/download/{tag}/appcast.xml"
+            return {"tag_name": tag, "draft": draft, "prerelease": "-" in tag, "published_at": "2026-12-03T00:00:00Z",
+                    "assets": [{"name": "appcast.xml", "browser_download_url": url}] if signed else []}
+
+        releases = [[release("v0.2.0"), release("v0.3.0-alpha5"), release("v0.3.0-alpha9", draft=True)],
+                    [release("v0.3.0-alpha6"), release("v0.3.0", signed=False)]]
+        self.assertEqual(latest_feed(releases, repository),
+                         "https://github.com/example/vzctl/releases/download/v0.3.0-alpha6/appcast.xml")
+        self.assertEqual(latest_feed(releases, repository, stable_only=True),
+                         "https://github.com/example/vzctl/releases/download/v0.2.0/appcast.xml")
 
     def test_native_requires_libyaml_notice_and_original_license(self):
         resources = self.project / "apps/vzctl-macos/.build/vzctl.app/Contents/Resources"

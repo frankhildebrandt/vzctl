@@ -246,15 +246,17 @@ def main():
     ]
     if args.native:
         native = root / "apps/vzctl-macos"
-        pins = json.loads((native / "Package.resolved").read_text())["pins"]
-        if [pin["identity"] for pin in pins] != ["yams"]:
+        pins = {pin["identity"]: pin for pin in json.loads((native / "Package.resolved").read_text())["pins"]}
+        if set(pins) != {"yams", "sparkle"}:
             raise ValueError("update native license coverage for the SwiftPM pins")
-        pin = pins[0]
+        pin = pins["yams"]
         checkout = native / ".build/checkouts/Yams"
         if run(["git", "rev-parse", "HEAD"], cwd=checkout).strip() != pin["state"]["revision"]:
             raise ValueError("Yams checkout differs from Package.resolved")
         license_file = checkout / "LICENSE"
         libyaml_license = native / "Licenses/LibYAML-LICENSE.txt"
+        sparkle = pins["sparkle"]
+        sparkle_license = native / ".build/artifacts/sparkle/Sparkle/LICENSE"
         sections.append(("Swift packages and bundled libraries (native vzctl.app)", [{
             "name": "Yams", "version": pin["state"]["version"], "url": pin["location"],
             "license": "MIT", "texts": [(license_file.name, license_file.read_text().strip())],
@@ -262,6 +264,9 @@ def main():
             "name": "LibYAML", "version": f"(CYaml in Yams {pin['state']['version']})",
             "url": f"https://github.com/jpsim/Yams/tree/{pin['state']['revision']}/Sources/CYaml",
             "license": "MIT", "texts": [(libyaml_license.name, libyaml_license.read_text().strip())],
+        }, {
+            "name": "Sparkle", "version": sparkle["state"]["version"], "url": sparkle["location"],
+            "license": "MIT", "texts": [(sparkle_license.name, sparkle_license.read_text().strip())],
         }]))
     else:
         sections.insert(1, ("Rust crates (vzctl.app / Tauri)", rust_packages(root / "apps/vzctl-ui/src-tauri/Cargo.toml")))
