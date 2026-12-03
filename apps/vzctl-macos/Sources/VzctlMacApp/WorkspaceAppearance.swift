@@ -1,3 +1,4 @@
+import NativeToolsKit
 import SupervisorKit
 import SwiftUI
 
@@ -50,6 +51,7 @@ private struct WorkspaceAppearance: ViewModifier {
         let palette = WorkspacePalette(scheme: theme.scheme ?? systemScheme, theme: theme, contrast: contrast)
         content
             .environment(\.workspacePalette, palette)
+            .environment(\.nativeToolTheme, theme)
             .tint(palette.accent)
             .background(palette.canvas)
             .preferredColorScheme(theme.scheme)

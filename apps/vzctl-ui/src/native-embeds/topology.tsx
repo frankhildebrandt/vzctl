@@ -34,6 +34,8 @@ const bridge = bind("topology", (type, payload) => {
   const title = getT()("nav.topology");
   document.title = title;
   document.getElementById("toolbar")?.setAttribute("aria-label", title);
+}, (theme) => {
+  useSettingsStore.setState({ theme });
 });
 
 function request(operation: Request): Promise<Reply> {

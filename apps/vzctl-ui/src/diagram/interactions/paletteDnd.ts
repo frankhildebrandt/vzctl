@@ -1,3 +1,4 @@
+import { diagramColors } from "@/diagram/graph/colors";
 import type { Graph, Node } from "@antv/x6";
 import type { PaletteKind } from "@/features/topology-editor/PaletteIcons";
 import {
@@ -58,8 +59,8 @@ export function createPalettePreviewNode(
     attrs: {
       body: {
         opacity: 0.85,
-        stroke: kind === "router" ? "#9b2c2c" : kind === "docker" ? "#2a5a8a" : "#1c2b27",
-        fill: kind === "router" ? "#faf0f0" : kind === "docker" ? "#eef4fa" : "#fffaf0",
+        stroke: kind === "router" ? diagramColors.route : kind === "docker" ? diagramColors.dockerOutline : diagramColors.outline,
+        fill: kind === "router" ? diagramColors.router : kind === "docker" ? diagramColors.docker : diagramColors.surface,
       },
       title: { text: title },
       subtitle: { text: t("topo.previewResources") },

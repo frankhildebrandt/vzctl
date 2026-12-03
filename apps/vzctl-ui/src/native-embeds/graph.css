@@ -1,3 +1,6 @@
+@import "./theme.css";
+@import "./diagram.css";
+
 html, body, #graph { width: 100%; height: 100%; margin: 0; overflow: hidden; }
-body { background: #f7f7f3; font-family: system-ui, sans-serif; }
-#graph:focus-visible { outline: 2px solid #347f70; outline-offset: -2px; }
+body { background: var(--bg); font-family: system-ui, sans-serif; }
+#graph:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

@@ -1,5 +1,7 @@
+@import "./theme.css";
+
 html, body { height: 100%; margin: 0; }
-body { display: grid; grid-template-rows: minmax(0, 1fr) auto; background: #14201c; color: #d7e8e2; font-family: system-ui, sans-serif; }
+body { display: grid; grid-template-rows: minmax(0, 1fr) auto; background: var(--bg); color: var(--ink); font-family: system-ui, sans-serif; }
 #terminal { min-width: 0; overflow: hidden; padding: 8px; }
-footer { display: flex; align-items: center; justify-content: flex-end; gap: .75rem; padding: 4px 8px; }
+footer { display: flex; align-items: center; justify-content: flex-end; gap: .75rem; padding: 4px 8px; background: var(--panel); border-top: 1px solid var(--line); }
 button { font: inherit; }
