@@ -34,21 +34,51 @@ private func text(_ root: AXUIElement, _ fragment: String) throws {
     _ = try wait(fragment) { find(root) { strings($0).contains { $0.contains(fragment) } } }
 }
 
+private func expectField(_ root: AXUIElement, _ name: String, _ value: String) throws {
+    _ = try wait("value of " + name) {
+        find(root) { item in
+            ["AXTextField", "AXTextArea"].contains(attribute(item, kAXRoleAttribute) as? String ?? "") &&
+                label(item, name) && attribute(item, kAXValueAttribute) as? String == value
+        }
+    }
+}
+
 private func type(_ root: AXUIElement, _ name: String, _ value: String, pid: pid_t) throws {
     let field = try control(root, name, ["AXTextField","AXTextArea"])
+    let secure = attribute(field, kAXSubroleAttribute) as? String == kAXSecureTextFieldSubrole
     guard AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else {
         throw Failure("Could not focus " + name)
     }
+    let app = AXUIElementCreateApplication(pid)
+    func targetHasFocus() -> Bool {
+        guard let window = attribute(app, kAXFocusedWindowAttribute), CFEqual(window, root),
+              let focused = attribute(app, kAXFocusedUIElementAttribute),
+              CFGetTypeID(focused) == AXUIElementGetTypeID() else { return false }
+        let editor = focused as! AXUIElement
+        // AppKit can expose a field cell and SwiftUI a separate focused element for the same editor.
+        return CFEqual(editor, field) ||
+            (attribute(editor, kAXRoleAttribute) as? String == attribute(field, kAXRoleAttribute) as? String &&
+             label(editor, name))
+    }
+    _ = try wait("keyboard focus in " + name) { targetHasFocus() ? field : nil }
     shortcut(pid, key: 0) // select all within the target field
+    for character in value {
+        let units = Array(String(character).utf16)
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
+            event?.flags = []
+            event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+            event?.postToPid(pid)
+        }
+    }
     for down in [true, false] {
-        let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
-        event?.keyboardSetUnicodeString(stringLength: value.utf16.count, unicodeString: Array(value.utf16))
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: 48, keyDown: down)
+        event?.flags = []
         event?.postToPid(pid)
     }
-    for down in [true, false] {
-        CGEvent(keyboardEventSource: nil, virtualKey: 48, keyDown: down)?.postToPid(pid)
-    }
-    Thread.sleep(forTimeInterval: 0.1)
+    _ = try wait("end of editing in " + name) { targetHasFocus() ? nil : field }
+    // Secure fields conceal their value. The private file is checked after Save.
+    if !secure { try expectField(root, name, value) }
 }
 
 private func picker(_ root: AXUIElement, label name: String, option: String) throws {
@@ -71,11 +101,55 @@ private func sheet(_ root: AXUIElement) throws -> AXUIElement {
 private func answer(_ owner: AXUIElement, _ name: String) throws {
     let modal = try sheet(owner)
     let button = try control(modal, name)
-    // AppKit sometimes invalidates the AX button as the sheet dismisses, before AXPress returns.
-    _ = AXUIElementPerformAction(button, kAXPressAction as CFString)
-    _ = try wait("dismiss " + name) {
-        find(owner) { $0 == modal } == nil ? owner : nil
+    try press(button, dismissesSheet: true) {
+        _ = try wait("dismiss " + name) { find(owner) { $0 == modal } == nil ? owner : nil }
     }
+}
+
+private func feedbackIsVisible(_ text: AXUIElement, expected: String) -> Bool {
+    var origin = CGPoint.zero
+    var size = CGSize.zero
+    var pid: pid_t = 0
+    guard let position = attribute(text, kAXPositionAttribute), let bounds = attribute(text, kAXSizeAttribute),
+          CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(bounds) == AXValueGetTypeID(),
+          AXValueGetValue(position as! AXValue, .cgPoint, &origin), AXValueGetValue(bounds as! AXValue, .cgSize, &size),
+          size.width > 0, size.height > 0, AXUIElementGetPid(text, &pid) == .success else { return false }
+    var hit: AXUIElement?
+    let frame = CGRect(origin: origin, size: size)
+    guard AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(pid), Float(frame.midX), Float(frame.midY),
+                                           &hit) == .success, let hit else { return false }
+    return CFEqual(hit, text) || strings(hit).contains(expected)
+}
+
+private func verifyUplinkAction<T>(_ window: AXUIElement, _ action: String, feedback: String,
+                                   submit: () throws -> Void, stored: () throws -> T) throws -> T {
+    let feedbackID = "uplink.feedback"
+    guard find(window, matching: { attribute($0, kAXIdentifierAttribute) as? String == feedbackID }) == nil else {
+        throw Failure("\(action): previous save feedback still present before submit")
+    }
+    do { try submit() } catch { throw Failure("\(action): \(error.localizedDescription)") }
+    var feedbackError: String?
+    do {
+        let notice = try wait(feedback) {
+            find(window) { item in
+                let id = attribute(item, kAXIdentifierAttribute) as? String
+                return id == feedbackID || id == "diagnostics.notice"
+            }
+        }
+        // Read only the localized notice, never form values or request bodies.
+        guard attribute(notice, kAXIdentifierAttribute) as? String == feedbackID,
+              let message = find(notice, matching: { strings($0).contains(feedback) }) else {
+            throw Failure("unexpected notice: " + strings(notice).joined(separator: " "))
+        }
+        _ = try wait("visible " + feedback) { feedbackIsVisible(message, expected: feedback) ? message : nil }
+    } catch { feedbackError = error.localizedDescription }
+    let result: T
+    do { result = try stored() } catch {
+        throw Failure("\(action): \(feedbackError ?? feedback); storage check: \(error.localizedDescription)")
+    }
+    if let feedbackError { throw Failure("\(action): storage verified; \(feedbackError)") }
+    print("\(action): \(feedback); storage verified")
+    return result
 }
 
 private let initialYAML = """
@@ -248,25 +322,31 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
         try activate(named(theme, "System default"))
         try activate(named(language, "System default"))
         try activate(named(language, "English"))
+        try expectLanguage(second, "English", heading: "Host OIDC defaults")
         print("DE/EN/system and dark/system: two live windows and app commands; Cmd-N and Cmd-comma OK")
 
-        try type(second, "Issuer (HTTPS)", "https://host.fixture.invalid", pid: app.processIdentifier)
-        try type(second, "Client ID", "fixture-host-client", pid: app.processIdentifier)
-        try type(second, "New client secret", "fixture-only-host-secret", pid: app.processIdentifier)
-        try activate(control(second, "Save"))
-        _ = try named(second, "Saved")
         let hostConfig = fixture.state.appendingPathComponent("config/oidc-uplink.yaml")
         let hostSecret = fixture.state.appendingPathComponent("config/oidc/client-secret")
-        let hostYAML = try Data(contentsOf: hostConfig)
-        guard String(decoding: hostYAML, as: UTF8.self).contains("fixture-host-client"),
-              !String(decoding: hostYAML, as: UTF8.self).contains("fixture-only-host-secret"),
-              try String(contentsOf: hostSecret, encoding: .utf8) == "fixture-only-host-secret\n",
-              try FileManager.default.attributesOfItem(atPath: hostSecret.path)[.posixPermissions] as? Int == 0o600 else {
-            throw Failure("Host OIDC profile or secret mismatch")
+        let hostYAML = try verifyUplinkAction(second, "Host OIDC / create", feedback: "Host defaults saved") {
+            try type(second, "Issuer (HTTPS)", "https://host.fixture.invalid", pid: app.processIdentifier)
+            try type(second, "Client ID", "fixture-host-client", pid: app.processIdentifier)
+            try type(second, "New client secret", "fixture-only-host-secret", pid: app.processIdentifier)
+            try activate(control(second, "Save"))
+        } stored: {
+            let data = try Data(contentsOf: hostConfig)
+            let yaml = String(decoding: data, as: UTF8.self)
+            guard yaml.contains("https://host.fixture.invalid"), yaml.contains("fixture-host-client"),
+                  !yaml.contains("fixture-only-host-secret"),
+                  try String(contentsOf: hostSecret, encoding: .utf8) == "fixture-only-host-secret\n",
+                  try FileManager.default.attributesOfItem(atPath: hostSecret.path)[.posixPermissions] as? Int == 0o600 else {
+                throw Failure("Host OIDC profile or secret mismatch")
+            }
+            return data
         }
         try activate(node(second, id: "nav.doctor"))
         try activate(node(second, id: "nav.settings"))
-        _ = try named(second, "fixture-host-client")
+        try expectField(second, "Issuer (HTTPS)", "https://host.fixture.invalid")
+        try expectField(second, "Client ID", "fixture-host-client")
         _ = try named(second, "Secret configured. Leave empty to keep it.")
         try activate(node(second, id: "nav.doctor"))
         try activate(node(second, id: "doctor.bind"))
@@ -284,49 +364,57 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
         try activate(node(second, id: "workspace.project.fixture"))
         try activate(node(second, id: "nav.uplink"))
         let projectSecret = UUID().uuidString
-        try type(second, "Issuer (HTTPS)", "https://issuer.fixture.invalid", pid: app.processIdentifier)
-        try type(second, "Client ID", "fixture-client", pid: app.processIdentifier)
-        try activate(control(second, "Use host secret", ["AXCheckBox","AXSwitch"]))
-        try type(second, "New client secret", projectSecret, pid: app.processIdentifier)
-        try activate(control(second, "Save"))
-        _ = try named(second, "Saved")
-        let updated = try readProjectConfig(fixture)
         let secretPath = fixture.state.appendingPathComponent("projects/fixture/oidc/uplink-secret")
-        guard updated.contains("fixture-client"), updated.contains("https://issuer.fixture.invalid"), updated.contains("# preserve neighbour"),
-              updated.contains("uplink-secret"), !updated.contains(projectSecret),
-              try String(contentsOf: secretPath, encoding: .utf8) == projectSecret + "\n",
-              try FileManager.default.attributesOfItem(atPath: secretPath.path)[.posixPermissions] as? Int == 0o600 else {
-            throw Failure("Project YAML/secret mismatch")
+        try verifyUplinkAction(second, "Project OIDC / set secret", feedback: "Project overrides saved") {
+            try type(second, "Issuer (HTTPS)", "https://issuer.fixture.invalid", pid: app.processIdentifier)
+            try type(second, "Client ID", "fixture-client", pid: app.processIdentifier)
+            try activate(control(second, "Use host secret", ["AXCheckBox","AXSwitch"]))
+            try type(second, "New client secret", projectSecret, pid: app.processIdentifier)
+            try activate(control(second, "Save"))
+        } stored: {
+            let updated = try readProjectConfig(fixture)
+            guard updated.contains("fixture-client"), updated.contains("https://issuer.fixture.invalid"), updated.contains("# preserve neighbour"),
+                  updated.contains("uplink-secret"), !updated.contains(projectSecret),
+                  try String(contentsOf: secretPath, encoding: .utf8) == projectSecret + "\n",
+                  try FileManager.default.attributesOfItem(atPath: secretPath.path)[.posixPermissions] as? Int == 0o600 else {
+                throw Failure("Project YAML/secret mismatch")
+            }
         }
         try activate(node(second, id: "nav.debug"))
         try activate(node(second, id: "nav.uplink"))
-        _ = try named(second, "fixture-client")
+        try expectField(second, "Issuer (HTTPS)", "https://issuer.fixture.invalid")
+        try expectField(second, "Client ID", "fixture-client")
         _ = try named(second, "Secret configured. Leave empty to keep it.")
-        try type(second, "Client ID", "fixture-client-updated", pid: app.processIdentifier)
-        try activate(control(second, "Save"))
-        _ = try named(second, "Saved")
-        let kept = try readProjectConfig(fixture)
-        guard kept.contains("fixture-client-updated"), kept.contains("uplink-secret"), !kept.contains(projectSecret),
-              try String(contentsOf: secretPath, encoding: .utf8) == projectSecret + "\n" else {
-            throw Failure("Saving a different client ID with an empty secret field did not preserve the secret")
+        let kept = try verifyUplinkAction(second, "Project OIDC / keep secret", feedback: "Project overrides saved") {
+            try type(second, "Client ID", "fixture-client-updated", pid: app.processIdentifier)
+            try activate(control(second, "Save"))
+        } stored: {
+            let kept = try readProjectConfig(fixture)
+            guard kept.contains("fixture-client-updated"), kept.contains("uplink-secret"), !kept.contains(projectSecret),
+                  try String(contentsOf: secretPath, encoding: .utf8) == projectSecret + "\n" else {
+                throw Failure("Saving a different client ID with an empty secret field did not preserve the secret")
+            }
+            return kept
         }
         try activate(node(second, id: "nav.debug"))
         try activate(node(second, id: "nav.uplink"))
-        _ = try named(second, "fixture-client-updated")
+        try expectField(second, "Client ID", "fixture-client-updated")
         _ = try named(second, "Secret configured. Leave empty to keep it.")
         try activate(control(second, "Remove overrides…"))
         try answer(second, "Cancel")
         guard try readProjectConfig(fixture) == kept else { throw Failure("Cancelled remove changed YAML") }
-        try activate(control(second, "Remove overrides…"))
-        try answer(second, "Remove")
-        _ = try named(second, "Saved")
-        let restored = try readProjectConfig(fixture)
-        guard restored == initialYAML, try String(contentsOf: configs[1], encoding: .utf8) == otherYAML,
-              !FileManager.default.fileExists(atPath: fixture.state.appendingPathComponent("projects/other/oidc/uplink-secret").path),
-              try Data(contentsOf: hostConfig) == hostYAML,
-              try String(contentsOf: hostSecret, encoding: .utf8) == "fixture-only-host-secret\n",
-              try String(contentsOf: secretPath, encoding: .utf8) == projectSecret + "\n" else {
-            throw Failure("Removing the override changed adjacent YAML or a different project")
+        try verifyUplinkAction(second, "Project OIDC / confirm removal", feedback: "Project overrides removed") {
+            try activate(control(second, "Remove overrides…"))
+            try answer(second, "Remove")
+        } stored: {
+            let restored = try readProjectConfig(fixture)
+            guard restored == initialYAML, try String(contentsOf: configs[1], encoding: .utf8) == otherYAML,
+                  !FileManager.default.fileExists(atPath: fixture.state.appendingPathComponent("projects/other/oidc/uplink-secret").path),
+                  try Data(contentsOf: hostConfig) == hostYAML,
+                  try String(contentsOf: hostSecret, encoding: .utf8) == "fixture-only-host-secret\n",
+                  try String(contentsOf: secretPath, encoding: .utf8) == projectSecret + "\n" else {
+                throw Failure("Removing the override changed adjacent YAML or a different project")
+            }
         }
         try activate(node(second, id: "nav.debug"))
         try activate(node(second, id: "nav.uplink"))
