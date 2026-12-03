@@ -184,6 +184,7 @@ final class OwnedLabApp {
         let interrupts = LabInterrupt()
         try process.run()
         let pid = process.processIdentifier
+        let childBirth = (try? processInfo(pid)).map(started)
         // sandbox-exec in the WebKit check execs the bundle in the original child PID.
         let deadline = ProcessInfo.processInfo.systemUptime + 3
         while process.isRunning {
@@ -193,7 +194,42 @@ final class OwnedLabApp {
             if ProcessInfo.processInfo.systemUptime >= deadline { break }
             Thread.sleep(forTimeInterval: 0.02)
         }
-        throw LabAppError("Could not verify launched child PID \(pid) at \(launch.executablePath)")
+        let failure = "Could not verify launched child PID \(pid) at \(launch.executablePath)"
+        do {
+            try withExtendedLifetime(interrupts) { try reapFailedStart(process, birth: childBirth) }
+        } catch {
+            throw LabAppError("\(failure). Cleanup failed: \(error.localizedDescription)")
+        }
+        throw LabAppError(failure)
+    }
+
+    private static func reapFailedStart(_ process: Process, birth: UInt64?) throws {
+        let pid = process.processIdentifier
+        var signalError: Error?
+        for number in [SIGTERM, SIGKILL] where process.isRunning {
+            do {
+                // exec can change the audit token while keeping this child's birth time.
+                // Bind each signal to its current token, then recheck direct parentage and birth.
+                var token = try auditToken(pid)
+                guard process.isRunning else { break }
+                guard let birth, let info = try processInfo(pid), started(info) == birth,
+                      info.pbi_ppid == getpid(), info.pbi_uid == getuid() else {
+                    throw LabAppError("Cannot confirm direct child PID \(pid)")
+                }
+                let result = proc_signal_with_audittoken(&token, number)
+                guard result == 0 else { throw LabAppError("Signal \(number) failed for child PID \(pid) (\(result))") }
+                signalError = nil
+            } catch {
+                // The child may already be exiting during lookup or delivery.
+                signalError = error
+            }
+            let deadline = ProcessInfo.processInfo.systemUptime + 1
+            while process.isRunning, ProcessInfo.processInfo.systemUptime < deadline {
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+        }
+        guard !process.isRunning else { throw signalError ?? LabAppError("Child PID \(pid) is still running") }
+        process.waitUntilExit()
     }
 
     private func exited() throws -> Bool {
