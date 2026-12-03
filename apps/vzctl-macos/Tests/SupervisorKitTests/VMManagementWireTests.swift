@@ -29,6 +29,10 @@ private func vmReply(_ command: String, _ id: String, _ fields: [String: Any] = 
     return .http(200, String(decoding: try! JSONSerialization.data(withJSONObject: reply), as: UTF8.self))
 }
 
+private func stopReceipt(_ id: String, pid: pid_t = .max, start: UInt64 = 1234, instance: String = "old") -> WireReply {
+    vmReply("vm.stop-for-replacement", id, ["state": "stopping", "pid": pid, "helper_start_us": start], instance: instance)
+}
+
 @Test(arguments: ["east", "west"])
 func runtimeVMActionsKeepOneEncodedProjectID(project: String) async throws {
     let id = project + "/host"
@@ -133,9 +137,10 @@ func replacementChecksCurrentStateAfterPreflight(declared: Bool, running: Bool) 
         case ("POST", path + "/check-replacement"): preflight(id)
         case ("GET", path) where running && occurrence == 1:
             // Guest-agent warnings are common on a running VM with a known helper.
-            vmReply("vm.inspect", id, ["state": "running", "pid": Int32.max], status: "warn", warnings: ["agent unavailable"])
+            vmReply("vm.inspect", id, ["state": "running", "pid": Int32.max, "helper_start_us": 1234],
+                    status: "warn", warnings: ["agent unavailable"])
         case ("GET", path): vmReply("vm.inspect", id, ["state": "stopped", "pid": NSNull()])
-        case ("POST", path + "/stop"): vmReply("vm.stop", id, ["state": "stopped"])
+        case ("POST", path + "/stop-for-replacement"): stopReceipt(id)
         case ("POST", path + "/delete-for-replacement"): vmReply("vm.delete-for-replacement", id, ["deleted": true])
         case ("POST", "/v1/vms"): vmReply("vm.create", id)
         default: .http(404, "{}")
@@ -152,7 +157,7 @@ func replacementChecksCurrentStateAfterPreflight(declared: Bool, running: Bool) 
 
     var expected = declared ? ["GET " + configRoute, "PATCH " + configRoute + "/east%2Fhost"] : ["POST " + path + "/check-replacement"]
     expected += ["GET " + path]
-    if running { expected += ["POST " + path + "/stop", "GET " + path] }
+    if running { expected += ["POST " + path + "/stop-for-replacement", "GET " + path] }
     expected += ["POST " + path + "/delete-for-replacement"]
     if !declared { expected += ["POST /v1/vms"] }
     #expect(fixture.requests.map { $0.method + " " + $0.path } == expected)
@@ -187,8 +192,8 @@ func replacementRequiresMatchingDeclarationWrite(failure: String) async throws {
         switch (req.method, req.path) {
         case ("GET", route): .http(200, config("east"))
         case ("PATCH", route + "/east%2Fhost"): .http(200, config("east", command: "stack.vm.edit"))
-        case ("GET", vm): vmReply("vm.inspect", "east/host", ["state": "running", "pid": Int32.max])
-        case ("POST", vm + "/stop"): .http(504, "{}")
+        case ("GET", vm): vmReply("vm.inspect", "east/host", ["state": "running", "pid": Int32.max, "helper_start_us": 1234])
+        case ("POST", vm + "/stop-for-replacement"): .http(504, "{}")
         default: .http(404, "{}")
         }
     }
@@ -202,7 +207,7 @@ func replacementRequiresMatchingDeclarationWrite(failure: String) async throws {
         #expect(error.text(.deDE).contains("hypernetwork.config.yaml wurde gespeichert"))
     }
     #expect(fixture.requests.map(\.method) == ["GET", "PATCH", "GET", "POST"])
-    #expect(fixture.requests.last?.path == vm + "/stop")
+    #expect(fixture.requests.last?.path == vm + "/stop-for-replacement")
 }
 
 private struct FailedReplacementStep: Sendable, CustomTestStringConvertible {
@@ -217,6 +222,7 @@ private struct FailedReplacementStep: Sendable, CustomTestStringConvertible {
     FailedReplacementStep(0, "unconfirmed preflight", .http(200, #"{"vm_id":"host"}"#)),
     FailedReplacementStep(1, "stale editor", vmReply("vm.inspect", "host", ["state": "running", "pid": 42], instance: "new")),
     FailedReplacementStep(1, "starting helper", vmReply("vm.inspect", "host", ["state": "starting", "pid": 42])),
+    FailedReplacementStep(1, "older inspect without helper identity", vmReply("vm.inspect", "host", ["state": "running", "pid": 42])),
     FailedReplacementStep(1, "missing PID field", vmReply("vm.inspect", "host", ["state": "stopped"])),
     FailedReplacementStep(1, "worker fallback", vmReply("vm.inspect", "host", ["state": "stopped", "pid": NSNull()],
                                                          status: "warn", warnings: ["supervisor unavailable"])),
@@ -224,8 +230,14 @@ private struct FailedReplacementStep: Sendable, CustomTestStringConvertible {
     FailedReplacementStep(2, "stop timeout", .http(200, #"{"status":"fail","exit_code":1,"message":"stop timed out"}"#)),
     FailedReplacementStep(2, "empty success", .http(204, "")),
     FailedReplacementStep(2, "queued stop", .http(202, #"{"jobId":"job"}"#)),
-    FailedReplacementStep(2, "unrelated stop", vmReply("vm.stop", "other/host", ["state": "stopped"])),
-    FailedReplacementStep(2, "incomplete stop", vmReply("vm.stop", "host", ["state": "stopping"])),
+    FailedReplacementStep(2, "unguarded receipt", vmReply("vm.stop", "host", ["state": "stopped"])),
+    FailedReplacementStep(2, "incomplete stop receipt", vmReply("vm.stop-for-replacement", "host",
+                                                                 ["pid": Int32.max, "helper_start_us": 1234])),
+    FailedReplacementStep(2, "unrelated stop", stopReceipt("other/host")),
+    FailedReplacementStep(2, "instance conflict", .http(409, "{}")),
+    FailedReplacementStep(2, "wrong instance in receipt", stopReceipt("host", instance: "new")),
+    FailedReplacementStep(2, "wrong helper PID in receipt", stopReceipt("host", pid: 73)),
+    FailedReplacementStep(2, "reused PID in receipt", stopReceipt("host", start: 5678)),
     FailedReplacementStep(3, "lost verification", .close),
     FailedReplacementStep(3, "helper restarted", vmReply("vm.inspect", "host", ["state": "running", "pid": 77])),
     FailedReplacementStep(3, "helper still present", vmReply("vm.inspect", "host", ["state": "stopped", "pid": 42])),
@@ -239,8 +251,8 @@ private func replacementEndsAtFirstUnconfirmedStep(_ failure: FailedReplacementS
     let path = "/v1/vms/host"
     let steps: [(String, String, WireReply)] = [
         ("POST", path + "/check-replacement", preflight("host")),
-        ("GET", path, vmReply("vm.inspect", "host", ["state": "running", "pid": Int32.max])),
-        ("POST", path + "/stop", vmReply("vm.stop", "host", ["state": "stopped"])),
+        ("GET", path, vmReply("vm.inspect", "host", ["state": "running", "pid": Int32.max, "helper_start_us": 1234])),
+        ("POST", path + "/stop-for-replacement", stopReceipt("host")),
         ("GET", path, vmReply("vm.inspect", "host", ["state": "stopped", "pid": NSNull()])),
         ("POST", path + "/delete-for-replacement", vmReply("vm.delete-for-replacement", "host", ["deleted": true])),
     ]
@@ -270,6 +282,33 @@ private func replacementEndsAtFirstUnconfirmedStep(_ failure: FailedReplacementS
     #expect(fixture.requests.map(\.path) == ["/v1/vms/host/check-replacement", "/v1/vms/host"])
 }
 
+@Test func replacementRequiresGuardedStopSupport() async throws {
+    let helper = Process()
+    helper.executableURL = URL(fileURLWithPath: "/bin/sleep")
+    helper.arguments = ["30"]
+    try helper.run()
+    defer { if helper.isRunning { helper.terminate() }; helper.waitUntilExit() }
+    let path = "/v1/vms/host"
+    let fixture = try WireFixture { req, _ in
+        if req.path.hasSuffix("/check-replacement") { return preflight("host") }
+        if req.method == "GET" {
+            return vmReply("vm.inspect", "host", ["state": "running", "pid": helper.processIdentifier, "helper_start_us": 1234])
+        }
+        return .http(404, "{}")
+    }
+    defer { fixture.close() }
+    let api = try client(fixture)
+    await #expect(throws: (any Error).self) {
+        _ = try await api.editVM(.replace, id: "host", stack: nil, fields: VMEditFields(), present: true, expectedInstanceID: "old")
+    }
+    #expect(fixture.requests.map(\.path) == [path + "/check-replacement", path, path + "/stop-for-replacement"])
+    let stop = try body(#require(fixture.requests.last))
+    #expect(stop["instance_id"] as? String == "old")
+    #expect(stop["pid"] as? Int32 == helper.processIdentifier)
+    #expect(stop["helper_start_us"] as? Int == 1234)
+    #expect(helper.isRunning)
+}
+
 @Test func replacementWaitsForAnUntrackedHelperToExit() async throws {
     let helper = Process()
     helper.executableURL = URL(fileURLWithPath: "/bin/sleep")
@@ -279,8 +318,10 @@ private func replacementEndsAtFirstUnconfirmedStep(_ failure: FailedReplacementS
     let fixture = try WireFixture { req, occurrence in
         switch (req.method, req.path) {
         case ("POST", "/v1/vms/host/check-replacement"): preflight("host")
-        case ("GET", "/v1/vms/host") where occurrence == 1: vmReply("vm.inspect", "host", ["state": "running", "pid": helper.processIdentifier])
-        case ("POST", "/v1/vms/host/stop"): vmReply("vm.stop", "host", ["state": "stopped"])
+        // The first inspect after process exit can precede the termination callback.
+        case ("GET", "/v1/vms/host") where occurrence <= 2:
+            vmReply("vm.inspect", "host", ["state": "running", "pid": helper.processIdentifier, "helper_start_us": 1234])
+        case ("POST", "/v1/vms/host/stop-for-replacement"): stopReceipt("host", pid: helper.processIdentifier)
         case ("GET", "/v1/vms/host"): vmReply("vm.inspect", "host", ["state": "stopped", "pid": NSNull()])
         case ("POST", "/v1/vms/host/delete-for-replacement"): vmReply("vm.delete-for-replacement", "host", ["deleted": true])
         case ("POST", "/v1/vms"): vmReply("vm.create", "host")
@@ -291,7 +332,7 @@ private func replacementEndsAtFirstUnconfirmedStep(_ failure: FailedReplacementS
     let api = try client(fixture)
     async let replacement = api.editVM(.replace, id: "host", stack: nil, fields: VMEditFields(), present: true, expectedInstanceID: "old")
     let deadline = ContinuousClock.now + .seconds(3)
-    while !fixture.requests.contains(where: { $0.path.hasSuffix("/stop") }) {
+    while !fixture.requests.contains(where: { $0.path.hasSuffix("/stop-for-replacement") }) {
         try #require(ContinuousClock.now < deadline)
         try await Task.sleep(for: .milliseconds(10))
     }

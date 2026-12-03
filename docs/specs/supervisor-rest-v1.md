@@ -164,6 +164,7 @@ Der Body von `PATCH …/vm-config/{project%2Fvm}` enthält `action`. Bei `create
 | `POST` | `/v1/vms/{id}/stop` | Stop |
 | `POST` | `/v1/vms/{id}/restart` | Restart (`stop --wait` + `start`) |
 | `POST` | `/v1/vms/{id}/check-replacement` | Prüft Create-Body, versiegeltes Image und Disk-Größe vor dem Löschen. Keine Runtime-Mutation. |
+| `POST` | `/v1/vms/{id}/stop-for-replacement` | Sendet SIGTERM an den bestätigten laufenden Helper. Body mit `instance_id`, `pid` und `helper_start_us` aus Inspect. |
 | `POST` | `/v1/vms/{id}/delete-for-replacement` | Entfernt die bestätigte, gestoppte Instanz. Body `{"instance_id":"…"}` aus Inspect. |
 | `GET` | `/v1/vms/{id}/logs/serial` | Bis zu 400 redigierte serielle Logzeilen aus dem Logverzeichnis des Supervisors |
 | `GET` | `/v1/vms/{id}/stats` | Guest-Agent CPU/RAM/IOPS (`vm.agent.stats`) |
@@ -179,7 +180,11 @@ Der Body von `PATCH …/vm-config/{project%2Fvm}` enthält `action`. Bei `create
 | `GET` | `/v1/vms/{id}/systemd/units/{unit}` | Show unit (`vm.agent.systemd.show`) |
 | `POST` | `/v1/vms/{id}/systemd/units/{unit}/start\|stop\|restart` | Control unit |
 
-Bei der bestätigten Ersetzung sendet der Client die vollständige VM-ID als einzelnes Segment (z. B. `east%2Fhost`) und die Instanz-ID aus dem bestätigten VM-Detail. Der Supervisor hält die Bundle- und Helper-Sperren bis zum Entfernen. Er prüft den tatsächlichen Bundle-Pfad, `managed-by=vzctl`, die VM-ID, `identity.instance_id` und den Stillstand des Helpers. Bei älteren Manifesten ohne `vm_id` gilt der vollständige Name auf dem Datenträger. Eine fehlende Instanz-ID verhindert den Ersatz.
+Bei der bestätigten Ersetzung sendet der Client die vollständige VM-ID als einzelnes Segment (z. B. `east%2Fhost`) und die Instanz-ID aus dem bestätigten VM-Detail. Für eine laufende VM liefert Inspect zusätzlich `vm.pid` und `vm.helper_start_us` (Prozessstartzeit in Mikrosekunden seit der Unix-Epoche). Fehlt eines dieser Felder, bricht der Client vor dem Stop ab.
+
+Für `stop-for-replacement` hält der Supervisor die Bundle-Sperre von der Manifestprüfung bis zum Signal. Unter der Sperre der Helper-Registry prüft er den laufenden Datensatz, seinen Bundle-Pfad, den Besitzer der Helper-Sperre und die Prozessidentität. Fehlende oder ungültige Bedingungen ergeben `400`, eine geänderte Instanz, ein anderer Helper oder eine belegte Bundle-Sperre `409`. Bei Erfolg bestätigt `200` den Signalversand mit `command: vm.stop-for-replacement`, `vm.state: stopping` und den drei geprüften Werten. Der Client wartet auf das Prozessende und prüft den Stillstand per Inspect. Bei einem Stopfehler oder einer unpassenden Quittung endet der Vorgang vor der Löschung. Ein älterer Supervisor ohne Unterroute liefert `404`.
+
+Beim Löschen hält der Supervisor die Bundle- und Helper-Sperren bis zum Entfernen. Er prüft den tatsächlichen Bundle-Pfad, `managed-by=vzctl`, die VM-ID, `identity.instance_id` und den Stillstand des Helpers. Bei älteren Manifesten ohne `vm_id` gilt der vollständige Name auf dem Datenträger. Eine fehlende Instanz-ID verhindert den Ersatz.
 
 `200` bestätigt `command: vm.delete-for-replacement`, `vm.id`, `vm.deleted: true` und `identity.instance_id`. Eine fehlende oder leere Bedingung ergibt `400`. Eine belegte Sperre, ein unklarer Zustand oder eine abweichende Identität ergibt `409` vor der Bereinigung. Bei einem Fehler im Edge-Abgleich bleibt das Bundle für einen erneuten Versuch erhalten. Bereits bereinigte Netz- und Portzuordnungen können dann fehlen. Alte Supervisoren antworten auf die Unterroute mit `404`. Der native Client bricht dann ab. Ein vorheriger regulärer Stop und eine bereits gespeicherte Stack-Deklaration bleiben wirksam. Für normales Löschen und `down --purge` gilt weiter der separate DELETE-Vertrag.
 

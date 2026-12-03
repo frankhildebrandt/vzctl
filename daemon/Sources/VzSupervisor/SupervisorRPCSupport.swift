@@ -3,12 +3,6 @@ import Foundation
 import VzDaemonKit
 
 extension SupervisorServer {
-    func helperProcessIsRunning(_ vmID: String) -> Bool {
-        stateLock.withLock {
-            helperProcesses[vmID]?.isRunning == true
-        }
-    }
-
     func requireRunningHelper(vmID: String) throws {
         let running = stateLock.withLock {
             helpers[vmID]?.state == "running"
