@@ -13,6 +13,21 @@ func attribute(_ node: AXUIElement, _ key: String) -> AnyObject? {
     return value
 }
 
+func focusedApplicationPID() -> pid_t? {
+    let system = AXUIElementCreateSystemWide()
+    guard let focused = attribute(system, kAXFocusedApplicationAttribute),
+          CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
+    var pid: pid_t = 0
+    return AXUIElementGetPid(focused as! AXUIElement, &pid) == .success ? pid : nil
+}
+
+func requestLabAppFocus(_ app: NSRunningApplication, root: AXUIElement) {
+    guard focusedApplicationPID() != app.processIdentifier else { return }
+    if AXUIElementSetAttributeValue(root, kAXFrontmostAttribute as CFString, kCFBooleanTrue) != .success {
+        _ = app.activate()
+    }
+}
+
 func find(_ node: AXUIElement, matching: (AXUIElement) -> Bool) -> AXUIElement? {
     if matching(node) { return node }
     for child in attribute(node, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
