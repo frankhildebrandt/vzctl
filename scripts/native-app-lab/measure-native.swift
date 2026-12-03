@@ -15,12 +15,14 @@ func read(_ element: AXUIElement, _ key: String) -> AnyObject? {
     return value
 }
 
-func find(in root: AXUIElement, where predicate: (AXUIElement) -> Bool) -> AXUIElement? {
+func find(in root: AXUIElement, skippingChildrenOf identifier: String? = nil,
+          where predicate: (AXUIElement) -> Bool) -> AXUIElement? {
     var pending = [root]
     var seen = Set<AXUIElement>()
     while let next = pending.popLast() {
         guard seen.insert(next).inserted else { continue }
         if predicate(next) { return next }
+        if let identifier, read(next, kAXIdentifierAttribute) as? String == identifier { continue }
         if let children = read(next, kAXChildrenAttribute) as? [AXUIElement] {
             pending.append(contentsOf: children.reversed())
         }
@@ -935,8 +937,24 @@ func checkLogPause(_ app: AXUIElement, ui: WindowUI, lab: URL, language: String)
     let initial = try ui.logNumber(after: startWatermark, phase: "\(language) before pausing")
     print("logs,language=\(language),initial-live=\(startWatermark)->\(initial)")
     let opens = lab.appendingPathComponent("primary.stream-opens")
-    let originalSubscription = try Data(contentsOf: opens)
-    let pause = try ui.control("logs.pause")
+    func subscriptionCount() throws -> Int {
+        let text = try String(contentsOf: opens, encoding: .utf8)
+        guard let count = Int(text), count > 0 else { throw Failure("\(language): invalid log subscription count") }
+        return count
+    }
+    let originalSubscription = try subscriptionCount()
+    func confirmSameSubscription(_ phase: String) throws {
+        let count = try subscriptionCount()
+        guard count == originalSubscription else {
+            throw Failure("\(language) \(phase): log subscriptions changed from \(originalSubscription) to \(count)")
+        }
+    }
+    func logToolbarControl(_ id: String) -> AXUIElement? {
+        find(in: ui.root, skippingChildrenOf: "workspace.log") {
+            read($0, kAXIdentifierAttribute) as? String == id
+        }
+    }
+    let pause = try waitFor("\(language) enabled pause action") { logToolbarControl("logs.pause") }
     guard ui.hasLabel(pause, language == "de" ? "Ansicht anhalten" : "Pause view") else {
         throw Failure("Incorrect pause action in " + language)
     }
@@ -952,18 +970,16 @@ func checkLogPause(_ app: AXUIElement, ui: WindowUI, lab: URL, language: String)
     func waitForPendingLines(_ minimum: Int) throws -> Int {
         var count = 0
         _ = try waitFor("at least \(minimum) pending log lines") {
-            find(in: ui.root) { node in
-                guard read(node, kAXIdentifierAttribute) as? String == "logs.pending" else { return false }
-                let value = read(node, kAXValueAttribute)
-                guard let pending = (value as? NSNumber)?.intValue ?? Int(value as? String ?? ""),
-                      pending >= minimum else { return false }
-                count = pending
-                return true
-            }
+            guard let node = logToolbarControl("logs.pending") else { return nil }
+            let value = read(node, kAXValueAttribute)
+            guard let pending = (value as? NSNumber)?.intValue ?? Int(value as? String ?? ""),
+                  pending >= minimum else { return nil }
+            count = pending
+            return node
         }
         return count
     }
-    let live = try ui.control("logs.live")
+    let live = try waitFor("\(language) return-to-live action") { logToolbarControl("logs.live") }
     guard ui.hasLabel(live, language == "de" ? "Zurück zu Live" : "Back to live") else {
         throw Failure("Incorrect resume action in " + language)
     }
@@ -974,17 +990,19 @@ func checkLogPause(_ app: AXUIElement, ui: WindowUI, lab: URL, language: String)
     guard try ui.visibleLogRows(prefix: prefix, phase: "\(language) after pending lines").map(\.index) == frozen else {
         throw Failure("Displayed log rows changed during the reading pause")
     }
+    try confirmSameSubscription("before returning to live")
     let watermark = try latestServerIndex(lab: lab)
     guard AXUIElementPerformAction(live, kAXPressAction as CFString) == .success else {
         throw Failure("Could not resume the live log")
     }
     let resumed = try ui.logNumber(after: watermark, phase: "\(language) after returning to live")
-    _ = try ui.control("logs.pause")
-    guard find(in: ui.root, where: { read($0, kAXIdentifierAttribute) as? String == "logs.pending" }) == nil,
-          try Data(contentsOf: opens) == originalSubscription else {
-        throw Failure("Resume retained a pending count or opened another log subscription")
+    try confirmSameSubscription("after returning to live")
+    _ = try waitFor("\(language) live toolbar with the pending count cleared") {
+        guard logToolbarControl("logs.pending") == nil, logToolbarControl("logs.live") == nil else { return nil }
+        return logToolbarControl("logs.pause")
     }
     try activeStreams("primary", lab: lab, expected: 1)
+    try confirmSameSubscription("after the toolbar settled")
     print("logs,language=\(language),frozen-rows=\(frozen.count),pending=\(firstPending)->\(lastPending),same-stream-resumed=\(resumed)")
 }
 

@@ -148,19 +148,19 @@ def main():
 
         async def stream(self, reader, writer):
             self.opened_streams += 1
-            (lab / (args.role + ".stream-opens")).write_text(str(self.opened_streams))
+            self.save_count("stream-opens", self.opened_streams)
             self.active += 1
-            self.save_count()
+            self.save_count("streams", self.active)
             try:
                 await super().stream(reader, writer)
             finally:
                 self.active -= 1
-                self.save_count()
+                self.save_count("streams", self.active)
 
-        def save_count(self):
-            path = lab / (args.role + ".streams")
-            tmp = path.with_suffix(".new")
-            tmp.write_text(str(self.active))
+        def save_count(self, name, count):
+            path = lab / f"{args.role}.{name}"
+            tmp = path.with_suffix(path.suffix + ".new")
+            tmp.write_text(str(count))
             tmp.replace(path)
 
     fixture.LogSource = CountedSource
