@@ -30,19 +30,7 @@ done
 user_run mkdir -p "$launch_agents_dir" "$log_dir" "$user_apps" "$state_dir/bin" "$state_dir/libexec"
 user_run chmod 700 "$log_dir" "$state_dir"
 
-# ditto merges existing bundles, leaving the other client's executable and
-# invalidating the signature after a native/Tauri switch. Stage a fresh copy.
-mirror="$user_apps/vzctl.app"
-stage=$(user_run mktemp -d "$user_apps/.vzctl-app.XXXXXX")
-user_run ditto /Applications/vzctl.app "$stage/new.app"
-if [ -e "$mirror" ] || [ -L "$mirror" ]; then user_run mv "$mirror" "$stage/previous.app"; fi
-if ! user_run mv "$stage/new.app" "$mirror"; then
-  if [ -e "$stage/previous.app" ] || [ -L "$stage/previous.app" ]; then
-    user_run mv "$stage/previous.app" "$mirror"
-  fi
-  fail "cannot publish user app mirror"
-fi
-user_run rm -rf "$stage"
+replace_app_bundle /Applications/vzctl.app "$user_apps" user_run
 user_run install -m 0755 "$libexec/caddy/caddy" "$state_dir/bin/caddy"
 user_run install -m 0755 "$libexec/dex/dex" "$state_dir/bin/dex"
 user_run install -m 0755 "$bindir/vzctl-oidc-simple" "$state_dir/bin/vzctl-oidc-simple"

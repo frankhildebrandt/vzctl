@@ -254,6 +254,98 @@ class PackagingTests(unittest.TestCase):
         path = self.root / "calls"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
+    def sign_app(self, app):
+        subprocess.run(["codesign", "--force", "--sign", "-", app], check=True, capture_output=True)
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+
+    def signed_install_fixtures(self):
+        # Exercise the install recipe with fake binaries and no agent management.
+        shutil.copy2(ROOT / "Makefile", self.project)
+        self.executable(self.project / "daemon/scripts/install.sh", "#!/bin/sh\nexit 0\n")
+        tauri = self.project / "apps/vzctl-ui/src-tauri/target/release/bundle/macos/vzctl.app"
+        native = self.project / "apps/vzctl-macos/.build/vzctl.app"
+        for app in (tauri, native):
+            executable, = (app / "Contents/MacOS").iterdir()
+            shutil.copyfile("/usr/bin/true", executable)
+            self.sign_app(app)
+        self.applications = self.root / "home with spaces/Applications"
+        self.applications.mkdir()
+        return tauri, native, self.applications / "vzctl.app"
+
+    def make_install(self, **env):
+        return subprocess.run([
+            "make", "-o", "release", "-o", "ui-build", "install", "PACKAGE_UI=native",
+            f"APPLICATIONS_DIR={self.applications}", f"PREFIX={self.root}/prefix",
+            f"STATE_DIR={self.root}/state", "ACTIVATE=0",
+        ], cwd=self.project, env=dict(os.environ, **env), capture_output=True, text=True, timeout=30)
+
+    def assert_installed_app(self, source, installed):
+        diff = subprocess.run(["diff", "-qr", source, installed], capture_output=True, text=True)
+        signature = subprocess.run(["codesign", "--verify", "--deep", "--strict", installed],
+                                   capture_output=True, text=True)
+        self.assertEqual((diff.returncode, signature.returncode), (0, 0), diff.stdout + signature.stderr)
+        self.assertEqual(list(self.applications.iterdir()), [installed])
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires ditto and codesign")
+    def test_make_install_replaces_signed_native_app_with_tauri(self):
+        tauri, native, installed = self.signed_install_fixtures()
+        subprocess.run(["ditto", native, installed], check=True)
+        result = self.make_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_installed_app(tauri, installed)
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires ditto and codesign")
+    def test_make_install_drops_obsolete_resource_on_tauri_update(self):
+        tauri, _, installed = self.signed_install_fixtures()
+        obsolete = tauri / "Contents/Resources/obsolete.css"
+        obsolete.write_text("old resource")
+        self.sign_app(tauri)
+        first = self.make_install()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assert_installed_app(tauri, installed)
+        obsolete.unlink()
+        self.sign_app(tauri)
+        update = self.make_install()
+        self.assertEqual(update.returncode, 0, update.stderr)
+        self.assert_installed_app(tauri, installed)
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires ditto and codesign")
+    def test_make_install_preserves_signed_app_on_partial_copy_failure(self):
+        _, native, installed = self.signed_install_fixtures()
+        subprocess.run(["ditto", native, installed], check=True)
+        failing_tools = self.root / "failing-tools"
+        self.executable(failing_tools / "ditto", """#!/bin/sh
+case "$1" in
+    *.app) mkdir -p "$2/Contents/Resources"
+           touch "$2/Contents/Resources/incomplete-copy"
+           echo 'simulated partial app copy' >&2
+           exit 42 ;;
+esac
+exec /usr/bin/ditto "$@"
+""")
+        result = self.make_install(PATH=f"{failing_tools}:{os.environ['PATH']}")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("simulated partial app copy", result.stderr)
+        self.assert_installed_app(native, installed)
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires ditto and codesign")
+    def test_make_install_restores_signed_app_on_publish_failure(self):
+        _, native, installed = self.signed_install_fixtures()
+        subprocess.run(["ditto", native, installed], check=True)
+        failing_tools = self.root / "failing-tools"
+        self.executable(failing_tools / "mv", """#!/bin/sh
+if [ "$2" = "$APPLICATIONS_DIR/" ] && [ ! -e "$APPLICATIONS_DIR/vzctl.app" ] && [ ! -e "$0.failed" ]; then
+    touch "$0.failed"
+    echo 'simulated publish failure' >&2
+    exit 42
+fi
+exec /bin/mv "$@"
+""")
+        result = self.make_install(PATH=f"{failing_tools}:{os.environ['PATH']}")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("simulated publish failure", result.stderr)
+        self.assert_installed_app(native, installed)
+
     def test_payload_contains_all_required_binaries_licenses_and_hooks(self):
         result = self.package()
         self.assertEqual(result.returncode, 0, result.stderr)
