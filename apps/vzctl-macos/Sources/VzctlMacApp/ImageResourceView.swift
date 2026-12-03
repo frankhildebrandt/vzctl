@@ -134,6 +134,8 @@ struct ImageResourceView: View {
                             .font(.caption)
                         }
                     }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("images.local." + image.alias)
                     Divider()
                 }
                 if let path = inventory.summary?.images_dir {
