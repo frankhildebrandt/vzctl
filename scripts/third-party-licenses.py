@@ -254,9 +254,14 @@ def main():
         if run(["git", "rev-parse", "HEAD"], cwd=checkout).strip() != pin["state"]["revision"]:
             raise ValueError("Yams checkout differs from Package.resolved")
         license_file = checkout / "LICENSE"
-        sections.append(("Swift packages (native vzctl.app)", [{
+        libyaml_license = native / "Licenses/LibYAML-LICENSE.txt"
+        sections.append(("Swift packages and bundled libraries (native vzctl.app)", [{
             "name": "Yams", "version": pin["state"]["version"], "url": pin["location"],
             "license": "MIT", "texts": [(license_file.name, license_file.read_text().strip())],
+        }, {
+            "name": "LibYAML", "version": f"(CYaml in Yams {pin['state']['version']})",
+            "url": f"https://github.com/jpsim/Yams/tree/{pin['state']['revision']}/Sources/CYaml",
+            "license": "MIT", "texts": [(libyaml_license.name, libyaml_license.read_text().strip())],
         }]))
     else:
         sections.insert(1, ("Rust crates (vzctl.app / Tauri)", rust_packages(root / "apps/vzctl-ui/src-tauri/Cargo.toml")))

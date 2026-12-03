@@ -23,6 +23,7 @@ install -m 644 "$package/../../examples/edge-dmz/hypernetwork.config.yaml" "$app
 install -m 644 "$package/../../examples/edge-dmz/.vzctl/diagram.json" "$app/Contents/Resources/Demo/diagram.json"
 npm --prefix "$package/../vzctl-ui" run build:native-embeds -- --outDir "$app/Contents/Resources/NativeEmbeds"
 install -m 644 "$package/.build/checkouts/Yams/LICENSE" "$app/Contents/Resources/Yams-LICENSE.txt"
+install -m 644 "$package/Licenses/LibYAML-LICENSE.txt" "$app/Contents/Resources/"
 if [[ "$product" == vzctl ]]; then
     version=$(node -p "require(process.argv[1]).version" "$package/../vzctl-ui/package.json")
     plist="$app/Contents/Info.plist"

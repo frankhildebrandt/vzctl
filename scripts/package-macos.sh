@@ -3,7 +3,7 @@
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
-variant=${PACKAGE_UI:-tauri}
+variant=${PACKAGE_UI:-native}
 notices="$root/dist/THIRD_PARTY_LICENSES"
 case "$variant" in
   tauri|tauri-compat)

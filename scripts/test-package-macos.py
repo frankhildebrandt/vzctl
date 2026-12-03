@@ -14,6 +14,10 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+LIBYAML_NOTICE = (
+    "LibYAML (CYaml in Yams 6.2.2) — MIT — "
+    "https://github.com/jpsim/Yams/tree/a27b21e0c81c5bf42049b897a62aaf387e80f279/Sources/CYaml"
+)
 RUST_BINARIES = ["vzctl", "vzctl-mcp", "vzctl-oidc-simple"]
 SWIFT_BINARIES = ["vz-net", "vz-edge", "vz-supervisor", "vz-helper", "vz-dns-bind"]
 
@@ -178,7 +182,7 @@ class PackagingTests(unittest.TestCase):
                      "packaging/macos/preinstall", "packaging/macos/postinstall",
                      "packaging/macos/installer-common.sh", "daemon/scripts/stop-vz-helpers.sh",
                      "scripts/sign-macos.sh", "scripts/package-release-macos.sh",
-                     "packaging/macos/vzctl.entitlements"]:
+                     "packaging/macos/vzctl.entitlements", "apps/vzctl-macos/Licenses/LibYAML-LICENSE.txt"]:
             target = self.project / path
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path, target)
@@ -226,6 +230,9 @@ class PackagingTests(unittest.TestCase):
             if executable == "vzctl-macos":
                 for component in ("Yams", "@antv/x6", "@xterm/xterm", "@xterm/addon-fit"):
                     body += f"{component} 1.0 — MIT — fixture\n"
+                libyaml = self.project / "apps/vzctl-macos/Licenses/LibYAML-LICENSE.txt"
+                shutil.copyfile(libyaml, resources / libyaml.name)
+                body += LIBYAML_NOTICE + "\n" + libyaml.read_text()
                 (resources / "NativeEmbeds").mkdir(exist_ok=True)
                 for tool in ("graph", "terminal", "topology"):
                     for extension in ("html", "js", "css"):
@@ -374,16 +381,40 @@ exec /bin/mv "$@"
         self.assertEqual(components[0]["RootRelativeBundlePath"], "Applications/vzctl.app")
         self.assertIs(components[0]["BundleIsRelocatable"], False)
 
+    def test_make_package_builds_native_by_default(self):
+        env = self.env.copy()
+        for key in ("PACKAGE_UI", "MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS"):
+            env.pop(key, None)
+        shutil.copy2(ROOT / "Makefile", self.project)
+        make = ["make", "-o", "release", "-o", "vendor", "package"]
+        for selection, native in (([], True), (["PACKAGE_UI="], True), (["PACKAGE_UI=tauri-compat"], False)):
+            with self.subTest(selection=selection):
+                result = subprocess.run([*make, "-n", *selection], cwd=self.project, env=env,
+                                        text=True, capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual("build-app.sh --production" in result.stdout, native, result.stdout)
+                self.assertEqual("run tauri:build" in result.stdout, not native, result.stdout)
+
+        # The fixture already contains both apps. Run the package recipe and inspect its selection.
+        self.executable(self.project / "scripts/sign-macos.sh", f"#!{sys.executable}\n{FAKE_TOOL}")
+        result = subprocess.run([*make, "-o", "package-ui"], cwd=self.project, env=env,
+                                text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        metadata = self.root / "captured-payload/usr/local/share/vzctl/VERSION.json"
+        self.assertEqual(json.loads(metadata.read_text())["package_ui"], "native")
+
     def test_dmg_checker_rejects_swapped_app_and_pkg_and_detaches(self):
         checker = self.project / "scripts/check-package-macos.sh"
         shutil.copy2(ROOT / "scripts/check-package-macos.sh", checker)
         self.executable(self.tools / "git", '#!/bin/sh\ncase "$*" in *"rev-parse HEAD") echo 0123456;; esac\n')
-        result = self.package(CAPTURE_IMAGE="1", PACKAGE_UI="native")
+        self.env.pop("PACKAGE_UI")
+        result = self.package(CAPTURE_IMAGE="1")
         self.assertEqual(result.returncode, 0, result.stderr)
-        pkg = next((self.project / "dist").glob("*.pkg"))
+        pkg, = (self.project / "dist").glob("*.pkg")
+        self.assertTrue(pkg.name.endswith("-native.pkg"), pkg)
         scratch = self.root / "scratch"
         scratch.mkdir()
-        env = dict(self.env, PACKAGE_UI="native", TMPDIR=str(scratch), APPLE_SIGNING_IDENTITY="",
+        env = dict(self.env, TMPDIR=str(scratch), APPLE_SIGNING_IDENTITY="",
                    APPLE_INSTALLER_SIGNING_IDENTITY="")
 
         def verify(passes):
@@ -394,6 +425,20 @@ exec /bin/mv "$@"
 
         verify(True)
         image = self.root / "image-contents"
+        # Matching bundle copies must still contain the original upstream notice.
+        bundle_copies = (self.project / "apps/vzctl-macos/.build/vzctl.app",
+                         self.root / "captured-payload/Applications/vzctl.app", image / "vzctl.app")
+        filename = pathlib.Path("Contents/Resources/LibYAML-LICENSE.txt")
+        original = (bundle_copies[0] / filename).read_bytes()
+        for bundle in bundle_copies:
+            (bundle / filename).write_text("Yams license only")
+        inspection = subprocess.run([checker, pkg], env=env, text=True, capture_output=True, timeout=30)
+        self.assertNotEqual(inspection.returncode, 0)
+        self.assertIn("missing or incorrect LibYAML-LICENSE.txt", inspection.stderr)
+        self.assertEqual(list(scratch.iterdir()), [])
+        for bundle in bundle_copies:
+            (bundle / filename).write_bytes(original)
+
         embedded = image / "Install vzctl.pkg"
         # A different envelope with the same installation contents is valid.
         embedded.write_bytes(pkg.read_bytes() + b":ticket")
@@ -430,8 +475,11 @@ exec /bin/mv "$@"
         for tool in [self.tools / "make", project / "scripts/sign-macos.sh",
                      project / "scripts/check-package-macos.sh"]:
             self.executable(tool, f"#!{sys.executable}\n{FAKE_TOOL}")
-        env = dict(self.env, PACKAGE_UI=primary, RELEASE_TAG="v0.0.1",
-                   APPLE_SIGNING_IDENTITY="", APPLE_INSTALLER_SIGNING_IDENTITY="")
+        env = dict(self.env, RELEASE_TAG="v0.0.1", APPLE_SIGNING_IDENTITY="", APPLE_INSTALLER_SIGNING_IDENTITY="")
+        if primary is None:
+            del env["PACKAGE_UI"]
+        else:
+            env["PACKAGE_UI"] = primary
         for stage in ["build-apps", "notarize-apps", "package"]:
             result = subprocess.run([project / "scripts/package-release-macos.sh", stage],
                                     env=env, text=True, capture_output=True, timeout=30)
@@ -468,7 +516,10 @@ exec /bin/mv "$@"
                 expected_assets.update([asset, asset + ".sha256"])
         self.assertEqual({p.name for p in dist.iterdir() if p.suffix in {".gz", ".pkg", ".dmg", ".sha256"}},
                          expected_assets)
-        self.assertEqual(self.calls(), builds + [["sign-macos.sh", primary, "notarize", *apps]] + checks)
+        self.assertEqual(self.calls(), builds + [["sign-macos.sh", variants[0], "notarize", *apps]] + checks)
+
+    def test_default_release_builds_native_and_compatibility_assets(self):
+        self.check_release_packages(None, ["native", "tauri-compat"])
 
     def test_tauri_release_keeps_original_assets(self):
         self.check_release_packages("tauri", ["tauri"])
@@ -573,6 +624,33 @@ exec /bin/mv "$@"
         for notice in [contents / "Resources/THIRD_PARTY_LICENSES", self.project / "dist/native/THIRD_PARTY_LICENSES"]:
             notice.write_text("missing Yams\n")
         self.assertIn("missing Yams", self.package(PACKAGE_UI="native").stderr)
+
+    def test_native_requires_libyaml_notice_and_original_license(self):
+        resources = self.project / "apps/vzctl-macos/.build/vzctl.app/Contents/Resources"
+        bundled = resources / "LibYAML-LICENSE.txt"
+        aggregate = resources / "THIRD_PARTY_LICENSES"
+        complete = aggregate.read_text()
+        license_text = bundled.read_text()
+        for missing, contents in [
+            ("missing LibYAML notice", complete.replace(LIBYAML_NOTICE, "")),
+            ("missing LibYAML license text", complete.replace(license_text, "")),
+        ]:
+            with self.subTest(missing=missing):
+                aggregate.write_text(contents)
+                (self.project / "dist/native/THIRD_PARTY_LICENSES").write_text(contents)
+                result = self.package(PACKAGE_UI="native")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(missing, result.stderr)
+        aggregate.write_text(complete)
+        (self.project / "dist/native/THIRD_PARTY_LICENSES").write_text(complete)
+        bundled.write_text("Yams license only")
+        for present in (True, False):
+            with self.subTest(bundled_license_present=present):
+                if not present:
+                    bundled.unlink()
+                result = self.package(PACKAGE_UI="native")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("missing or incorrect LibYAML-LICENSE.txt", result.stderr)
 
     def test_prerelease_tag_uses_numeric_pkg_version_and_qemu_must_be_relocatable(self):
         self.populate("0.1.2-alpha.3")

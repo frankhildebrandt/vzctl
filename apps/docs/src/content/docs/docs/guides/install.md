@@ -12,8 +12,10 @@ description: vzctl und Supervisor lokal auf macOS 26+ installieren.
 
 ## Release-Install
 
-Aktuelle Builds: [Latest Release](https://github.com/frankhildebrandt/vzctl/releases/latest)
-(immer der neueste Tag, z. B. `.pkg` / `.dmg` / `.tar.gz`).
+Bei Releases mit beiden Varianten installiert das Paket mit der Endung
+`-native.pkg` die native macOS-App. Das Paket `-tauri-compat.pkg` desselben
+Tags ermöglicht den Rückwechsel. Ältere Tauri-Releases tragen keinen
+UI-Zusatz im Dateinamen. [Verfügbare Releases](https://github.com/frankhildebrandt/vzctl/releases)
 
 Vom Repository-Root (aus dem Checkout bauen):
 
@@ -62,14 +64,22 @@ make ui-dev
 
 ### Wechsel zwischen Tauri und nativer App
 
-Beide Apps öffnen dieselben Projektordner mit `hypernetwork.config.yaml` und greifen über denselben Supervisor auf die vorhandenen VMs zu. Änderungen am Projekt sind in beiden Apps sichtbar. Die Liste zuletzt geöffneter Projekte, Sprache und Farbschema speichert jede App in ihrem eigenen Profil.
+Beide Apps öffnen dieselbe `hypernetwork.config.yaml` und greifen über den Supervisor auf dieselben VMs zu. Für zuletzt geöffnete Projektordner, Sprache und Farbschema hat jede App ihr eigenes Profil.
 
-1. In der Tauri-Übergangsversion **Settings → Profil für die native Mac-App → Profil exportieren …** wählen und `vzctl-ui-profile.json` sichern.
-2. Tauri beenden und **vzctl Native Beta** öffnen (beim Paketkandidaten **vzctl**). Unter **Einstellungen → Tauri-Profil → Tauri-Profil importieren …** die JSON-Datei wählen. Die App ergänzt den Verlauf und übernimmt Sprache und Farbschema, sofern sie im nativen Profil noch nicht eingestellt sind.
-3. Unter **Zuletzt geöffnet** das Projekt mit **Öffnen** auswählen. Für einen verschobenen Ordner **Ordner zuordnen …** wählen. Ohne Profildatei lässt sich das Projekt direkt über **Projektordner öffnen** auswählen.
-4. Für den Rückweg die separate Beta beenden, Tauri öffnen und denselben Projektordner wählen. Tauri verwendet wieder sein eigenes Profil. Ein laufendes Apply lässt sich bei unverändert laufendem Supervisor in beiden Apps unter derselben Job-ID verfolgen. Dafür braucht Tauri die Übergangsversion mit Jobbeobachtung und der Supervisor das Statusfeld `activeJob`. Bei älteren Versionen den Auftrag in der ursprünglichen App bis zum Ende verfolgen.
+**Mit den Releasepaketen wechseln**
 
-**Bei einer Paketinstallation** ersetzen die Paketkandidaten dieselbe App unter `/Applications/vzctl.app`. Sobald sie für die gewünschte Version bereitstehen, für den Hinweg das Paket mit der Endung `-native.pkg` und für den Rückweg `-tauri-compat.pkg` derselben Version installieren. Vor dem Paketwechsel laufende Jobs abschließen, laufende Gäste geordnet herunterfahren und die App beenden. Der Installer stoppt VM-Helper und startet die Hostdienste neu. [Paketabnahme in PR #159](https://github.com/frankhildebrandt/vzctl/pull/159)
+Vor jeder Paketinstallation laufende Jobs abschließen, Gäste geordnet herunterfahren und vzctl beenden. Beide Pakete ersetzen `/Applications/vzctl.app`. Der Installer stoppt die VM-Helper und startet die Hostdienste neu.
+
+1. Wer von `v0.2.0-alpha3` oder `v0.3.0-alpha4` kommt und sein Profil mitnehmen möchte, installiert zuerst das `-tauri-compat.pkg` der gewünschten Übergangsversion. Es ergänzt den Profilexport. Wenn Tauri den Export bereits anbietet, geht es direkt mit Schritt 2 weiter.
+2. Tauri im bisherigen macOS-Benutzerkonto öffnen. Unter **Settings → Profil für die native Mac-App → Profil exportieren …** die Datei `vzctl-ui-profile.json` sichern.
+3. Tauri beenden, das `-native.pkg` derselben Übergangsversion installieren und **vzctl** öffnen. Unter **Einstellungen → Tauri-Profil → Tauri-Profil importieren …** die JSON-Datei auswählen. Der Import ergänzt den Verlauf. Sprache und Farbschema werden übernommen, wenn im nativen Profil noch keine eigene Auswahl gespeichert ist.
+4. Unter **Zuletzt geöffnet** das gewünschte Projekt öffnen. Für verschobene Ordner **Ordner zuordnen …** wählen. Wer den Export überspringt, kann vorhandene Projekte über **Projektordner öffnen** auswählen.
+
+Für den Rückwechsel das `-tauri-compat.pkg` aus demselben Release installieren und Tauri öffnen. Tauri verwendet wieder sein eigenes Profil. [Paketabnahme](https://github.com/frankhildebrandt/vzctl/pull/159)
+
+**Mit der separat installierten Beta wechseln**
+
+Nach dem Export **vzctl Native Beta** öffnen und die JSON-Datei wie in Schritt 3 importieren. Für den Rückweg die Beta beenden und Tauri öffnen. Wenn der Supervisor weiterläuft, kann die Tauri-Übergangsversion mit Jobbeobachtung ein laufendes Apply unter derselben Job-ID anzeigen. Dafür muss der Supervisor das Statusfeld `activeJob` liefern.
 
 ## Doctor
 
