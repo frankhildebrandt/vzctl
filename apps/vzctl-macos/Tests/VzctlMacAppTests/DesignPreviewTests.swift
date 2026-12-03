@@ -13,7 +13,8 @@ private struct RenderFailure: LocalizedError {
 /// The real SwiftUI .task and native List/ScrollView require an attached host.
 /// A deferred, unordered NSWindow provides layout without appearing on screen.
 @MainActor private func render(_ content: some View, appearance: NativeTheme, width: CGFloat,
-                               height: CGFloat, file: URL, logicalCopy: URL? = nil, language: NativeLanguage = .deDE) async throws {
+                               height: CGFloat, file: URL, logicalCopy: URL? = nil, language: NativeLanguage = .deDE,
+                               afterCapture: ((NSView) async throws -> Void)? = nil) async throws {
     let size = CGSize(width: width, height: height)
     let appKitTheme = try #require(NSAppearance(named: appearance == .dark ? .darkAqua : .aqua))
     let previous = NSApplication.shared.appearance
@@ -53,6 +54,37 @@ private struct RenderFailure: LocalizedError {
                                                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
         rep.size = size
         try write(rep, to: logicalCopy)
+    }
+    try await afterCapture?(host)
+}
+
+@MainActor private func checkServiceFilters(in host: NSView, language: NativeLanguage) async throws {
+    func descendants(_ view: NSView) -> [NSView] {
+        [view] + view.subviews.flatMap(descendants)
+    }
+    let views = descendants(host)
+    let all = language("Alle (4)", "All (4)")
+    let control = try #require(views.compactMap { $0 as? NSSegmentedControl }.first {
+        $0.segmentCount == 3 && $0.label(forSegment: 0) == all
+    })
+    let list = try #require(views.compactMap { $0 as? NSOutlineView }.first)
+    #expect(control.label(forSegment: 1) == language("Aktiv (2)", "Running (2)"))
+    #expect(control.label(forSegment: 2) == language("Inaktiv (2)", "Inactive (2)"))
+    #expect(list.numberOfRows == 4)
+
+    // The test window stays unordered. Send the AppKit control's own action
+    // because clicking an accessibility segment requires an active window.
+    for index in [2, 0] {
+        control.selectedSegment = index
+        try #require(control.sendAction(control.action, to: control.target))
+        let count = index == 2 ? 2 : 4
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while list.numberOfRows != count {
+            guard ContinuousClock.now < deadline else {
+                throw RenderFailure("Expected \(count) service rows, got \(list.numberOfRows)")
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
     }
 }
 
@@ -124,6 +156,15 @@ func exportWorkspaceDesignPreviews() async throws {
         try checkRowAccessibility(store.operations(for: picker, client: client), language: language)
     }
     for theme in [NativeTheme.light, .dark] {
+        let german = theme == .light
+        let services = VMServices(id: "edge-dmz/host", client: client)
+            .environment(\.accessibilityEnabled, true)
+            .padding(20).background(Color(nsColor: .windowBackgroundColor))
+        try await render(services, appearance: theme, width: 620, height: 340,
+                         file: output.appending(path: german ? "services-light-de.png" : "services-dark-en.png"),
+                         language: german ? .deDE : .enUS) { host in
+            try await checkServiceFilters(in: host, language: german ? .deDE : .enUS)
+        }
         for width in [CGFloat(1100), 725] {
             let suffix = theme.rawValue + (width == 725 ? "-narrow" : "") + ".png"
             let dashboard = ProjectDashboard(model: inventory, operations: store, client: client, refreshID: 0,

@@ -103,7 +103,7 @@ jobs:
         timeout-minutes: 5
         run: scripts/native-app-lab/measure-native.sh "$APP" lifecycle
 
-      - name: Guest service filter and stop confirmation
+      - name: Guest unit state and search filters, counts and stop confirmation
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 5
         run: scripts/native-app-lab/measure-native.sh "$APP" units

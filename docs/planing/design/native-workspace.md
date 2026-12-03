@@ -14,9 +14,11 @@ Im täglichen Betrieb braucht man zuerst den Projektnamen, den Zustand des Stack
 - **Einen Auftrag verfolgen.** Schritt, Prozentwert und Log stehen zusammen, vor der VM-Liste und den Ingress-Adressen. Ein Fensterwechsel kann den laufenden Auftrag wieder anzeigen. Die Daten stammen aus dem bestehenden Supervisor. Bei 725 Punkten Fensterbreite rücken Aktionen in zwei Zeilen und Dashboard-Kacheln in zwei Spalten.
 - **Im Editor und Terminal weiterarbeiten.** Ein Wechsel unter „Darstellung“ färbt auch offene Topologien und Terminals um. Knoten, Verbindungen und Auswahl bleiben lesbar. Ein verschobener Knoten behält seine Position, der Editor seinen ungespeicherten Entwurf und das Terminal seine Ausgabe. Bei „System“ folgt jedes Werkzeug dem hellen oder dunklen Mac-Fenster.
 
+Im VM-Dialog stehen die Zähler auf den Filterknöpfen. Damit sieht man vor dem Filtern, wie viele Units laufen. Aktive Dienste, wartende Timer und lauschende Sockets stehen zuerst. Ein abgeschlossener Einmaldienst bleibt unter „Inaktiv“ mit seinem ursprünglichen systemd-Zustand sichtbar. [Diensteliste im hellen Modus](native-dienste-hell.png)
+
 ## Die Ansichten nachstellen
 
-`python3 scripts/native-app-lab/render-design.py /private/tmp/vz-design-bilder` rendert die SwiftUI-Ansichten für Dashboard und Betrieb in Hell und Dunkel bei 1100 und 725 Punkten Breite. Ein privater Test-Supervisor liefert reproduzierbare Zustände. Die AppKit-Fenster bleiben für diesen Bildtest unsichtbar. Die beiden Bilder oben zeigen Fensterinhalte bei 1100 × 730 Punkten.
+`python3 scripts/native-app-lab/render-design.py /private/tmp/vz-design-bilder` rendert Dashboard und Betrieb bei 1100 und 725 Punkten Breite. Die Diensteliste wird mit 620 Punkten Breite auf Deutsch in Hell und auf Englisch in Dunkel geprüft. Nach der Aufnahme schaltet der Test am AppKit-Regler auf inaktive Dienste und zurück. Ein lokaler Testserver liefert feste Supervisor-Antworten. Alle Fenster bleiben bei diesem Bildtest unsichtbar.
 
 <details>
 <summary>Originalbriefing für das integrierte ImageGen</summary>

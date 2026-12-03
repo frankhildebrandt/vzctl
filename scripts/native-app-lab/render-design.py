@@ -10,7 +10,7 @@ import socketserver
 import subprocess
 import tempfile
 import threading
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 
 PACKAGE = Path(__file__).resolve().parents[2] / 'apps/vzctl-macos'
@@ -41,7 +41,7 @@ def machines(index):
     return rows
 
 
-def payload(path):
+def payload(path, query=''):
     if path == '/v1/stacks':
         anchor = datetime(2026, 12, 3, 10, 0, tzinfo=timezone.utc)
         return {'stacks': [dict(id=name, name=name, path=f'{BASE}/{name}',
@@ -49,6 +49,15 @@ def payload(path):
                            for i, name in enumerate(PROJECTS)]}
     if path == '/v1/vms':
         return {'vms': [vm for idx in range(len(PROJECTS)) for vm in machines(idx)]}
+    if path == '/v1/vms/edge-dmz%2Fhost/systemd':
+        return {'available': True}
+    if path == '/v1/vms/edge-dmz%2Fhost/systemd/units' and parse_qs(query).get('type') == ['service']:
+        return {'units': [
+            dict(name='ssh.service', active='active', sub='running', description='OpenBSD Secure Shell server'),
+            dict(name='systemd-journald.service', active='active', sub='running', description='Journal Service'),
+            dict(name='cloud-final.service', active='active', sub='exited', description='Cloud-init final stage'),
+            dict(name='cron.service', active='inactive', sub='dead', description='Regular background program processing daemon'),
+        ]}
     if path == '/v1/images':
         return {'images': [dict(alias=name) for name in ('ubuntu', 'debian', 'alpine')], 'catalog': []}
     if path == '/v1/nets/default':
@@ -84,7 +93,8 @@ def payload(path):
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        path = urlsplit(self.path).path
+        url = urlsplit(self.path)
+        path = url.path
         if path == '/v1/events':
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
@@ -92,7 +102,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b': ready\n\n')
             self.server.stopped.wait()
             return
-        data = payload(path)
+        data = payload(path, url.query)
         body = json.dumps(data).encode()
         self.send_response(200 if data is not None else 404)
         self.send_header('Content-Type', 'application/json')
@@ -115,7 +125,8 @@ def main():
     args.output.mkdir(mode=0o700, parents=True, exist_ok=True)
     expected = [f'{page}-{theme}{suffix}.png' for page in ('dashboard', 'operations')
                 for theme in ('light', 'dark') for suffix in ('', '-narrow')]
-    expected += ['dashboard-light-1100.png', 'operations-dark-1100.png', 'dashboard-light-en.png']
+    expected += ['dashboard-light-1100.png', 'operations-dark-1100.png', 'dashboard-light-en.png',
+                 'services-light-de.png', 'services-dark-en.png']
     with tempfile.TemporaryDirectory(prefix='vz-preview-', dir='/private/tmp') as state:
         with Server(str(Path(state) / 'api.sock'), Handler) as server:
             server.stopped = threading.Event()
