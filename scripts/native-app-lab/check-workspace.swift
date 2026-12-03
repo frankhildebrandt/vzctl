@@ -3,6 +3,10 @@ import ApplicationServices
 
 private typealias JSON = [String: Any]
 
+private func step<T>(_ name: String, _ body: () throws -> T) throws -> T {
+    do { return try body() } catch { throw Failure("Dashboard [\(name)]: \(error.localizedDescription)") }
+}
+
 private func ensure(_ message: String, _ match: () throws -> Bool) throws {
     let deadline = Date().addingTimeInterval(10)
     repeat {
@@ -35,7 +39,10 @@ private struct Lab {
         let bytes = try command("/usr/bin/curl", args + ["http://localhost/v1/" + path])
         return (try JSONSerialization.jsonObject(with: bytes)) as? JSON ?? [:]
     }
-    func projects() throws -> [[String: String]] { try get("stacks")["stacks"] as? [[String: String]] ?? [] }
+    func projects() throws -> [[String: String]] {
+        guard let rows = try get("stacks")["stacks"] as? [[String: String]] else { throw Failure("Missing project registry") }
+        return rows
+    }
     func networkCount() throws -> Int {
         guard let networks = try get("nets")["networks"] as? [JSON] else { throw Failure("Missing network inventory") }
         return networks.count
@@ -65,6 +72,62 @@ private struct UI {
     }
     func button(_ label: String) throws -> AXUIElement {
         try wait(label) { find(root) { labels($0).contains(label) && ["AXButton", "AXRadioButton", "AXCheckBox"].contains(attribute($0, kAXRoleAttribute) as? String) } }
+    }
+    // macOS may expose a sheet under its owner, or as the focused window itself.
+    private var activeSurface: AXUIElement? {
+        guard let focused = attribute(root, kAXFocusedWindowAttribute) as! AXUIElement? else { return nil }
+        return (attribute(focused, "AXSheets") as? [AXUIElement])?.last ?? find(focused) {
+            attribute($0, kAXRoleAttribute) as? String == kAXSheetRole ||
+                attribute($0, kAXIdentifierAttribute) as? String == "OpenPanel"
+        } ?? focused
+    }
+
+    func activeControl(_ id: String, in surface: AXUIElement) throws -> AXUIElement {
+        try wait("AXPress control \(id) in active window or sheet") {
+            guard activeSurface == surface else { return nil }
+            return find(surface) { item in
+                guard attribute(item, kAXIdentifierAttribute) as? String == id,
+                      attribute(item, kAXEnabledAttribute) as? Bool != false else { return false }
+                var actions: CFArray?
+                return AXUIElementCopyActionNames(item, &actions) == .success &&
+                    (actions as? [String])?.contains(kAXPressAction) == true
+            }
+        }
+    }
+
+    private func dismiss(_ button: AXUIElement, sheet: AXUIElement) throws {
+        try press(button) {
+            try ensure("sheet still open or workspace did not regain focus") {
+                activeSurface == win && find(win, matching: { $0 == sheet }) == nil
+            }
+        }
+    }
+
+    func answerForget(id: String, folder: URL, confirm: Bool) throws {
+        let dialog = try press(activeControl("dashboard.forget." + id, in: win)) {
+            try wait("active forget confirmation for " + folder.path) {
+                guard let surface = activeSurface, surface != win,
+                      find(surface, matching: { labels($0).contains("Projekt vergessen?") }) != nil,
+                      find(surface, matching: { labels($0).contains { $0.contains(folder.path) } }) != nil else { return nil }
+                return surface
+            }
+        }
+        let actionID = confirm ? "dashboard.confirm-forget.accept" : "dashboard.confirm-forget.cancel"
+        let title = confirm ? "Vergessen" : "Abbrechen"
+        let button = try wait("\(actionID) (\(title)) in project confirmation") {
+            guard activeSurface == dialog else { return nil }
+            return find(dialog) { item in
+                guard attribute(item, kAXRoleAttribute) as? String == kAXButtonRole,
+                      attribute(item, kAXEnabledAttribute) as? Bool == true else { return false }
+                // NSAlert can assign its own action-button identifiers. Its localized title
+                // is unique inside this project's confirmation, independent of button order.
+                if let id = attribute(item, kAXIdentifierAttribute) as? String, id.hasPrefix("dashboard.confirm-forget.") {
+                    return id == actionID
+                }
+                return [kAXTitleAttribute, kAXDescriptionAttribute].contains { attribute(item, $0) as? String == title }
+            }
+        }
+        try dismiss(button, sheet: dialog)
     }
     func key(_ code: CGKeyCode, flags: CGEventFlags = [], text: String? = nil, systemPicker: Bool = false) throws {
         if systemPicker {
@@ -96,12 +159,15 @@ private struct UI {
         try ensure("Could not edit " + label) { attribute(item, kAXValueAttribute) as? String == value }
     }
     func openFolder(_ url: URL?) throws {
-        try press(button("Ordner öffnen …"))
-        let panel = try wait("NSOpenPanel") { find(root) { attribute($0, kAXIdentifierAttribute) as? String == "OpenPanel" ||
-            (attribute($0, kAXRoleAttribute) as? String == kAXSheetRole && find($0, matching: { attribute($0, kAXIdentifierAttribute) as? String == "OKButton" }) != nil) } }
+        let panel = try press(activeControl("dashboard.open-folder", in: win)) {
+            try wait("active NSOpenPanel") {
+                guard let surface = activeSurface, surface != win,
+                      find(surface, matching: { attribute($0, kAXIdentifierAttribute) as? String == "OKButton" }) != nil else { return nil }
+                return surface
+            }
+        }
         guard let url else {
-            try press(node(panel, id: "CancelButton"))
-            try ensure("Cancelled file picker still open") { find(root) { attribute($0, kAXIdentifierAttribute) as? String == "OKButton" } == nil }
+            try dismiss(activeControl("CancelButton", in: panel), sheet: panel)
             return
         }
         _ = try wait("ready picker") { find(panel) { attribute($0, kAXSubroleAttribute) as? String == kAXSearchFieldSubrole } }
@@ -112,11 +178,12 @@ private struct UI {
         var end = CFRange(location: url.path.utf16.count + 1, length: 0)
         if let range = AXValueCreate(.cfRange, &end) { AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, range) }
         try key(51, systemPicker: true)
+        try ensure("Go to Folder did not receive the fixture path") { attribute(field, kAXValueAttribute) as? String == url.path }
         let go = try node(panel, id: "GoToWindow")
         _ = try wait("directory completion") { find(go) { attribute($0, kAXRoleAttribute) as? String == kAXStaticTextRole && labels($0).contains { $0.contains(url.lastPathComponent) } } }
         try key(36, systemPicker: true)
-        let ok = try wait("enabled directory selection") { find(panel) { attribute($0, kAXIdentifierAttribute) as? String == "OKButton" && attribute($0, kAXEnabledAttribute) as? Bool == true } }
-        try press(ok)
+        try ensure("Go to Folder still open") { find(panel, matching: { $0 == go }) == nil }
+        try dismiss(activeControl("OKButton", in: panel), sheet: panel)
     }
     func dashboardIDs() -> [String] {
         var result: [String] = []
@@ -159,29 +226,43 @@ private func dashboard(_ ui: UI, _ lab: Lab) throws {
     try ui.metric("networks", String(lab.networkCount()))
     try ui.metric("images", "0")
     _ = try ui.text("Noch keine Projekte")
-    try ui.openFolder(nil)
-    guard try lab.projects().isEmpty else { throw Failure("Cancel changed registry") }
-    try ui.openFolder(lab.folder)
-    _ = try ui.control("workspace.project-vms")
-    guard let registered = try lab.projects().first(where: { $0["path"] == lab.folder.path }), let id = registered["id"] else { throw Failure("Folder not registered") }
-    try ui.click("nav.recent")
-    _ = try ui.control("recent.open." + lab.folder.path)
-    try ui.click("workspace.dashboard")
-    try ui.click("dashboard.forget." + id)
-    try press(ui.button("Abbrechen"))
-    guard try lab.projects().count == 1 else { throw Failure("Forget cancel changed registry") }
-    try ui.click("dashboard.forget." + id)
-    try press(ui.button("Vergessen"))
-    try ui.metric("projects", "0")
-    try ui.click("nav.recent")
-    _ = try ui.text("Keine zuletzt geöffneten Projekte")
-    try ensure("Forgotten project still visible") {
-        find(ui.win) { attribute($0, kAXIdentifierAttribute) as? String == "recent.open." + lab.folder.path } == nil
+    try step("cancel folder picker") {
+        try ui.openFolder(nil)
+        try ui.metric("projects", "0")
+        guard try lab.projects().isEmpty, try Data(contentsOf: yaml) == original else { throw Failure("Cancel changed registry or YAML") }
     }
-    guard try lab.projects().isEmpty, try Data(contentsOf: yaml) == original else { throw Failure("Forget changed folder or kept registry") }
+    let id = try step("open picker-project") {
+        try ui.openFolder(lab.folder)
+        _ = try node(ui.win, id: "workspace.project-vms")
+        let rows = try lab.projects()
+        guard rows.count == 1, rows[0]["path"] == lab.folder.path, let id = rows[0]["id"] else { throw Failure("Folder not registered") }
+        return id
+    }
+    let recentID = "recent.open." + lab.folder.path
+    func checkRecentProject() throws {
+        try press(ui.activeControl("nav.recent", in: ui.win)) { _ = try node(ui.win, id: recentID) }
+        try press(ui.activeControl("workspace.dashboard", in: ui.win)) { try ui.metric("projects", "1") }
+    }
+    try step("registered project in recent list") { try checkRecentProject() }
+    try step("cancel forgetting picker-project") {
+        let registered = try lab.projects()
+        try ui.answerForget(id: id, folder: lab.folder, confirm: false)
+        try ui.metric("projects", "1")
+        guard try lab.projects() == registered, try Data(contentsOf: yaml) == original else { throw Failure("Cancel changed registry or YAML") }
+        try checkRecentProject()
+    }
+    try step("confirm forgetting picker-project") {
+        try ui.answerForget(id: id, folder: lab.folder, confirm: true)
+        try ui.metric("projects", "0")
+        try press(ui.activeControl("nav.recent", in: ui.win)) {
+            _ = try ui.text("Keine zuletzt geöffneten Projekte", under: ui.win)
+        }
+        guard find(ui.win, matching: { attribute($0, kAXIdentifierAttribute) as? String == recentID }) == nil,
+              try lab.projects().isEmpty, try Data(contentsOf: yaml) == original else { throw Failure("Forget left registry/MRU entry or changed YAML") }
+    }
     print("Registry: folder cancel; open; cancel forget; confirm forget removes registry and MRU; YAML byte-identical")
     try lab.setup("populate")
-    try ui.click("workspace.dashboard")
+    try press(ui.activeControl("workspace.dashboard", in: ui.win))
     try ui.key(15, flags: .maskCommand)
     try ui.metric("projects", "6")
     try ui.metric("vms", "2 · 1 aktiv")
@@ -191,25 +272,18 @@ private func dashboard(_ ui: UI, _ lab: Lab) throws {
     try ui.metric("images", "2")
     let latest = (2...6).reversed().map { "project-\($0)" }
     try ensure("Dashboard recent order: " + ui.dashboardIDs().joined(separator: ",")) { ui.dashboardIDs() == latest }
-    try ui.click("dashboard.projects")
-    try ensure("All projects did not show six") { Set(ui.dashboardIDs()) == Set((1...6).map { "project-\($0)" }) }
-    try ui.click("dashboard.back")
-    // The sidebar also offers this project and has the same path in its help.
-    let content = try wait("recent projects in the dashboard") {
-        find(ui.win) { area in
-            attribute(area, kAXRoleAttribute) as? String == kAXScrollAreaRole &&
-                find(area) { attribute($0, kAXIdentifierAttribute) as? String == "dashboard.forget.project-6" } != nil
+    try press(ui.activeControl("dashboard.projects", in: ui.win)) {
+        try ensure("All projects did not show six") { Set(ui.dashboardIDs()) == Set((1...6).map { "project-\($0)" }) }
+    }
+    try press(ui.activeControl("dashboard.back", in: ui.win)) {
+        try ensure("Dashboard did not restore the five recent projects") { ui.dashboardIDs() == latest }
+    }
+    try step("open project-6 from dashboard") {
+        try press(ui.activeControl("dashboard.open.project-6", in: ui.win)) {
+            _ = try node(ui.win, id: "workspace.project-vms")
+            try ensure("expected project-6 window title") { attribute(ui.win, kAXTitleAttribute) as? String == "project-6" }
         }
     }
-    let recent = try wait("recent project-6") {
-        find(content) { item in
-            attribute(item, kAXRoleAttribute) as? String == kAXButtonRole &&
-                ui.labels(item).contains { $0.contains(lab.dir.appending(path: "project/project-6").path) }
-        }
-    }
-    try press(recent)
-    _ = try ui.control("workspace.project-vms")
-    _ = try ui.text("project-6")
     print("Dashboard: empty and populated network counts match REST; 6 projects, 2 VMs (1 active), \(networks) networks, 2 images; latest 6/5/4/3/2; six in all; recent opens")
 }
 
@@ -373,7 +447,12 @@ private func management(_ ui: UI, _ lab: Lab) throws {
         let (app, owned) = try await OwnedLabApp.open(url, configuration: cfg)
         defer { owned.closeAfterError() }
         let root = AXUIElementCreateApplication(app.processIdentifier)
-        let win = try window(root)
+        let win = try wait("focused workspace window with workspace.dashboard") {
+            guard let focused = attribute(root, kAXFocusedWindowAttribute) as! AXUIElement?,
+                  find(focused, matching: { attribute($0, kAXIdentifierAttribute) as? String == "workspace.dashboard" }) != nil
+            else { return nil }
+            return focused
+        }
         var size = CGSize(width: 1050, height: 760)
         if let value = AXValueCreate(.cgSize, &size) { AXUIElementSetAttributeValue(win, kAXSizeAttribute as CFString, value) }
         let ui = UI(app: app, root: root, win: win)
