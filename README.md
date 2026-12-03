@@ -61,6 +61,11 @@ make validate        # examples/edge-dmz Schema
 make ui-install && make ui-dev
 ```
 
+Auf macOS 26 kannst du die SwiftUI-Beta neben der Tauri-App ausprobieren. Beide
+greifen standardmäßig auf denselben Supervisor zu. Die Beta hat eine eigene
+Bundle-ID für ihre Einstellungen. Die Anleitung beschreibt auch den Start mit
+einem separaten Test-Supervisor. [SwiftUI-Beta bauen und starten](apps/vzctl-macos/README.md#bauen-und-starten)
+
 ## Tests
 
 `make ci` prüft Formatierung, Tests, Builds, Schema und UI-Verträge. Die
@@ -83,6 +88,7 @@ fehlendem OpenSSL nicht übersprungen.
 | `daemon/` | Swift `vz-net`, `vz-edge`, `vz-supervisor` und `vz-helper` (ADR 0002) |
 | `daemon/Vendor/` | Gepinnte Caddy/Dex/qemu-img-Binaries (`make vendor`) |
 | `apps/vzctl-ui/` | Tauri 2 UI mit Supervisor-REST über lokale Unix-Sockets |
+| `apps/vzctl-macos/` | Optionale SwiftUI-App für macOS 26 und neuer |
 | `guest-agent/` | vsock Guest-Agent |
 | `docs/adr/` | Accepted ADRs (macOS 26, process ownership, apply) |
 | `docs/spikes/g0-network.md` | G0 network/DNS/crash spike |

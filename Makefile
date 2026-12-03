@@ -27,7 +27,7 @@ QEMU_IMG_LIBEXEC := $(STATE_DIR)/libexec/qemu-img
 .DEFAULT_GOAL := help
 
 .PHONY: help build build-cli build-daemon build-agent ci release \
-	test test-cli test-daemon test-agent test-agent-linux test-packaging \
+	test test-cli test-daemon test-native test-agent test-agent-linux test-packaging \
 	fmt fmt-check doctor doctor-json sign-helper \
 	vendor vendor-caddy vendor-dex vendor-qemu-img install-vendor install-qemu-img \
 	validate validate-edge-dmz validate-k3s \
@@ -150,7 +150,7 @@ install: release ui-build ## CLI, Daemons und Tauri-App installieren/aktualisier
 	@echo "installed: $(APPLICATIONS_DIR)/vzctl.app"
 	@echo "note: guest DNS :53 → sudo $(BINDIR)/vzctl dns install-bind-helper"
 
-test: test-cli test-daemon test-agent test-packaging ## Alle Tests ausführen
+test: test-cli test-daemon test-native test-agent test-packaging ## Alle Tests ausführen
 
 test-cli: ## Rust-Tests ausführen
 	$(CARGO) test --workspace
@@ -158,6 +158,9 @@ test-cli: ## Rust-Tests ausführen
 test-daemon: build-cli ## Swift- und Daemon-Script-Tests mit echtem CLI-Vertrag ausführen
 	VZCTL_TEST_CLI="$(VZCTL_TEST_CLI)" $(SWIFT) test $(SWIFT_FLAGS) --disable-xctest --enable-swift-testing --package-path daemon
 	daemon/scripts/test-stop-vz-helpers.sh
+
+test-native: ## SwiftUI-App und Supervisor-Client testen
+	$(SWIFT) test $(SWIFT_FLAGS) --package-path apps/vzctl-macos
 
 test-agent: ## Guest-Agent-Tests ausführen (GO_TEST_FLAGS=-race in CI)
 	$(GO) test -C guest-agent $(GO_TEST_FLAGS) ./...

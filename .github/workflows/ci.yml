@@ -95,7 +95,9 @@ jobs:
 
       - name: Native macOS app and supervisor client tests
         timeout-minutes: 5
-        run: swift test --package-path apps/vzctl-macos -Xswiftc -warnings-as-errors
+        env:
+          SWIFT_FLAGS: "-Xswiftc -warnings-as-errors"
+        run: make test-native
 
       - name: Remaining CI contracts, builds and UI
         timeout-minutes: 20
