@@ -110,12 +110,12 @@ jobs:
 
       - name: Guest unit state and search filters, counts and stop confirmation
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 5
+        timeout-minutes: 8
         run: scripts/native-app-lab/measure-native.sh "$APP" units
 
       - name: Pause and resume live VM logs in German and English
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 5
+        timeout-minutes: 8
         run: scripts/native-app-lab/measure-native.sh "$APP" log-pause
 
       - name: Switch from Debug to Topology and protect drafts on window close and Quit

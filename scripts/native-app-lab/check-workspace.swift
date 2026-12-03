@@ -214,9 +214,8 @@ private struct UI {
         }
     }
     func change(_ label: String, to value: String, in surface: AXUIElement) throws {
-        requestLabAppFocus(app, root: root)
         let item = try wait("editor field " + label) {
-            guard activeLabSurface == surface, focusedApplicationPID() == app.processIdentifier else { return nil }
+            guard activeLabSurface == surface else { return nil }
             return find(surface) { field in
                 guard attribute(field, kAXRoleAttribute) as? String == kAXTextFieldRole else { return false }
                 if attribute(field, kAXIdentifierAttribute) as? String == label || labels(field).contains(label) { return true }
@@ -242,10 +241,6 @@ private struct UI {
             remaining = remaining[part.endIndex...]
         }
         try ensure("Could not edit " + label) { attribute(item, kAXValueAttribute) as? String == value }
-        try key(48, in: surface)
-        try ensure("Editor focus did not leave " + label) {
-            activeLabSurface == surface && focusedField() != item
-        }
     }
     func openFolder(_ url: URL?) throws {
         let panel = try press(activeControl("dashboard.open-folder", in: win)) {

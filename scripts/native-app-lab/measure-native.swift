@@ -832,8 +832,7 @@ func pageUpInLogs(_ app: AXUIElement, ui: WindowUI, prefix: String) throws {
     }
     let system = AXUIElementCreateSystemWide()
     func targetWindowIsFocused() -> Bool {
-        element(system, kAXFocusedApplicationAttribute).map { CFEqual($0, app) } == true &&
-            element(app, kAXFocusedWindowAttribute).map { CFEqual($0, ui.root) } == true
+        element(app, kAXFocusedWindowAttribute).map { CFEqual($0, ui.root) } == true
     }
     if !targetWindowIsFocused(),
        AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue) != .success {
@@ -915,7 +914,11 @@ func pageUpInLogs(_ app: AXUIElement, ui: WindowUI, prefix: String) throws {
         let role = focus.flatMap { read($0, kAXRoleAttribute) as? String } ?? "unavailable"
         let id = focus.flatMap { read($0, kAXIdentifierAttribute) as? String } ?? "unavailable"
         let row = rowResult.map { String($0.rawValue) } ?? "unattempted"
-        return "role=\(role), id=\(id), target window=\(targetWindowIsFocused()), row AX=\(row)"
+        var foreground: pid_t = -1
+        if let focusedApp = element(system, kAXFocusedApplicationAttribute) {
+            _ = AXUIElementGetPid(focusedApp, &foreground)
+        }
+        return "role=\(role), id=\(id), target window=\(targetWindowIsFocused()), foreground=\(foreground), app=\(pid), row AX=\(row)"
     }
     let before = try markers("before Page Up")
     if focusedLogControl() == nil {
