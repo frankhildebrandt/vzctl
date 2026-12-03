@@ -102,43 +102,20 @@ extension SupervisorServer {
                 let params = try objectParams(request.params, context: "vm.stop")
                 let vmID = try requiredReconcileString("vm_id", from: params)
                 let force = optionalBool("force", from: params) ?? false
-                let signal = force ? SIGKILL : SIGTERM
-                let record = stateLock.withLock { helpers[vmID] }
-                if let record, record.state == "starting" || record.state == "running" {
-                    _ = stateLock.withLock { expectedHelperStops.insert(vmID) }
-                    let killErrno = record.signalHelper(signal)
-                    if killErrno != 0, killErrno != ESRCH {
-                        _ = stateLock.withLock { expectedHelperStops.remove(vmID) }
-                        throw SupervisorError.system("stop helper \(vmID)", killErrno)
-                    }
-                    // Force / ESRCH / already-dead: drop bookkeeping immediately.
-                    if force || killErrno == ESRCH || !helperProcessIsRunning(vmID) {
-                        stateLock.withLock {
-                            helperProcesses.removeValue(forKey: vmID)
-                            helpers.removeValue(forKey: vmID)
+                try stateLock.withLock {
+                    if let record = helpers[vmID], record.state == "starting" || record.state == "running" {
+                        if try stopRecordedHelper(record, force: force) { return }
+                    } else if let process = helperProcesses[vmID], process.isRunning {
+                        expectedHelperStops.insert(vmID)
+                        if force {
+                            _ = Darwin.kill(process.processIdentifier, SIGKILL)
+                        } else {
+                            process.terminate()
+                            return
                         }
                     }
-                } else if let process = stateLock.withLock({ helperProcesses[vmID] }),
-                          process.isRunning
-                {
-                    _ = stateLock.withLock { expectedHelperStops.insert(vmID) }
-                    if force {
-                        _ = Darwin.kill(process.processIdentifier, SIGKILL)
-                    } else {
-                        process.terminate()
-                    }
-                    if force {
-                        stateLock.withLock {
-                            helperProcesses.removeValue(forKey: vmID)
-                            helpers.removeValue(forKey: vmID)
-                        }
-                    }
-                } else {
-                    // No live helper — clear any leftover bookkeeping so vm.list drops the id.
-                    stateLock.withLock {
-                        helperProcesses.removeValue(forKey: vmID)
-                        helpers.removeValue(forKey: vmID)
-                    }
+                    helperProcesses.removeValue(forKey: vmID)
+                    helpers.removeValue(forKey: vmID)
                 }
                 return JSONRPCResponse(
                     result: .object([
@@ -345,6 +322,21 @@ extension SupervisorServer {
 }
 
 extension SupervisorServer {
+    /// Caller holds stateLock from record selection through signal and bookkeeping.
+    func stopRecordedHelper(_ record: HelperRecord, force: Bool) throws -> Bool {
+        let id = record.vmID
+        let result = record.signalHelper(force ? SIGKILL : SIGTERM)
+        guard result != ESRCH else { return false }
+        guard result == 0 else { throw SupervisorError.system("stop helper \(id)", result) }
+        expectedHelperStops.insert(id)
+        // A tracked child's termination handler clears its record and emits vm.state.
+        if force || helperProcesses[id] == nil {
+            helperProcesses.removeValue(forKey: id)
+            helpers.removeValue(forKey: id)
+        }
+        return true
+    }
+
     func cleanupPurgedVM(_ vmID: String) throws -> [String: JSONValue] {
         let detached = try networkRegistry.detachAll(vmID: vmID, vmIsStopped: true)
         let portsRemoved = try database.deletePortForwards(vmID: vmID)
@@ -469,6 +461,7 @@ struct HelperRecord: Sendable {
             "vm_id": .string(vmID),
             "state": .string(state),
             "pid": .number(Double(pid)),
+            "helper_start_us": identity.map { .number(Double($0.startMicroseconds)) } ?? .null,
             "bundle": .string(bundle),
             "last_error": lastError.map(JSONValue.string) ?? .null,
             "updated_at": .string(updatedAt),

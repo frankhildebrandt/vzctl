@@ -276,6 +276,13 @@ def main():
 
         at_barrier('start', lambda: rest('POST', 'vms/solo/start'), compete_with_start)
         verify_solo('running')
+        def stop_condition():
+            detail = json.loads(rest('GET', 'vms/solo'))
+            assert detail['vm']['state'] == 'running'
+            return {'instance_id': detail['identity']['instance_id'], 'pid': detail['vm']['pid'],
+                    'helper_start_us': detail['vm']['helper_start_us']}
+
+        first_run = stop_condition()
         assert guarded(original, 409)['error']['code'] == 'conflict'
         verify_solo('running')
 
@@ -318,6 +325,46 @@ def main():
         rest('DELETE', 'vms/solo')
         assert not vm.exists() and protected.read_bytes() == foreign
         verify_solo('deleted')
+
+        # Use the same name after recreation, then restart just its helper.
+        def start_again():
+            # Each helper writes these markers exactly once in its lifetime.
+            (lab / 'solo.started').unlink()
+            (lab / 'solo.sigterm').unlink()
+            rest('POST', 'vms/solo/start')
+            deadline = time.monotonic() + 5
+            while not any(row['id'] == 'solo' and row['state'] == 'running' for row in inventory()):
+                assert time.monotonic() < deadline, 'missing helper.hello after start'
+                time.sleep(0.05)
+            return stop_condition()
+
+        def reject_stop(condition, status=409):
+            manifest = (vm / 'vm.json').read_bytes()
+            rest('POST', 'vms/solo/stop-for-replacement', condition, expected_status=status)
+            assert (vm / 'vm.json').read_bytes() == manifest and protected.read_bytes() == foreign
+            assert not (lab / 'solo.sigterm').exists()
+
+        rest('POST', 'vms', fields)
+        next_run = start_again()
+        assert first_run['instance_id'] != next_run['instance_id']
+        reject_stop(first_run)
+        reject_stop({**next_run, 'instance_id': first_run['instance_id']})
+        assert stop_condition() == next_run
+        rest('POST', 'vms/solo/stop')
+        restarted = start_again()
+        assert restarted['instance_id'] == next_run['instance_id'] and restarted['helper_start_us'] != next_run['helper_start_us']
+        reject_stop(next_run)
+        reject_stop({**restarted, 'helper_start_us': next_run['helper_start_us']})
+        reject_stop({'instance_id': restarted['instance_id'], 'pid': restarted['pid']}, 400)
+        with (state / 'vm-locks/solo.lock').open() as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            reject_stop(restarted)
+        assert stop_condition() == restarted
+        rest('POST', 'vms/solo/stop')
+        assert (lab / 'solo.sigterm').read_bytes() == (lab / 'solo.started').read_bytes()
+        rest('DELETE', 'vms/solo')
+        print('Guarded stop: recreated instance, restarted helper, reused PID condition and busy bundle retained the running helper')
+
         # Inventory also supports a missing vm_id via the exact on-disk project/VM path.
         legacy = state / 'vms/legacy/solo'
         legacy.mkdir(parents=True)

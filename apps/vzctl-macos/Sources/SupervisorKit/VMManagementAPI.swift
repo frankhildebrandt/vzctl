@@ -275,15 +275,17 @@ private extension SupervisorClient {
             let state: String?
             let deleted: Bool?
             let pid: pid_t?
+            let helper_start_us: UInt64?
             let explicitlyNoPID: Bool
 
-            private enum CodingKeys: CodingKey { case id, state, deleted, pid }
+            private enum CodingKeys: CodingKey { case id, state, deleted, pid, helper_start_us }
             init(from decoder: any Decoder) throws {
                 let values = try decoder.container(keyedBy: CodingKeys.self)
                 id = try values.decode(String.self, forKey: .id)
                 state = try values.decodeIfPresent(String.self, forKey: .state)
                 deleted = try values.decodeIfPresent(Bool.self, forKey: .deleted)
                 pid = try values.decodeIfPresent(pid_t.self, forKey: .pid)
+                helper_start_us = try values.decodeIfPresent(UInt64.self, forKey: .helper_start_us)
                 explicitlyNoPID = values.contains(.pid) && pid == nil
             }
         }
@@ -327,20 +329,35 @@ private extension SupervisorClient {
         let unconfirmed = NativeMessage("Der Stillstand von \(id) ist nicht bestätigt. Das Bundle bleibt erhalten.",
                                         "Could not confirm that \(id) is stopped. The bundle was kept.")
         guard initial.vm.state == "running", let pid = initial.vm.pid, pid > 0 else { throw unconfirmed }
-        // The regular stop waits for the helper. A disconnect or timeout must end the operation.
-        let stop = try await request(.post, path: path + "/stop")
-        guard try Self.replacementReply(stop, command: "vm.stop", id: id).vm.state == "stopped" else { throw unconfirmed }
-        // After a supervisor restart the helper is no longer its child. vm.stop can drop
-        // that record immediately after SIGTERM. All native endpoints are local; signal 0
-        // only checks whether the original PID has exited. EPERM is inconclusive.
+        guard let start = initial.vm.helper_start_us, start > 0 else {
+            throw NativeMessage("Die Prozessidentität des Helpers fehlt. Bitte Supervisor und CLI prüfen.",
+                                "The helper process identity is missing. Check the supervisor and CLI.")
+        }
+        struct StopCondition: Encodable {
+            let instance_id: String
+            let pid: pid_t
+            let helper_start_us: UInt64
+        }
+        let condition = StopCondition(instance_id: instanceID, pid: pid, helper_start_us: start)
+        let stop = try await request(.post, path: path + "/stop-for-replacement", body: JSONEncoder().encode(condition))
+        let receipt = try Self.replacementReply(stop, command: "vm.stop-for-replacement", id: id)
+        guard receipt.vm.state == "stopping", receipt.vm.pid == pid, receipt.vm.helper_start_us == start,
+              receipt.identity?.instance_id == instanceID else { throw unconfirmed }
+        // A reconnected helper can disappear from the registry immediately after SIGTERM.
+        // Wait for process exit as well as the supervisor's termination bookkeeping.
         let deadline = ContinuousClock.now + .seconds(30)
         while Darwin.kill(pid, 0) == 0 {
             guard ContinuousClock.now < deadline else { throw unconfirmed }
             try await Task.sleep(for: .milliseconds(100))
         }
         guard errno == ESRCH else { throw unconfirmed }
-        let final = try await inspect()
-        guard final.confirmsStopped(previousPID: pid), final.identity?.instance_id == instanceID else { throw unconfirmed }
-        return instanceID
+        while true {
+            let final = try await inspect()
+            guard final.identity?.instance_id == instanceID else { throw unconfirmed }
+            if final.confirmsStopped(previousPID: pid) { return instanceID }
+            guard final.vm.state == "running", final.vm.pid == pid, final.vm.helper_start_us == start,
+                  ContinuousClock.now < deadline else { throw unconfirmed }
+            try await Task.sleep(for: .milliseconds(100))
+        }
     }
 }

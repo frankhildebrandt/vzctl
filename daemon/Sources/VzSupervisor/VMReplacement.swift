@@ -49,26 +49,8 @@ extension SupervisorServer {
         return path
     }
 
-    func deleteForReplacement(vmID: String, instanceID: String) throws -> RestHTTPResponse {
-        let mutation = try lockVMBundle(vmID)
-        defer { withExtendedLifetime(mutation) {} }
-        let helpersDir = try ScopedDirectory(root: stateDirectory).directory("helpers", create: true)
-        let helperLock: FileHandle
-        do {
-            helperLock = try helpersDir.lock(StateFileName.component(vmID) + ".lock")
-        } catch SettingsError.busy {
-            throw RestRouteError(409, .conflict, "helper still owns \(vmID)")
-        }
-        defer { withExtendedLifetime(helperLock) {} }
-
-        let stopped = stateLock.withLock {
-            guard helperProcesses[vmID]?.isRunning != true else { return false }
-            guard let record = helpers[vmID] else { return true }
-            guard record.state == "stopped", let pid = pid_t(exactly: record.pid), pid > 0 else { return false }
-            return Darwin.kill(pid, 0) < 0 && errno == ESRCH
-        }
-        guard stopped else { throw RestRouteError(409, .conflict, "VM is not confirmed stopped") }
-
+    /// Caller holds the VM bundle lock until its mutation completes.
+    private func replacementBundle(vmID: String, instanceID: String) throws -> URL {
         let vms = stateDirectory.appendingPathComponent("vms")
         let bundle = vms.appendingPathComponent(vmID)
         // Open every component beneath the state directory without following links.
@@ -97,6 +79,54 @@ extension SupervisorServer {
                 throw RestRouteError(409, .conflict, "bundle contains another VM")
             }
         }
+        return bundle
+    }
+
+    func stopForReplacement(vmID: String, instanceID: String, helper: ProcessIdentity) throws -> RestHTTPResponse {
+        let mutation = try lockVMBundle(vmID)
+        defer { withExtendedLifetime(mutation) {} }
+        let bundle = try replacementBundle(vmID: vmID, instanceID: instanceID)
+        let bundlePath = try canonicalPath(bundle)
+        let lockURL = HelperStartupGate.lockURL(vmID: vmID, stateDirectory: stateDirectory)
+        try stateLock.withLock {
+            guard let record = helpers[vmID], record.state == "running", record.identity == helper,
+                  (try? canonicalPath(URL(fileURLWithPath: record.bundle))) == bundlePath,
+                  try HelperStartupGate.isClaimed(by: helper.pid, lockURL: lockURL) else {
+                throw RestRouteError(409, .conflict, "running helper changed or missing for \(vmID)")
+            }
+            guard try stopRecordedHelper(record, force: false) else {
+                throw RestRouteError(409, .conflict, "helper exited before stop for \(vmID)")
+            }
+        }
+        return try RestHTTPResponse.jsonValue(200, .object([
+            "apiVersion": .string("vzctl.dev/v1"), "command": .string("vm.stop-for-replacement"),
+            "status": .string("ok"), "exit_code": .number(0),
+            "vm": .object(["id": .string(vmID), "state": .string("stopping"), "pid": .number(Double(helper.pid)),
+                           "helper_start_us": .number(Double(helper.startMicroseconds))]),
+            "identity": .object(["instance_id": .string(instanceID)]),
+        ]))
+    }
+
+    func deleteForReplacement(vmID: String, instanceID: String) throws -> RestHTTPResponse {
+        let mutation = try lockVMBundle(vmID)
+        defer { withExtendedLifetime(mutation) {} }
+        let helpersDir = try ScopedDirectory(root: stateDirectory).directory("helpers", create: true)
+        let helperLock: FileHandle
+        do {
+            helperLock = try helpersDir.lock(StateFileName.component(vmID) + ".lock")
+        } catch SettingsError.busy {
+            throw RestRouteError(409, .conflict, "helper still owns \(vmID)")
+        }
+        defer { withExtendedLifetime(helperLock) {} }
+
+        let stopped = stateLock.withLock {
+            guard helperProcesses[vmID]?.isRunning != true else { return false }
+            guard let record = helpers[vmID] else { return true }
+            guard record.state == "stopped", let pid = pid_t(exactly: record.pid), pid > 0 else { return false }
+            return Darwin.kill(pid, 0) < 0 && errno == ESRCH
+        }
+        guard stopped else { throw RestRouteError(409, .conflict, "VM is not confirmed stopped") }
+        let bundle = try replacementBundle(vmID: vmID, instanceID: instanceID)
 
         // No signals. If cleanup fails, the confirmed bundle is still available for retry.
         let cleanup = try cleanupPurgedVM(vmID)
