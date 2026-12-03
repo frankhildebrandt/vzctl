@@ -1,0 +1,349 @@
+// Build with swiftc measure-native.swift -o measure. Intended for a logged-in macOS session.
+import AppKit
+import ApplicationServices
+import Darwin
+
+struct Failure: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+func read(_ element: AXUIElement, _ key: String) -> AnyObject? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else { return nil }
+    return value
+}
+
+func find(in root: AXUIElement, where predicate: (AXUIElement) -> Bool) -> AXUIElement? {
+    var pending = [root]
+    var seen = Set<AXUIElement>()
+    while let next = pending.popLast() {
+        guard seen.insert(next).inserted else { continue }
+        if predicate(next) { return next }
+        if let children = read(next, kAXChildrenAttribute) as? [AXUIElement] {
+            pending.append(contentsOf: children.reversed())
+        }
+    }
+    return nil
+}
+
+func waitFor(_ description: String, seconds: Double = 25, _ match: () -> AXUIElement?) throws -> AXUIElement {
+    let deadline = ProcessInfo.processInfo.systemUptime + seconds
+    repeat {
+        if let node = autoreleasepool(invoking: match) { return node }
+        Thread.sleep(forTimeInterval: 0.05)
+    } while ProcessInfo.processInfo.systemUptime < deadline
+    throw Failure("UI timeout: \(description)")
+}
+
+struct Sample {
+    let footprint: UInt64
+    let cpu: UInt64
+}
+
+func usage(_ pid: pid_t) throws -> Sample {
+    var info = rusage_info_v0()
+    let status = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+            proc_pid_rusage(pid, RUSAGE_INFO_V0, $0)
+        }
+    }
+    guard status == 0 else { throw Failure("proc_pid_rusage(\(pid)): \(errno)") }
+    return Sample(footprint: info.ri_phys_footprint, cpu: info.ri_user_time + info.ri_system_time)
+}
+
+typealias ResponsiblePID = @convention(c) (pid_t) -> pid_t
+
+func appGroup(_ appPID: pid_t) throws -> Set<pid_t> {
+    guard let handle = dlopen(nil, RTLD_LAZY),
+          let symbol = dlsym(handle, "responsibility_get_pid_responsible_for_pid") else {
+        throw Failure("macOS does not expose responsible PID lookup")
+    }
+    defer { dlclose(handle) }
+    let responsible = unsafeBitCast(symbol, to: ResponsiblePID.self)
+    let count = proc_listallpids(nil, 0)
+    var pids = [pid_t](repeating: 0, count: Int(count) + 128)
+    let found = pids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) }
+    guard found > 0 else { throw Failure("cannot enumerate processes") }
+    var group: Set = [appPID]
+    for pid in pids.prefix(Int(found)) where pid > 0 && pid != appPID && responsible(pid) == appPID {
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { continue }
+        let name = URL(fileURLWithPath: String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)).lastPathComponent
+        if name.hasPrefix("com.apple.WebKit.") {
+            group.insert(pid)
+        }
+    }
+    return group
+}
+
+func launch(_ url: URL, state: String) async throws -> NSRunningApplication {
+    let configuration = NSWorkspace.OpenConfiguration()
+    configuration.createsNewApplicationInstance = true
+    configuration.activates = true
+    configuration.arguments = ["-ApplePersistenceIgnoreState", "YES", "-NSQuitAlwaysKeepsWindows", "NO"]
+    configuration.environment = [
+        "VZCTL_STATE_DIR": state,
+        "VZCTL_API_LISTEN": "unix:\(state)/api.sock",
+    ]
+    return try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+}
+
+func command(_ executable: URL, _ args: [String]) throws -> Data {
+    let process = Process()
+    process.executableURL = executable
+    process.arguments = args
+    let output = Pipe()
+    process.standardOutput = output
+    try process.run()
+    let bytes = output.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 else { throw Failure("failed: " + executable.lastPathComponent) }
+    return bytes
+}
+
+func latestServerIndex(lab: URL) throws -> Int {
+    struct Snapshot: Decodable {
+        struct Row: Decodable { let index: Int }
+        let lines: [Row]
+    }
+    let bytes = try command(URL(fileURLWithPath: "/usr/bin/curl"), [
+        "-q", "--noproxy", "*", "--unix-socket", lab.appendingPathComponent("state/api.sock").path,
+        "--max-time", "3", "-fsS", "http://localhost/v1/vms/edge-dmz%2Fhost/guest-services/native-app-lab/api/logs",
+    ])
+    guard let index = try JSONDecoder().decode(Snapshot.self, from: bytes).lines.last?.index else {
+        throw Failure("empty log snapshot")
+    }
+    return index
+}
+
+struct WindowUI {
+    let root: AXUIElement
+
+    func control(_ identifier: String, seconds: Double = 20) throws -> AXUIElement {
+        try waitFor(identifier, seconds: seconds) {
+            find(in: root) { read($0, kAXIdentifierAttribute) as? String == identifier }
+        }
+    }
+
+    func press(_ identifier: String) throws {
+        let node = try control(identifier)
+        guard read(node, kAXEnabledAttribute) as? Bool != false else {
+            throw Failure("Disabled control: " + identifier)
+        }
+        let pressed = AXUIElementPerformAction(node, kAXPressAction as CFString)
+        if pressed != .success {
+            guard AXUIElementSetAttributeValue(node, kAXSelectedAttribute as CFString, kCFBooleanTrue) == .success else {
+                throw Failure("Cannot select " + identifier)
+            }
+        }
+    }
+
+    func chooseProject(_ project: String) throws {
+        try press("workspace.project." + project)
+        _ = try control("workspace.vm-list")
+    }
+
+    func openLogs(_ project: String, source: String) throws {
+        try press("workspace.vm." + project + "/host")
+        try press("workspace.source." + source)
+        _ = try control("workspace.log")
+    }
+
+    func verifyDistinctRows(prefix: String) throws {
+        let logs = try control("workspace.log")
+        var pending = [logs]
+        var visited = Set<AXUIElement>()
+        var indices: [Int] = []
+        while let node = pending.popLast() {
+            guard visited.insert(node).inserted else { continue }
+            let labels = [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute]
+                .compactMap { read(node, $0) as? String }
+            if let text = labels.first(where: { $0.hasPrefix(prefix) }),
+               let index = Int(text.dropFirst(prefix.count)) {
+                indices.append(index)
+                // AX can expose the same row text on its child. Count the row once.
+                continue
+            }
+            let children = read(node, kAXVisibleChildrenAttribute) as? [AXUIElement]
+                ?? read(node, kAXChildrenAttribute) as? [AXUIElement] ?? []
+            pending.append(contentsOf: children)
+        }
+        guard indices.count > 1, Set(indices).count == indices.count else {
+            throw Failure("Expected unique rendered log rows for " + prefix)
+        }
+    }
+
+    func logNumber(after threshold: Int, prefix: String = "native-app-log ", seconds: Double = 20) throws -> Int {
+        let logs = try control("workspace.log")
+        var matched = 0
+        _ = try waitFor(prefix + String(threshold), seconds: seconds) {
+            find(in: logs) { node in
+                for attribute in [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute] {
+                    guard let text = read(node, attribute) as? String,
+                          let range = text.range(of: prefix, options: .backwards),
+                          let index = Int(text[range.upperBound...].prefix(while: { $0.isNumber })),
+                          index > threshold else { continue }
+                    matched = index
+                    return true
+                }
+                return false
+            }
+        }
+        return matched
+    }
+}
+
+func window(in app: AXUIElement, excluding earlier: AXUIElement? = nil) throws -> WindowUI {
+    let root = try waitFor("window") {
+        let windows = read(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        return windows.first { earlier == nil || !CFEqual($0, earlier!) }
+    }
+    return WindowUI(root: root)
+}
+
+func activeStreams(_ name: String, lab: URL, expected: Int) throws {
+    let path = lab.appendingPathComponent(name + ".streams")
+    let deadline = ProcessInfo.processInfo.systemUptime + 5
+    repeat {
+        if let text = try? String(contentsOf: path, encoding: .utf8), Int(text) == expected { return }
+        Thread.sleep(forTimeInterval: 0.05)
+    } while ProcessInfo.processInfo.systemUptime < deadline
+    throw Failure("Expected \(expected) active \(name) subscriptions")
+}
+
+func confirmStopped(_ lab: URL) throws {
+    struct Inspection: Decodable {
+        struct VM: Decodable { let state: String }
+        let vm: VM
+    }
+    let raw = try command(URL(fileURLWithPath: "/usr/bin/curl"), [
+        "-q", "--noproxy", "*", "--unix-socket", lab.appendingPathComponent("state/api.sock").path,
+        "--max-time", "3", "-fsS", "http://localhost/v1/vms/edge-dmz%2Fweb",
+    ])
+    guard try JSONDecoder().decode(Inspection.self, from: raw).vm.state == "stopped" else {
+        throw Failure("Expected the test VM edge-dmz/web to remain stopped")
+    }
+}
+
+func recover(_ ui: WindowUI, lab: URL, tool: URL) throws {
+    try ui.chooseProject("edge-dmz")
+    try ui.openLogs("edge-dmz", source: "native-app-lab")
+    _ = try ui.logNumber(after: latestServerIndex(lab: lab))
+    let watermark = try latestServerIndex(lab: lab)
+    try confirmStopped(lab)
+    _ = try command(tool, ["stop", lab.path])
+    _ = try ui.control("workspace.offline", seconds: 12)
+    Thread.sleep(forTimeInterval: 4)
+    _ = try command(tool, ["start", lab.path])
+    let resumed = try ui.logNumber(after: watermark + 60)
+    let advancing = try ui.logNumber(after: max(resumed + 30, try latestServerIndex(lab: lab)))
+    try activeStreams("primary", lab: lab, expected: 1)
+    try ui.verifyDistinctRows(prefix: "native-app-log ")
+    try confirmStopped(lab)
+    print("recovery,offline=visible,stopped=stopped,streams=1,log=\(watermark)->\(resumed)->\(advancing)")
+}
+
+func checkWindows(_ app: AXUIElement, instance: NSRunningApplication, first: WindowUI, lab: URL) throws {
+    try first.chooseProject("edge-dmz")
+    try first.openLogs("edge-dmz", source: "native-app-lab")
+    let firstIndex = try first.logNumber(after: latestServerIndex(lab: lab))
+    for down in [true, false] {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: 45, keyDown: down)
+        event?.flags = [.maskCommand]
+        event?.postToPid(instance.processIdentifier)
+    }
+    let second = try window(in: app, excluding: first.root)
+    try second.chooseProject("edge-alt")
+    try second.openLogs("edge-alt", source: "native-app-alt")
+    let other = try second.logNumber(after: 0, prefix: "second-app-log ")
+    _ = try first.logNumber(after: firstIndex + 40)
+    _ = try second.logNumber(after: other + 40, prefix: "second-app-log ")
+    try activeStreams("primary", lab: lab, expected: 1)
+    try activeStreams("second", lab: lab, expected: 1)
+
+    try second.chooseProject("edge-dmz")
+    try activeStreams("second", lab: lab, expected: 0)
+    try second.chooseProject("edge-alt")
+    try second.openLogs("edge-alt", source: "native-app-alt")
+    try activeStreams("second", lab: lab, expected: 1)
+    _ = try second.logNumber(after: other + 40, prefix: "second-app-log ")
+    try second.verifyDistinctRows(prefix: "second-app-log ")
+    var closeButton: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(second.root, kAXCloseButtonAttribute as CFString, &closeButton) == .success,
+          let closeButton,
+          AXUIElementPerformAction(closeButton as! AXUIElement, kAXPressAction as CFString) == .success else {
+        throw Failure("Could not close the second lab window")
+    }
+    try activeStreams("second", lab: lab, expected: 0)
+    try activeStreams("primary", lab: lab, expected: 1)
+    _ = try first.logNumber(after: latestServerIndex(lab: lab))
+    print("windows,independent=2,after-switch=1/0,after-close=1/0,first-stream=live")
+}
+
+func run(app: URL, lab: URL, tool: URL, mode: String, number: Int) async throws {
+    let start = ProcessInfo.processInfo.systemUptime
+    let instance = try await launch(app, state: lab.appendingPathComponent("state").path)
+    defer { if !instance.isTerminated { instance.terminate() } }
+    let pid = instance.processIdentifier
+    let target = AXUIElementCreateApplication(pid)
+    let ui = try window(in: target)
+    switch mode {
+    case "recovery":
+        try recover(ui, lab: lab, tool: tool)
+    case "windows":
+        try checkWindows(target, instance: instance, first: ui, lab: lab)
+    default:
+        _ = try ui.control("workspace.vm-list")
+        let vm = try ui.control("workspace.vm.edge-dmz/host")
+        guard read(vm, kAXEnabledAttribute) as? Bool != false else { throw Failure("disabled VM") }
+        let ready = ProcessInfo.processInfo.systemUptime - start
+        let group = try appGroup(pid)
+        let footprint = try group.map { try usage($0).footprint }.reduce(0, +)
+        try ui.chooseProject("edge-dmz")
+        try ui.openLogs("edge-dmz", source: "native-app-lab")
+        let first = try ui.logNumber(after: latestServerIndex(lab: lab))
+        let workers = try appGroup(pid)
+        let before = try workers.map { try usage($0).cpu }.reduce(0, +)
+        let wallStart = ProcessInfo.processInfo.systemUptime
+        try await Task.sleep(for: .seconds(10))
+        let elapsed = ProcessInfo.processInfo.systemUptime - wallStart
+        let after = try workers.map { try usage($0).cpu }.reduce(0, +)
+        guard try appGroup(pid) == workers else { throw Failure("Changed process group during sample") }
+        let last = try ui.logNumber(after: first + 100)
+        var tb = mach_timebase_info_data_t()
+        mach_timebase_info(&tb)
+        let cpu = 100 * Double(after - before) * Double(tb.numer) / Double(tb.denom) / 1e9 / elapsed
+        print(String(format: "%d,%.0f,%.2f,%.2f,%d,%d,%d", number, ready * 1000, Double(footprint) / 1048576,
+                     cpu, group.count - 1, first, last))
+        fflush(stdout)
+    }
+    guard instance.terminate() else { throw Failure("could not close lab instance") }
+    for _ in 0..<100 {
+        if instance.isTerminated { return }
+        try await Task.sleep(for: .milliseconds(50))
+    }
+    throw Failure("lab instance did not exit")
+}
+
+func main() async throws {
+    let args = CommandLine.arguments
+    guard args.count == 5 else { throw Failure("usage: measure APP LAB LAB.SH {runs|recovery|windows}") }
+    let app = URL(fileURLWithPath: args[1]).standardizedFileURL
+    let lab = URL(fileURLWithPath: args[2]).standardizedFileURL
+    let marker = try String(contentsOf: lab.appendingPathComponent(".vzctl-native-app-lab"), encoding: .utf8)
+    guard marker.trimmingCharacters(in: .whitespacesAndNewlines) == lab.path,
+          Bundle(url: app)?.bundleIdentifier == "dev.vzctl.ui.native-beta",
+          AXIsProcessTrusted() else { throw Failure("Expected private lab, native beta and Accessibility permission") }
+    let count = Int(args[4]) ?? 1
+    let tool = URL(fileURLWithPath: args[3])
+    guard count > 0 else { throw Failure("Invalid run count") }
+    if Int(args[4]) != nil { print("run,ready_ms,footprint_mib,log_cpu_percent,webkit_count,first_visible_log,last_visible_log") }
+    for n in 1...count { try await run(app: app, lab: lab, tool: tool, mode: args[4], number: n) }
+}
+
+do { try await main() } catch {
+    FileHandle.standardError.write(Data("measure-native: \(error.localizedDescription)\n".utf8))
+    exit(1)
+}
