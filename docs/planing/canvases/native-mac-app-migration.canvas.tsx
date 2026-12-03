@@ -105,10 +105,11 @@ export default function NativeMacMigrationCanvas() {
       <header>
         <h1>vzctl als native Mac-App</h1>
         <p>SwiftUI für Projektfenster, Navigation und Betrieb. X6 und xterm.js bleiben als eingebettete Werkzeuge. CLI und Supervisor führen Änderungen aus und verwalten den Zustand.</p>
-        <p className="meta">Stand 2. Dezember 2026 · Mindestversion macOS 26</p>
+        <p className="meta">Stand 3. Dezember 2026 · Mindestversion macOS 26</p>
         <nav className="sources" aria-label="GitHub-Planung">
           <a href={github + "/milestone/9"}>Milestone NativeApp</a>
           <a href={github + "/issues/116"}>Epic #116</a>
+          <a href={github + "/blob/6ecfd64/apps/vzctl-macos/README.md#bauen-und-starten"}>Gemeinsame SwiftUI-Beta ausprobieren</a>
           <a href={github + "/issues/124"}>Diagnose und Einstellungen</a>
           <a href={github + "/issues/122"}>VM-Verwaltung</a>
           <a href={github + "/pull/150"}>Abgenommenes VM-Terminal</a>
@@ -117,7 +118,7 @@ export default function NativeMacMigrationCanvas() {
       </header>
       <h2>Entscheidung für den nativen Ausbau</h2>
       <p>Projektbetrieb, VM-Verwaltung, Diagnose und Terminal sind einzeln abgenommen. Der Editor speichert YAML und Layout im signierten Fenster. Die Beta-Prüfung verbindet diese Ansichten und prüft den Wechsel zwischen Tauri und SwiftUI. Tauri bleibt bis zur Paketabnahme die ausgelieferte App.</p>
-      <p className="meta">Für M3 bis M6 sind weiterhin 23–39 Personentage veranschlagt. Die Web-Komponenten können übernommen werden. Der größte offene Prüfaufwand liegt bei den VM-Sitzungen, dem YAML-Rundlauf und dem Rückwechsel auf einem sauberen Test-Mac. Die Beobachtungszeit der Übergangsversion kommt hinzu.</p>
+      <p>Die gemeinsame Beta enthält die Dienstefilter, die lokalisierte RAM-Anzeige und die Paketprüfung. Für die Freigabe auf macOS 26 fehlen unter anderem die VM-Ersetzung, Timer und Sockets im Dienstefilter, das Schließen zweier Fenster mit ungespeicherter Topologie sowie die Installerwechsel von Alpha 3 und Alpha 4. Die VoiceOver-Hörprüfung und die Prüfung mit echten Developer-ID-Signaturen und Notartickets stehen ebenfalls aus. <a href={github + "/issues/128"}>Beta-Abnahme</a> · <a href={github + "/issues/129"}>Paketfreigabe</a></p>
       <h2>Etappen und Abnahme</h2>
       {phases.map((phase, index) => (
         <details key={phase.id} open={index === 0}>
@@ -191,6 +192,7 @@ export default function NativeMacMigrationCanvas() {
       <p>Der ImageGen-Entwurf ordnet Projekt, Aktionen und laufenden Auftrag. Das Fenster zeigt Arbeitsschritt, Fortschritt und Log direkt unter den Aktionen. Im Dashboard benennt der kritische Status jetzt die fehlgeschlagene Host-DNS-Prüfung. Ein regulär gestoppter Vergleichsstack behält sein neutrales Pausensymbol. Hell, Dunkel und schmale Fenster wurden mit privaten Testdaten gerendert. <a href={github + "/blob/a785896/docs/planing/design/native-workspace.md"}>Entwurf und echte Ansichten</a> · <a href={github + "/pull/175"}>Statusanzeige in Deutsch und Englisch</a></p>
       <p>Terminal und Topologie folgen dem Farbschema des Fensters. Beim Wechsel blieben Terminalausgabe, ungespeicherte Änderung und Knotenposition erhalten. Drei Starts auf macOS 26 bestätigten Englisch und Dunkel nach regulärem Beenden und anschließend die Rückkehr zur Systemsprache. Beim Speichern der Host- und Projekt-OIDC-Einstellungen stimmten Bestätigung und gespeicherte Dateien überein. <a href={github + "/pull/179"}>Darstellung der Werkzeuge</a> · <a href={github + "/actions/runs/47015549170/job/143944001575"}>Neustart und OIDC im Fenster</a></p>
       <h2>M6 · Paketprüfung vor dem Standardwechsel</h2>
+      <p>Am 3. Dezember wurden auf macOS 27.2.1 der Tauri-Standard und das optionale Paketpaar aus demselben Stand gebaut. Alle neun SHA-256-Prüfsummen stimmten. In jedem DMG entsprachen App und eingebetteter Installer der vorgesehenen Variante. Die Apps waren ad hoc signiert, die Installer unsigniert. <a href={github + "/commit/6ecfd64d9d6a66d2dbdb47c1e8dc01948f68c68e"}>Geprüfter Quellstand</a></p>
       <p>Der Paketkandidat weist die Signaturen von App und Installer getrennt aus. Liegen beide Developer-ID-Signaturen und alle Notartickets vor, prüft der Release-Workflow die App, den Installer und das DMG jeder gebauten Variante vor dem Upload. Bei der nativen Übergangsversion umfasst das auch den Tauri-Rückfall. Eine Ablehnung stoppt den Upload. Die schlüssellosen Pakettests decken auch eine Ablehnung beim Tauri-Rückfall ab. Die Prüfung mit echten Zertifikaten und Tickets auf macOS 26 steht aus. <a href={github + "/pull/189"}>Gatekeeper und Signaturstatus</a></p>
       <p>Für den gemeinsamen Stand wurden TAR, PKG und DMG jeweils für Native und Tauri gebaut. Die Prüfung gleicht die App und den eingebetteten Installer in beiden DMGs mit der vorgesehenen Variante ab. Ein vertauschtes Tauri-DMG wurde trotz passender Prüfsumme erkannt. Die Projekte aus Alpha 3 und Alpha 4 bestanden die Validierung. Die Freigabe für den Standardwechsel steht aus. <a href={github + "/pull/186"}>Inhaltsprüfung und integrierter Paketkandidat</a> · <a href={github + "/pull/185"}>Gleichversioniertes Rückfallpaket</a></p>
       <p>Der aktuelle Supervisor übernahm jeweils zwei registrierte Projekte aus Alpha 3 und Alpha 4. YAML und Diagramm blieben erhalten. Beim ersten Installerwechsel von Alpha 3 lehnte die CLI das ältere VM-Feld <code>dataDisk</code> ab. Mit der Korrektur validieren beide unveränderten Release-Beispiele. Auch die Leserechte der installierten Paketmetadaten werden jetzt geprüft. Die vollständigen Installerwechsel stehen auf frischen Systemen aus. <a href={github + "/pull/169"}>Upgrade beider veröffentlichten Tauri-Pakete</a></p>
