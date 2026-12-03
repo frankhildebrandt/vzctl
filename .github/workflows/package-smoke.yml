@@ -1,0 +1,132 @@
+name: macOS package acceptance
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main, 'native-app/**']
+    paths:
+      - .github/workflows/package-smoke.yml
+      - .github/workflows/release.yml
+      - Makefile
+      - apps/vzctl-macos/build-app.sh
+      - apps/vzctl-macos/Info.plist
+      - apps/vzctl-ui/src-tauri/tauri.conf.json
+      - packaging/macos/**
+      - scripts/*package*
+      - scripts/sign-macos.sh
+      - scripts/third-party-licenses.py
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: package-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package-smoke:
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      RELEASE_TAG: dev
+      QEMU_IMG_BUILD: source
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      APPLE_SIGNING_IDENTITY: ''
+      APPLE_INSTALLER_SIGNING_IDENTITY: ''
+      SWIFT_FLAGS: -Xswiftc -warnings-as-errors
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - name: Prepare pinned QEMU source build
+        run: |
+          for formula in meson ninja pkg-config glib; do
+            brew list --versions "$formula" >/dev/null 2>&1 || brew install "$formula"
+          done
+      - name: Build and inspect native and fallback release packages
+        env:
+          PACKAGE_UI: native
+        run: |
+          make test-packaging release vendor
+          scripts/sign-macos.sh vendor
+          scripts/package-release-macos.sh build-apps
+          scripts/package-release-macos.sh package
+      - name: DMG launch, clean install, fallback and native upgrade
+        run: scripts/smoke-package-runner.sh | tee dist/install-smoke.log
+      - name: Keep candidate artefacts and evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-smoke-${{ github.sha }}
+          path: |
+            dist/*.tar.gz
+            dist/*.dmg
+            dist/*.pkg
+            dist/*.sha256
+            dist/*.log
+          if-no-files-found: warn
+          retention-days: 7
+
+  package-upgrade:
+    name: Upgrade from published Tauri ${{ matrix.tag }}
+    needs: package-smoke
+    runs-on: macos-26
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tag: v0.2.0-alpha3
+            commit: 10ebc52d21509347d20dad5fede11f05cfbf7fcc
+            sha256: 69b73354b68c8b747f0cef62c241ff8bf5237b174689fd64caf67fce74b9a70e
+          - tag: v0.3.0-alpha4
+            commit: d050883f0d3636593718797a75f39071acd9f4bc
+            sha256: 2b48d870322338ffc40835fcf44eca867eccc0d37340b21fb267edd1723bffef
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.commit }}
+          path: historical-source
+          sparse-checkout: examples/edge-dmz
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: package-smoke-${{ github.sha }}
+          path: dist
+      - name: Fetch and verify the published installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.tag }}
+          DIGEST: ${{ matrix.sha256 }}
+        run: |
+          pkg="vzctl-$TAG-darwin-arm64.pkg"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$pkg" --dir "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"
+          printf '%s  %s\n' "$DIGEST" "$pkg" | shasum -a 256 --check
+      - name: Register projects in the old installation and verify each switch
+        env:
+          TAG: ${{ matrix.tag }}
+        run: |
+          bash scripts/smoke-package-runner.sh --upgrade-from "$RUNNER_TEMP/vzctl-$TAG-darwin-arm64.pkg" \
+            "$GITHUB_WORKSPACE/historical-source/examples/edge-dmz" | tee "$RUNNER_TEMP/upgrade.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: package-upgrade-${{ matrix.tag }}-${{ github.sha }}
+          path: ${{ runner.temp }}/upgrade.log
+          if-no-files-found: warn
+          retention-days: 7

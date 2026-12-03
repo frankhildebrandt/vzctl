@@ -1,6 +1,6 @@
 //! `hypernetwork/v1` schema: the serde/JSON-schema types of
 //! `hypernetwork.config.yaml` and the exported JSON schema.
-use schemars::{generate::SchemaSettings, JsonSchema};
+use schemars::{generate::SchemaSettings, JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -525,6 +525,7 @@ pub(crate) struct VmLogsConfig {
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = vm_disk_alias_schema)]
 pub(crate) struct VmConfig {
     pub(crate) from: String,
     #[serde(default = "default_clone")]
@@ -563,6 +564,27 @@ pub(crate) struct VmConfig {
     /// Optional log sources (journald units for navigation and `vm logs --list-sources`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) logs: Option<VmLogsConfig>,
+}
+
+// Schemars omits serde field aliases. Keep both v1 spellings subject to the
+// same size constraint and reject duplicates, as the typed decoder does.
+fn vm_disk_alias_schema(schema: &mut Schema) {
+    let properties = schema
+        .get_mut("properties")
+        .and_then(Value::as_object_mut)
+        .expect("VmConfig has schema properties");
+    let mut legacy_disk = properties["disk"].clone();
+    legacy_disk["deprecated"] = json!(true);
+    properties.insert("dataDisk".into(), legacy_disk);
+    schema
+        .get_mut("required")
+        .and_then(Value::as_array_mut)
+        .expect("VmConfig has required fields")
+        .retain(|field| field != "disk");
+    schema.insert(
+        "oneOf".into(),
+        json!([{ "required": ["disk"] }, { "required": ["dataDisk"] }]),
+    );
 }
 
 /// Declared container under a docker-role VM (`ensure_containers`, ensure-only).

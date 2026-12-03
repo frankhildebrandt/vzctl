@@ -31,3 +31,28 @@ VZCTL_M0_LAB_DIR="$m0/scripts/native-app-lab" \
 ```
 
 Der Treiber legt einen frischen State an und entfernt ihn nach dem Lauf. Für die Mutationen verwendet er ausschließlich den Fixture-Worker. Die gebaute Rust-CLI validiert am Ende die von der App erzeugte Projektdatei.
+
+## Projektbetrieb für #128
+
+Am 3. Dezember 2026 schlossen am privaten Supervisor auf macOS 27.2.1 vier REST-Jobs erfolgreich ab. Die Prüfung verwendete die Beta-Basis `bf0942b` und einen validierten Stack mit einer deklarierten VM. Beide Up-Aufträge registrierten einen eigenen `sleep`-Prozess per `helper.hello`. Down und Purge liefen durch die Rust-CLI und den Supervisor. Das Labor prüfte die tatsächlichen Signale an den beiden Prozessen. Ein Gastbetriebssystem wurde dafür nicht gebootet.
+
+| Auftrag | Supervisor-Job-ID | Beobachtung im Socketlauf |
+|---|---|---|
+| Up | `3166f601-ddba-41a8-8b88-627ef1d4774d` | `cycle/web` wechselte im Inventar von `stopped` auf `running`. |
+| Down | `424e0a5c-75be-48b2-a187-39eadf8dedeb` | Der erste Laborprozess endete durch SIGTERM. Manifest und Testdisk waren bytegleich, die VM stand im Inventar auf `stopped`. |
+| Up | `a6ffa402-2d4f-44c9-bbdb-ea4a19251c9c` | Das erhaltene Bundle erschien mit dem zweiten Laborprozess wieder als `running`. |
+| Purge | `883ba7d2-d0f2-421d-9726-76d85f9f8227` | Der zweite Laborprozess endete durch SIGKILL. `cycle/web` verschwand aus dem Inventar und sein Bundle aus dem Dateisystem. |
+
+Nach jedem Job prüfte der Treiber Job-ID, Jobart, Ergebnis, Stackphase und die vollständige Argumentliste. Auf `up` bzw. `down` folgten `-C <registrierter Projektpfad> --format json --progress plain`. Nur der vierte Aufruf enthielt zusätzlich `--purge`. Beide registrierten Projekte, alle ihre Quelldateien, das gleichnamige Bundle `edge-dmz/web` und das unverwaltete Bundle `cycle/unmanaged` blieben erhalten. Der Stackstatus führt die weiterhin deklarierte VM auch nach Purge als gestoppt. Das separate VM-Inventar und der Dateivergleich belegen ihre Entfernung.
+
+Der fensterlose Lauf lässt sich mit den gebauten Debug-Binärdateien wiederholen.
+
+```sh
+VZCTL_LAB_SUPERVISOR_BIN="$PWD/daemon/.build/debug/vz-supervisor" \
+VZCTL_LAB_CLI_BIN="$PWD/target/debug/vzctl" \
+  scripts/native-app-lab/measure-native.sh --probe lifecycle
+```
+
+Im ersten integrierten Fensterlauf auf `bf0942b` erreichte der Journaltest die Ingress-Controls und lief bei „Gestoppt“ in einen Timeout. Sein Treiber erwartete deutschen Text und startete die App in der Systemsprache. Lokal lieferte das Journal-Labor `phase=down`, `fixture/stopped` und `checks=skipped`. Bei englischer Systemsprache ergab die Sprachprobe mit den echten App-Einstellungen „Stack · Stopped“, mit der prozesslokalen Vorgabe `deDE` dagegen „Stack · Gestoppt“. Der Treiber setzt die Sprache beim Start, prüft den REST-Ausgangszustand und liest den vollständigen Text am Phasenfeld. Das ursprüngliche Protokoll enthält den vom Runner angezeigten Text nicht. [Betroffener Actions-Job](https://github.com/frankhildebrandt/vzctl/actions/runs/46995846697/job/143874914130)
+
+Der interne macOS-26-Workflow führt dieselbe Prüfung zusätzlich über die vier SwiftUI-Bestätigungen aus. Dort liest der Treiber die neue Job-ID, den Abschluss und die Stackphase im Fenster. Als Fensterbeleg zählt ein erfolgreicher Schritt „Confirm Up, Down, Up and Purge across two isolated projects“. Das Ergebnis für diesen Stand ist offen. [Workflow](../../.github/workflows/native-workspace.yml) · [Prüftreiber](../../scripts/native-app-lab/measure-lifecycle.swift)

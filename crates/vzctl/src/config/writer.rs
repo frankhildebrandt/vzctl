@@ -11,8 +11,8 @@
 //!   key order, and shorthand. Newly inserted subtrees are minimized so they do
 //!   not spell out serde defaults. A final equivalence check falls back to a
 //!   full serde serialization if the merge ever disagrees with the target.
-//!   Alias spellings (`serde(alias)`) never reach this writer: the JSON schema
-//!   only admits canonical keys.
+//!   Existing v1 VMs keep their `dataDisk` spelling when the size is edited.
+//!   New VMs use the canonical `disk` key.
 //! * **Comments / formatting:** best effort without a comment-aware YAML
 //!   library. The output is spliced from the original text: every block-mapping
 //!   entry whose value did not change is copied verbatim (comments, flow style,
@@ -340,6 +340,15 @@ fn push_lines(out: &mut String, lines: &[&str]) {
     }
 }
 
+// Keep quoting and comments around a simple inline disk size when resizing a VM.
+fn resized_disk_line(line: &str, old: &str, new: &str) -> Option<String> {
+    let (_, value) = line.split_once(':')?;
+    let size = value.trim_start().trim_start_matches(['\'', '"']);
+    let suffix = size.strip_prefix(old)?;
+    let prefix = &line[..line.len() - size.len()];
+    Some(format!("{prefix}{new}{suffix}\n"))
+}
+
 /// Emit `entries` in order: unchanged ones as their original source text,
 /// changed nested mappings recursively, everything else freshly rendered.
 fn splice_mapping(
@@ -356,6 +365,16 @@ fn splice_mapping(
         match (section, original_value, value) {
             (Some(section), Some(original_value), _) if original_value == value => {
                 push_lines(out, section.lines);
+            }
+            (Some(section), Some(YamlValue::String(old)), YamlValue::String(new))
+                if matches!(name, "disk" | "dataDisk") =>
+            {
+                if let Some(line) = resized_disk_line(section.lines[0], old, new) {
+                    out.push_str(&line);
+                    push_lines(out, &section.lines[1..]);
+                } else {
+                    out.push_str(&render_entry(key, value, indent)?);
+                }
             }
             (
                 Some(section),
@@ -538,8 +557,20 @@ fn merge(
                 if old_child == Some(new_child) {
                     continue;
                 }
-                path.push(Segment::Key(key.to_string()));
-                match (raw_map.get_mut(key), old_child) {
+                // Serde writes `disk`; keep the spelling in an existing v1 VM.
+                let raw_key = match path.as_slice() {
+                    [Segment::Key(spec), Segment::Key(vms), Segment::Key(_)]
+                        if spec == "spec"
+                            && vms == "vms"
+                            && key == "disk"
+                            && raw_map.contains_key("dataDisk") =>
+                    {
+                        "dataDisk"
+                    }
+                    _ => key,
+                };
+                path.push(Segment::Key(raw_key.to_string()));
+                match (raw_map.get_mut(raw_key), old_child) {
                     (Some(raw_child), Some(old_child)) => {
                         merge(
                             raw_child,
@@ -782,6 +813,29 @@ mod tests {
                 path.display()
             );
         }
+    }
+
+    #[test]
+    fn editing_a_legacy_vm_preserves_disk_spelling_and_comments() {
+        let path = manifest_dir().join("../../examples/virtiofs-mount/hypernetwork.config.yaml");
+        let (source, _) = load(&path);
+        let source = source.replace(
+            "      disk: 8G",
+            "      dataDisk: '8G'  # capacity\n      # resource limits\n      cpus: 2",
+        );
+        let original = reload(&source, &path);
+
+        let mut updated = original.clone();
+        updated.spec.vms.get_mut("web").unwrap().disk = "16G".into();
+        let yaml = render_updated_yaml(&source, &original, &updated);
+        assert_eq!(yaml, source.replace("'8G'", "'16G'"));
+        assert_eq!(reload(&yaml, &path).spec.vms["web"].disk, "16G");
+
+        let mut updated = original.clone();
+        updated.spec.vms.get_mut("web").unwrap().cpus = Some(3);
+        let yaml = render_updated_yaml(&source, &original, &updated);
+        assert_eq!(yaml, source.replace("cpus: 2", "cpus: 3"));
+        assert_eq!(reload(&yaml, &path).spec.vms["web"].cpus, Some(3));
     }
 
     #[test]

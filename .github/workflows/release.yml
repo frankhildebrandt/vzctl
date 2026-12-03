@@ -25,19 +25,22 @@ env:
   HOMEBREW_NO_INSTALL_CLEANUP: "1"
   HOMEBREW_NO_ENV_HINTS: "1"
   VZCTL_RELEASE: "1"
+  PACKAGE_UI: tauri
 
 jobs:
   build:
     name: Build, sign and attest
     runs-on: macos-26
-    timeout-minutes: 150
+    # A native release submits two apps, two PKGs and two DMGs to the notary.
+    timeout-minutes: 240
     permissions:
       contents: read
       id-token: write
       attestations: write
     outputs:
       signing: ${{ steps.signing.outputs.mode }}
-      notarized: ${{ steps.signing.outputs.notarized }}
+      notarized: ${{ steps.app_ticket.outputs.notarized == 'true' && steps.tickets.outputs.notarized == 'true' }}
+      commit: ${{ steps.checkout.outputs.commit }}
 
     steps:
       - name: Validate tag
@@ -51,6 +54,7 @@ jobs:
           esac
 
       - name: Checkout tag
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
@@ -93,20 +97,11 @@ jobs:
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
         run: |
           if [ -n "${APPLE_CERTIFICATE}" ] && [ -n "${APPLE_SIGNING_IDENTITY}" ]; then
             echo "mode=developer-id" >> "$GITHUB_OUTPUT"
-            if [ -n "${APPLE_API_KEY}" ] || [ -n "${APPLE_ID}" ]; then
-              echo "notarized=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "notarized=false" >> "$GITHUB_OUTPUT"
-              echo "::warning title=NOT notarized::No notary credentials; artefacts are Developer-ID signed but not notarized."
-            fi
           else
             echo "mode=adhoc" >> "$GITHUB_OUTPUT"
-            echo "notarized=false" >> "$GITHUB_OUTPUT"
             echo "::warning title=UNSIGNED (ad-hoc) release::Signing secrets are missing. This release is ad-hoc signed, has no hardened runtime and is not notarized. Gatekeeper blocks it on other Macs."
           fi
 
@@ -149,33 +144,31 @@ jobs:
       - name: Build and sign release binaries
         run: make release
 
-      - name: Third-party notices
-        run: make third-party-licenses
-
-      - name: Build and sign UI app
-        run: make ui-build
-
       - name: Build vendored runtime dependencies (pinned; qemu-img from source)
         env:
           QEMU_IMG_BUILD: source
         run: |
           make vendor
           scripts/sign-macos.sh vendor
-          scripts/sign-macos.sh verify
 
-      - name: Notarize app
+      - name: Build and verify signed release apps with their third-party notices
+        run: scripts/package-release-macos.sh build-apps
+
+      - name: Notarize release apps
+        id: app_ticket
         env:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: scripts/sign-macos.sh notarize apps/vzctl-ui/src-tauri/target/release/bundle/macos/vzctl.app
+        run: scripts/package-release-macos.sh notarize-apps
 
-      - name: Package tar.gz / pkg / dmg
-        run: ./scripts/package-macos.sh
+      - name: Build and inspect release TAR, PKG and DMG files
+        run: scripts/package-release-macos.sh package
 
       - name: Notarize pkg and dmg
+        id: tickets
         env:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
@@ -186,7 +179,8 @@ jobs:
           shopt -s nullglob
           scripts/sign-macos.sh notarize dist/*.pkg dist/*.dmg
           # Stapling changed the files: refresh their checksums.
-          for file in dist/*.pkg dist/*.dmg; do
+          cd dist
+          for file in *.pkg *.dmg; do
             shasum -a 256 "${file}" > "${file}.sha256"
           done
 
@@ -195,6 +189,7 @@ jobs:
 
       - name: Checksums
         working-directory: dist
+        shell: bash
         run: |
           shasum -a 256 ./*.tar.gz ./*.pkg ./*.dmg | sed 's| \./| |' > SHA256SUMS
           cat SHA256SUMS
@@ -252,6 +247,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           SIGNING: ${{ needs.build.outputs.signing }}
           NOTARIZED: ${{ needs.build.outputs.notarized }}
+          BUILT_COMMIT: ${{ needs.build.outputs.commit }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -260,7 +256,10 @@ jobs:
             echo "::error::no release assets"
             exit 1
           fi
-          notes="Built by the Release workflow from ${RELEASE_TAG} (${GITHUB_SHA}). Signing: ${SIGNING}; notarized: ${NOTARIZED}. The corresponding source of the bundled GPL/LGPL components is the *-corresponding-source.tar.gz asset."
+          notes="Built by the Release workflow from ${RELEASE_TAG} (${BUILT_COMMIT}). Signing: ${SIGNING}; notarized: ${NOTARIZED}. The corresponding source of the bundled GPL/LGPL components is the *-corresponding-source.tar.gz asset."
+          if [ "${PACKAGE_UI}" = native ]; then
+            notes="${notes} Install the -native.pkg for the native app. To switch back, quit vzctl and install the -tauri-compat.pkg from this release."
+          fi
           if [ "${SIGNING}" != "developer-id" ]; then
             notes="> [!WARNING]
           > UNSIGNED (ad-hoc) build: no Developer ID signature, no hardened runtime, not notarized.

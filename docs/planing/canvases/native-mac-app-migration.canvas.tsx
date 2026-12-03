@@ -14,7 +14,7 @@ const issuesByPhase: Record<string, number[]> = {
   M2: [120],
   M3: [121, 122, 123, 124],
   M4: [125, 126],
-  M5: [127, 128],
+  M5: [127, 128, 165],
   M6: [129, 130],
 };
 
@@ -105,7 +105,7 @@ export default function NativeMacMigrationCanvas() {
       <header>
         <h1>vzctl als native Mac-App</h1>
         <p>SwiftUI für Projektfenster, Navigation und Betrieb. X6 und xterm.js bleiben als eingebettete Werkzeuge. CLI und Supervisor führen Änderungen aus und verwalten den Zustand.</p>
-        <p className="meta">Stand 2. Dezember 2026 · Mindestversion macOS 26</p>
+        <p className="meta">Stand 3. Dezember 2026 · Mindestversion macOS 26</p>
         <nav className="sources" aria-label="GitHub-Planung">
           <a href={github + "/milestone/9"}>Milestone NativeApp</a>
           <a href={github + "/issues/116"}>Epic #116</a>
@@ -164,6 +164,7 @@ export default function NativeMacMigrationCanvas() {
       <p className="meta">Der Test nutzte den echten Supervisor mit SQLite und Jobrunner. Docker und der Image-Bau liefen über einen kontrollierten Worker. <a href={github + "/blob/bc7c494/docs/planing/native-app-m3-ressourcen.md"}>Prüfschritte und Laboraufbau</a></p>
       <h2>M3 · Projektbetrieb und Wiederaufnahme abgenommen</h2>
       <p>Der Apply blieb auch nach dem Wechsel zum Dashboard bei derselben Job-ID. Eine aktive Lease sperrte Resume und Abort. Nach ihrem Ablauf zeigte die App den Resume-Fehler der geänderten Konfiguration. Der bestätigte Abort schloss das Journal. Eine in der App angelegte Projektdatei bestand <code>vzctl validate</code>. <a href={github + "/blob/1ed2be2/docs/planing/native-app-m3-abnahme.md"}>Bediennachweis mit Testdaten</a></p>
+      <p>Für #128 durchliefen zwei registrierte Laborprojekte die Socketprüfung. Down erhielt das VM-Bundle, Purge löschte nur die verwaltete Test-VM. Der Gaststart war simuliert. Der Bediennachweis für die vier bestätigten Aktionen auf macOS 26 steht aus.</p>
       <h2>M3 · VM-Verwaltung am echten Gast</h2>
       <p>Im zweiten Ubuntu-Labor bestätigte <code>nproc</code> nach einem Neustart den Wechsel von zwei auf drei vCPUs und zurück. Nach Live-Mount und Unmount blieb die Datei im bestehenden Mount lesbar. Die native App unterschied zwei gleichnamige VMs aus verschiedenen Projekten. <a href={github + "/pull/154"}>VM-Verwaltung und Dienstaktionen</a></p>
       <h2>M4 · Konsole und Shell am echten Gast</h2>
@@ -171,16 +172,22 @@ export default function NativeMacMigrationCanvas() {
       <h2>M3 · Diagnose und Einstellungen</h2>
       <p>Die signierte App wechselte Sprache und Theme in zwei Fenstern. Der Abbruch des Admin-Dialogs war im Fenster sichtbar. Der SQL-Fehler erschien genau einmal in der Historie. Die kopierte Diagnose enthielt den Secret-Testwert nicht. Rollen und Beschriftungen wurden über die macOS-Bedienungshilfen geprüft. Eine Hörprüfung mit VoiceOver steht aus. <a href={github + "/pull/151"}>Diagnose-Abnahme</a></p>
       <h2>M4 · Topologie</h2>
-      <p>Der signierte Editor speicherte Netz und Firewall-Regel in einer gültigen Projektdatei. Kommentare, unbekannte Felder und Layout blieben erhalten. Schreibfehler in YAML und Layout ließen sich getrennt beheben. Auch nach zweimaligem direktem Wechsel von Debug zur Topologie waren Netz, Host und Verbindung im sichtbaren Ausschnitt. YAML und Layout blieben dabei bytegleich. <a href={github + "/pull/153"}>Editor-Abnahme</a></p>
+      <p>Der signierte Editor speicherte Netz und Firewall-Regel in einer gültigen Projektdatei. Kommentare, unbekannte Felder und Layout blieben erhalten. Schreibfehler in YAML und Layout ließen sich getrennt beheben. Der macOS-Fenstertest bestätigte je zwei Wechsel von Debug zur Topologie in edge-dmz und loopback. In beiden Projekten waren Netz, Web-Gast und Verbindung sichtbar. YAML und Layout blieben unverändert. <a href={github + "/pull/153"}>Editor-Abnahme</a> · <a href={github + "/actions/runs/46995846697/job/143874914130"}>Fensterlauf mit beiden Projekten</a></p>
       <h2>M5 · Übernahme des Tauri-Profils</h2>
       <p>Die laufende Tauri-App exportierte Projekte, Öffnungszeitpunkte, Sprache und Theme in eine JSON-Datei. Abbrechen ließ das Ziel unverändert. Die signierte Beta importierte die Datei über den Dateidialog. Eine erneute Übernahme bewahrte die native Sprachwahl und einen neu zugeordneten Ordner. Danach öffnete Tauri das Projekt mit seinem ursprünglichen Theme und seiner Sprache. <a href={github + "/pull/152"}>Profilexport</a> · <a href={github + "/pull/156"}>Import und Rückkehr</a></p>
       <h2>M5 · Gemeinsame Beta im Test</h2>
+      <p>Der Klick auf einen Ingress-Link öffnete Safari mit der erwarteten Adresse und dem richtigen Seitentitel. Im Dienste-Fenster ließ sich Stoppen erst abbrechen und dann bestätigen. Der OIDC-Test prüfte das Behalten und Entfernen des Projekt-Secrets sowie die Rückkehr zu den Host-Einstellungen. Für Dashboard und Stack-Aktionen steht der gemeinsame Fensterlauf noch aus. <a href={github + "/actions/runs/46995846697/job/143874914130"}>Bediennachweise auf macOS 26</a> · <a href={github + "/pull/170"}>Stack-Aktionen</a> · <a href={github + "/pull/171"}>Dashboard</a></p>
+      <p>Gestaltung, beide Topologie-Beispiele und der Projekt-Secret-Endpunkt sind in derselben Beta enthalten. 96 native Swift- und 273 Daemon-Tests bestanden lokal. Ein eigener macOS-26-Lauf prüft die Fenster unabhängig vom allgemeinen Build. <a href={github + "/pull/168"}>Gemeinsamer Abnahme-PR</a> · <a href={github + "/actions/runs/46995846697"}>Fensterlauf</a></p>
       <p>Die integrierte App startet im Dashboard. Eine offene Shell behielt ihren Scrollback über Images, Dashboard und Projekt hinweg. Zwei identische Container-IDs aus verschiedenen Projekten wurden im Fenster an die jeweilige Docker-VM geleitet. Die Tests verwendeten private Unix-Sockets mit simuliertem Gast. Beide Clients speicherten nacheinander je ein Netz. Die gemeinsame YAML bestand die CLI-Prüfung. Bei drei Clientwechseln blieb die Job-ID identisch. Der Worker erhielt genau einen Apply. <a href={github + "/pull/155"}>Integration und Prüfliste</a></p>
       <p>Die neue Logansicht filtert nach Text und Stufe. Bei iwatch lässt sich die Historie nachladen, während neue Zeilen eintreffen. Details, Kopieren und Teilen verwenden die gewählte Zeile. <a href={github + "/pull/157"}>Fenstertest in Deutsch und Englisch</a></p>
       <p>Die Fensterprüfung auf Deutsch und Englisch umfasst jetzt auch die Projekt- und VM-Verwaltung. Bei konkurrierenden Topologieänderungen erhält der zweite Editor einen Konflikthinweis. VM-Liste und Projektbetrieb teilen einen Ereignisstream. Im Sockettest erkannten beide Fenster den Neustart des Supervisors und verfolgten denselben Job weiter. <a href={github + "/pull/158"}>Sprachprüfung</a> · <a href={github + "/pull/160"}>Gleichzeitiges Speichern</a> · <a href={github + "/pull/161"}>Ereignisse und Wiederverbindung</a></p>
       <p className="meta">Bei 20 Logzeilen pro Sekunde nutzte die integrierte Beta im Median 24,58 % eines Kerns. Nach einem Supervisor-Neustart lief genau ein Stream wieder an. <a href={github + "/blob/17fa64b/docs/planing/native-app-beta-abnahme.md"}>Fünf Einzelmessungen und Testaufbau</a></p>
+      <h2>M5 · Gestaltung des Projektfensters</h2>
+      <p>Der ImageGen-Entwurf gibt Projekt, Aktionen und laufendem Auftrag eine erkennbare Reihenfolge. Das native Fenster zeigt Schritt, Fortschritt und Log direkt unter den Aktionen. Ein gestoppter Stack trägt ein neutrales Pausensymbol. Auf schmalen Fenstern wechseln die Dashboard-Kacheln in zwei Spalten. Dashboard und Betrieb wurden in Hell und Dunkel bei 1100 und 725 Punkten mit privaten Testdaten gerendert. <a href={github + "/blob/a785896/docs/planing/design/native-workspace.md"}>Entwurf und echte Ansichten vergleichen</a></p>
       <h2>M6 · Paketprüfung vor dem Standardwechsel</h2>
-      <p>Für die native App und den Tauri-Rückweg liegen jeweils Archiv, Installer und Disk-Image vor. Elf lokale Pakettests bestanden. Den Erststart, die Installation und den Rückwechsel prüft ein separater macOS-26-Runner. Der Standardwechsel wartet auf die Beta-Freigabe. <a href={github + "/pull/159"}>Paketkandidat und Installationsprüfung</a></p>
+      <p>Der Release-Workflow liefert weiterhin Tauri aus. Nach dem Beta-GO in #128 aktiviert <code>PACKAGE_UI: native</code> in #129 für denselben Tag sechs Pakete. TAR, PKG und DMG tragen jeweils das Suffix <code>-native</code> oder <code>-tauri-compat</code>. Für den Rückwechsel wird das Tauri-PKG derselben Version installiert.</p>
+      <p>Der aktuelle Supervisor übernahm jeweils zwei registrierte Projekte aus Alpha 3 und Alpha 4. YAML und Diagramm blieben erhalten. Beim ersten Installerwechsel von Alpha 3 lehnte die CLI das ältere VM-Feld <code>dataDisk</code> ab. Mit der Korrektur validieren beide unveränderten Release-Beispiele. Auch die Leserechte der installierten Paketmetadaten werden jetzt geprüft. Die vollständigen Installerwechsel stehen auf frischen Systemen aus. <a href={github + "/pull/169"}>Upgrade beider veröffentlichten Tauri-Pakete</a></p>
+      <p>Auf macOS 26.7.2 startete die native App aus dem DMG. Nach nativer Erstinstallation, Rückwechsel zu Tauri und erneutem nativen Upgrade waren CLI, Supervisor und alle drei LaunchAgents verfügbar. Die Projektdatei blieb bytegleich. Getestet wurde mit ad-hoc-signierten Apps. Developer-ID-Signierung, Notarisierung und die Beta-Freigabe für den Standardwechsel stehen aus. <a href={github + "/actions/runs/46989243389/job/143851356623"}>Installationsprotokoll</a> · <a href={github + "/pull/159"}>Paketkandidat</a> · <a href={github + "/pull/163"}>Anleitung für den Rückwechsel</a></p>
       <h2>Referenzen im Repository</h2>
       <nav className="sources" aria-label="Quellen">
         {sources.map(([name, path]) => <a href={repo + path} key={path}>{name}</a>)}
