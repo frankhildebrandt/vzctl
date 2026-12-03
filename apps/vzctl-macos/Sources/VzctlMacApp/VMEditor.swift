@@ -1,32 +1,6 @@
 import SupervisorKit
 import SwiftUI
 
-struct VMConfirmation: View {
-    @Environment(\.language) private var l
-    let title: String
-    let message: String
-    let action: String
-    let accept: () -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(title).font(.headline)
-            Text(message).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Spacer()
-                Button(l("Abbrechen", "Cancel")) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                    .accessibilityIdentifier("vm.confirm.cancel")
-                Button(action, role: .destructive) { dismiss(); accept() }
-                    .accessibilityIdentifier("vm.confirm.accept")
-            }
-        }
-        .padding(20)
-        .frame(width: 380)
-    }
-}
-
 enum VMEditorMode: String, Identifiable {
     case create, resources, replace, mount
 
@@ -174,7 +148,7 @@ struct VMEditor: View {
             roles = inspection?.roles.joined(separator: ", ") ?? ""
         }
         .sheet(isPresented: $confirming) {
-            VMConfirmation(title: l("VM ersetzen?", "Replace VM?"), message: l("\(id) erhält eine neue Definition. ", "\(id) will receive a new definition. ") +
+            ConfirmationSheet(id: "vm.confirm", title: l("VM ersetzen?", "Replace VM?"), message: l("\(id) erhält eine neue Definition. ", "\(id) will receive a new definition. ") +
                 (inspection?.vm.present == true ? l("Das bisherige Bundle und seine Daten werden gelöscht. ", "The existing bundle and its data will be deleted. ") : "") +
                 (declared ? l("Der nächste Stack-Apply legt die VM an.", "The next stack apply will create the VM.") : l("Die neue VM wird aus dem angegebenen Image erstellt.", "The VM will be created from the specified image.")),
                 action: l("Ersetzen", "Replace"), accept: save)

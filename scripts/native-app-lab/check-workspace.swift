@@ -99,39 +99,43 @@ private struct UI {
         }
     }
 
-    private func dismiss(_ button: AXUIElement, sheet: AXUIElement) throws {
-        try press(button) {
-            try ensure("sheet still open or workspace did not regain focus") {
+    private func waitForWorkspace(after sheet: AXUIElement) throws {
+        try ensure("sheet still open or workspace did not regain focus") {
+            attribute(root, kAXFrontmostAttribute) as? Bool == true &&
                 activeSurface == win && find(win, matching: { $0 == sheet }) == nil
-            }
         }
     }
 
-    func answerForget(id: String, folder: URL, confirm: Bool) throws {
+    private func dismiss(_ button: AXUIElement, sheet: AXUIElement) throws {
+        try press(button, dismissesSheet: true) { try waitForWorkspace(after: sheet) }
+    }
+
+    enum ForgetAnswer { case cancel, escape, accept }
+
+    func answerForget(id: String, folder: URL, with answer: ForgetAnswer) throws {
         let dialog = try press(activeControl("dashboard.forget." + id, in: win)) {
             try wait("active forget confirmation for " + folder.path) {
-                guard let surface = activeSurface, surface != win,
+                guard attribute(root, kAXFrontmostAttribute) as? Bool == true,
+                      let surface = activeSurface, surface != win,
                       find(surface, matching: { labels($0).contains("Projekt vergessen?") }) != nil,
                       find(surface, matching: { labels($0).contains { $0.contains(folder.path) } }) != nil else { return nil }
                 return surface
             }
         }
-        let actionID = confirm ? "dashboard.confirm-forget.accept" : "dashboard.confirm-forget.cancel"
-        let title = confirm ? "Vergessen" : "Abbrechen"
-        let button = try wait("\(actionID) (\(title)) in project confirmation") {
-            guard activeSurface == dialog else { return nil }
-            return find(dialog) { item in
-                guard attribute(item, kAXRoleAttribute) as? String == kAXButtonRole,
-                      attribute(item, kAXEnabledAttribute) as? Bool == true else { return false }
-                // NSAlert can assign its own action-button identifiers. Its localized title
-                // is unique inside this project's confirmation, independent of button order.
-                if let id = attribute(item, kAXIdentifierAttribute) as? String, id.hasPrefix("dashboard.confirm-forget.") {
-                    return id == actionID
-                }
-                return [kAXTitleAttribute, kAXDescriptionAttribute].contains { attribute(item, $0) as? String == title }
-            }
+        let accept = answer == .accept
+        let button = try activeControl(accept ? "dashboard.confirm-forget.accept" : "dashboard.confirm-forget.cancel", in: dialog)
+        guard attribute(button, kAXRoleAttribute) as? String == kAXButtonRole,
+              attribute(button, kAXEnabledAttribute) as? Bool == true,
+              labels(button).contains(accept ? "Vergessen" : "Abbrechen"),
+              attribute(root, kAXFrontmostAttribute) as? Bool == true, activeSurface == dialog else {
+            throw Failure("Expected enabled forget action in focused project confirmation")
         }
-        try dismiss(button, sheet: dialog)
+        if answer == .escape {
+            try key(53) // Escape, addressed only to the fixture application.
+            try waitForWorkspace(after: dialog)
+        } else {
+            try dismiss(button, sheet: dialog)
+        }
     }
     func key(_ code: CGKeyCode, flags: CGEventFlags = [], text: String? = nil, systemPicker: Bool = false) throws {
         if systemPicker {
@@ -249,28 +253,42 @@ private func dashboard(_ ui: UI, _ lab: Lab) throws {
         return id
     }
     let recentID = "recent.open." + lab.folder.path
+    guard let domain = ui.app.bundleIdentifier else { throw Failure("Missing fixture preferences domain") }
+    func storedRecentProjects() -> [NSDictionary]? {
+        CFPreferencesAppSynchronize(domain as CFString)
+        let store = CFPreferencesCopyAppValue("vzctl.ui.projects.v1" as CFString, domain as CFString) as? NSDictionary
+        return store?["projects"] as? [NSDictionary]
+    }
     func checkRecentProject() throws {
         try press(ui.activeControl("nav.recent", in: ui.win)) { _ = try node(ui.win, id: recentID) }
         try press(ui.activeControl("workspace.dashboard", in: ui.win)) { try ui.metric("projects", "1") }
     }
     try step("registered project in recent list") { try checkRecentProject() }
-    try step("cancel forgetting picker-project") {
-        let registered = try lab.projects()
-        try ui.answerForget(id: id, folder: lab.folder, confirm: false)
-        try ui.metric("projects", "1")
-        guard try lab.projects() == registered, try Data(contentsOf: yaml) == original else { throw Failure("Cancel changed registry or YAML") }
-        try checkRecentProject()
+    try ensure("Opened folder missing from stored recent projects") {
+        storedRecentProjects()?.first?["path"] as? String == lab.folder.path
+    }
+    guard let recent = storedRecentProjects(), recent.count == 1 else { throw Failure("Expected one recent project") }
+    let registered = try lab.projects()
+    for answer in [UI.ForgetAnswer.cancel, .escape] {
+        try step("cancel forgetting picker-project (\(answer))") {
+            try ui.answerForget(id: id, folder: lab.folder, with: answer)
+            try ui.metric("projects", "1")
+            try checkRecentProject()
+            guard try lab.projects() == registered, storedRecentProjects() == recent,
+                  try Data(contentsOf: yaml) == original else { throw Failure("Cancel changed registry, MRU or YAML") }
+        }
     }
     try step("confirm forgetting picker-project") {
-        try ui.answerForget(id: id, folder: lab.folder, confirm: true)
+        try ui.answerForget(id: id, folder: lab.folder, with: .accept)
         try ui.metric("projects", "0")
         try press(ui.activeControl("nav.recent", in: ui.win)) {
             _ = try ui.text("Keine zuletzt geöffneten Projekte", under: ui.win)
         }
+        try ensure("Confirmed project still in stored recent projects") { storedRecentProjects()?.isEmpty == true }
         guard find(ui.win, matching: { attribute($0, kAXIdentifierAttribute) as? String == recentID }) == nil,
               try lab.projects().isEmpty, try Data(contentsOf: yaml) == original else { throw Failure("Forget left registry/MRU entry or changed YAML") }
     }
-    print("Registry: folder cancel; open; cancel forget; confirm forget removes registry and MRU; YAML byte-identical")
+    print("Registry: cancel button and Escape preserve registration and MRU; confirmed forget removes both; YAML byte-identical throughout")
     try lab.setup("populate")
     try press(ui.activeControl("workspace.dashboard", in: ui.win))
     try ui.key(15, flags: .maskCommand)
