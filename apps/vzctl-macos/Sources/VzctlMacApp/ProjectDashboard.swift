@@ -75,14 +75,13 @@ struct ProjectDashboard: View {
                 do { try await Task.sleep(for: .seconds(15)) } catch { return }
             }
         }
-        .alert(l("Projekt vergessen?", "Forget project?"), isPresented: Binding(
-            get: { pending != nil }, set: { if !$0 { pending = nil } }
-        ), presenting: pending) { project in
-            Button(l("Abbrechen", "Cancel"), role: .cancel) {}
-            Button(l("Vergessen", "Forget"), role: .destructive) { forget(project) }
-        } message: { project in
-            Text(l("„\(project.name)“ aus der Registrierung und den zuletzt geöffneten Projekten entfernen? Der Ordner \(project.path) bleibt erhalten.",
-                   "Remove “\(project.name)” from the registry and recent projects? The folder at \(project.path) will be kept."))
+        .sheet(item: $pending) { project in
+            ConfirmationSheet(
+                id: "dashboard.confirm-forget", title: l("Projekt vergessen?", "Forget project?"),
+                message: l("„\(project.name)“ aus der Registrierung und den zuletzt geöffneten Projekten entfernen? Der Ordner \(project.path) bleibt erhalten.",
+                           "Remove “\(project.name)” from the registry and recent projects? The folder at \(project.path) will be kept."),
+                action: l("Vergessen", "Forget")
+            ) { forget(project) }
         }
     }
 
@@ -105,6 +104,7 @@ struct ProjectDashboard: View {
                     .padding(.horizontal, 12).padding(.vertical, 7)
                     .background(palette.accent, in: RoundedRectangle(cornerRadius: 8))
             }
+            .accessibilityIdentifier("dashboard.open-folder")
             Button(action: create) {
                 Label(l("Projekt anlegen …", "Create project…"), systemImage: "plus")
                     .padding(.horizontal, 12).padding(.vertical, 7)
@@ -206,6 +206,7 @@ struct ProjectDashboard: View {
                                     refreshID: refreshID, openedAt: openedAt, narrow: narrow)
             }
             .buttonStyle(DashboardButtonStyle(radius: 8))
+            .accessibilityIdentifier("dashboard.open." + project.id)
             .help(project.path)
             Button {
                 forgetError = nil
