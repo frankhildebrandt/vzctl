@@ -626,7 +626,7 @@ private func management(_ ui: UI, _ lab: Lab, lifecycleOnly: Bool) throws {
             _ = try named(ui.win, "1.536 MiB")
         }
         try step("replace stopped solo") {
-            try ui.click("vm.manage")
+            _ = try ui.openVMManagement(for: "solo")
             try replaceSolo(ui, lab, running: false)
         }
     }
@@ -686,7 +686,7 @@ private enum WorkspaceSuite: String {
             if suite == .runningReplacement {
                 try step("replace running solo") {
                     try createSolo(ui, lab)
-                    try ui.click("vm.manage")
+                    _ = try ui.openVMManagement(for: "solo")
                     try startSolo(ui, lab)
                     try replaceSolo(ui, lab, running: true)
                 }
