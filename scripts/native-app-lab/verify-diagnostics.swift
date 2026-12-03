@@ -51,7 +51,7 @@ private func type(_ root: AXUIElement, _ name: String, _ value: String, pid: pid
     }
     let app = AXUIElementCreateApplication(pid)
     func targetHasFocus() -> Bool {
-        guard let window = attribute(app, kAXFocusedWindowAttribute), CFEqual(window, root),
+        guard let window = focusedLabWindow(app, pid: pid), CFEqual(window, root),
               let focused = attribute(app, kAXFocusedUIElementAttribute),
               CFGetTypeID(focused) == AXUIElementGetTypeID() else { return false }
         let editor = focused as! AXUIElement
@@ -254,8 +254,8 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
     func focusedWorkspace(_ step: String, matching: (AXUIElement) -> Bool) async throws -> AXUIElement {
         let deadline = ContinuousClock.now.advanced(by: .seconds(8))
         repeat {
-            if focusedApplicationPID() == app.processIdentifier,
-               let focused = attribute(root, kAXFocusedWindowAttribute) as! AXUIElement?,
+            // The shortcuts use postToPid; the hosted runner can have no system-wide focused app.
+            if let focused = focusedLabWindow(root, pid: app.processIdentifier),
                matching(focused) { return focused }
             try await Task.sleep(for: .milliseconds(60))
         } while ContinuousClock.now < deadline
@@ -292,7 +292,10 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
     }
     shortcut(app.processIdentifier, key: 43) // ⌘, once, in the second workspace
     do {
-        let picker = try node(second, id: "settings.language")
+        let settingsWindow = try await focusedWorkspace("Settings in workspace 2 after ⌘,") { window in
+            CFEqual(window, second) && contains(window, "settings.language")
+        }
+        let picker = try node(settingsWindow, id: "settings.language")
         _ = try node(first, id: "workspace.vm.fixture/vm")
         return (second, picker)
     } catch {

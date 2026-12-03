@@ -95,11 +95,16 @@ private struct UI {
         return surface
     }
 
+    // A native sheet belongs to the fixture. The system folder picker may use a remote AX surface.
+    private var activeLabSurface: AXUIElement? {
+        guard let surface = activeSurface, accessibilityPID(of: surface) == app.processIdentifier else { return nil }
+        return surface
+    }
+
     func sheet(containing id: String, above parent: AXUIElement) throws -> AXUIElement {
         do {
             return try wait("active sheet containing " + id) {
-                guard focusedApplicationPID() == app.processIdentifier,
-                      let sheet = activeSurface, sheet != win, sheet != parent,
+                guard let sheet = activeLabSurface, sheet != win, sheet != parent,
                       find(sheet, matching: { attribute($0, kAXIdentifierAttribute) as? String == id }) != nil else { return nil }
                 return sheet
             }
@@ -114,10 +119,10 @@ private struct UI {
     }
 
     func openVMManagement(for id: String) throws -> AXUIElement {
-        // AXPress can open a sheet even while another app has keyboard focus.
         requestLabAppFocus(app, root: root)
-        _ = try wait("fixture in foreground with its original workspace focused") {
-            focusedApplicationPID() == app.processIdentifier && activeSurface == win ? win : nil
+        _ = try wait("focused fixture workspace showing VM " + id) {
+            guard activeLabSurface == win else { return nil }
+            return find(win) { labels($0).contains(id) }
         }
         return try press(activeControl("vm.manage", in: win)) {
             let management = try sheet(containing: "vm.manage.close", above: win)
@@ -157,8 +162,7 @@ private struct UI {
 
     private func waitForWorkspace(after sheet: AXUIElement) throws {
         try ensure("sheet still open or workspace did not regain focus") {
-            attribute(root, kAXFrontmostAttribute) as? Bool == true &&
-                activeSurface == win && find(win, matching: { $0 == sheet }) == nil
+            activeLabSurface == win && find(win, matching: { $0 == sheet }) == nil
         }
     }
 
@@ -171,8 +175,7 @@ private struct UI {
     func answerForget(id: String, folder: URL, with answer: ForgetAnswer) throws {
         let dialog = try press(activeControl("dashboard.forget." + id, in: win)) {
             try wait("active forget confirmation for " + folder.path) {
-                guard attribute(root, kAXFrontmostAttribute) as? Bool == true,
-                      let surface = activeSurface, surface != win,
+                guard let surface = activeLabSurface, surface != win,
                       find(surface, matching: { labels($0).contains("Projekt vergessen?") }) != nil,
                       find(surface, matching: { labels($0).contains { $0.contains(folder.path) } }) != nil else { return nil }
                 return surface
@@ -183,19 +186,22 @@ private struct UI {
         guard attribute(button, kAXRoleAttribute) as? String == kAXButtonRole,
               attribute(button, kAXEnabledAttribute) as? Bool == true,
               labels(button).contains(accept ? "Vergessen" : "Abbrechen"),
-              attribute(root, kAXFrontmostAttribute) as? Bool == true, activeSurface == dialog else {
+              activeLabSurface == dialog else {
             throw Failure("Expected enabled forget action in focused project confirmation")
         }
         if answer == .escape {
-            try key(53) // Escape, addressed only to the fixture application.
+            try key(53, in: dialog) // Escape, addressed only to the fixture application.
             try waitForWorkspace(after: dialog)
         } else {
             try dismiss(button, sheet: dialog)
         }
     }
-    func key(_ code: CGKeyCode, flags: CGEventFlags = [], text: String? = nil, systemPicker: Bool = false) throws {
+    func key(_ code: CGKeyCode, flags: CGEventFlags = [], text: String? = nil,
+             in surface: AXUIElement? = nil, systemPicker: Bool = false) throws {
         if systemPicker {
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { throw Failure("Native folder picker lost focus") }
+        } else if activeLabSurface != (surface ?? win) {
+            throw Failure("Expected the target window or sheet to have focus inside the fixture")
         }
         for down in [true, false] {
             let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
@@ -207,10 +213,10 @@ private struct UI {
             if systemPicker { event?.post(tap: .cghidEventTap) } else { event?.postToPid(app.processIdentifier) }
         }
     }
-    func change(_ label: String, to value: String, in sheet: AXUIElement? = nil) throws {
+    func change(_ label: String, to value: String, in surface: AXUIElement) throws {
         let item = try wait("editor field " + label) {
-            if let sheet, activeSurface != sheet { return nil }
-            return find(sheet ?? root) { field in
+            guard activeLabSurface == surface else { return nil }
+            return find(surface) { field in
                 guard attribute(field, kAXRoleAttribute) as? String == kAXTextFieldRole else { return false }
                 if attribute(field, kAXIdentifierAttribute) as? String == label || labels(field).contains(label) { return true }
                 guard let title = attribute(field, kAXTitleUIElementAttribute) else { return false }
@@ -218,15 +224,15 @@ private struct UI {
             }
         }
         guard AXUIElementSetAttributeValue(item, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else { throw Failure(label) }
-        try key(0, flags: .maskCommand)
+        try key(0, flags: .maskCommand, in: surface)
         // The sealed image path is longer than a single keyboard event's text payload.
         var remaining = value[...]
         while !remaining.isEmpty {
             let part = remaining.prefix(8)
-            try key(0, text: String(part))
+            try key(0, text: String(part), in: surface)
             remaining = remaining[part.endIndex...]
         }
-        try key(48)
+        try key(48, in: surface)
         try ensure("Could not edit " + label) { attribute(item, kAXValueAttribute) as? String == value }
     }
     func openFolder(_ url: URL?) throws {
@@ -421,11 +427,13 @@ private func compareVMRoutes(_ ui: UI, _ lab: Lab) throws {
 private func createSolo(_ ui: UI, _ lab: Lab) throws {
     try press(ui.activeControl("workspace.show-vms", in: ui.win)) { _ = try ui.activeControl("vm.create", in: ui.win) }
     _ = try ui.activeControl("workspace.vm.project-1/solo", in: ui.win)
-    try ui.click("vm.create")
-    try ui.change("vm.editor.name", to: "solo")
-    try ui.change("vm.editor.image", to: lab.image("one"))
-    try ui.change("vm.editor.disk", to: "1")
-    try press(ui.enabled("vm.editor.save"), dismissesSheet: true) {
+    let editor = try press(ui.activeControl("vm.create", in: ui.win)) {
+        try ui.sheet(containing: "vm.editor.name", above: ui.win)
+    }
+    try ui.change("vm.editor.name", to: "solo", in: editor)
+    try ui.change("vm.editor.image", to: lab.image("one"), in: editor)
+    try ui.change("vm.editor.disk", to: "1", in: editor)
+    try press(ui.activeControl("vm.editor.save", in: editor), dismissesSheet: true) {
         _ = try ui.activeControl("vm.manage", in: ui.win)
     }
     try lab.verifySolo("created")
@@ -670,7 +678,7 @@ private enum WorkspaceSuite: String {
         defer { owned.closeAfterError() }
         let root = AXUIElementCreateApplication(app.processIdentifier)
         let win = try wait("focused workspace window with workspace.dashboard") {
-            guard let focused = attribute(root, kAXFocusedWindowAttribute) as! AXUIElement?,
+            guard let focused = focusedLabWindow(root, pid: app.processIdentifier),
                   find(focused, matching: { attribute($0, kAXIdentifierAttribute) as? String == "workspace.dashboard" }) != nil
             else { return nil }
             return focused

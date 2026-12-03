@@ -13,12 +13,23 @@ func attribute(_ node: AXUIElement, _ key: String) -> AnyObject? {
     return value
 }
 
+func accessibilityPID(of element: AXUIElement) -> pid_t? {
+    var pid: pid_t = 0
+    return AXUIElementGetPid(element, &pid) == .success ? pid : nil
+}
+
+func focusedLabWindow(_ root: AXUIElement, pid: pid_t) -> AXUIElement? {
+    guard let value = attribute(root, kAXFocusedWindowAttribute),
+          CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    let window = value as! AXUIElement
+    return accessibilityPID(of: window) == pid ? window : nil
+}
+
 func focusedApplicationPID() -> pid_t? {
     let system = AXUIElementCreateSystemWide()
     guard let focused = attribute(system, kAXFocusedApplicationAttribute),
           CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
-    var pid: pid_t = 0
-    return AXUIElementGetPid(focused as! AXUIElement, &pid) == .success ? pid : nil
+    return accessibilityPID(of: focused as! AXUIElement)
 }
 
 func requestLabAppFocus(_ app: NSRunningApplication, root: AXUIElement) {
