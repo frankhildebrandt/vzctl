@@ -9,13 +9,17 @@ name=$(basename "$stem")
 app=$("$root/scripts/package-macos.sh" --app-path)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-pkgutil --expand-full "$pkg" "$work/pkg"
+(umask 022 && pkgutil --expand-full "$pkg" "$work/pkg")
 payload="$work/pkg/Payload"
 (cd "$(dirname "$pkg")" && shasum -a 256 -c "$name.pkg.sha256" "$name.dmg.sha256" "$name.tar.gz.sha256")
 hdiutil verify "$stem.dmg" >/dev/null
-tar -xzf "$stem.tar.gz" -C "$work"
+tar -xpzf "$stem.tar.gz" -C "$work"
 tar_payload="$work/$name"
 share="$payload/usr/local/share/vzctl"
+for metadata in "$share/VERSION.json" "$tar_payload/VERSION.json"; do
+    mode=$(stat -f '%Lp' "$metadata")
+    [[ $mode == 644 ]] || { echo "$metadata: expected mode 644, found $mode" >&2; exit 1; }
+done
 cmp "$share/VERSION.json" "$tar_payload/VERSION.json"
 cmp "$share/THIRD_PARTY_LICENSES" "$tar_payload/THIRD_PARTY_LICENSES"
 cmp "$share/THIRD_PARTY_LICENSES" "$payload/Applications/vzctl.app/Contents/Resources/THIRD_PARTY_LICENSES"

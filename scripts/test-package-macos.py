@@ -6,6 +6,7 @@ import os
 import pathlib
 import plistlib
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -201,6 +202,7 @@ class PackagingTests(unittest.TestCase):
         result = self.package()
         self.assertEqual(result.returncode, 0, result.stderr)
         payload = self.root / "captured-payload/usr/local"
+        self.assertEqual(stat.S_IMODE((payload / "share/vzctl/VERSION.json").stat().st_mode), 0o644)
         for name in RUST_BINARIES + SWIFT_BINARIES:
             self.assertTrue((payload / f"bin/{name}").is_file(), name)
         for name in ["caddy", "dex", "qemu-img"]:
@@ -213,7 +215,8 @@ class PackagingTests(unittest.TestCase):
             files = [member.name for member in tar]
             self.assertTrue(any(name.endswith("/vzctl-mcp") for name in files))
             self.assertTrue(any(name.endswith("/libexec/caddy/LICENSE") for name in files))
-            self.assertTrue(any(name.endswith("/VERSION.json") for name in files))
+            version_entry = tar.getmember(f"{archive.name.removesuffix('.tar.gz')}/VERSION.json")
+            self.assertEqual(version_entry.mode, 0o644)
         for checksum in (self.project / "dist").glob("*.sha256"):
             artifact = pathlib.Path(str(checksum).removesuffix(".sha256"))
             self.assertEqual(checksum.read_text().split()[0], hashlib.sha256(artifact.read_bytes()).hexdigest())

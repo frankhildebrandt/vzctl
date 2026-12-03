@@ -132,7 +132,7 @@ done
 cp "$root/README.md" "$tar_dir/"
 cp "$root/LICENSE" "$tar_dir/LICENSE"
 cp "$third_party" "$tar_dir/THIRD_PARTY_LICENSES"
-cp "$metadata" "$tar_dir/VERSION.json"
+install -m 0644 "$metadata" "$tar_dir/VERSION.json"
 tar -C "$dist" -czf "$dist/${name}.tar.gz" "$name"
 rm -rf "$tar_dir"
 checksum "${name}.tar.gz"
@@ -151,7 +151,7 @@ for vendor in caddy dex qemu-img; do
 done
 cp "$root/LICENSE" "$pkg_root/usr/local/share/vzctl/LICENSE"
 cp "$third_party" "$pkg_root/usr/local/share/vzctl/THIRD_PARTY_LICENSES"
-cp "$metadata" "$pkg_root/usr/local/share/vzctl/VERSION.json"
+install -m 0644 "$metadata" "$pkg_root/usr/local/share/vzctl/VERSION.json"
 ditto "$app" "$pkg_root/Applications/vzctl.app"
 
 install -m 0755 "$postinstall_src" "$scripts_dir/postinstall"

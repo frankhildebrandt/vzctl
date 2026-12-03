@@ -1012,6 +1012,7 @@ export const deDE = {
   "topo.applyDraft": "Übernimm zuerst die geänderten Firewall-Regeln.",
   "yaml.invalidConfig": "Ungültige hypernetwork.config.yaml: {details}",
   "schema.invalidName": "ungültiger Name",
+  "schema.duplicateDisk": "nur eines der Felder disk und dataDisk angeben",
   "schema.probeUrlInvalid": "Probe-URL muss HTTP(S) sein und darf keine Zugangsdaten enthalten",
   "schema.invalidKubernetesName": "Ungültiger Kubernetes-Ressourcenname",
   "schema.serviceNameMissing": "Dienstname fehlt",
