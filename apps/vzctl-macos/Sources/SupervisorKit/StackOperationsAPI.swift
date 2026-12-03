@@ -45,6 +45,7 @@ public struct StackStatus: Decodable, Sendable {
     public struct Inventory: Decodable, Sendable {
         public let phase: String
         public let items: [ProjectVM]
+        let project, stack_id: String?
     }
 
     public struct Health: Decodable, Sendable {

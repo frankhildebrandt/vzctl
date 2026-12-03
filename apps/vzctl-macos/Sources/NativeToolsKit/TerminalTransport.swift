@@ -1,3 +1,4 @@
+import SupervisorKit
 import Foundation
 import Network
 
@@ -21,12 +22,6 @@ public enum TerminalMode: Equatable, Sendable {
         case .container(let id): ["docker", "exec", "-it", id.value, "/bin/sh"]
         }
     }
-}
-
-private struct TerminalError: LocalizedError {
-    let message: String
-    init(_ message: String) { self.message = message }
-    var errorDescription: String? { message }
 }
 
 // Network.framework owns asynchronous socket I/O. Only bounded chunks and
@@ -100,11 +95,11 @@ final class TerminalTransport {
             let header = try await Self.exact(wire, 5)
             let type = header[0]
             let length = header.withUnsafeBytes { Int(UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 1, as: UInt32.self))) }
-            guard length <= 1_048_576 else { throw TerminalError("Der TTY-Frame ist zu groß.") }
+            guard length <= 1_048_576 else { throw NativeMessage("Der TTY-Frame ist zu groß.", "The TTY frame is too large.") }
             if type == 0x05 && length == 4 {
                 return try await Self.exact(wire, 4).withUnsafeBytes { Int32(littleEndian: $0.loadUnaligned(as: Int32.self)) }
             }
-            guard type == 0x02 else { throw TerminalError("Der Helper lieferte einen ungültigen TTY-Frame.") }
+            guard type == 0x02 else { throw NativeMessage("Der Helper lieferte einen ungültigen TTY-Frame.", "The helper returned an invalid TTY frame.") }
             var remaining = length
             while remaining > 0 {
                 guard let bytes = try await Self.read(wire, max: min(4096, remaining)) else { throw Self.disconnected }
@@ -117,7 +112,7 @@ final class TerminalTransport {
     func write(_ bytes: Data) throws {
         guard !closed else { return }
         guard unsentBytes + bytes.count <= 1_048_576 else {
-            throw TerminalError("Der Helper nimmt keine weiteren Eingaben an.")
+            throw NativeMessage("Der Helper nimmt keine weiteren Eingaben an.", "The helper is not accepting further input.")
         }
         unsentBytes += bytes.count
         if let stream, writable { send(bytes, to: stream) }
@@ -187,7 +182,7 @@ final class TerminalTransport {
         while let chunk = try await Self.read(rpc, max: 4096) {
             let end = chunk.firstIndex(of: 10)
             response.append(contentsOf: chunk[..<(end ?? chunk.endIndex)])
-            guard response.count <= 65536 else { throw TerminalError("Die Supervisor-Antwort ist zu groß.") }
+            guard response.count <= 65536 else { throw NativeMessage("Die Supervisor-Antwort ist zu groß.", "The supervisor response is too large.") }
             if end != nil { break }
         }
         struct Reply: Decodable {
@@ -199,20 +194,20 @@ final class TerminalTransport {
             let error: Failure?
         }
         guard let reply = try? JSONDecoder().decode(Reply.self, from: response),
-              reply.jsonrpc == "2.0", reply.id == 1 else { throw TerminalError("Ungültige Antwort auf vm.exec_tty.") }
-        if let error = reply.error { throw TerminalError(error.message) }
+              reply.jsonrpc == "2.0", reply.id == 1 else { throw NativeMessage("Ungültige Antwort auf vm.exec_tty.", "Invalid response to vm.exec_tty.") }
+        if let error = reply.error { throw NativeMessage(verbatim: error.message) }
         let helpers = state.appendingPathComponent("helpers", isDirectory: true).standardizedFileURL
         guard let path = reply.result?.socket, path.hasPrefix("/"),
               URL(fileURLWithPath: path).deletingLastPathComponent().standardizedFileURL.path == helpers.path,
-              !path.split(separator: "/").contains("..") else { throw TerminalError("Ungültiger TTY-Socket des Helpers.") }
+              !path.split(separator: "/").contains("..") else { throw NativeMessage("Ungültiger TTY-Socket des Helpers.", "The helper returned an invalid TTY socket.") }
         return path
     }
 
-    private static let disconnected = TerminalError("Die TTY-Verbindung wurde vor dem Exitstatus getrennt.")
+    private static let disconnected = NativeMessage("Die TTY-Verbindung wurde vor dem Exitstatus getrennt.", "The TTY disconnected before receiving an exit status.")
 
     private static func socket(_ path: String) throws -> NWConnection {
         guard !path.utf8.contains(0), path.utf8.count < MemoryLayout.size(ofValue: sockaddr_un().sun_path)
-        else { throw TerminalError("Der lokale Socketpfad ist ungültig oder zu lang.") }
+        else { throw NativeMessage("Der lokale Socketpfad ist ungültig oder zu lang.", "The local socket path is invalid or too long.") }
         let connection = NWConnection(to: .unix(path: path), using: .tcp)
         connection.stateUpdateHandler = { [weak connection] state in
             if case .waiting = state { connection?.cancel() }

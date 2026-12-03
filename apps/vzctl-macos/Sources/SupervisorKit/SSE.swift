@@ -20,10 +20,15 @@ extension SupervisorClient {
             try Task.checkCancellation()
             do {
                 let stream = try transport.bytes(path: path)
-                defer { stream.cancel() }
-                try await withTaskCancellationHandler {
-                    try await consume(stream.chunks, onSnapshot: onSnapshot, onEvent: onEvent)
-                } onCancel: { stream.cancel() }
+                do {
+                    try await withTaskCancellationHandler {
+                        try await consume(stream.chunks, onSnapshot: onSnapshot, onEvent: onEvent)
+                    } onCancel: { stream.cancel() }
+                } catch {
+                    await stream.close()
+                    throw error
+                }
+                await stream.close()
                 return
             } catch let failure as CallbackFailure {
                 throw failure.cause

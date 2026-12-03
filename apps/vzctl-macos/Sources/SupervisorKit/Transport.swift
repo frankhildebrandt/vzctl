@@ -27,7 +27,7 @@ public enum SupervisorTransportError: Error, LocalizedError, Equatable, Sendable
     }
 }
 
-public struct SupervisorEndpoint: Sendable {
+public struct SupervisorEndpoint: Hashable, Sendable {
     fileprivate let origin: String
     fileprivate let socketPath: String?
     fileprivate let tokenFile: URL?
@@ -103,10 +103,19 @@ private typealias StreamContinuation = AsyncThrowingStream<Data, Error>.Continua
 internal struct HTTPByteStream: Sendable {
     let chunks: AsyncThrowingStream<Data, Error>
     fileprivate let transfer: Transfer
+    fileprivate let worker: DispatchGroup
 
     // Call on early success/throw, even when the iterator is no longer waiting
     // in next(). A quiet supervisor may otherwise retain the connection.
     func cancel() { transfer.cancel() }
+
+    func close() async {
+        cancel()
+        // A cancelled iterator can return before libcurl has closed the socket.
+        await withCheckedContinuation { completed in
+            worker.notify(queue: .global()) { completed.resume() }
+        }
+    }
 }
 
 // libcurl invokes these callbacks serially on the transfer's worker queue.
@@ -178,17 +187,17 @@ internal struct HTTPTransport: Sendable {
 
     func bytes(path: String) throws -> HTTPByteStream {
         let transfer = try Transfer()
-        let chunks = AsyncThrowingStream<Data, Error>(bufferingPolicy: .bufferingOldest(64)) { continuation in
-            continuation.onTermination = { _ in transfer.cancel() }
-            DispatchQueue.global(qos: .userInitiated).async {
-                do {
-                    _ = try perform(transfer, method: "GET", path: path, body: nil,
-                                    contentType: nil, stream: continuation)
-                    continuation.finish()
-                } catch { continuation.finish(throwing: error) }
-            }
+        let (chunks, continuation) = AsyncThrowingStream<Data, Error>.makeStream(bufferingPolicy: .bufferingOldest(64))
+        continuation.onTermination = { _ in transfer.cancel() }
+        let worker = DispatchGroup()
+        DispatchQueue.global(qos: .userInitiated).async(group: worker) {
+            do {
+                _ = try perform(transfer, method: "GET", path: path, body: nil,
+                                contentType: nil, stream: continuation)
+                continuation.finish()
+            } catch { continuation.finish(throwing: error) }
         }
-        return HTTPByteStream(chunks: chunks, transfer: transfer)
+        return HTTPByteStream(chunks: chunks, transfer: transfer, worker: worker)
     }
 
     private func perform(_ transfer: Transfer, method: String, path: String, body: Data?,

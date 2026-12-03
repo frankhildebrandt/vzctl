@@ -1,0 +1,117 @@
+import AppKit
+import SwiftUI
+import SupervisorKit
+import Testing
+@testable import VzctlMacApp
+
+private struct RenderFailure: LocalizedError {
+    let reason: String
+    init(_ reason: String) { self.reason = reason }
+    var errorDescription: String? { reason }
+}
+
+/// The real SwiftUI .task and native List/ScrollView require an attached host.
+/// A deferred, unordered NSWindow provides layout without appearing on screen.
+@MainActor private func render(_ content: some View, appearance: NativeTheme, width: CGFloat,
+                               height: CGFloat, file: URL, logicalCopy: URL? = nil) async throws {
+    let size = CGSize(width: width, height: height)
+    let appKitTheme = try #require(NSAppearance(named: appearance == .dark ? .darkAqua : .aqua))
+    let previous = NSApplication.shared.appearance
+    NSApplication.shared.appearance = appKitTheme
+    defer { NSApplication.shared.appearance = previous }
+    let view = content
+        .workspaceAppearance(appearance)
+        .environment(\.language, .deDE)
+        .environment(\.controlActiveState, .key)
+        .environment(\.locale, Locale(identifier: "de_DE"))
+        .environment(\.colorScheme, appearance == .dark ? .dark : .light)
+        .frame(width: width, height: height)
+    let host = NSHostingView(rootView: view)
+    let rect = CGRect(origin: .zero, size: size)
+    let window = NSWindow(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    window.appearance = appKitTheme
+    host.appearance = appKitTheme
+    window.contentView = host
+    defer { window.contentView = nil; window.close() }
+    host.frame = rect
+    host.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(500))
+    host.layoutSubtreeIfNeeded()
+    host.displayIfNeeded()
+    guard !window.isVisible, !window.isKeyWindow, host.bounds.size == size,
+          let pixels = host.bitmapImageRepForCachingDisplay(in: rect) else { throw RenderFailure("Offscreen layout failed") }
+    func write(_ rep: NSBitmapImageRep, to url: URL) throws {
+        appKitTheme.performAsCurrentDrawingAppearance { host.cacheDisplay(in: rect, to: rep) }
+        guard let png = rep.representation(using: .png, properties: [:]) else { throw RenderFailure("Could not encode PNG") }
+        try png.write(to: url, options: .atomic)
+    }
+    try write(pixels, to: file)
+    if let logicalCopy {
+        let rep = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(width), pixelsHigh: Int(height),
+                                               bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                               colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        rep.size = size
+        try write(rep, to: logicalCopy)
+    }
+}
+
+/// The same sidebar and detail hierarchy used by the workspace, without
+/// window-level actions, title bar or permission prompts.
+@MainActor private func workspace(_ page: WorkspacePage, model: ProjectWindowModel,
+                                  detail: some View) -> some View {
+    NavigationSplitView {
+        WorkspaceSidebar(model: model, page: page, saving: false, navigate: { _, _ in })
+            .navigationSplitViewColumnWidth(min: 185, ideal: 225, max: 300)
+    } detail: {
+        detail.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+@MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["VZCTL_DESIGN_PREVIEW_OUTPUT"] != nil))
+func exportWorkspaceDesignPreviews() async throws {
+    let env = ProcessInfo.processInfo.environment
+    guard let state = env["VZCTL_DESIGN_PREVIEW_STATE"], state.hasPrefix("/private/tmp/vz-preview-"),
+          let path = env["VZCTL_DESIGN_PREVIEW_OUTPUT"] else { throw RenderFailure("Run scripts/native-app-lab/render-design.py") }
+    let output = URL(fileURLWithPath: path, isDirectory: true)
+    let client = SupervisorClient(endpoint: try .resolve(environment: ["VZCTL_API_LISTEN": "unix:" + state + "/api.sock",
+                                                                      "VZCTL_STATE_DIR": state]))
+    let inventory = ProjectWindowModel(api: client)
+    inventory.start(loadVMs: false)
+    defer { inventory.close() }
+    let store = ProjectOperationStore()
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while inventory.projects.count != 4 {
+        guard ContinuousClock.now < deadline else { throw RenderFailure("The fixture registry did not load.") }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    let project = try #require(inventory.projects.first { $0.id == "edge-dmz" })
+    let selected = ProjectWindowModel(api: client)
+    selected.start(loadVMs: false)
+    selected.selectProject(project, loadVMs: false)
+    defer { selected.close() }
+    let job = store.operations(for: project, client: client)
+    for project in inventory.projects {
+        await store.operations(for: project, client: client).refreshStatus()
+    }
+    while job.job?.progress?.percent != 68 {
+        guard ContinuousClock.now < deadline else { throw RenderFailure("The running fixture job did not load.") }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(job.job?.log.count == 4)
+    for theme in [NativeTheme.light, .dark] {
+        for width in [CGFloat(1100), 725] {
+            let suffix = theme.rawValue + (width == 725 ? "-narrow" : "") + ".png"
+            let dashboard = ProjectDashboard(model: inventory, operations: store, client: client, refreshID: 0,
+                                            create: {}, open: {}, select: { _ in }, showVMs: {}, showNetworks: {},
+                                            showImages: {}, didForget: { _ in })
+            try await render(workspace(.dashboard, model: inventory, detail: dashboard), appearance: theme, width: width, height: 730,
+                             file: output.appending(path: "dashboard-" + suffix),
+                             logicalCopy: width == 1100 && theme == .light ? output.appending(path: "dashboard-light-1100.png") : nil)
+            let operations = ProjectOperationsView(model: job, refreshID: 0)
+            try await render(workspace(.project(project.id), model: selected, detail: operations), appearance: theme,
+                             width: width, height: 730, file: output.appending(path: "operations-" + suffix),
+                             logicalCopy: width == 1100 && theme == .dark ? output.appending(path: "operations-dark-1100.png") : nil)
+        }
+    }
+}

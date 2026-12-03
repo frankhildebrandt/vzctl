@@ -42,7 +42,7 @@ private func bundle(journal: String = "null", lease: String = "null") -> String 
     try await until { operations.job?.progress?.percent == 30 }
     let other = SupervisorProject(id: "other", path: "/lab/other", name: "demo")
     #expect(store.operations(for: other, client: client).jobID == nil)
-    try await until { operations.operationError?.contains("unterbrochen") == true }
+    try await until { operations.operationError?.text(.deDE).contains("unterbrochen") == true }
     let reopened = store.operations(for: project, client: client)
     #expect(reopened === operations && reopened.jobID == "active/1" && reopened.job?.log == ["phase 1"])
     returning.withLock { $0 = true }
@@ -65,7 +65,8 @@ func ambiguousStartAndLostJobKeepRecoveryReadOnly(lostJob: Bool) async throws {
     try await until { !operations.busy }
     await operations.refreshStatus()
     #expect(operations.jobID == (lostJob ? "gone" : nil))
-    #expect(operations.operationError?.contains(lostJob ? "nicht mehr vorhanden" : "unbestätigt") == true)
+    #expect(operations.operationError?.text(.deDE).contains(lostJob ? "nicht mehr vorhanden" : "unbestätigt") == true)
+    #expect(operations.operationError?.text(.enUS).contains(lostJob ? "no longer has" : "not confirmed") == true)
     #expect(fixture.requests.filter { $0.method == "POST" }.count == 1)
 }
 
@@ -103,7 +104,7 @@ func ambiguousStartAndLostJobKeepRecoveryReadOnly(lostJob: Bool) async throws {
     operations.submit(.resume, journalID: "journal-23")
     try await until { !operations.busy }
     #expect(!operations.allows(.resume) && operations.allows(.abort))
-    #expect(operations.operationError?.contains("desired config changed") == true)
+    #expect(operations.operationError?.text(.deDE).contains("desired config changed") == true)
     operations.submit(.abort, journalID: "journal-23")
     try await until { !operations.busy }
     let posts = fixture.requests.filter { $0.method == "POST" }

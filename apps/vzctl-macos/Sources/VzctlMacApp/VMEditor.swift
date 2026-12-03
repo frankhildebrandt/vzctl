@@ -1,36 +1,17 @@
 import SupervisorKit
 import SwiftUI
 
-struct VMConfirmation: View {
-    let title: String
-    let message: String
-    let action: String
-    let accept: () -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(title).font(.headline)
-            Text(message).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Spacer()
-                Button("Abbrechen") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                    .accessibilityIdentifier("vm.confirm.cancel")
-                Button(action, role: .destructive) { dismiss(); accept() }
-                    .accessibilityIdentifier("vm.confirm.accept")
-            }
-        }
-        .padding(20)
-        .frame(width: 380)
-    }
-}
-
 enum VMEditorMode: String, Identifiable {
-    case create = "VM erstellen"
-    case resources = "Ressourcen ändern"
-    case replace = "VM ersetzen"
-    case mount = "Mount hinzufügen"
+    case create, resources, replace, mount
+
+    func label(_ l: NativeLanguage) -> String {
+        switch self {
+        case .create: l("VM erstellen", "Create VM")
+        case .resources: l("Ressourcen ändern", "Change resources")
+        case .replace: l("VM ersetzen", "Replace VM")
+        case .mount: l("Mount hinzufügen", "Add mount")
+        }
+    }
     var id: Self { self }
 
     var action: VMEditAction {
@@ -44,6 +25,7 @@ enum VMEditorMode: String, Identifiable {
 }
 
 struct VMEditor: View {
+    @Environment(\.language) private var l
     let mode: VMEditorMode
     let vmID: String?
     let stack: VMStack?
@@ -65,7 +47,7 @@ struct VMEditor: View {
     @State private var readOnly = false
     @State private var confirming = false
     @State private var busy = false
-    @State private var error: String?
+    @State private var error: NativeMessage?
 
     private var declaration: VMDeclaration? {
         vmID.flatMap { stack?.config.vms[String($0.split(separator: "/").last ?? "")] }
@@ -86,62 +68,63 @@ struct VMEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(mode.rawValue).font(.title2.bold())
+            Text(mode.label(l)).font(.title2.bold())
             if let vmID { Text(vmID).font(.headline.monospaced()) }
-            if declared { Text("Projektdatei · hypernetwork.config.yaml").foregroundStyle(.secondary) }
+            if declared { Text(l("Projektdatei · hypernetwork.config.yaml", "Project file · hypernetwork.config.yaml")).foregroundStyle(.secondary) }
             Form {
                 if mode == .create {
-                    TextField("VM-Name", text: $key).accessibilityIdentifier("vm.editor.name")
-                    if let stack { LabeledContent("Projekt", value: stack.config.project) }
-                    else { TextField("Projekt (optional)", text: $project) }
+                    TextField(l("VM-Name", "VM name"), text: $key).accessibilityIdentifier("vm.editor.name")
+                    if let stack { LabeledContent(l("Projekt", "Project"), value: stack.config.project) }
+                    else { TextField(l("Projekt (optional)", "Project (optional)"), text: $project) }
                 }
                 if mode == .mount {
                     if declared {
-                        Picker("Projekt-Volume", selection: $source) {
-                            Text("Volume wählen").tag("")
+                        Picker(l("Projekt-Volume", "Project volume"), selection: $source) {
+                            Text(l("Volume wählen", "Choose a volume")).tag("")
                             ForEach((stack?.config.volumes.keys.sorted() ?? []), id: \.self) { Text($0).tag($0) }
                         }
                         if stack?.config.volumes.isEmpty == true {
-                            Text("Zuerst ein Volume unter spec.volumes im Projekt anlegen.")
+                            Text(l("Zuerst ein Volume unter spec.volumes im Projekt anlegen.", "First add a volume under spec.volumes in the project."))
                         }
                     } else {
-                        TextField("Host-Verzeichnis", text: $source, prompt: Text("/Pfad/zum/Ordner"))
+                        TextField(l("Host-Verzeichnis", "Host directory"), text: $source, prompt: Text(l("/Pfad/zum/Ordner", "/path/to/folder")))
                         TextField("Tag (optional)", text: $tag)
                     }
-                    TextField("Ziel im Gast", text: $target, prompt: Text("/mnt/daten")).accessibilityIdentifier("vm.editor.target")
-                    Toggle("Schreibgeschützt", isOn: $readOnly)
+                    TextField(l("Ziel im Gast", "Guest mount point"), text: $target, prompt: Text(l("/mnt/daten", "/mnt/data"))).accessibilityIdentifier("vm.editor.target")
+                    MountReadOnlyCheckbox(isOn: $readOnly)
                 } else {
                     if mode != .resources {
                         if declared {
-                            Picker("Image im Projekt", selection: $image) {
+                            Picker(l("Image im Projekt", "Project image"), selection: $image) {
                                 ForEach(stack?.config.images ?? [], id: \.self) { Text($0).tag($0) }
                             }
                         } else {
-                            TextField("Versiegeltes Image", text: $image, prompt: Text("Alias oder Dateipfad"))
+                            TextField(l("Versiegeltes Image", "Sealed image"), text: $image, prompt: Text(l("Alias oder Dateipfad", "Alias or file path")))
                         }
-                        TextField(declared ? "Disk-Größe (z. B. 8G)" : "Disk-Größe (GiB)", text: $disk)
+                        TextField(declared ? l("Disk-Größe (z. B. 8G)", "Disk size (e.g. 8G)") : l("Disk-Größe (GiB)", "Disk size (GiB)"), text: $disk)
                     }
                     TextField("vCPUs", text: $cpus).accessibilityIdentifier("vm.editor.cpus")
-                    TextField("Arbeitsspeicher (MiB oder Größe)", text: $memory)
+                    TextField(l("Arbeitsspeicher (MiB oder Größe)", "Memory (MiB or size)"), text: $memory)
+                        .accessibilityIdentifier("vm.editor.memory")
                     if mode == .create || (mode == .replace && !declared) {
                         if declared {
-                            Picker("Netzwerk", selection: $network) {
+                            Picker(l("Netzwerk", "Network"), selection: $network) {
                                 ForEach(stack?.config.networks ?? [], id: \.self) { Text($0).tag($0) }
                             }
                         } else {
-                            TextField("Netzwerk (optional)", text: $network)
-                            SecureField("Root-Passwort (optional)", text: $password)
+                            TextField(l("Netzwerk (optional)", "Network (optional)"), text: $network)
+                            SecureField(l("Root-Passwort (optional)", "Root password (optional)"), text: $password)
                         }
-                        TextField("Rollen (kommagetrennt)", text: $roles, prompt: Text("docker, router"))
+                        TextField(l("Rollen (kommagetrennt)", "Roles (comma-separated)"), text: $roles, prompt: Text("docker, router"))
                     }
                 }
             }
             .formStyle(.grouped)
-            if let error { Label(error, systemImage: "exclamationmark.triangle").textSelection(.enabled) }
+            if let error { Label(error.text(l), systemImage: "exclamationmark.triangle").textSelection(.enabled) }
             HStack {
                 Spacer()
-                Button("Abbrechen") { dismiss() }.keyboardShortcut(.cancelAction).accessibilityIdentifier("vm.editor.cancel")
-                Button(mode == .resources ? "Speichern" : mode.rawValue) {
+                Button(l("Abbrechen", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction).accessibilityIdentifier("vm.editor.cancel")
+                Button(mode == .resources ? l("Speichern", "Save") : mode.label(l)) {
                     if mode == .replace { confirming = true } else { save() }
                 }
                 .keyboardShortcut(.defaultAction)
@@ -164,10 +147,10 @@ struct VMEditor: View {
             roles = inspection?.roles.joined(separator: ", ") ?? ""
         }
         .sheet(isPresented: $confirming) {
-            VMConfirmation(title: "VM ersetzen?", message: "\(id) erhält eine neue Definition. " +
-                (inspection?.vm.present == true ? "Das bisherige Bundle und seine Daten werden gelöscht. " : "") +
-                (declared ? "Der nächste Stack-Apply legt die VM an." : "Die neue VM wird aus dem angegebenen Image erstellt."),
-                action: "Ersetzen", accept: save)
+            ConfirmationSheet(id: "vm.confirm", title: l("VM ersetzen?", "Replace VM?"), message: l("\(id) erhält eine neue Definition. ", "\(id) will receive a new definition. ") +
+                (inspection?.vm.present == true ? l("Das bisherige Bundle und seine Daten werden gelöscht. ", "The existing bundle and its data will be deleted. ") : "") +
+                (declared ? l("Der nächste Stack-Apply legt die VM an.", "The next stack apply will create the VM.") : l("Die neue VM wird aus dem angegebenen Image erstellt.", "The VM will be created from the specified image.")),
+                action: l("Ersetzen", "Replace"), accept: save)
         }
     }
 
@@ -191,7 +174,7 @@ struct VMEditor: View {
                 values.roles = roles.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
                 values.rootPassword = password.isEmpty ? nil : password
                 if !declared, project.isEmpty, !id.contains("/"), values.roles?.contains("docker") == true {
-                    error = "Die Docker-Rolle benötigt ein Projekt."
+                    error = NativeMessage("Die Docker-Rolle benötigt ein Projekt.", "The Docker role requires a project.")
                     return
                 }
             }
@@ -201,7 +184,18 @@ struct VMEditor: View {
         Task {
             defer { busy = false }
             do { try await submit(id, values); dismiss() }
-            catch { self.error = error.localizedDescription }
+            catch { self.error = NativeMessage(error) }
         }
+    }
+}
+
+struct MountReadOnlyCheckbox: View {
+    @Environment(\.language) private var l
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Toggle(l("Schreibgeschützt", "Read-only"), isOn: $isOn)
+            .toggleStyle(.checkbox)
+            .accessibilityIdentifier("vm.editor.read-only")
     }
 }

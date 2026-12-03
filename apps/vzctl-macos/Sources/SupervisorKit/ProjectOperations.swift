@@ -22,17 +22,19 @@ public final class ProjectOperationStore {
 public final class ProjectOperations {
     public let project: SupervisorProject
     public private(set) var status: StackStatus?
-    public private(set) var statusError: String?
+    public private(set) var statusError: NativeMessage?
     public private(set) var jobID: String?
     public private(set) var job: SupervisorJob?
     public private(set) var operation: StackOperation?
-    public private(set) var operationError: String?
+    public private(set) var operationError: NativeMessage?
     public private(set) var busy = false
     public private(set) var statusIsCurrent = false
     private var changedConfigJournalID: String?
     private let client: any StackOperationsAPI
     private let pollInterval: Duration
     @ObservationIgnored private var statusRevision = 0
+    @ObservationIgnored private var publishedRevision = 0
+    @ObservationIgnored private var jobUpdates: SupervisorEventSubscription?
 
     public init(project: SupervisorProject, client: any StackOperationsAPI, pollInterval: Duration = .seconds(1)) {
         self.project = project
@@ -45,15 +47,39 @@ public final class ProjectOperations {
         let revision = statusRevision
         do {
             let snapshot = try await client.stackStatus(project.id)
-            guard !Task.isCancelled, revision == statusRevision else { return }
+            guard !Task.isCancelled, revision > publishedRevision else { return }
+            publishedRevision = revision
             status = snapshot
             statusError = nil
             statusIsCurrent = true
             discover(snapshot)
         } catch {
-            guard !Task.isCancelled, revision == statusRevision else { return }
-            statusError = error.localizedDescription
+            guard !Task.isCancelled, revision > publishedRevision else { return }
+            publishedRevision = revision
+            statusError = NativeMessage(error)
             statusIsCurrent = false
+        }
+    }
+
+    /// The view's task owns this subscription. An accepted job keeps its existing
+    /// read-only monitor when the user leaves the page.
+    public func watchStatus(interval: Duration = .seconds(5)) async {
+        guard !Task.isCancelled else { return }
+        let updates = (client as? SupervisorClient)?.subscribeEvents { [weak self] change in
+            guard let self else { return false }
+            if change.type == .vmState, let namespace = status?.inventory?.project, let id = change.data.vm_id {
+                return id.hasPrefix(namespace + "/") || status?.inventory?.items.contains { $0.id == id } == true
+            }
+            if let stack = change.data.stack_id, let current = status?.inventory?.stack_id { return stack == current }
+            // A step can arrive without stack_id, including after a missed start.
+            // Only our project's status and already accepted job may be read.
+            return true
+        } ?? SupervisorEventSubscription()
+        defer { updates.cancel() }
+        while !Task.isCancelled {
+            jobUpdates?.signal()
+            await refreshStatus()
+            await updates.waitForRefresh(upTo: interval)
         }
     }
 
@@ -92,6 +118,7 @@ public final class ProjectOperations {
             do {
                 let latest = try await client.stackStatus(project.id)
                 statusRevision += 1
+                publishedRevision = statusRevision
                 status = latest
                 statusIsCurrent = true
                 statusError = nil
@@ -101,14 +128,14 @@ public final class ProjectOperations {
                     return
                 }
                 guard permits(action, recovery: latest.recovery), journalID == latest.recovery?.journal?.id else {
-                    operationError = "Journal oder Lease hat sich geändert. Bitte den aktuellen Vorgang prüfen."
+                    operationError = NativeMessage("Journal oder Lease hat sich geändert. Bitte den aktuellen Vorgang prüfen.", "The journal or lease changed. Check the current operation.")
                     busy = false
                     return
                 }
             } catch {
-                operationError = "Auftrag nicht gesendet. " + error.localizedDescription
+                operationError = NativeMessage("Auftrag nicht gesendet.", "Job was not submitted.")
                 statusIsCurrent = false
-                statusError = error.localizedDescription
+                statusError = NativeMessage(error)
                 busy = false
                 return
             }
@@ -118,9 +145,9 @@ public final class ProjectOperations {
                 await follow(id, journalID: journalID)
             } catch {
                 if let failure = error as? SupervisorAPIError, (400..<500).contains(failure.status) {
-                    operationError = failure.localizedDescription
+                    operationError = NativeMessage(failure)
                 } else {
-                    operationError = "Auftrag unbestätigt. Bitte Journal und Lease prüfen. " + error.localizedDescription
+                    operationError = NativeMessage("Auftrag unbestätigt. Bitte Journal und Lease prüfen.", "Job submission was not confirmed. Check the journal and lease.").appending(NativeMessage(error))
                 }
             }
             await finishMonitoring()
@@ -153,30 +180,35 @@ public final class ProjectOperations {
     }
 
     private func follow(_ id: String, journalID: String?, expectedKind: String? = nil) async {
+        let updates = SupervisorEventSubscription()
+        jobUpdates = updates
+        defer { jobUpdates = nil; updates.cancel() }
         while true {
             do {
                 let current = try await client.job(id)
                 if let expectedKind, current.kind != expectedKind {
-                    operationError = "Der Auftrag gehört nicht zum erwarteten Stack-Vorgang."
+                    operationError = NativeMessage("Der Auftrag gehört nicht zum erwarteten Stack-Vorgang.",
+                                                   "The job does not belong to the expected stack operation.")
                     return
                 }
                 job = current
                 operationError = nil
                 switch current.status {
                 case .failed:
-                    operationError = current.error ?? "Der Supervisor meldet einen fehlgeschlagenen Auftrag."
+                    operationError = current.error.map(NativeMessage.init(verbatim:)) ?? NativeMessage("Der Supervisor meldet einen fehlgeschlagenen Auftrag.", "The supervisor reported that the job failed.")
                     if current.error?.contains("desired config changed") == true { changedConfigJournalID = journalID }
                     return
                 case .succeeded: return
                 case .queued, .running: break
                 }
             } catch let error as SupervisorAPIError where error.status == 404 {
-                operationError = "Job beim Supervisor nicht mehr vorhanden. Bitte Journal und Lease prüfen."
+                operationError = NativeMessage("Job beim Supervisor nicht mehr vorhanden. Bitte Journal und Lease prüfen.", "The supervisor no longer has this job. Check the journal and lease.")
                 return
             } catch {
-                operationError = "Jobstatus unterbrochen. " + error.localizedDescription
+                operationError = NativeMessage("Jobstatus unterbrochen.", "Job status updates interrupted.").appending(NativeMessage(error))
             }
-            do { try await Task.sleep(for: pollInterval) } catch { return }
+            await updates.waitForRefresh(upTo: pollInterval)
+            if Task.isCancelled { return }
         }
     }
 }

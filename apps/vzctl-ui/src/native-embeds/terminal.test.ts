@@ -24,9 +24,18 @@ test("xterm forwards UTF-8 paste and binary data in order before detaching", asy
   const packets: { type: string; payload: { bytes?: number[] } }[] = [];
   Object.assign(window, {
     vzctlEmbed: context,
+    vzctlLocale: "deDE",
     webkit: { messageHandlers: { vzctlEmbed: { postMessage: (packet: typeof packets[number]) => packets.push(packet) } } },
   });
   await import("./terminal");
+  const detach = document.getElementById("detach")!;
+  const receive = (window as Window & { vzctlReceive?: (m: unknown) => void }).vzctlReceive!;
+  expect(detach.textContent).toBe("Trennen");
+  receive({ ...context, sessionID: "other", type: "ui.locale", payload: { locale: "enUS" } });
+  expect(detach.textContent).toBe("Trennen");
+  receive({ ...context, type: "ui.locale", payload: { locale: "enUS" } });
+  expect(detach.textContent).toBe("Detach");
+  expect(document.documentElement.lang).toBe("en");
   const paste = "a".repeat(4095) + "€";
   xterm.text(paste + "\x10");
   xterm.binary("\xff\x00\x11");

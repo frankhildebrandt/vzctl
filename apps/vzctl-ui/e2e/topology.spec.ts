@@ -11,8 +11,8 @@ async function seedProject(page: Page) {
   await page.evaluate(async (path) => {
     const { useSettingsStore } = await import("/src/store/settingsStore.ts");
     useSettingsStore.getState().setLocale("enUS");
-    const { createProjectFlexible, saveProjectFlexible } = await import("/src/features/persistence/projectIo.ts");
-    const { env, diagram } = await createProjectFlexible(path, "topology");
+    const { createProjectFlexible } = await import("/src/features/persistence/projectIo.ts");
+    const { env, diagram, save } = await createProjectFlexible(path, "topology");
     env.spec.networks.external = { ...env.spec.networks.lan, cidr: "10.90.0.0/24" };
     const vm = { from: "ubuntu-base", clone: "linked" as const, disk: "12G", roles: [], dependsOn: [], requires: [], ports: [], mounts: [] };
     env.spec.vms = {
@@ -20,7 +20,7 @@ async function seedProject(page: Page) {
       home: { ...vm, networks: [{ name: "lan", ip: "10.80.0.10" }] },
       external: { ...vm, networks: [{ name: "external", ip: "10.90.0.10" }] },
     };
-    await saveProjectFlexible(path, env, diagram);
+    await save(env, diagram);
   }, projectPath);
 }
 

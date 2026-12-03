@@ -300,6 +300,7 @@ fn maybe_elevate_privileged_dns(
                 status: 200,
                 body,
                 content_type: Some("application/json".into()),
+                etag: None,
             })
         }
         Err(error) => Err(format!(

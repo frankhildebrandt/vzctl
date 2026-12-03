@@ -32,6 +32,7 @@ struct HostSettingsView: View {
 
 struct UplinkEditor: View {
     let scope: UplinkScope
+    var client: SupervisorClient? = nil
     @Environment(\.language) private var l
     @Environment(SessionDiagnostics.self) private var session
     @State private var snapshot: UplinkSnapshot?
@@ -173,8 +174,8 @@ struct UplinkEditor: View {
         if isHost { value.type = provider }
         if !isHost && !secret.isEmpty && !usesHostSecret { value.clientSecretFile = "uplink-secret" }
         do {
-            let result = try await Task.detached { [value, secret] in
-                try UplinkSettings.current.save(remove ? nil : value, secret: secret, replacing: snapshot)
+            let result = try await Task.detached { [value, secret, client] in
+                try await UplinkSettings.current.save(remove ? nil : value, secret: secret, replacing: snapshot, client: client)
             }.value
             populate(result)
             saved = true

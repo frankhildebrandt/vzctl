@@ -67,18 +67,26 @@ import WebKit
         function emit(type,payload) {
             window.webkit.messageHandlers.vzctlEmbed.postMessage({...window.vzctlEmbed,type,payload});
         }
-        window.vzctlReceive = m => { if (m.type === 'graph.position') emit('graph.move',m.payload); };
+        let locale = window.vzctlLocale;
+        window.vzctlReceive = m => {
+            if (m.type === 'ui.locale') locale = m.payload.locale;
+            if (m.type === 'graph.position') emit('graph.move',m.payload);
+        };
         emit('ready',{});
         """
     try Data(html.utf8).write(to: directory.appendingPathComponent("graph.html"))
     try Data(js.utf8).write(to: directory.appendingPathComponent("graph.js"))
     let host = NativeToolHost(directory: directory)
     let session = NativeToolSession(tool: .graph, windowID: UUID(), scopeID: "fixture")
-    host.mount(session)
+    host.mount(session, language: .deDE)
     defer { host.unmount() }
     let view = try #require(host.subviews.first as? WKWebView)
     try await waitFor { session.ready || session.error != nil }
-    try #require(session.ready, "\(session.error ?? "Lokale Seite antwortet nicht")")
+    try #require(session.ready, "\(session.error?.text(.deDE) ?? "Lokale Seite antwortet nicht")")
+    #expect(try await view.evaluateJavaScript("locale") as? String == "deDE")
+    host.mount(session, language: .enUS)
+    #expect(try await view.evaluateJavaScript("locale") as? String == "enUS")
+    #expect(host.subviews.first === view)
     let point = CGPoint(x: 200, y: 148)
     session.moveNode(to: point)
     try await waitFor { session.nodePosition == point }
@@ -149,4 +157,44 @@ private struct BridgeTimedOut: Error {}
     #expect(session.topology?.saving == true)
     session.close()
     #expect(!session.receive(message(session, "topology.load", ["id": 1])))
+}
+
+private actor InterruptedTopologySave: TopologyFiles {
+    struct Write: Equatable {
+        let file: ProjectTopologyFiles.File
+        let expected: String?
+    }
+    private(set) var writes: [Write] = []
+    func config() -> String { "# loaded\n" }
+    func diagram() -> String? { nil }
+    func validate() -> Bool { true }
+    func write(_ file: ProjectTopologyFiles.File, text: String, expected: String?) throws {
+        writes.append(Write(file: file, expected: expected))
+        if writes.count == 2 { throw URLError(.networkConnectionLost) }
+    }
+}
+
+@Test @MainActor func topologyRetryRetainsTheUnacknowledgedLayoutAndAdvancesTheSavedYAML() async throws {
+    let files = InterruptedTopologySave()
+    let project = SupervisorProject(id: "fixture", path: "/tmp/example", name: "test")
+    let session = NativeToolSession(project: project, windowID: UUID(), files: files)
+    defer { session.close() }
+    #expect(session.receive(message(session, "ready")))
+    func send(_ type: String, _ id: Int, text: String? = nil) async throws {
+        var payload: [String: Any] = ["id": id]
+        if let text { payload["text"] = text }
+        try await waitFor { session.receive(message(session, "topology." + type, payload)) }
+    }
+    try await send("load", 1)
+    try await send("writeConfig", 2, text: "# edited\n")
+    try await send("writeDiagram", 3, text: "{}")
+    try await send("writeConfig", 4, text: "# edited\n")
+    try await send("writeDiagram", 5, text: "{}")
+    try await send("writeDiagram", 6, text: "{ }")
+    try await send("validate", 7)
+    #expect(await files.writes == [
+        .init(file: .config, expected: "# loaded\n"), .init(file: .diagram, expected: nil),
+        .init(file: .config, expected: "# edited\n"), .init(file: .diagram, expected: nil),
+        .init(file: .diagram, expected: "{}"),
+    ])
 }

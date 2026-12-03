@@ -14,51 +14,59 @@ struct ProjectDashboard: View {
     var didForget: (String) -> Void
     var localOpenedAt: [String: Date] = [:]
     @Environment(\.language) private var l
+    @Environment(\.workspacePalette) private var palette
     @State private var showsAll = false
     @State private var counts: DashboardCounts?
     @State private var pending: SupervisorProject?
     @State private var forgetting: String?
-    @State private var forgetError: String?
+    @State private var forgetError: NativeMessage?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                if showsAll {
-                    Button { showsAll = false } label: { Label("Dashboard", systemImage: "chevron.backward") }
-                        .accessibilityIdentifier("dashboard.back")
-                } else {
-                    Text("Dashboard").font(.title2.bold())
-                }
-                Spacer()
-                Button(l("Ordner öffnen …", "Open folder…"), systemImage: "folder", action: open)
-                Button(l("Projekt anlegen …", "Create project…"), systemImage: "plus", action: create)
-                    .accessibilityIdentifier("dashboard.create")
-            }
-            if !showsAll { summary }
-            Text(showsAll ? l("Alle Projekte", "All projects") : l("Zuletzt geöffnet", "Recently opened"))
-                .font(.headline)
-            switch model.inventoryState {
-            case .offline(let message), .failed(let message): Label(message, systemImage: "exclamationmark.triangle")
-            case .loading: ProgressView().controlSize(.small)
-            default: EmptyView()
-            }
-            if let forgetError { Label(forgetError, systemImage: "exclamationmark.triangle").textSelection(.enabled) }
-            if model.projects.isEmpty, model.inventoryState == .ready {
-                ContentUnavailableView {
-                    Label(l("Noch keine Projekte", "No projects yet"), systemImage: "folder")
-                } actions: { Button(l("Vorhandenen Projektordner öffnen …", "Open an existing project folder…"), action: open) }
-            } else {
-                List {
+        GeometryReader { area in
+            let narrow = area.size.width < 630
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
                     if showsAll {
-                        ForEach(model.projects) { project in projectRow(project, openedAt: nil) }
-                    } else {
-                        ForEach(RecentDashboardProject.latest(model.projects, localOpenedAt: localOpenedAt)) { recent in
-                            projectRow(recent.project, openedAt: recent.openedAt)
+                        Button { showsAll = false } label: { Label("Dashboard", systemImage: "chevron.backward") }
+                            .buttonStyle(.borderless)
+                            .accessibilityIdentifier("dashboard.back")
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 20) { heading; Spacer(); actions }
+                        VStack(alignment: .leading, spacing: 14) { heading; actions }
+                    }
+                    Divider().overlay(palette.line)
+                    if !showsAll {
+                        summary(columns: area.size.width < 740 ? 2 : 4)
+                        HStack {
+                            Text(l("Zuletzt geöffnet", "Recently opened")).font(.title3.bold())
+                            Spacer()
+                            if model.projects.count > 5 {
+                                Button { showsAll = true } label: {
+                                    Label(l("Alle Projekte", "All projects"), systemImage: "arrow.forward")
+                                }.buttonStyle(.borderless)
+                            }
                         }
                     }
-                }.listStyle(.inset)
+                    notices
+                    if model.projects.isEmpty, model.inventoryState == .ready {
+                        ContentUnavailableView {
+                            Label(l("Noch keine Projekte", "No projects yet"), systemImage: "folder")
+                        } actions: {
+                            Button(l("Vorhandenen Projektordner öffnen …", "Open an existing project folder…"), action: open)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .workspacePanel()
+                    } else if !model.projects.isEmpty {
+                        projectList(narrow: narrow)
+                    }
+                }
+                .padding(narrow ? 18 : 24)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-        }.padding(20).frame(maxHeight: .infinity, alignment: .top)
+        }
+        .foregroundStyle(palette.ink)
+        .background(palette.canvas)
         .task(id: refreshID) {
             while !Task.isCancelled {
                 let latest = await client.dashboardCounts()
@@ -67,56 +75,147 @@ struct ProjectDashboard: View {
                 do { try await Task.sleep(for: .seconds(15)) } catch { return }
             }
         }
-        .alert(l("Projekt vergessen?", "Forget project?"), isPresented: Binding(
-            get: { pending != nil }, set: { if !$0 { pending = nil } }
-        ), presenting: pending) { project in
-            Button(l("Abbrechen", "Cancel"), role: .cancel) {}
-            Button(l("Vergessen", "Forget"), role: .destructive) { forget(project) }
-        } message: { project in
-            Text(l("„\(project.name)“ aus der Registrierung und den zuletzt geöffneten Projekten entfernen? Der Ordner \(project.path) bleibt erhalten.",
-                   "Remove “\(project.name)” from the registry and recent projects? The folder at \(project.path) will be kept."))
+        .sheet(item: $pending) { project in
+            ConfirmationSheet(
+                id: "dashboard.confirm-forget", title: l("Projekt vergessen?", "Forget project?"),
+                message: l("„\(project.name)“ aus der Registrierung und den zuletzt geöffneten Projekten entfernen? Der Ordner \(project.path) bleibt erhalten.",
+                           "Remove “\(project.name)” from the registry and recent projects? The folder at \(project.path) will be kept."),
+                action: l("Vergessen", "Forget")
+            ) { forget(project) }
         }
     }
 
-    private var summary: some View {
-        HStack(spacing: 10) {
+    private var heading: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "square.3.layers.3d")
+                .font(.system(size: 32, weight: .medium)).foregroundStyle(palette.accent)
+                .accessibilityHidden(true)
+            Text(showsAll ? l("Alle Projekte", "All projects") : "Dashboard")
+                .font(.largeTitle.bold()).tracking(-0.7)
+                .accessibilityAddTraits(.isHeader)
+        }.fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var actions: some View {
+        HStack(spacing: 8) {
+            Button(action: open) {
+                Label(l("Ordner öffnen …", "Open folder…"), systemImage: "folder")
+                    .foregroundStyle(palette.canvas)
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(palette.accent, in: RoundedRectangle(cornerRadius: 8))
+            }
+            .accessibilityIdentifier("dashboard.open-folder")
+            Button(action: create) {
+                Label(l("Projekt anlegen …", "Create project…"), systemImage: "plus")
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(palette.raised, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(palette.line) }
+            }
+            .accessibilityIdentifier("dashboard.create")
+        }
+        .buttonStyle(DashboardButtonStyle(radius: 8))
+        .font(.body.weight(.medium))
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    @ViewBuilder private var notices: some View {
+        switch model.inventoryState {
+        case .offline(let message), .failed(let message):
+            Label(l.message(message), systemImage: "exclamationmark.triangle")
+                .foregroundStyle(palette.warning).textSelection(.enabled)
+        case .loading:
+            ProgressView().controlSize(.small)
+                .accessibilityLabel(l("Projekte werden geladen", "Loading projects"))
+        default: EmptyView()
+        }
+        if let forgetError {
+            Label(forgetError.text(l), systemImage: "exclamationmark.triangle")
+                .foregroundStyle(palette.danger).textSelection(.enabled)
+        }
+    }
+
+    private func summary(columns: Int) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: columns),
+                  alignment: .leading, spacing: 10) {
             metric(l("Projekte", "Projects"), value: model.inventoryState == .ready ? String(model.projects.count) : "—",
-                   icon: "folder", id: "projects") { showsAll = true }
-            metric(l("Virtuelle Maschinen", "Virtual machines"), value: vmValue, icon: "desktopcomputer",
-                   id: "vms", error: counts?.machines.failureDescription, action: showVMs)
-            metric(l("Netze", "Networks"), value: nil, icon: "network", id: "networks", action: showNetworks)
+                   icon: "square.3.layers.3d", id: "projects") { showsAll = true }
+            let machines = counts?.machines.successValue
+            metric(l("Virtuelle Maschinen", "Virtual machines"), value: machines.map { String($0.total) } ?? "—",
+                   icon: "desktopcomputer", id: "vms",
+                   detail: machines.map { l("\($0.active) aktiv", "\($0.active) active") },
+                   error: counts?.machines.failureDescription(l), action: showVMs)
+            metric(l("Netze", "Networks"), value: counts?.networks.successValue.map(String.init) ?? "—",
+                   icon: "point.3.connected.trianglepath.dotted", id: "networks",
+                   error: counts?.networks.failureDescription(l), action: showNetworks)
             metric("Images", value: counts?.images.successValue.map(String.init) ?? "—", icon: "externaldrive",
-                   id: "images", error: counts?.images.failureDescription, action: showImages)
+                   id: "images", error: counts?.images.failureDescription(l), action: showImages)
         }
     }
 
-    private var vmValue: String {
-        guard let machines = counts?.machines.successValue else { return "—" }
-        return l("\(machines.total) · \(machines.active) aktiv", "\(machines.total) · \(machines.active) active")
-    }
-
-    private func metric(_ title: String, value: String?, icon: String, id: String,
-                        error: String? = nil, action: @escaping () -> Void) -> some View {
+    private func metric(_ title: String, value: String, icon: String, id: String,
+                        detail: String? = nil, error: String? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 4) {
-                Label(title, systemImage: icon)
-                if let value { Text(value).font(.headline.monospacedDigit()) }
-                if let error { Text(error).font(.caption).foregroundStyle(.secondary) }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-        }.buttonStyle(.bordered).accessibilityIdentifier("dashboard." + id)
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 7) {
+                    Image(systemName: icon).foregroundStyle(palette.accent)
+                    Text(title).lineLimit(1).minimumScaleFactor(0.82)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.forward").font(.caption2.weight(.semibold))
+                        .foregroundStyle(palette.muted)
+                }.font(.subheadline.weight(.semibold))
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(value).font(.title2.weight(.semibold).monospacedDigit()).foregroundStyle(palette.ink)
+                    if let detail { Text(detail).font(.caption.monospacedDigit()).foregroundStyle(palette.muted) }
+                }.lineLimit(1).minimumScaleFactor(0.82)
+                if let error {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(palette.warning).lineLimit(2)
+                        .help(error)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .workspacePanel(padding: 13)
+        }
+        .buttonStyle(DashboardButtonStyle(radius: 12))
+        .accessibilityLabel(title)
+        .accessibilityValue([value, detail, error].compactMap { $0 }.joined(separator: " · "))
+        .accessibilityIdentifier("dashboard." + id)
     }
 
-    private func projectRow(_ project: SupervisorProject, openedAt: Date?) -> some View {
-        HStack {
+    private func projectList(narrow: Bool) -> some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            if showsAll {
+                ForEach(model.projects) { project in
+                    projectRow(project, openedAt: nil, narrow: narrow)
+                    if project.id != model.projects.last?.id { Divider().overlay(palette.line) }
+                }
+            } else {
+                let recent = RecentDashboardProject.latest(model.projects, localOpenedAt: localOpenedAt)
+                ForEach(recent) { item in
+                    projectRow(item.project, openedAt: item.openedAt, narrow: narrow)
+                    if item.id != recent.last?.id { Divider().overlay(palette.line) }
+                }
+            }
+        }.workspacePanel(padding: 5)
+    }
+
+    private func projectRow(_ project: SupervisorProject, openedAt: Date?, narrow: Bool) -> some View {
+        HStack(spacing: 2) {
             Button { select(project) } label: {
                 DashboardProjectRow(project: project, operations: operations.operations(for: project, client: client),
-                                    refreshID: refreshID, openedAt: openedAt)
-            }.buttonStyle(.plain)
+                                    refreshID: refreshID, openedAt: openedAt, narrow: narrow)
+            }
+            .buttonStyle(DashboardButtonStyle(radius: 8))
+            .accessibilityIdentifier("dashboard.open." + project.id)
+            .help(project.path)
             Button {
                 forgetError = nil
                 pending = project
-            } label: { Image(systemName: "minus.circle") }
-            .buttonStyle(.borderless)
+            } label: {
+                Image(systemName: "minus.circle").foregroundStyle(palette.muted)
+                    .frame(width: 28, height: 28).contentShape(Rectangle())
+            }
+            .buttonStyle(DashboardButtonStyle(radius: 6))
             .accessibilityLabel(l("Projekt vergessen: \(project.name)", "Forget project: \(project.name)"))
             .accessibilityIdentifier("dashboard.forget." + project.id)
             .help(l("Projekt vergessen", "Forget project"))
@@ -134,22 +233,52 @@ struct ProjectDashboard: View {
                 didForget(project.path)
                 model.refresh()
             } catch ProjectForgetError.registryChanged {
-                forgetError = l("Der Registrierungseintrag hat sich geändert. Bitte prüfe die Projektliste erneut.",
+                forgetError = NativeMessage("Der Registrierungseintrag hat sich geändert. Bitte prüfe die Projektliste erneut.",
                                 "The registration changed. Please check the project list again.")
                 model.refresh()
             } catch {
-                forgetError = error.localizedDescription
+                forgetError = NativeMessage(error)
             }
         }
     }
 }
 
 private extension Result {
-    var failureDescription: String? {
-        if case .failure(let error) = self { return error.localizedDescription }
+    func failureDescription(_ l: NativeLanguage) -> String? {
+        if case .failure(let error) = self { return NativeMessage(error).text(l) }
         return nil
     }
     var successValue: Success? { try? get() }
+}
+
+private struct DashboardButtonStyle: ButtonStyle {
+    let radius: CGFloat
+
+    func makeBody(configuration: Configuration) -> some View {
+        Face(configuration: configuration, radius: radius)
+    }
+
+    private struct Face: View {
+        let configuration: ButtonStyleConfiguration
+        let radius: CGFloat
+        @Environment(\.workspacePalette) private var palette
+        @Environment(\.isFocused) private var focused
+        @State private var hovered = false
+
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius: radius)
+            configuration.label
+                .overlay {
+                    if hovered || focused || configuration.isPressed {
+                        shape.fill(palette.accent.opacity(configuration.isPressed ? 0.18 : 0.07))
+                            .overlay { shape.strokeBorder(palette.accent, lineWidth: focused ? 2 : 1) }
+                            .allowsHitTesting(false)
+                    }
+                }
+                .contentShape(shape)
+                .onHover { hovered = $0 }
+        }
+    }
 }
 
 private struct DashboardProjectRow: View {
@@ -157,30 +286,40 @@ private struct DashboardProjectRow: View {
     let operations: ProjectOperations
     let refreshID: Int
     let openedAt: Date?
+    let narrow: Bool
     @Environment(\.language) private var l
+    @Environment(\.workspacePalette) private var palette
 
     var body: some View {
-        HStack {
-            Image(systemName: "folder")
-            VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 12) {
+            Image(systemName: "square.3.layers.3d")
+                .font(.system(size: 18, weight: .medium)).foregroundStyle(palette.accent)
+                .frame(width: 36, height: 36)
+                .background(palette.raised, in: RoundedRectangle(cornerRadius: 9))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
                 Text(project.name).font(.headline)
-                Text(project.path).font(.caption).foregroundStyle(.secondary)
-                if let openedAt {
-                    Text(openedAt, format: .dateTime.year().month().day().hour().minute())
-                        .font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+                Text(verbatim: project.path).font(.caption.monospaced()).foregroundStyle(palette.muted)
+                    .lineLimit(1).truncationMode(.middle)
+                if narrow {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 7) { phase; date }
+                        VStack(alignment: .leading, spacing: 3) { phase; date }
+                    }
                 }
-                if let error = operations.statusError {
-                    Label(error, systemImage: "exclamationmark.triangle")
-                } else if let status = operations.status {
-                    Text([phaseLabel(status), healthLabel(status)].compactMap { $0 }.joined(separator: " · "))
-                }
-                if operations.busy, let operation = operations.operation {
-                    Text(operation.rawValue + (operations.job?.progress.map { " · \($0.percent) %" } ?? " …"))
-                }
+                statusDetail
             }
-            Spacer()
-            Image(systemName: "chevron.forward").foregroundStyle(.secondary)
-        }.contentShape(Rectangle()).padding(.vertical, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if !narrow {
+                VStack(alignment: .trailing, spacing: 5) { phase; date }.fixedSize()
+            }
+            Image(systemName: "chevron.forward").font(.caption.weight(.semibold))
+                .foregroundStyle(palette.muted).accessibilityHidden(true)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
         .task(id: refreshID) {
             while !Task.isCancelled {
                 await operations.refreshStatus()
@@ -189,25 +328,48 @@ private struct DashboardProjectRow: View {
         }
     }
 
-    private func phaseLabel(_ status: StackStatus) -> String {
-        switch status.inventory?.phase {
-        case "down": l("Gestoppt", "Stopped")
-        case "running": l("Läuft", "Running")
-        case "starting": l("Startet", "Starting")
-        case "stopping": l("Stoppt", "Stopping")
-        case "reconciling": l("Wird abgeglichen", "Reconciling")
-        case "partial": l("Läuft teilweise", "Partially running")
-        case "failed": l("Fehlgeschlagen", "Failed")
-        default: l("Stackzustand unbekannt", "Stack state unknown")
+    @ViewBuilder private var date: some View {
+        if let openedAt {
+            Text(openedAt, format: .dateTime.year().month().day().hour().minute())
+                .font(.caption).foregroundStyle(palette.muted)
         }
     }
 
-    private func healthLabel(_ status: StackStatus) -> String? {
-        switch status.health?.summary.health {
-        case "ok": nil
-        case "critical": l("Kritischer Dienstzustand", "Critical service health")
-        case "degraded": l("Dienstzustand eingeschränkt", "Degraded service health")
-        default: l("Dienstzustand unbekannt", "Unknown service health")
+    @ViewBuilder private var phase: some View {
+        if let status = operations.status, operations.statusError == nil {
+            let style: (symbol: String, color: Color) = switch status.inventory?.phase {
+            case "running": ("play.circle", palette.positive)
+            case "down": ("pause.circle", palette.muted)
+            case "starting", "stopping", "reconciling": ("arrow.triangle.2.circlepath", palette.accent)
+            case "partial": ("circle.lefthalf.filled", palette.warning)
+            case "failed": ("exclamationmark.octagon", palette.danger)
+            default: ("questionmark.circle", palette.muted)
+            }
+            WorkspaceStatusPill(title: status.phaseLabel(l), symbol: style.symbol, color: style.color)
+        }
+    }
+
+    @ViewBuilder private var statusDetail: some View {
+        if let error = operations.statusError {
+            Label(error.text(l), systemImage: "exclamationmark.triangle").font(.caption)
+                .foregroundStyle(palette.warning)
+        } else if let status = operations.status {
+            switch status.health?.summary.health {
+            case "ok": EmptyView()
+            case "critical":
+                Label(l("Kritischer Dienstzustand", "Critical service health"), systemImage: "exclamationmark.octagon")
+                    .font(.caption).foregroundStyle(palette.danger)
+            case "degraded":
+                Label(l("Dienstzustand eingeschränkt", "Degraded service health"), systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(palette.warning)
+            default:
+                Label(l("Dienstzustand unbekannt", "Unknown service health"), systemImage: "questionmark.circle")
+                    .font(.caption).foregroundStyle(palette.muted)
+            }
+        }
+        if operations.busy, let operation = operations.operation {
+            Label(operation.rawValue + (operations.job?.progress.map { " · \($0.percent) %" } ?? " …"),
+                  systemImage: "arrow.triangle.2.circlepath").font(.caption).foregroundStyle(palette.accent)
         }
     }
 }
@@ -221,7 +383,7 @@ struct CreateProjectView: View {
     @State private var parentPath = ""
     @State private var choosing = false
     @State private var submitting = false
-    @State private var error: String?
+    @State private var error: NativeMessage?
     @State private var createdFolder: URL?
 
     private var parent: URL? {
@@ -246,7 +408,7 @@ struct CreateProjectView: View {
                 Text(parent.appendingPathComponent(name).appendingPathComponent("hypernetwork.config.yaml").path)
                     .font(.callout).textSelection(.enabled)
             }
-            if let error { Label(error, systemImage: "exclamationmark.triangle").textSelection(.enabled) }
+            if let error { Label(error.text(l), systemImage: "exclamationmark.triangle").textSelection(.enabled) }
             HStack {
                 Spacer()
                 Button(createdFolder == nil ? l("Abbrechen", "Cancel") : l("Schließen", "Close")) { dismiss() }.keyboardShortcut(.cancelAction)
@@ -260,11 +422,11 @@ struct CreateProjectView: View {
                             createdFolder = folder
                             onCreated(try await client.openProject(folder: folder))
                         } catch {
-                            let location = createdFolder.map {
-                                l("Projekt in \($0.path) angelegt. Über „Projektordner öffnen“ erneut registrieren. ",
-                                  "Project created at \($0.path). Use “Open project folder” to register it again. ")
-                            } ?? ""
-                            self.error = location + error.localizedDescription
+                            let detail = NativeMessage(error)
+                            self.error = createdFolder.map {
+                                NativeMessage("Projekt in \($0.path) angelegt. Über „Projektordner öffnen“ erneut registrieren.",
+                                  "Project created at \($0.path). Use “Open project folder” to register it again.").appending(detail)
+                            } ?? detail
                         }
                     }
                 }
@@ -278,7 +440,7 @@ struct CreateProjectView: View {
             switch result {
             case .success(let url): parentPath = url.path
             case .failure(let error as CocoaError) where error.code == .userCancelled: break
-            case .failure(let failure): error = failure.localizedDescription
+            case .failure(let failure): error = NativeMessage(failure)
             }
         }
         .padding(24).frame(width: 440)

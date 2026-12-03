@@ -12,6 +12,18 @@ import subprocess
 import time
 
 
+PROJECT_VM = 'project-1/solo'
+GUEST_STATS = {'cpu': {'percent': 12.5}, 'memory': {'used_mib': 137, 'total_mib': 768},
+               'disk': {'read_iops': 3.5, 'write_iops': 4.5}}
+
+
+def fnv1a(data):
+    value = 0xcbf29ce484222325
+    for byte in data:
+        value = ((value ^ byte) * 0x100000001b3) & 0xffffffffffffffff
+    return value
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('lab', type=Path)
@@ -27,7 +39,7 @@ def main():
 
     if args.action == 'dataplane':
         # The real supervisor persists desired network and edge state. Only the
-        # macOS vmnet and edge processes are replaced; both endpoints are private UDS.
+        # macOS vmnet, edge and the one guest helper each have a private UDS.
         class Responder(socketserver.StreamRequestHandler):
             def handle(self):
                 request = json.loads(self.rfile.readline(1024 * 1024))
@@ -45,8 +57,26 @@ def main():
                     return
                 self.wfile.write((json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result}) + '\n').encode())
 
-        with socketserver.UnixStreamServer(str(state / 'net.sock'), Responder) as net, \
+        class Guest(socketserver.StreamRequestHandler):
+            def handle(self):
+                request = json.loads(self.rfile.readline(1024 * 1024))
+                methods = {'agent.health': {'status': 'ok'},
+                           'agent.version': {'agent_version': 'workspace-lab', 'capabilities': ['stats']},
+                           'agent.report_ip': {'interfaces': []},
+                           'agent.services.list': {'services': []},
+                           'agent.stats': GUEST_STATS}
+                result = methods.get(request['method'])
+                reply = {'result': result} if result is not None else {
+                    'error': {'code': -32601, 'message': 'unsupported guest fixture call'}}
+                self.wfile.write((json.dumps({'jsonrpc': '2.0', 'id': request['id'], **reply}) + '\n').encode())
+
+        helpers = state / 'helpers'
+        helpers.mkdir(exist_ok=True)
+        helper = helpers / f'{fnv1a(PROJECT_VM.encode()):x}.sock'
+        with socketserver.UnixStreamServer(str(helper), Guest) as guest, \
+                socketserver.UnixStreamServer(str(state / 'net.sock'), Responder) as net, \
                 socketserver.UnixStreamServer(str(state / 'edge.sock'), Responder) as edge:
+            threading.Thread(target=guest.serve_forever, daemon=True).start()
             threading.Thread(target=net.serve_forever, daemon=True).start()
             edge.serve_forever()
         return
@@ -89,6 +119,21 @@ def main():
         assert len(registry) == 6 and len(json.loads(rest('GET', 'images'))['images']) == 2
         vms = json.loads(rest('GET', 'vms'))['vms']
         assert len(vms) == 2 and sum(vm['state'] == 'running' for vm in vms) == 1
+        assert {vm['id'] for vm in vms} == {PROJECT_VM, 'standby'}
+        status = json.loads(rest('GET', 'stacks/project-1/status'))['sections']['stack']['data']
+        assert status['project'] == 'project-1'
+        declared = {item['id'] for item in status['items']}
+        assert {PROJECT_VM, 'project-1/router'} <= declared
+        assert 'standby' not in declared
+        target = 'vms/project-1%2Fsolo'
+        detail = json.loads(rest('GET', target))
+        assert detail['vm']['id'] == PROJECT_VM and detail['vm']['state'] == 'running'
+        assert detail['vm']['resources'] == {'cpus': 3, 'memory_mib': 768}
+        assert detail['agent']['state'] == 'ready' and 'stats' in detail['agent']['capabilities']
+        assert [network['ip'] for network in detail['networks']] == ['10.230.3.23']
+        assert json.loads(rest('GET', target + '/stats')) == GUEST_STATS
+        print('Private VM routes: project-1/solo running, ready, 3 vCPU/768 MiB, 10.230.3.23; '
+              '12.5% CPU, 137/768 MiB, 3.5/4.5 IOPS over the private guest socket')
         project = lab / 'project/picker-project'
         yaml = project / source.name
         original = yaml.read_bytes()
@@ -133,11 +178,16 @@ def main():
         name = f'fixture-{number}'
         rest('POST', 'nets', dict(name=name, cidr=f'10.230.{number}.0/24', nat_egress=False))
         rest('POST', f'nets/{name}/attach', dict(vm_id='solo', ip=f'10.230.{number}.10'))
+    rest('POST', 'nets', dict(name='fixture-project', project='project-1', cidr='10.230.3.0/24', nat_egress=False))
+    rest('POST', 'nets/fixture-project/attach', dict(vm_id=PROJECT_VM, project='project-1', ip='10.230.3.23'))
     for n in range(1, 7):
         name = f'project-{n}'
         folder = lab / 'project' / name
         folder.mkdir()
-        (folder / source.name).write_bytes(source.read_bytes().replace(b'edge-dmz', name.encode()))
+        config = source.read_bytes().replace(b'edge-dmz', name.encode())
+        if n == 1:
+            config = config.replace(b'\n    host:\n', b'\n    solo:\n')
+        (folder / source.name).write_bytes(config)
         rest('POST', 'stacks', dict(id=name, name=name, path=str(folder)))
         # Registry timestamps have second precision; each row needs a unique recency.
         if n < 6:
@@ -151,19 +201,20 @@ def main():
         raw = images / 'objects' / (sha + '.raw')
         raw.write_bytes(content)
         raw.chmod(0o400)
-        fnv = 0xcbf29ce484222325
-        for byte in os.fsencode(raw):
-            fnv = ((fnv ^ byte) * 0x100000001b3) & 0xffffffffffffffff
+        fnv = fnv1a(os.fsencode(raw))
         (images / f'{sha}-{fnv:016x}.sealed.json').write_text(json.dumps({
             'apiVersion': 'vzctl.dev/image-seal/v1', 'sealed': True, 'source_path': str(raw), 'format': 'raw'}))
         (images / 'aliases' / (key + '.json')).write_text(json.dumps({
             'apiVersion': 'vzctl.dev/image-alias/v1', 'canonical_alias': key, 'aliases': [key],
             'image': {'path': 'objects/' + raw.name, 'format': 'raw', 'sha256': sha}}))
         (lab / (key + '.path')).write_text(str(raw))
-    for vm_id, vm_state in [('project-1/solo', 'running'), ('standby', 'stopped')]:
+    for vm_id, vm_state in [(PROJECT_VM, 'running'), ('standby', 'stopped')]:
         bundle = state / 'vms' / vm_id
         bundle.mkdir(parents=True)
-        (bundle / 'vm.json').write_text(json.dumps({'vm_id': vm_id, 'managed-by': 'native-app-lab'}))
+        metadata = {'vm_id': vm_id, 'managed-by': 'native-app-lab'}
+        if vm_id == PROJECT_VM:
+            metadata['resources'] = {'cpus': 3, 'memory_mib': 768}
+        (bundle / 'vm.json').write_text(json.dumps(metadata))
         report(vm_id, vm_state)
 
 

@@ -57,14 +57,9 @@ public struct UplinkSettings: Sendable {
     }
 
     private func secretDirectory(_ project: String?, create: Bool) throws -> ScopedDirectory {
-        let root = try ScopedDirectory(root: state, create: create)
-        let parent: ScopedDirectory
-        if let project {
-            parent = try root.directory("projects", create: create).directory(project, create: create)
-        } else {
-            parent = try root.directory("config", create: create)
-        }
-        return try parent.directory("oidc", create: create)
+        if let project { return try .projectSecrets(state: state, project: project, create: create) }
+        return try ScopedDirectory(root: state, create: create).directory("config", create: create)
+            .directory("oidc", create: create)
     }
 
     private func source(_ scope: UplinkScope) throws -> String {
@@ -99,7 +94,8 @@ public struct UplinkSettings: Sendable {
         return UplinkSnapshot(uplink: uplink, secretPresent: present, source: yaml, scope: scope)
     }
 
-    public func save(_ value: Uplink?, secret: String, replacing original: UplinkSnapshot) throws -> UplinkSnapshot {
+    public func save(_ value: Uplink?, secret: String, replacing original: UplinkSnapshot,
+                     client: SupervisorClient? = nil) async throws -> UplinkSnapshot {
         let scope = original.scope
         var uplink = value
         if let issuer = uplink?.issuer {
@@ -118,50 +114,92 @@ public struct UplinkSettings: Sendable {
             guard reference == original.uplink?.clientSecretFile, secret.isEmpty else { throw SettingsError.invalidPath }
         }
 
-        let (dir, name) = try config(scope, create: true)
-        return try dir.withLock("." + name + ".lock") {
-            let latest = try dir.exists(name) ? dir.read(name) : ""
-            guard latest == original.source else { throw SettingsError.changed }
-            var (root, project) = try document(latest, scope: scope)
-            let previous = scope == .host ? root["uplink"] : root["spec"]?["oidc"]?["uplink"]
-            var update = try uplink.map { try YAMLEncoder().encode($0) }.flatMap { try Yams.compose(yaml: $0) }
-            // Keep fields introduced by a newer writer when editing existing settings.
-            if let previous = previous?.mapping, update != nil {
-                let known = ["type", "issuer", "tenant", "clientID", "clientSecretFile", "scopes", "getUserInfo"]
-                for (key, node) in previous where !known.contains(key.string ?? "") { update?[key] = node }
+        let normalized = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+        let upload: ProjectSecretEndpoint?
+        if scope != .host, uplink?.clientSecretFile == "uplink-secret", !normalized.isEmpty {
+            guard let client, let project = try document(original.source, scope: scope).1 else {
+                throw SettingsError.secretStagingUnsupported
             }
-            if scope == .host { root.mapping?["uplink"] = update }
-            else { root["spec"]?["oidc"]?.mapping?["uplink"] = update }
-
-            let serialized = try render(root, original: latest, scope: scope, update: update)
-            let stagedConfig = try dir.stage(serialized, as: name, preserveMode: true)
-            let secretFile = project == nil ? "client-secret" : "uplink-secret"
-            var pendingSecret: ScopedDirectory.PendingFile?
-            if uplink?.clientSecretFile == secretFile {
-                let normalized = secret.trimmingCharacters(in: .whitespacesAndNewlines)
-                let secrets = try secretDirectory(project, create: true)
-                if !normalized.isEmpty { pendingSecret = try secrets.stage(normalized + "\n", as: secretFile) }
-                else if try !secrets.exists(secretFile) { throw SettingsError.missingSecret }
-            }
-            if let pendingSecret { try pendingSecret.publishSecret(with: stagedConfig) }
-            else { try stagedConfig.commit() }
-            return try load(scope)
+            upload = ProjectSecretEndpoint(client: client, project: project)
+            try await upload?.checkSupport()
+        } else {
+            upload = nil
         }
+
+        let (dir, name) = try config(scope, create: true)
+        let lock = try dir.lock("." + name + ".lock")
+        defer { try? lock.close() }
+        let latest = try dir.exists(name) ? dir.read(name) : ""
+        guard latest.utf8.elementsEqual(original.source.utf8) else { throw SettingsError.changed }
+        var (root, project) = try document(latest, scope: scope)
+        let previous = scope == .host ? root["uplink"] : root["spec"]?["oidc"]?["uplink"]
+        var update = try uplink.map { try YAMLEncoder().encode($0) }.flatMap { try Yams.compose(yaml: $0) }
+        // Keep fields introduced by a newer writer when editing existing settings.
+        if let previous = previous?.mapping, update != nil {
+            let known = ["type", "issuer", "tenant", "clientID", "clientSecretFile", "scopes", "getUserInfo"]
+            for (key, node) in previous where !known.contains(key.string ?? "") { update?[key] = node }
+        }
+        if scope == .host { root.mapping?["uplink"] = update }
+        else { root["spec"]?["oidc"]?.mapping?["uplink"] = update }
+
+        // A secret-only rotation keeps even comments and spelling inside the override.
+        let serialized = scope != .host && uplink == original.uplink ? latest
+            : try render(root, original: latest, scope: scope, update: update)
+        let yaml = scope == .host || serialized == latest ? serialized : try YAMLComments.retainingComments(from: latest, in: serialized)
+        let stagedConfig = try dir.stage(yaml, as: name, preserveMode: true)
+        let secretFile = project == nil ? "client-secret" : "uplink-secret"
+        var pendingSecret: ScopedDirectory.PendingFile?
+        if uplink?.clientSecretFile == secretFile {
+            let secrets = try secretDirectory(project, create: true)
+            if let upload {
+                pendingSecret = try await upload.stage(normalized + "\n", in: secrets)
+                // A text editor may have ignored flock while the REST request was in flight.
+                guard try dir.read(name).utf8.elementsEqual(original.source.utf8) else { throw SettingsError.changed }
+            } else if scope == .host && !normalized.isEmpty {
+                pendingSecret = try secrets.stage(normalized + "\n", as: secretFile)
+            } else if try !secrets.exists(secretFile) { throw SettingsError.missingSecret }
+        }
+        if let pendingSecret { try pendingSecret.publishSecret(with: stagedConfig) }
+        else { try stagedConfig.commit() }
+        return try load(scope)
     }
 
     /// Splice the changed field in block-style project YAML to preserve adjacent
     /// comments, aliases and quoting. Check equivalence before using the splice.
     private func render(_ root: Node, original: String, scope: UplinkScope, update: Node?) throws -> String {
-        if scope != .host, let prior = try Yams.compose(yaml: original),
-           let oidc = prior["spec"]?["oidc"]?.mapping,
-           let first = oidc.first?.key.mark {
-            var lines = original.components(separatedBy: "\n")
+        guard scope != .host, let previous = try Yams.compose(yaml: original)?["spec"]?["oidc"],
+              let oidc = previous.mapping else { return try Yams.serialize(node: root) }
+        var lines = original.components(separatedBy: "\n")
+        // Inline maps (including oidc: {}) can share a line with other fields and comments.
+        if let mark = previous.mark, var replacement = root["spec"]?["oidc"]?.mapping {
+            let line = lines[mark.line - 1]
+            let suffix = line.unicodeScalars.dropFirst(mark.column - 1)
+            if suffix.first == "{" {
+                replacement.style = .flow
+                let flow = try Yams.serialize(node: .mapping(replacement)).trimmingCharacters(in: .newlines)
+                for close in suffix.indices where suffix[close] == "}" {
+                    let end = suffix.index(after: close)
+                    let before = String(suffix[..<end])
+                    guard let node = try? Yams.compose(yaml: before), Self.equivalent(node, previous) else { continue }
+                    lines[mark.line - 1] = String(line.unicodeScalars[..<suffix.startIndex]) + flow + String(suffix[end...])
+                    let candidate = lines.joined(separator: "\n")
+                    if let parsed = try? Yams.compose(yaml: candidate), Self.equivalent(parsed, root) { return candidate }
+                    lines[mark.line - 1] = line
+                    break
+                }
+            }
+        }
+        if let first = oidc.first?.key.mark {
             let indent = first.column - 1
             let key = oidc.keys.first { $0.string == "uplink" }
             let start = (key?.mark?.line ?? first.line) - 1
             guard lines.indices.contains(start), lines[start].prefix(while: { $0 == " " }).count == indent else {
                 return try Yams.serialize(node: root)
             }
+            if let fields = oidc["uplink"]?.mapping, let next = update?.mapping,
+               let candidate = try editFields(fields, to: next, lines: lines),
+               let parsed = try? Yams.compose(yaml: candidate), Self.equivalent(parsed, root) { return candidate }
+
             var end = start
             if key != nil {
                 end += 1
@@ -176,6 +214,30 @@ public struct UplinkSettings: Sendable {
             if let parsed = try? Yams.compose(yaml: candidate), Self.equivalent(parsed, root) { return candidate }
         }
         return try Yams.serialize(node: root)
+    }
+
+    /// Edit individual entries in a block mapping so untouched fields retain their comments and spelling.
+    private func editFields(_ fields: Node.Mapping, to next: Node.Mapping, lines source: [String]) throws -> String? {
+        guard let first = fields.first?.key.mark,
+              source[first.line - 1].prefix(while: { $0 == " " }).count == first.column - 1 else { return nil }
+        var lines = source
+        let indent = String(repeating: " ", count: first.column - 1)
+        func entry(_ key: Node, _ value: Node) throws -> [String] {
+            try Yams.serialize(node: Node([(key, value)])).split(separator: "\n").map { indent + $0 }
+        }
+        // Work backwards to keep the parser's source marks valid.
+        for (key, old) in fields.reversed() where next[key] != old {
+            guard let mark = key.mark, mark.column == first.column else { return nil }
+            let start = mark.line - 1
+            var end = start + 1
+            while end < lines.count, lines[end].hasPrefix(indent + " "),
+                  !lines[end].trimmingCharacters(in: .whitespaces).hasPrefix("#") { end += 1 }
+            let replacement = try next[key].map { try entry(key, $0) } ?? []
+            lines.replaceSubrange(start..<end, with: replacement)
+        }
+        let additions = try next.filter { fields[$0.key] == nil }.flatMap { try entry($0.key, $0.value) }
+        lines.insert(contentsOf: additions, at: first.line - 1)
+        return lines.joined(separator: "\n")
     }
 
     private static func equivalent(_ left: Node, _ right: Node) -> Bool {

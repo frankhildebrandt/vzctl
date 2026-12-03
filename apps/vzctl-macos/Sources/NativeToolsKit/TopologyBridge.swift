@@ -32,7 +32,7 @@ public final class TopologyBridge {
         case "topology.writeConfig", "topology.writeDiagram":
             guard source != nil, payload.count == 2, let text = payload["text"] as? String else { return false }
             guard text.utf8.count <= 8 * 1024 * 1024 else {
-                session.host?.send("topology.reply", ["id": id, "error": "Die Datei überschreitet das REST-Limit von 8 MiB."])
+                session.host?.send("topology.reply", ["id": id, "error": session.language("Die Datei überschreitet das REST-Limit von 8 MiB.", "The file exceeds the 8 MiB REST limit.")])
                 return true
             }
             operation = .write(type == "topology.writeConfig" ? .config : .diagram, text)
@@ -46,7 +46,10 @@ public final class TopologyBridge {
                     source = nil
                     let yaml = try await files.config()
                     do { layout = try await files.diagram() }
-                    catch { throw UnreadableLayout(reason: error.localizedDescription) }
+                    catch {
+                        throw NativeMessage(".vzctl/diagram.json konnte nicht geladen werden.",
+                                            "Could not load .vzctl/diagram.json.").appending(NativeMessage(error))
+                    }
                     source = yaml
                     reply["yaml"] = yaml
                     reply["layout"] = layout as Any? ?? NSNull()
@@ -56,7 +59,7 @@ public final class TopologyBridge {
                     reply["valid"] = try await files.validate()
                 }
             } catch {
-                reply["error"] = error.localizedDescription
+                reply["error"] = NativeMessage(error).text(session?.language ?? .system)
             }
             request = nil
             guard !Task.isCancelled, let session, !session.closed else { return }
@@ -65,25 +68,10 @@ public final class TopologyBridge {
         return true
     }
 
-    // Detect changes made by another editor between load and save. An identical
-    // file also acknowledges a previous PUT whose response was interrupted.
     private func write(_ file: ProjectTopologyFiles.File, _ text: String) async throws {
-        let current = try await (file == .config ? files.config() : files.diagram())
-        if current != text {
-            guard current == (file == .config ? source : layout) else {
-                throw TopologyConflict()
-            }
-            try await files.write(file, text: text)
-        }
+        try await files.write(file, text: text, expected: file == .config ? source : layout)
         if file == .config { source = text } else { layout = text }
     }
 
     private enum Operation { case load, validate, write(ProjectTopologyFiles.File, String) }
-    private struct UnreadableLayout: LocalizedError {
-        let reason: String
-        var errorDescription: String? { ".vzctl/diagram.json konnte nicht geladen werden. " + reason }
-    }
-    private struct TopologyConflict: LocalizedError {
-        var errorDescription: String? { "Die Datei wurde außerhalb dieses Fensters geändert. Bitte öffne die Topologie erneut." }
-    }
 }

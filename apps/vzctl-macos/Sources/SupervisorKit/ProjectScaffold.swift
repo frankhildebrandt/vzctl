@@ -10,7 +10,10 @@ public enum ProjectScaffold {
     /// the complete project can be opened through the regular folder picker.
     public static func create(in parent: URL, name: String) throws -> URL {
         guard parent.isFileURL, !parent.path.utf8.contains(0) else { throw CocoaError(.fileReadInvalidFileName) }
-        guard accepts(name: name) else { throw ScaffoldError.invalidName }
+        guard accepts(name: name) else {
+            throw NativeMessage("Der Projektname muss ein gültiger DNS-Name mit maximal 63 Zeichen sein.",
+                                "The project name must be a valid DNS name of at most 63 characters.")
+        }
         let folder = parent.appendingPathComponent(name, isDirectory: true)
         guard mkdir(folder.path, 0o755) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
@@ -47,9 +50,4 @@ public enum ProjectScaffold {
         }
         return folder
     }
-}
-
-private enum ScaffoldError: LocalizedError {
-    case invalidName
-    var errorDescription: String? { "Der Projektname muss ein gültiger DNS-Name mit maximal 63 Zeichen sein." }
 }
