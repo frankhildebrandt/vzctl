@@ -42,19 +42,73 @@ func wait<T>(_ description: String, _ match: () -> T?) throws -> T {
 struct Window {
     let app: AXUIElement
 
-    var elements: [AXUIElement] { (read(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).flatMap(nodes) }
+    var surface: AXUIElement? {
+        guard let focused = read(app, kAXFocusedWindowAttribute) as! AXUIElement? else { return nil }
+        return (read(focused, "AXSheets") as? [AXUIElement])?.last ?? focused
+    }
+
+    var elements: [AXUIElement] { surface.map(nodes) ?? [] }
 
     func find(_ id: String) -> AXUIElement? { elements.first { read($0, kAXIdentifierAttribute) as? String == id } }
     func control(_ id: String) throws -> AXUIElement { try wait(id) { find(id) } }
 
-    func press(_ node: AXUIElement, _ description: String) throws {
+    func press(_ node: AXUIElement, _ description: String, transition: (() throws -> Void)? = nil) throws {
         let role = read(node, kAXRoleAttribute) as? String ?? "missing role"
         guard read(node, kAXEnabledAttribute) as? Bool != false else { throw Failure("Disabled: " + description) }
         let status = AXUIElementPerformAction(node, kAXPressAction as CFString)
-        guard status == .success else { throw Failure("Cannot press " + description + " (" + role + ", AX " + String(status.rawValue) + ")") }
+        // A menu or sheet may replace its source before AXPress returns. Never retry
+        // a mutation: only accept an ambiguous reply if we observe its UI transition.
+        let changed = transition != nil && [.cannotComplete, .invalidUIElement, .attributeUnsupported].contains(status)
+        guard status == .success || changed else { throw Failure("Cannot press " + description + " (" + role + ", AX " + String(status.rawValue) + ")") }
+        try transition?()
     }
 
-    func click(_ id: String) throws { try press(control(id), id) }
+    func click(_ id: String, transition: (() throws -> Void)? = nil) throws {
+        let button = try wait("pressable " + id) {
+            elements.first { item in
+                guard read(item, kAXIdentifierAttribute) as? String == id, read(item, kAXEnabledAttribute) as? Bool == true else { return false }
+                var actions: CFArray?
+                return AXUIElementCopyActionNames(item, &actions) == .success && (actions as? [String])?.contains(kAXPressAction) == true
+            }
+        }
+        try press(button, id, transition: transition)
+    }
+
+    func edit(_ id: String, _ value: String) throws {
+        let field = try wait("editable " + id) {
+            guard let labeled = find(id) else { return nil as AXUIElement? }
+            return nodes(labeled).first { ["AXTextField", "AXTextArea"].contains(read($0, kAXRoleAttribute) as? String ?? "") }
+        }
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(field, &pid) == .success,
+              AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
+        else { throw Failure("Cannot focus " + id) }
+        func key(_ code: CGKeyCode, flags: CGEventFlags = [], text: String? = nil) {
+            for down in [true, false] {
+                let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+                event?.flags = flags
+                if let text {
+                    let characters = Array(text.utf16)
+                    event?.keyboardSetUnicodeString(stringLength: characters.count, unicodeString: characters)
+                }
+                event?.postToPid(pid)
+            }
+        }
+        key(0, flags: .maskCommand)
+        key(0, text: value)
+        key(48) // Commit by tabbing out of the field.
+        _ = try wait(id + " = " + value) { read(field, kAXValueAttribute) as? String == value ? true : nil }
+    }
+
+    func chooseAlias(_ alias: String) throws {
+        func option() -> AXUIElement? {
+            nodes(app).first { read($0, kAXRoleAttribute) as? String == "AXMenuItem" && labels($0).contains(alias) }
+        }
+        try click("images.alias") { _ = try wait("catalog option " + alias, option) }
+        try press(try wait(alias, option), alias) {
+            _ = try wait("selected " + alias) { find("images.alias").flatMap { labels($0).contains(alias) ? true : nil } }
+        }
+    }
 
     func text(_ id: String, contains needle: String) throws -> String {
         try wait(id + " contains " + needle) {
@@ -84,7 +138,7 @@ struct Window {
         // AppKit can detach the sheet's AXButton during AXPress and report
         // attributeUnsupported after the action has already dismissed the sheet.
         let result = AXUIElementPerformAction(node, kAXPressAction as CFString)
-        guard result == .success || result == .attributeUnsupported else {
+        guard [.success, .attributeUnsupported, .cannotComplete, .invalidUIElement].contains(result) else {
             throw Failure("Cannot press confirmation " + button + " (AX " + String(result.rawValue) + ")")
         }
         _ = try wait("confirmation dismissed") { !elements.contains(node) ? true : nil }
@@ -102,23 +156,28 @@ struct Lab {
     func contents(_ name: String) throws -> String { try String(contentsOf: file(name), encoding: .utf8) }
     var actions: [String] { ((try? contents("actions")) ?? "").split(separator: "\n").map(String.init) }
 
-    func get(_ path: String) throws -> [String: Any] {
+    func request(_ path: String, post body: [String: Any]? = nil) throws -> [String: Any] {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
-        process.arguments = ["-q", "-fsS", "--noproxy", "*", "--unix-socket", file("state/api.sock").path,
-                             "--max-time", "3", "http://localhost/v1/" + path]
+        var args = ["-q", "-fsS", "--noproxy", "*", "--unix-socket", file("state/api.sock").path,
+                    "--max-time", "3", "http://localhost/v1/" + path]
+        if let body {
+            let data = try JSONSerialization.data(withJSONObject: body)
+            args += ["-H", "Content-Type: application/json", "--data", String(decoding: data, as: UTF8.self)]
+        }
+        process.arguments = args
         let output = Pipe()
         process.standardOutput = output
         try process.run()
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0,
-              let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw Failure("GET " + path) }
+              let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw Failure("REST " + path) }
         return json
     }
 
     func networkIDs() throws -> Set<String> {
-        guard let rows = try get("nets")["networks"] as? [[String: Any]] else { throw Failure("network snapshot missing") }
+        guard let rows = try request("nets")["networks"] as? [[String: Any]] else { throw Failure("network snapshot missing") }
         return Set(rows.compactMap { $0["id"] as? String })
     }
 }
@@ -154,7 +213,7 @@ func containers(_ ui: Window, lab: Lab) throws {
     _ = try ui.text("resources.container.inspect", contains: "inspect-edge-dmz")
     try ui.click("resources.container.start.a11111111111")
     _ = try ui.text("resources.container.inspect", contains: "running")
-    guard lab.actions == ["docker.start edge-dmz a11111111111"],
+    guard lab.actions == ["docker start --project edge-dmz a11111111111 --format json"],
           !FileManager.default.fileExists(atPath: lab.file("started-b22222222222").path) else {
         throw Failure("unexpected Docker actions")
     }
@@ -183,7 +242,7 @@ func images(_ ui: Window, lab: Lab) throws {
     else { throw Failure("missing supervisor job ID in " + text) }
     let id = String(text[range])
     _ = try ui.text("images.job.logs", contains: "[builder-serial] fixture preparing")
-    guard try lab.get("jobs/" + id)["status"] as? String == "running" else { throw Failure("job not running") }
+    guard try lab.request("jobs/" + id)["status"] as? String == "running" else { throw Failure("job not running") }
     try ui.click("workspace.networks")
     _ = try ui.control("resources.net.edge-dmz/lan")
     try ui.click("workspace.images")
@@ -192,13 +251,13 @@ func images(_ ui: Window, lab: Lab) throws {
     try Data().write(to: lab.file("finish-job"))
     _ = try ui.text("images.job.status", contains: "erfolgreich")
     _ = try ui.text("images.job.logs", contains: "[builder-serial] fixture sealed")
-    let job = try lab.get("jobs/" + id)
-    let images = try lab.get("images")["images"] as? [[String: Any]]
+    let job = try lab.request("jobs/" + id)
+    let images = try lab.request("images")["images"] as? [[String: Any]]
     let tags = images?.first?["tags"] as? [[String: Any]]
     guard job["status"] as? String == "succeeded", job["jobId"] as? String == id,
           (job["log"] as? [String])?.contains("[builder-serial] fixture sealed") == true,
           tags?.first?["agent_version"] as? String == "fixture-new",
-          lab.actions == ["docker.start edge-dmz a11111111111", "image.rebake ubuntu v1"] else {
+          lab.actions == ["docker start --project edge-dmz a11111111111 --format json", "image rebake ubuntu --tag v1 --format json"] else {
         throw Failure("unexpected terminal job, image, or mutation count")
     }
     print("images: cancelled unchanged; job=\(id) running -> succeeded; builder log survived navigation; one rebake; fixture-new")
@@ -206,25 +265,37 @@ func images(_ ui: Window, lab: Lab) throws {
 
 func run() async throws {
     let args = CommandLine.arguments
-    guard args.count == 3 else { throw Failure("usage: check-resources APP LAB") }
-    let app = URL(fileURLWithPath: args[1]).standardizedFileURL
+    guard args.count == 4, ["all", "images", "containers"].contains(args[3]) else { throw Failure("usage: check-resources APP|--probe LAB all|images|containers") }
     let lab = Lab(root: URL(fileURLWithPath: args[2]).standardizedFileURL)
-    guard try lab.contents(".vzctl-native-app-lab").trimmingCharacters(in: .whitespacesAndNewlines) == lab.root.path,
-          Bundle(url: app)?.bundleIdentifier == "dev.vzctl.ui.native-beta",
+    guard try lab.contents(".vzctl-native-app-lab").trimmingCharacters(in: .whitespacesAndNewlines) == lab.root.path
+    else { throw Failure("expected private laboratory") }
+    if args[1] == "--probe" {
+        if args[3] != "containers" { try checkImageSequence(nil, lab: lab) }
+        if args[3] != "images" { try checkContainerSequence(nil, lab: lab) }
+        return
+    }
+    let app = URL(fileURLWithPath: args[1]).standardizedFileURL
+    guard Bundle(url: app)?.bundleIdentifier == "dev.vzctl.ui.native-beta",
           AXIsProcessTrusted() else { throw Failure("expected private lab, native beta and Accessibility permission") }
     let config = NSWorkspace.OpenConfiguration()
     config.createsNewApplicationInstance = true
     config.activates = true
     config.environment = ["VZCTL_STATE_DIR": lab.file("state").path, "VZCTL_API_LISTEN": "unix:" + lab.file("state/api.sock").path]
-    config.arguments = ["-ApplePersistenceIgnoreState", "YES", "-NSQuitAlwaysKeepsWindows", "NO"]
+    config.arguments = ["-ApplePersistenceIgnoreState", "YES", "-NSQuitAlwaysKeepsWindows", "NO",
+                        "-AppleLanguages", "(de)", "-AppleLocale", "de_DE", "-vzctl.ui.settings.v1", "{ locale = deDE; }"]
     let (instance, owned) = try await OwnedLabApp.open(app, configuration: config)
     defer { owned.closeAfterError() }
     let ui = Window(app: AXUIElementCreateApplication(instance.processIdentifier))
     do {
-        try networks(ui, lab: lab)
-        try containers(ui, lab: lab)
-        try images(ui, lab: lab)
+        if args[3] == "all" {
+            try networks(ui, lab: lab)
+            try containers(ui, lab: lab)
+            try images(ui, lab: lab)
+        }
+        if args[3] != "containers" { try checkImageSequence(ui, lab: lab) }
+        if args[3] != "images" { try checkContainerSequence(ui, lab: lab) }
     } catch {
+        if instance.isTerminated { FileHandle.standardError.write(Data("Lab app terminated during window check\n".utf8)) }
         let diagnostics = ui.elements.compactMap { node in
             let role = read(node, kAXRoleAttribute) as? String ?? ""
             let id = read(node, kAXIdentifierAttribute) as? String ?? ""
