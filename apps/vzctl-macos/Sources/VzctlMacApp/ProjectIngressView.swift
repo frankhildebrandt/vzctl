@@ -5,16 +5,19 @@ struct ProjectIngressView: View {
     let ingress: ProjectIngress
     @Environment(\.openURL) private var openURL
     @Environment(\.language) private var l
+    @Environment(\.workspacePalette) private var palette
     @State private var failure: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(l("Ingress-Adressen", "Ingress addresses")).font(.headline)
+            Label(l("Ingress-Adressen", "Ingress addresses") + " (\(ingress.routes.count))", systemImage: "network")
+                .font(.headline)
             ForEach(ingress.routes) { route in
+                Divider()
                 VStack(alignment: .leading, spacing: 3) {
                     link(route.endpoint)
                     if let target = route.to, !target.isEmpty {
-                        Text("→ " + target).foregroundStyle(.secondary)
+                        Text("→ " + target).font(.callout).foregroundStyle(palette.muted)
                     }
                     if let requirements = route.requires, !requirements.isEmpty {
                         Text(requirements.joined(separator: " · ")).font(.caption)
@@ -22,8 +25,10 @@ struct ProjectIngressView: View {
                     if let alias = route.alias { link(alias) }
                 }
             }
-            if let failure { Label(failure, systemImage: "exclamationmark.triangle") }
+            if let failure { Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(palette.warning) }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .workspacePanel()
     }
 
     private func link(_ endpoint: ProjectIngress.Endpoint) -> some View {

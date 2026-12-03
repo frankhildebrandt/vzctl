@@ -3,6 +3,7 @@ import SwiftUI
 
 struct WorkspaceDetail: View {
     @Environment(\.language) private var l
+    @Environment(\.workspacePalette) private var palette
     let model: ProjectWindowModel
     let terminals: TerminalDock
     let client: SupervisorClient
@@ -21,7 +22,8 @@ struct WorkspaceDetail: View {
                 vmDetail(vmID)
             } else {
                 HStack {
-                    Text(l("Virtuelle Maschinen", "Virtual machines")).font(.title2.bold())
+                    Label(l("Virtuelle Maschinen", "Virtual machines"), systemImage: "desktopcomputer")
+                        .font(.title.bold()).accessibilityAddTraits(.isHeader)
                     Spacer()
                     VMManagementButton(model: model, client: client, vmID: nil)
                         .id(model.selectedProject?.id)
@@ -35,9 +37,14 @@ struct WorkspaceDetail: View {
                             model.selectVM(vm.id)
                         } label: {
                             HStack {
-                                Label(model.selectedProject == nil ? vm.id : vm.name, systemImage: "desktopcomputer")
+                                Image(systemName: "desktopcomputer")
+                                    .foregroundStyle(palette.accent)
+                                    .padding(7)
+                                    .background(palette.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+                                    .accessibilityHidden(true)
+                                Text(model.selectedProject == nil ? vm.id : vm.name).fontWeight(.medium)
                                 Spacer()
-                                Text(vm.stateLabel(l)).foregroundStyle(.secondary)
+                                stateBadge(vm)
                                 Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.tertiary)
                             }
                             .contentShape(Rectangle())
@@ -47,6 +54,7 @@ struct WorkspaceDetail: View {
                         .accessibilityIdentifier("workspace.vm." + vm.id)
                     }
                     .listStyle(.inset)
+                    .scrollContentBackground(.hidden)
                     .accessibilityIdentifier("workspace.vm-list")
                 }
             }
@@ -58,13 +66,13 @@ struct WorkspaceDetail: View {
         let vm = model.inspection?.vm ?? model.vms.first { $0.id == id }
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(id).font(.title2.bold()).textSelection(.enabled)
+                Text(id).font(.title.bold()).textSelection(.enabled).accessibilityAddTraits(.isHeader)
                 Spacer()
                 VMManagementButton(model: model, client: client, vmID: id).id(id)
             }
             if let vm {
                 HStack(spacing: 16) {
-                    Text(vm.stateLabel(l))
+                    stateBadge(vm)
                     if let cpus = model.inspection?.cpus { Text("\(cpus) vCPU") }
                     if let memory = model.inspection?.memoryMiB { Text("\(memory) MiB") }
                 }
@@ -86,12 +94,25 @@ struct WorkspaceDetail: View {
             }
             TerminalActions(dock: terminals, vm: id, running: vm?.present == true && vm?.state == "running")
         }
-        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .workspacePanel()
+        .padding(.horizontal, 20).padding(.vertical, 10)
         LoadStatus(state: model.detailState)
         Divider()
         if terminals.selected(.vm(id)) == nil {
             VMLogView(model: model, vm: vm, l: l.callAsFunction).id(id)
         }
+    }
+
+    private func stateBadge(_ vm: ProjectVM) -> some View {
+        let style: (String, Color) = switch vm.present ? vm.state : "absent" {
+        case "running": ("play.circle.fill", palette.positive)
+        case "stopped": ("pause.circle", palette.muted)
+        case "failed": ("exclamationmark.triangle.fill", palette.danger)
+        case "starting", "stopping": ("clock", palette.accent)
+        default: ("circle.dashed", palette.muted)
+        }
+        return WorkspaceStatusPill(title: vm.stateLabel(l), symbol: style.0, color: style.1)
     }
 }
 

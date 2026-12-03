@@ -85,6 +85,9 @@ func launch(_ url: URL, state: String, language: String?) async throws -> (NSRun
     configuration.arguments = ["-ApplePersistenceIgnoreState", "YES", "-NSQuitAlwaysKeepsWindows", "NO"]
     if let language {
         configuration.arguments += ["-AppleLanguages", "(\(language))", "-AppleLocale", language == "de" ? "de_DE" : "en_US"]
+        // NativePreferences reads this dictionary before consulting the system language.
+        // The argument domain applies only to this test process.
+        configuration.arguments += ["-vzctl.ui.settings.v1", "{ locale = \(language == "de" ? "deDE" : "enUS"); }"]
     }
     configuration.environment = [
         "VZCTL_STATE_DIR": state,
@@ -123,6 +126,21 @@ func latestServerIndex(lab: URL) throws -> Int {
 
 struct WindowUI {
     let root: AXUIElement
+
+    func expectStackPhase(_ phase: String) throws {
+        let expected = "Stack · " + phase
+        var observed = "stack.phase missing"
+        do {
+            _ = try waitFor(expected) {
+                find(in: root) { node in
+                    guard read(node, kAXIdentifierAttribute) as? String == "stack.phase" else { return false }
+                    let labels = [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute].compactMap { read(node, $0) as? String }
+                    observed = labels.joined(separator: " / ")
+                    return labels.contains(expected)
+                }
+            }
+        } catch { throw Failure("Expected visible phase '\(expected)', observed '\(observed)'") }
+    }
 
     func control(_ identifier: String, seconds: Double = 20) throws -> AXUIElement {
         try waitFor(identifier, seconds: seconds) {
@@ -313,6 +331,29 @@ func checkOperations(_ ui: WindowUI, lab: URL) throws {
         try pressEnabled(control)
         try ui.press("stack.confirm.run")
     }
+    func cancelStackAction(_ control: String, title: String, explanation: String, runLabel: String) throws {
+        try pressEnabled(control)
+        func hasLabel(_ node: AXUIElement, _ label: String) -> Bool {
+            [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute].contains { read(node, $0) as? String == label }
+        }
+        let panel = try waitFor(title) {
+            guard let window = read(ui.root, kAXFocusedWindowAttribute) as! AXUIElement? else { return nil }
+            let sheet = (read(window, "AXSheets") as? [AXUIElement])?.last ?? window
+            guard find(in: sheet, where: { hasLabel($0, title) }) != nil,
+                  find(in: sheet, where: { hasLabel($0, explanation) }) != nil else { return nil }
+            return sheet
+        }
+        let sheet = WindowUI(root: panel)
+        guard hasLabel(try sheet.control("stack.confirm.run"), runLabel) else { throw Failure("Wrong action for " + title) }
+        try sheet.press("stack.confirm.cancel")
+        _ = try waitFor("dismiss " + title) {
+            find(in: ui.root, where: { hasLabel($0, title) }) == nil ? ui.root : nil
+        }
+        guard !FileManager.default.fileExists(atPath: lab.appendingPathComponent("unexpected-call").path),
+              !FileManager.default.fileExists(atPath: lab.appendingPathComponent("calls").path) else {
+            throw Failure("Cancel dispatched a worker for " + title)
+        }
+    }
     func jobLabel() throws -> String {
         let node = try ui.control("stack.job-id")
         guard let value = read(node, kAXValueAttribute) as? String,
@@ -325,15 +366,17 @@ func checkOperations(_ ui: WindowUI, lab: URL) throws {
     try ui.press(project)
     _ = try ui.control("stack.ingress.web.svc.edge-dmz.vz.test")
     _ = try ui.control("stack.ingress.web.localhost")
-    try visible("Gestoppt")
+    try ui.expectStackPhase("Gestoppt")
     try visible("Gastprüfungen pausiert")
     try ui.press("stack.plan")
     try visible("1 Änderung")
     try ui.press("stack.diff")
     try visible("VM is stopped")
-    try ui.press("stack.purge")
-    try visible("down --purge")
-    try ui.press("stack.confirm.cancel")
+    try cancelStackAction("stack.down", title: "Down · edge-dmz",
+                          explanation: "Die VMs des Stacks geordnet herunterfahren. Ihre Daten bleiben erhalten.", runLabel: "Down")
+    try cancelStackAction("stack.purge", title: "Stack entfernen … · edge-dmz",
+                          explanation: "down --purge beendet die VMs sofort und löscht die verwalteten Ressourcen. VM-Daten gehen dabei verloren.",
+                          runLabel: "Endgültig entfernen")
     try confirm("stack.apply")
     try visible("Lab-Worker gestartet")
     let before = try jobLabel()
@@ -406,7 +449,7 @@ func checkOperations(_ ui: WindowUI, lab: URL) throws {
     let calls = try String(contentsOf: lab.appendingPathComponent("calls"), encoding: .utf8)
     guard !FileManager.default.fileExists(atPath: lab.appendingPathComponent("unexpected-call").path),
           calls == "apply\nresume\nabort\n" else { throw Failure("Unexpected worker calls: " + calls) }
-    print("operations,\(before),same-after-navigation=true,progress=25%,worker-calls=apply/resume/abort,lease=blocked/expired,journal=aborted,health=stopped/degraded,created=native-created")
+    print("operations,\(before),same-after-navigation=true,progress=25%,cancelled=down/purge,worker-calls=apply/resume/abort,lease=blocked/expired,journal=aborted,health=stopped/degraded,created=native-created")
 }
 
 // Drive the shipped views through Accessibility and verify their effects with
@@ -745,7 +788,7 @@ func runMeasurements() async throws {
         return
     }
     for n in 1...count {
-        try await run(app: app, lab: lab, tool: tool, mode: args[4], number: n, language: args[4] == "units" ? "de" : nil)
+        try await run(app: app, lab: lab, tool: tool, mode: args[4], number: n, language: ["units", "operations"].contains(args[4]) ? "de" : nil)
     }
 }
 

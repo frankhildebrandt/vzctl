@@ -2,13 +2,18 @@ import Foundation
 import Testing
 @testable import SupervisorKit
 
-@Test func dashboardReadsRuntimeVMsAndLocalImagesWithoutMutating() async throws {
+@Test(arguments: [
+    #"{"networks":[{"project":"a","name":"lan"},{"project":"b","name":"lan"}]}"#,
+    #"[{"project":"a","name":"lan"},{"project":"b","name":"lan"}]"#
+])
+func dashboardReadsHostInventoryWithoutMutating(networks: String) async throws {
     let fixture = try WireFixture { request, _ in
         switch request.path {
         case "/v1/vms":
             .http(200, #"{"vms":[{"id":"a","state":"running"},{"id":"b","state":"starting"},{"id":"c","state":"stopped"},{"id":"d","state":"unknown"}]}"#)
         case "/v1/images":
             .http(200, #"{"images":[{"alias":"a","tags":[{"tag":"v1","baked":true,"sealed":true}]},{"alias":"b"}],"catalog":[{"alias":"other","distribution":"Other","release":"1"}]}"#)
+        case "/v1/nets": .http(200, networks)
         default: .http(404, "{}")
         }
     }
@@ -17,17 +22,28 @@ import Testing
     let machines = try counts.machines.get()
     #expect(machines.total == 4 && machines.active == 2)
     #expect(try counts.images.get() == 2)
-    #expect(fixture.requests.map(\.method) == ["GET","GET"])
+    #expect(try counts.networks.get() == 2)
+    #expect(fixture.requests.map(\.path).sorted() == ["/v1/images", "/v1/nets", "/v1/vms"])
+    #expect(fixture.requests.allSatisfy { $0.method == "GET" })
 }
 
-@Test func dashboardFailureLeavesIndependentKnownZeroVisible() async throws {
+@Test(arguments: ["/v1/nets", "/v1/images"])
+func dashboardFailureLeavesIndependentKnownZeroVisible(failed: String) async throws {
     let fixture = try WireFixture { request, _ in
-        if request.path == "/v1/vms" { .http(200, "[]") } else { .http(403, "{}") }
+        if request.path == failed { return .http(403, "{}") }
+        if request.path == "/v1/images" { return .http(200, #"{"images":[],"catalog":[]}"#) }
+        return .http(200, "[]")
     }
     defer { fixture.close() }
     let counts = await SupervisorClient(endpoint: try .resolve(environment: fixture.environment)).dashboardCounts()
     #expect(try counts.machines.get().total == 0)
-    #expect(throws: SupervisorAPIError.self) { try counts.images.get() }
+    if failed == "/v1/nets" {
+        #expect(throws: SupervisorAPIError.self) { try counts.networks.get() }
+        #expect(try counts.images.get() == 0)
+    } else {
+        #expect(try counts.networks.get() == 0)
+        #expect(throws: SupervisorAPIError.self) { try counts.images.get() }
+    }
 }
 
 @Test func dashboardOrdersTheFiveNewestIncludingLocalVisitsAndOlderRegistryRows() throws {
