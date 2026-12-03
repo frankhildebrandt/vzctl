@@ -1,22 +1,81 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type KeyboardEvent, type RefObject } from "react";
 import { useEditorStore } from "@/store/editorStore";
+import type { SelectionState } from "@/application/commands/mutations";
+import { networkCellId, vmCellId } from "@/domain/hypernetwork/ids";
 import { PolicyRuleEditor } from "@/features/firewall-rules/PolicyRuleEditor";
 import { NameField } from "@/features/topology-editor/NameField";
 import { formatValidationIssue } from "@/application/validation/formatIssue";
 import type { ValidationIssue } from "@/application/validation/topology";
-import { ActionRow, Button } from "@/components/ui";
+import { ActionRow, Button, FormField } from "@/components/ui";
 import { useT } from "@/lib/i18n";
 
 type Props = {
+  onSelect: (selection: SelectionState) => void;
   confirmDelete: (items: string, perform: () => void) => void;
   onPolicyDraft: (dirty: boolean) => void;
   onNameDraft: (dirty: boolean) => void;
 };
 
-export function TopologyInspector({ confirmDelete, onPolicyDraft, onNameDraft }: Props) {
+export function TopologyInspector({ pickerRef, onEditName, ...props }: Props & {
+  pickerRef: RefObject<HTMLSelectElement | null>;
+  onEditName: () => void;
+}) {
   const t = useT();
   const env = useEditorStore((s) => s.env);
-  const selection = useEditorStore((s) => s.selection);
+  const { nodeIds, edgeIds } = useEditorStore((s) => s.selection);
+  const id = nodeIds.length === 1 && edgeIds.length === 0 ? nodeIds[0] : undefined;
+  const editable = id?.startsWith("vm:") || id?.startsWith("net:");
+  const edgeId = edgeIds.length === 1 && nodeIds.length === 0 ? edgeIds[0] : undefined;
+  const multiple = nodeIds.length + edgeIds.length > 1;
+  const selectNode = (nodeId: string) => props.onSelect({ nodeIds: [nodeId], edgeIds: [] });
+
+  function navigate(event: KeyboardEvent<HTMLSelectElement>) {
+    if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+    if (event.key === "Enter" && editable) {
+      event.preventDefault();
+      onEditName();
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    // Step between elements without having to enter the system popup on macOS.
+    event.preventDefault();
+    const select = event.currentTarget;
+    const index = select.selectedIndex + (event.key === "ArrowDown" ? 1 : -1);
+    const option = select.options.item(index);
+    if (option && !option.disabled) selectNode(option.value);
+  }
+
+  return (
+    <aside className="topology-inspector" aria-label={t("topo.inspector")}>
+      {env && (
+        <FormField label={t("topo.element")} variant="compact">
+          <select ref={pickerRef} value={editable ? id : ""} onKeyDown={navigate}
+            onChange={(e) => selectNode(e.target.value)}>
+            <option value="" disabled>{t(multiple ? "topo.multipleSelected" : "topo.selectElement")}</option>
+            <optgroup label={t("nav.vms")}>
+              {Object.keys(env.spec.vms).sort().map((name) =>
+                <option key={name} value={vmCellId(name)}>{name}</option>)}
+            </optgroup>
+            <optgroup label={t("topo.networks")}>
+              {Object.keys(env.spec.networks).sort().map((name) =>
+                <option key={name} value={networkCellId(name)}>{name}</option>)}
+            </optgroup>
+          </select>
+        </FormField>
+      )}
+      <div className="topology-inspector-fields">
+        <InspectorFields {...props} selectedNodeId={id} selectedEdgeId={edgeId} />
+      </div>
+    </aside>
+  );
+}
+
+function InspectorFields({ confirmDelete, onPolicyDraft, onNameDraft, onSelect, selectedNodeId, selectedEdgeId }: Props & {
+  selectedNodeId?: string;
+  selectedEdgeId?: string;
+}) {
+  const t = useT();
+  const env = useEditorStore((s) => s.env);
   const validation = useEditorStore((s) => s.validation);
   const updateVm = useEditorStore((s) => s.updateVm);
   const renameVm = useEditorStore((s) => s.renameVm);
@@ -29,11 +88,6 @@ export function TopologyInspector({ confirmDelete, onPolicyDraft, onNameDraft }:
   const setAllowRules = useEditorStore((s) => s.setAllowRules);
   const upsertRoute = useEditorStore((s) => s.upsertRoute);
   const deleteRoute = useEditorStore((s) => s.deleteRoute);
-  const setSelection = useEditorStore((s) => s.setSelection);
-
-  const selectedNodeId = selection.nodeIds[0];
-  const selectedEdgeId = selection.edgeIds[0];
-
   const issuesForSelection = useMemo(() => {
     if (!selectedNodeId && !selectedEdgeId) return validation;
     return validation.filter(
@@ -50,28 +104,21 @@ export function TopologyInspector({ confirmDelete, onPolicyDraft, onNameDraft }:
     );
   }, [validation, selectedNodeId, selectedEdgeId, env]);
 
-  if (!env) {
-    return (
-      <aside className="topology-inspector" aria-label={t("topo.inspector")}>
-        <h3 className="topology-panel-title">{t("topo.inspector")}</h3>
-        <p className="muted">{t("topo.noProject")}</p>
-      </aside>
-    );
-  }
+  if (!env) return <p className="muted">{t("topo.noProject")}</p>;
 
   const networkNames = Object.keys(env.spec.networks);
 
   if (selectedNodeId?.startsWith("vm:")) {
     const name = selectedNodeId.slice(3);
     const vm = env.spec.vms[name];
-    if (!vm) return <EmptyInspector />;
+    if (!vm) return null;
     const unusedNets = networkNames.filter(
       (n) => !vm.networks.some((x) => x.name === n),
     );
     return (
-      <aside className="topology-inspector" aria-label={t("topo.inspector")}>
+      <>
         <h3 className="topology-panel-title">{t("topo.vmTitle", { name })}</h3>
-        <NameField onDraft={onNameDraft} value={name} onCommit={(next) => renameVm(name, next)} />
+        <NameField key="vm" onDraft={onNameDraft} value={name} onCommit={(next) => renameVm(name, next)} />
         <label className="topology-field">
           <span>{t("topo.field.cpus")}</span>
           <input
@@ -159,23 +206,23 @@ export function TopologyInspector({ confirmDelete, onPolicyDraft, onNameDraft }:
         <IssuesList
           issues={issuesForSelection}
           onFocus={(nodeId) =>
-            setSelection({ nodeIds: nodeId ? [nodeId] : [], edgeIds: [] })
+            onSelect({ nodeIds: nodeId ? [nodeId] : [], edgeIds: [] })
           }
         />
-      </aside>
+      </>
     );
   }
 
   if (selectedNodeId?.startsWith("net:")) {
     const name = selectedNodeId.slice(4);
     const net = env.spec.networks[name];
-    if (!net) return <EmptyInspector />;
+    if (!net) return null;
     const policy =
       env.spec.policies.find((p) => p.network === name) ?? null;
     return (
-      <aside className="topology-inspector" aria-label={t("topo.inspector")}>
+      <>
         <h3 className="topology-panel-title">{t("topo.netTitle", { name })}</h3>
-        <NameField onDraft={onNameDraft}
+        <NameField key="network" onDraft={onNameDraft}
           value={name}
           onCommit={(next) => renameNetwork(name, next)}
         />
@@ -243,7 +290,7 @@ export function TopologyInspector({ confirmDelete, onPolicyDraft, onNameDraft }:
             {t("topo.createPolicy")}
           </button>
         ) : (
-          <PolicyRuleEditor
+          <PolicyRuleEditor key={policy.name}
             confirmDelete={confirmDelete} onDraft={onPolicyDraft}
             policyName={policy.name}
             networkName={name}
@@ -252,7 +299,7 @@ export function TopologyInspector({ confirmDelete, onPolicyDraft, onNameDraft }:
             onChange={(allow) => setAllowRules(policy.name, allow)}
           />
         )}
-        <RouteSection
+        <RouteSection key={name}
           networkName={name}
           env={env}
           onUpsert={upsertRoute}
@@ -261,45 +308,27 @@ export function TopologyInspector({ confirmDelete, onPolicyDraft, onNameDraft }:
         <IssuesList
           issues={issuesForSelection}
           onFocus={(nodeId) =>
-            setSelection({ nodeIds: nodeId ? [nodeId] : [], edgeIds: [] })
+            onSelect({ nodeIds: nodeId ? [nodeId] : [], edgeIds: [] })
           }
         />
-      </aside>
+      </>
     );
   }
 
   if (selectedNodeId?.startsWith("igw:")) {
     return (
-      <aside className="topology-inspector" aria-label={t("topo.inspector")}>
+      <>
         <h3 className="topology-panel-title">{t("topo.igwTitle")}</h3>
         <p className="muted">
           {t("topo.igwHint", { net: selectedNodeId.slice(4) })}
         </p>
-      </aside>
+      </>
     );
   }
 
-  return (
-    <aside className="topology-inspector" aria-label={t("topo.inspector")}>
-      <h3 className="topology-panel-title">{t("topo.inspector")}</h3>
-      <p className="muted">{t("topo.selectHint")}</p>
-      <IssuesList
-        issues={validation}
-        onFocus={(nodeId) =>
-          setSelection({ nodeIds: nodeId ? [nodeId] : [], edgeIds: [] })
-        }
-      />
-    </aside>
-  );
-}
-
-function EmptyInspector() {
-  const t = useT();
-  return (
-    <aside className="topology-inspector" aria-label={t("topo.inspector")}>
-      <p className="muted">{t("topo.invalidSelection")}</p>
-    </aside>
-  );
+  return <IssuesList issues={validation} onFocus={(nodeId) =>
+    onSelect({ nodeIds: nodeId ? [nodeId] : [], edgeIds: [] })
+  } />;
 }
 
 function IssuesList({

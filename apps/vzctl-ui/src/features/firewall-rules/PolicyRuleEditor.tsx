@@ -1,7 +1,7 @@
 import { useForm, useFieldArray } from "react-hook-form";
 import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useLayoutEffect, useEffect, useMemo } from "react";
+import { useLayoutEffect, useMemo } from "react";
 import {
   ActionRow,
   Button,
@@ -21,8 +21,12 @@ function parsePorts(text: string): number[] {
     .filter((n) => Number.isInteger(n) && n >= 1 && n <= 65535);
 }
 
-function portsToText(ports: number[]): string {
-  return ports.join(", ");
+function ruleFormValues(allow: AllowRule[]) {
+  return { rules: allow.map((rule) => ({
+    to: rule.to,
+    proto: rule.proto,
+    portsText: rule.ports.join(", "),
+  })) };
 }
 
 type Props = {
@@ -32,7 +36,7 @@ type Props = {
   networkName: string;
   networks: string[];
   allow: AllowRule[];
-  onChange: (allow: AllowRule[]) => void;
+  onChange: (allow: AllowRule[]) => boolean;
 };
 
 export function PolicyRuleEditor({
@@ -85,29 +89,15 @@ export function PolicyRuleEditor({
 
   const form = useForm<RuleForm>({
     resolver: zodResolver(RuleFormSchema),
-    defaultValues: {
-      rules: allow.map((r) => ({
-        to: r.to,
-        proto: r.proto,
-        portsText: portsToText(r.ports),
-      })),
-    },
+    // Other topology mutations clone the environment. Compare rule values
+    // so an unchanged policy keeps its uncommitted form.
+    values: ruleFormValues(allow),
   });
 
   const { fields, append, remove, move } = useFieldArray({
     control: form.control,
     name: "rules",
   });
-
-  useEffect(() => {
-    form.reset({
-      rules: allow.map((r) => ({
-        to: r.to,
-        proto: r.proto,
-        portsText: portsToText(r.ports),
-      })),
-    });
-  }, [allow, form, policyName]);
 
   const dirty = form.formState.isDirty;
   useLayoutEffect(() => {
@@ -121,7 +111,7 @@ export function PolicyRuleEditor({
       proto: r.proto as Protocol,
       ports: r.proto === "icmp" ? [] : parsePorts(r.portsText),
     }));
-    onChange(next);
+    if (onChange(next)) form.reset(ruleFormValues(next));
   });
 
   return (

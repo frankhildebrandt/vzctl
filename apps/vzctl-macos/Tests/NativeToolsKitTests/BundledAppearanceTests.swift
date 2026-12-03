@@ -47,6 +47,54 @@ import WebKit
         try #require(host.subviews.first as? WKWebView)
     }
 
+    @Test func keyboardRenamesSelectedVMThroughTheBundledEditor() async throws {
+        let files = try CountingTopologyFiles(demo: resources.appending(path: "Demo"))
+        let original = await files.yaml
+        let expected = original.replacingOccurrences(of: "\n    host:\n", with: "\n    host2:\n")
+        try #require(expected != original)
+        let project = SupervisorProject(id: "edge-dmz", path: "/demo/edge-dmz", name: "edge-dmz")
+        let editor = NativeToolSession(project: project, windowID: UUID(), files: files)
+        let (window, host) = workspace()
+        defer { host.unmount(); window.close() }
+        host.mount(editor, language: .deDE)
+        let view = try webView(in: host)
+        let picker = "document.querySelector('.topology-inspector select')"
+        try await waitFor("\(picker)?.querySelector('option[value=\"vm:host\"]') != null", in: view)
+        #expect(!window.isVisible)
+        try #require(window.makeFirstResponder(view))
+        _ = try await view.evaluateJavaScript("\(picker).focus()")
+        try await waitFor("document.activeElement === \(picker)", in: view)
+
+        // The DOM supplies only the initial focus. AppKit delivers keys to this unshown window.
+        func key(_ code: UInt16, _ characters: String, flags: NSEvent.ModifierFlags = []) throws {
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                let event = try #require(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags,
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                    isARepeat: false, keyCode: code))
+                window.sendEvent(event)
+            }
+        }
+
+        for id in ["vm:docker", "vm:host"] {
+            try key(125, "\u{F701}", flags: [.function, .numericPad])
+            try await waitFor("\(picker).value === '\(id)'", in: view)
+        }
+        try key(36, "\r")
+        try await waitFor("document.activeElement.matches('input[data-topology-name]') && document.activeElement.value === 'host'", in: view)
+        #expect(await files.writes == 0)
+        try key(124, "\u{F703}", flags: [.function, .numericPad])
+        try key(19, "2")
+        try await waitFor("document.activeElement.value === 'host2'", in: view)
+        try key(36, "\r")
+        try await waitFor("\(picker).value === 'vm:host2'", in: view)
+        _ = try await view.evaluateJavaScript("""
+            document.querySelector('#toolbar button[aria-label="Speichern*"]').click()
+            """)
+        try await waitFor("document.querySelector('#toolbar [aria-live]')?.textContent.includes('Gespeichert und validiert.')", in: view)
+        #expect(await files.yaml == expected)
+    }
+
     @Test func editorRetainsItsUnsavedNetwork() async throws {
         let files = try CountingTopologyFiles(demo: resources.appending(path: "Demo"))
         let project = SupervisorProject(id: "edge-dmz", path: "/demo/edge-dmz", name: "edge-dmz")
@@ -156,8 +204,8 @@ import WebKit
 }
 
 private actor CountingTopologyFiles: TopologyFiles {
-    let yaml: String
-    let layout: String
+    private(set) var yaml: String
+    private(set) var layout: String
     private(set) var reads = 0
     private(set) var writes = 0
 
@@ -168,6 +216,12 @@ private actor CountingTopologyFiles: TopologyFiles {
 
     func config() -> String { reads += 1; return yaml }
     func diagram() -> String? { reads += 1; return layout }
-    func write(_ file: ProjectTopologyFiles.File, text: String, expected: String?) { writes += 1 }
+    func write(_ file: ProjectTopologyFiles.File, text: String, expected: String?) {
+        writes += 1
+        switch file {
+        case .config: yaml = text
+        case .diagram: layout = text
+        }
+    }
     func validate() -> Bool { true }
 }

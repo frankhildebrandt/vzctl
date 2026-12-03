@@ -12,6 +12,8 @@ In der Detailansicht einer laufenden VM öffnet **Konsole öffnen** die serielle
 
 Im Projektfenster öffnet **Topologie** den X6-Editor. Palette und Inspector bearbeiten Netze, VMs und Firewall-Regeln. **Speichern** schreibt die Projektdatei `hypernetwork.config.yaml` und das Layout in `.vzctl/diagram.json` über den Supervisor. Anschließend prüft `vzctl validate` die gespeicherte Konfiguration.
 
+Mit **Tab** erreichst du das Auswahlfeld **Element** im Inspektor. Wähle mit **↑** oder **↓** eine VM oder ein Netz. Drücke **Eingabe**, um ins Namensfeld zu wechseln, und nach dem Umbenennen noch einmal **Eingabe**, um den Namen zu übernehmen. Mit **Speichern** schreibst du die Änderung ins Projekt.
+
 Der Beta-Client hat die eigene Bundle-ID `dev.vzctl.ui.native-beta` und kann neben Tauri geöffnet werden.
 
 Unter **Netze** stehen das Standardnetz und die zugeordneten VMs. Ein ausgewähltes Projekt begrenzt die Netzliste und öffnet **Container** für seinen Docker-Kontext. **Host → Images** zeigt den gemeinsamen Katalog, lokale Tags und das Log des zuletzt gestarteten Image-Jobs. Ein laufender Auftrag bleibt beim Seiten- oder Fensterwechsel unter derselben Job-ID sichtbar.

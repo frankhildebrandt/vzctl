@@ -25,7 +25,7 @@ export function ProjectTopologyPanel({
   if (!save) return <p>{t("common.loading")}</p>;
   return (
     <Suspense fallback={<p>{t("common.loading")}</p>}>
-      <TopologyEditor projectPath={path} toolbarHost={toolbarHost}
+      <TopologyEditor key={path} projectPath={path} toolbarHost={toolbarHost}
         save={save}
         validate={async () => {
           const result = parseEnvelope(await runVzctl(path, "validate"));
