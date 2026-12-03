@@ -105,7 +105,7 @@ export default function NativeMacMigrationCanvas() {
       <header>
         <h1>vzctl als native Mac-App</h1>
         <p>SwiftUI für Projektfenster, Navigation und Betrieb. X6 und xterm.js bleiben als eingebettete Werkzeuge. CLI und Supervisor führen Änderungen aus und verwalten den Zustand.</p>
-        <p className="meta">Stand 2. Dezember 2026 · Mindestversion macOS 26</p>
+        <p className="meta">Stand 3. Dezember 2026 · Mindestversion macOS 26</p>
         <nav className="sources" aria-label="GitHub-Planung">
           <a href={github + "/milestone/9"}>Milestone NativeApp</a>
           <a href={github + "/issues/116"}>Epic #116</a>
@@ -185,6 +185,7 @@ export default function NativeMacMigrationCanvas() {
       <h2>M5 · Gestaltung des Projektfensters</h2>
       <p>Der ImageGen-Entwurf gibt Projekt, Aktionen und laufendem Auftrag eine erkennbare Reihenfolge. Das native Fenster zeigt Schritt, Fortschritt und Log direkt unter den Aktionen. Ein gestoppter Stack trägt ein neutrales Pausensymbol. Auf schmalen Fenstern wechseln die Dashboard-Kacheln in zwei Spalten. Dashboard und Betrieb wurden in Hell und Dunkel bei 1100 und 725 Punkten mit privaten Testdaten gerendert. <a href={github + "/blob/a785896/docs/planing/design/native-workspace.md"}>Entwurf und echte Ansichten vergleichen</a></p>
       <h2>M6 · Paketprüfung vor dem Standardwechsel</h2>
+      <p>Der Release-Workflow liefert weiterhin Tauri aus. Nach dem Beta-GO in #128 aktiviert <code>PACKAGE_UI: native</code> in #129 für denselben Tag sechs Pakete. TAR, PKG und DMG tragen jeweils das Suffix <code>-native</code> oder <code>-tauri-compat</code>. Für den Rückwechsel wird das Tauri-PKG derselben Version installiert.</p>
       <p>Der aktuelle Supervisor übernahm jeweils zwei registrierte Projekte aus Alpha 3 und Alpha 4. YAML und Diagramm blieben erhalten. Beim ersten Installerwechsel von Alpha 3 lehnte die CLI das ältere VM-Feld <code>dataDisk</code> ab. Mit der Korrektur validieren beide unveränderten Release-Beispiele. Auch die Leserechte der installierten Paketmetadaten werden jetzt geprüft. Die vollständigen Installerwechsel stehen auf frischen Systemen aus. <a href={github + "/pull/169"}>Upgrade beider veröffentlichten Tauri-Pakete</a></p>
       <p>Auf macOS 26.7.2 startete die native App aus dem DMG. Nach nativer Erstinstallation, Rückwechsel zu Tauri und erneutem nativen Upgrade waren CLI, Supervisor und alle drei LaunchAgents verfügbar. Die Projektdatei blieb bytegleich. Getestet wurde mit ad-hoc-signierten Apps. Developer-ID-Signierung, Notarisierung und die Beta-Freigabe für den Standardwechsel stehen aus. <a href={github + "/actions/runs/46989243389/job/143851356623"}>Installationsprotokoll</a> · <a href={github + "/pull/159"}>Paketkandidat</a> · <a href={github + "/pull/163"}>Anleitung für den Rückwechsel</a></p>
       <h2>Referenzen im Repository</h2>

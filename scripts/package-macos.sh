@@ -19,7 +19,6 @@ case "$variant" in
   *) echo "package-macos: invalid PACKAGE_UI: $variant" >&2; exit 1 ;;
 esac
 if [ "$#" -eq 1 ] && [ "$1" = --app-path ]; then echo "$app"; exit 0; fi
-[ "$#" -eq 0 ] || { echo "usage: $0 [--app-path]" >&2; exit 2; }
 tag=${RELEASE_TAG:-}
 if [ -z "$tag" ]; then
   if command -v git >/dev/null 2>&1 && git -C "$root" describe --tags --exact-match >/dev/null 2>&1; then
@@ -41,6 +40,8 @@ esac
 
 dist="$root/dist"
 name="vzctl-${tag}-darwin-${arch_label}${suffix}"
+if [ "$#" -eq 1 ] && [ "$1" = --pkg-path ]; then echo "$dist/$name.pkg"; exit 0; fi
+[ "$#" -eq 0 ] || { echo "usage: $0 [--app-path|--pkg-path]" >&2; exit 2; }
 tar_dir="$dist/${name}"
 pkg_root="$dist/pkgroot-${name}"
 dmg_stage="$dist/dmg-${name}"
