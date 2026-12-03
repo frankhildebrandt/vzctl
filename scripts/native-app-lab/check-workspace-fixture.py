@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Seed a marked M0 lab. The tiny sealed RAW fixtures have no guest OS."""
 import argparse
+import fcntl
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -53,6 +55,12 @@ def main():
                 elif method == 'net.list':
                     result = {'networks': []}
                 elif method in ('net.release', 'edge.reconcile'):
+                    gate = lab / 'edge-barrier.sock'
+                    if method == 'edge.reconcile' and gate.exists():
+                        with socket.socket(socket.AF_UNIX) as barrier:
+                            barrier.settimeout(8)
+                            barrier.connect(str(gate))
+                            assert barrier.recv(1) == b'1'
                     result = {'ok': True}
                 else:
                     self.wfile.write((json.dumps({'jsonrpc': '2.0', 'id': request['id'],
@@ -84,14 +92,44 @@ def main():
             edge.serve_forever()
         return
 
-    def rest(method, path, body=None):
+    def rest(method, path, body=None, expected_status=None):
         args = ['/usr/bin/curl', '-qsS', '--fail-with-body', '--max-time', '10', '--noproxy', '*', '--unix-socket', str(state / 'api.sock'), '-X', method]
         if body is not None:
             args += ['-H', 'Content-Type: application/json', '--data', json.dumps(body)]
-        result = subprocess.run(args + ['http://localhost/v1/' + path], stdout=subprocess.PIPE, check=False)
-        if result.returncode:
-            raise RuntimeError(f'{method} {path}: {result.stdout.decode()}')
-        return result.stdout
+        result = subprocess.run(args + ['-w', '\n%{http_code}', 'http://localhost/v1/' + path], capture_output=True)
+        data, status = result.stdout.rsplit(b'\n', 1)
+        if expected_status is not None:
+            assert int(status) == expected_status, (method, path, status, data)
+        elif result.returncode:
+            raise RuntimeError(f'{method} {path}: {data.decode()}')
+        return data
+
+    def rpc(method, params):
+        with socket.socket(socket.AF_UNIX) as stream:
+            stream.settimeout(4)
+            stream.connect(str(state / 'vz.sock'))
+            stream.sendall((json.dumps(dict(jsonrpc='2.0', id=1, method=method, params=params)) + '\n').encode())
+            return json.loads(stream.makefile('rb').readline())
+
+    def at_barrier(name, operation, while_locked):
+        # The real handler is waiting for its private helper or edge fixture.
+        # The competing request must finish before the first one can continue.
+        gate = lab / (name + '-barrier.sock')
+        with ThreadPoolExecutor(max_workers=1) as pool, socket.socket(socket.AF_UNIX) as listener:
+            listener.settimeout(8)
+            listener.bind(str(gate))
+            listener.listen(1)
+            pending = pool.submit(operation)
+            try:
+                barrier, _ = listener.accept()
+                with barrier:
+                    try:
+                        while_locked()
+                    finally:
+                        barrier.sendall(b'1')
+            finally:
+                gate.unlink()
+            return pending.result(timeout=10)
 
     def report(vm_id, value):
         # Never hand the supervisor a real user process. This PID belongs exclusively
@@ -99,13 +137,9 @@ def main():
         assert vm_id in (PROJECT_VM, 'standby')
         pid = int((lab / 'stand-in.pid').read_text())
         params = dict(vm_id=vm_id, bundle=str(state / 'vms' / vm_id), pid=pid, state=value)
-        with socket.socket(socket.AF_UNIX) as rpc:
-            rpc.settimeout(4)
-            rpc.connect(str(state / 'vz.sock'))
-            rpc.sendall((json.dumps(dict(jsonrpc='2.0', id=1, method='helper.hello', params=params)) + '\n').encode())
-            response = json.loads(rpc.makefile('rb').readline())
-            if not response.get('result', {}).get('ok'):
-                raise RuntimeError(response)
+        response = rpc('helper.hello', params)
+        if not response.get('result', {}).get('ok'):
+            raise RuntimeError(response)
 
     def inventory():
         return json.loads(rest('GET', 'vms'))['vms']
@@ -231,8 +265,20 @@ def main():
         assert mounted['read_only'] and mounted['source'] == share and mounted['target'] == '/mnt/src'
         rest('DELETE', 'vms/solo/mounts/src')
         assert not json.loads(rest('GET', 'vms/solo/mounts'))['mounts']
-        rest('POST', 'vms/solo/start')
+        def guarded(instance_id, status):
+            return json.loads(rest('POST', 'vms/solo/delete-for-replacement',
+                                   {'instance_id': instance_id}, expected_status=status))
+
+        original = inspect['identity']['instance_id']
+        def compete_with_start():
+            assert 'mutation in progress' in guarded(original, 409)['error']['message']
+            assert not (lab / 'solo.started').exists() and (vm / 'agent.token').read_bytes() == token
+
+        at_barrier('start', lambda: rest('POST', 'vms/solo/start'), compete_with_start)
         verify_solo('running')
+        assert guarded(original, 409)['error']['code'] == 'conflict'
+        verify_solo('running')
+
         assert json.loads(rest('PATCH', 'vms/solo', {'memory': '1536'}))['restart_required']
         assert json.loads(rest('GET', 'vms/solo'))['vm']['resources']['memory_mib'] == 1536
         package = Path(__file__).resolve().parents[2] / 'apps/vzctl-macos'
@@ -244,9 +290,61 @@ def main():
         assert json.loads((vm / 'vm.json').read_text())['base']['path'] == (lab / 'two.path').read_text()
         assert (vm / 'agent.token').read_bytes() != token
         assert json.loads(rest('GET', 'vms/solo'))['vm']['resources']['cpus'] == 3
+        current = json.loads((vm / 'vm.json').read_text())['identity']['instance_id']
+        assert guarded(original, 409)['error']['code'] == 'conflict'
+
+        def compete_with_delete():
+            start = rpc('vm.start', {'vm_id': 'solo', 'bundle': str(vm)})
+            assert 'mutation in progress' in start['error']['message'], start
+            create = json.loads(rest('POST', 'vms', fields))
+            assert create['status'] == 'fail' and 'cannot lock VM bundle' in str(create), create
+            assert json.loads((vm / 'vm.json').read_text())['identity']['instance_id'] == current
+
+        receipt = at_barrier('edge', lambda: guarded(current, 200), compete_with_delete)
+        assert receipt['vm'] == {'id': 'solo', 'deleted': True} and receipt['identity']['instance_id'] == current
+        assert not vm.exists()
+
+        def compete_with_create():
+            assert 'mutation in progress' in guarded(current, 409)['error']['message']
+
+        created = json.loads(at_barrier('edge', lambda: rest('POST', 'vms', fields), compete_with_create))
+        assert created['status'] == 'ok', created
+        recreated = (vm / 'vm.json').read_bytes()
+        assert json.loads(recreated)['identity']['instance_id'] != current
+        assert guarded(current, 409)['error']['code'] == 'conflict'
+        assert (vm / 'vm.json').read_bytes() == recreated and protected.read_bytes() == foreign
+        print('Guarded delete: running and stale instances retained; direct start RPC and CLI create '
+              'conflicted while deleting; concurrent create won with a fresh identity')
         rest('DELETE', 'vms/solo')
         assert not vm.exists() and protected.read_bytes() == foreign
         verify_solo('deleted')
+        # Inventory also supports a missing vm_id via the exact on-disk project/VM path.
+        legacy = state / 'vms/legacy/solo'
+        legacy.mkdir(parents=True)
+        old_disk = legacy / 'dataDisk.raw'
+        old_disk.write_bytes(b'legacy data')
+        route = 'vms/legacy%2Fsolo/delete-for-replacement'
+        manifest = legacy / 'vm.json'
+        record = {'managed-by': 'vzctl', 'identity': {'instance_id': 'legacy-clone'}}
+        for invalid in [dict(record, vm_id='solo'), {**record, 'managed-by': 'other'}, {'managed-by': 'vzctl'}]:
+            manifest.write_text(json.dumps(invalid))
+            rest('POST', route, {'instance_id': 'legacy-clone'}, expected_status=409)
+            assert old_disk.read_bytes() == b'legacy data'
+        manifest.write_text(json.dumps(record))
+        rest('POST', route, {}, expected_status=400)
+        # A legacy layout can contain both a flat VM and a project directory of the same name.
+        (legacy.parent / 'vm.json').write_text(json.dumps(dict(record, vm_id='legacy')))
+        rest('POST', 'vms/legacy/delete-for-replacement', {'instance_id': 'legacy-clone'}, expected_status=409)
+        assert old_disk.read_bytes() == b'legacy data'
+        lock = state / 'helpers' / f'legacy_solo-{fnv1a(b"legacy/solo"):x}.lock'
+        with lock.open('w') as orphan:
+            fcntl.flock(orphan, fcntl.LOCK_EX)
+            rest('POST', route, {'instance_id': 'legacy-clone'}, expected_status=409)
+            assert old_disk.read_bytes() == b'legacy data'
+        result = json.loads(rest('POST', route, {'instance_id': 'legacy-clone'}, expected_status=200))
+        assert result['vm']['id'] == 'legacy/solo' and not legacy.exists() and protected.read_bytes() == foreign
+        print('Legacy: project/path fallback with instance ID accepted; short ID, missing instance, '
+              'foreign ownership and unregistered helper lock retained the legacy disk')
         print('Private REST/CLI: registry + retained YAML, 6/2/1/2 inventory, both addresses, linked clone + ISO, RO mount, 1536 MiB + restart_required, preflight + fresh replacement + delete; sibling unchanged')
         return
     rest('PUT', 'nets/default', dict(name='fixture-default', cidr='10.230.0.0/24'))

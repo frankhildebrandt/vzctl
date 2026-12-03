@@ -194,6 +194,9 @@ extension SupervisorServer {
         case ReconcileDatabaseError.leaseLost:
             code = 6
             message = "stack lease was lost"
+        case let error as RestRouteError:
+            code = error.status == 400 ? -32602 : -32010
+            message = error.message
         case let ReconcileRPCError.invalid(value):
             code = -32602
             message = value

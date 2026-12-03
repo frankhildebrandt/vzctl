@@ -18,10 +18,8 @@ extension SupervisorServer {
                 let params = try objectParams(request.params, context: "vm.start")
                 let vmID = try requiredReconcileString("vm_id", from: params)
                 let bundle = try requiredReconcileString("bundle", from: params)
-                guard stateLock.withLock({ helperStartsInFlight.insert(vmID).inserted }) else {
-                    throw HelperStartupGate.StartupError("helper start already in progress for \(vmID)")
-                }
-                defer { _ = stateLock.withLock { helperStartsInFlight.remove(vmID) } }
+                let mutation = try lockVMBundle(vmID)
+                defer { withExtendedLifetime(mutation) {} }
                 let previous = stateLock.withLock { (helpers[vmID], helperProcesses[vmID]) }
                 let lockURL = HelperStartupGate.lockURL(vmID: vmID, stateDirectory: stateDirectory)
                 if let current = previous.0,
@@ -36,6 +34,7 @@ extension SupervisorServer {
                     guard let pid = previous.0?.pid else { return false }
                     return Darwin.kill(pid_t(pid), 0) == 0 || errno == EPERM
                 }, timeout: helperStartupTimeout)
+                try checkStartBundle(bundle, vmID: vmID)
                 let helperURL = URL(fileURLWithPath: CommandLine.arguments[0])
                     .deletingLastPathComponent()
                     .appendingPathComponent("vz-helper")
@@ -172,26 +171,10 @@ extension SupervisorServer {
                     helpers.removeValue(forKey: vmID)
                 }
 
-                let detached = try networkRegistry.detachAll(vmID: vmID, vmIsStopped: true)
-                let portsRemoved = try database.deletePortForwards(vmID: vmID)
-                try reconcileEdgeThrowing(reason: "vm.purge")
-                emit(
-                    type: "vm.purged",
-                    data: [
-                        "vm_id": .string(vmID),
-                        "detached_networks": .array(detached.map(JSONValue.string)),
-                        "ports_removed": .number(Double(portsRemoved)),
-                    ]
-                )
-                return JSONRPCResponse(
-                    result: .object([
-                        "vm_id": .string(vmID),
-                        "purged": .bool(true),
-                        "detached_networks": .array(detached.map(JSONValue.string)),
-                        "ports_removed": .number(Double(portsRemoved)),
-                    ]),
-                    id: request.id ?? .null
-                )
+                var cleanup = try cleanupPurgedVM(vmID)
+                emit(type: "vm.purged", data: cleanup)
+                cleanup["purged"] = .bool(true)
+                return JSONRPCResponse(result: .object(cleanup), id: request.id ?? .null)
             } catch {
                 return reconcileErrorResponse(error, request: request)
             }
@@ -362,6 +345,14 @@ extension SupervisorServer {
 }
 
 extension SupervisorServer {
+    func cleanupPurgedVM(_ vmID: String) throws -> [String: JSONValue] {
+        let detached = try networkRegistry.detachAll(vmID: vmID, vmIsStopped: true)
+        let portsRemoved = try database.deletePortForwards(vmID: vmID)
+        try reconcileEdgeThrowing(reason: "vm.purge")
+        return ["vm_id": .string(vmID), "detached_networks": .array(detached.map(JSONValue.string)),
+                "ports_removed": .number(Double(portsRemoved))]
+    }
+
     func confirmedHelperStartRecord(_ process: Process, vmID: String) throws -> HelperRecord {
         try stateLock.withLock {
             guard helperProcesses[vmID] === process, process.isRunning,

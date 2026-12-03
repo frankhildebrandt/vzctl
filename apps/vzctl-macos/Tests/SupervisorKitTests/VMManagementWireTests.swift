@@ -46,9 +46,9 @@ func runtimeVMActionsKeepOneEncodedProjectID(project: String) async throws {
         case ("GET", path + "/stats"): .http(200, #"{"cpu":{"percent":1},"memory":{"used_mib":10,"total_mib":1024}}"#)
         case ("POST", path + "/check-replacement"): preflight(id)
         case ("GET", path): vmReply("vm.inspect", id, ["state": "stopped", "pid": NSNull()])
-        case ("DELETE", path): vmReply("vm.delete", id, ["deleted": true])
+        case ("POST", path + "/delete-for-replacement"): vmReply("vm.delete-for-replacement", id, ["deleted": true])
         case ("POST", "/v1/vms"): vmReply("vm.create", id)
-        case ("POST", path + "/start"), ("POST", path + "/stop"), ("POST", path + "/restart"),
+        case ("DELETE", path), ("POST", path + "/start"), ("POST", path + "/stop"), ("POST", path + "/restart"),
              ("POST", path + "/mounts"), ("DELETE", path + "/mounts/log%20tag"), ("PATCH", path),
              ("POST", unitPath + "/start"), ("POST", unitPath + "/stop"), ("POST", unitPath + "/restart"): .http(200, "{}")
         default: .http(404, "{}")
@@ -59,7 +59,7 @@ func runtimeVMActionsKeepOneEncodedProjectID(project: String) async throws {
     var fields = VMEditFields()
     fields.from = "base"; fields.diskGib = 8; fields.cpus = 2; fields.memory = "1GiB"
     for action in [VMEditAction.create, .resources, .replace, .delete] {
-        _ = try await api.editVM(action, id: id, stack: nil, fields: fields, present: action != .create)
+        _ = try await api.editVM(action, id: id, stack: nil, fields: fields, present: action != .create, expectedInstanceID: "old")
     }
     for req in fixture.requests.filter({ $0.path == "/v1/vms" }) {
         let object = try body(req)
@@ -136,7 +136,7 @@ func replacementChecksCurrentStateAfterPreflight(declared: Bool, running: Bool) 
             vmReply("vm.inspect", id, ["state": "running", "pid": Int32.max], status: "warn", warnings: ["agent unavailable"])
         case ("GET", path): vmReply("vm.inspect", id, ["state": "stopped", "pid": NSNull()])
         case ("POST", path + "/stop"): vmReply("vm.stop", id, ["state": "stopped"])
-        case ("DELETE", path): vmReply("vm.delete", id, ["deleted": true])
+        case ("POST", path + "/delete-for-replacement"): vmReply("vm.delete-for-replacement", id, ["deleted": true])
         case ("POST", "/v1/vms"): vmReply("vm.create", id)
         default: .http(404, "{}")
         }
@@ -153,9 +153,11 @@ func replacementChecksCurrentStateAfterPreflight(declared: Bool, running: Bool) 
     var expected = declared ? ["GET " + configRoute, "PATCH " + configRoute + "/east%2Fhost"] : ["POST " + path + "/check-replacement"]
     expected += ["GET " + path]
     if running { expected += ["POST " + path + "/stop", "GET " + path] }
-    expected += ["DELETE " + path]
+    expected += ["POST " + path + "/delete-for-replacement"]
     if !declared { expected += ["POST /v1/vms"] }
     #expect(fixture.requests.map { $0.method + " " + $0.path } == expected)
+    let guarded = try #require(fixture.requests.first { $0.path.hasSuffix("/delete-for-replacement") })
+    #expect(try body(guarded)["instance_id"] as? String == "old")
     let input = try body(fixture.requests[declared ? 1 : 0])
     #expect(input["from"] as? String == "base" && input["cpus"] as? Int == 3 && input["memory"] as? String == "1GiB")
     if declared { #expect(input["revision"] as? String == "r1") }
@@ -194,7 +196,7 @@ func replacementRequiresMatchingDeclarationWrite(failure: String) async throws {
     let api = try client(fixture)
     let stack = try await api.vmConfiguration(SupervisorProject(id: "registry", path: "/lab/east", name: "east"))
     do {
-        _ = try await api.editVM(.replace, id: "east/host", stack: stack, fields: VMEditFields(), present: true)
+        _ = try await api.editVM(.replace, id: "east/host", stack: stack, fields: VMEditFields(), present: true, expectedInstanceID: "old")
         Issue.record("Expected the stop timeout to end replacement")
     } catch let error as NativeMessage {
         #expect(error.text(.deDE).contains("hypernetwork.config.yaml wurde gespeichert"))
@@ -228,6 +230,9 @@ private struct FailedReplacementStep: Sendable, CustomTestStringConvertible {
     FailedReplacementStep(3, "helper restarted", vmReply("vm.inspect", "host", ["state": "running", "pid": 77])),
     FailedReplacementStep(3, "helper still present", vmReply("vm.inspect", "host", ["state": "stopped", "pid": 42])),
     FailedReplacementStep(3, "bundle replaced", vmReply("vm.inspect", "host", ["state": "stopped", "pid": NSNull()], instance: "new")),
+    FailedReplacementStep(4, "old supervisor", .http(404, "{}")),
+    FailedReplacementStep(4, "restarted or replaced before deletion", .http(409, "{}")),
+    FailedReplacementStep(4, "wrong generation in receipt", vmReply("vm.delete-for-replacement", "host", ["deleted": true], instance: "new")),
     FailedReplacementStep(4, "ambiguous delete", .http(200, "{}")),
 ])
 private func replacementEndsAtFirstUnconfirmedStep(_ failure: FailedReplacementStep) async throws {
@@ -237,7 +242,7 @@ private func replacementEndsAtFirstUnconfirmedStep(_ failure: FailedReplacementS
         ("GET", path, vmReply("vm.inspect", "host", ["state": "running", "pid": Int32.max])),
         ("POST", path + "/stop", vmReply("vm.stop", "host", ["state": "stopped"])),
         ("GET", path, vmReply("vm.inspect", "host", ["state": "stopped", "pid": NSNull()])),
-        ("DELETE", path, vmReply("vm.delete", "host", ["deleted": true])),
+        ("POST", path + "/delete-for-replacement", vmReply("vm.delete-for-replacement", "host", ["deleted": true])),
     ]
     let fixture = try WireFixture { req, occurrence in
         let index = req.method == "GET" && occurrence == 2 ? 3 : steps.firstIndex { $0.0 == req.method && $0.1 == req.path }
@@ -252,6 +257,19 @@ private func replacementEndsAtFirstUnconfirmedStep(_ failure: FailedReplacementS
     #expect(fixture.requests.map { $0.method + " " + $0.path } == steps.prefix(failure.index + 1).map { $0.0 + " " + $0.1 })
 }
 
+@Test func replacementRequiresTheInstanceShownInTheEditor() async throws {
+    let fixture = try WireFixture { req, _ in
+        if req.path.hasSuffix("/check-replacement") { return preflight("host") }
+        return vmReply("vm.inspect", "host", ["state": "running", "pid": Int32.max], instance: "new")
+    }
+    defer { fixture.close() }
+    let api = try client(fixture)
+    await #expect(throws: NativeMessage.self) {
+        _ = try await api.editVM(.replace, id: "host", stack: nil, fields: VMEditFields(), present: true)
+    }
+    #expect(fixture.requests.map(\.path) == ["/v1/vms/host/check-replacement", "/v1/vms/host"])
+}
+
 @Test func replacementWaitsForAnUntrackedHelperToExit() async throws {
     let helper = Process()
     helper.executableURL = URL(fileURLWithPath: "/bin/sleep")
@@ -264,14 +282,14 @@ private func replacementEndsAtFirstUnconfirmedStep(_ failure: FailedReplacementS
         case ("GET", "/v1/vms/host") where occurrence == 1: vmReply("vm.inspect", "host", ["state": "running", "pid": helper.processIdentifier])
         case ("POST", "/v1/vms/host/stop"): vmReply("vm.stop", "host", ["state": "stopped"])
         case ("GET", "/v1/vms/host"): vmReply("vm.inspect", "host", ["state": "stopped", "pid": NSNull()])
-        case ("DELETE", "/v1/vms/host"): vmReply("vm.delete", "host", ["deleted": true])
+        case ("POST", "/v1/vms/host/delete-for-replacement"): vmReply("vm.delete-for-replacement", "host", ["deleted": true])
         case ("POST", "/v1/vms"): vmReply("vm.create", "host")
         default: .http(404, "{}")
         }
     }
     defer { fixture.close() }
     let api = try client(fixture)
-    async let replacement = api.editVM(.replace, id: "host", stack: nil, fields: VMEditFields(), present: true)
+    async let replacement = api.editVM(.replace, id: "host", stack: nil, fields: VMEditFields(), present: true, expectedInstanceID: "old")
     let deadline = ContinuousClock.now + .seconds(3)
     while !fixture.requests.contains(where: { $0.path.hasSuffix("/stop") }) {
         try #require(ContinuousClock.now < deadline)
@@ -280,10 +298,10 @@ private func replacementEndsAtFirstUnconfirmedStep(_ failure: FailedReplacementS
     // The supervisor can already say "stopped" after signalling a helper it did not launch.
     try await Task.sleep(for: .milliseconds(200))
     #expect(helper.isRunning)
-    #expect(!fixture.requests.contains { $0.method == "DELETE" })
+    #expect(!fixture.requests.contains { $0.path.hasSuffix("/delete-for-replacement") })
     helper.terminate()
     _ = try await replacement
-    #expect(fixture.requests.contains { $0.method == "DELETE" })
+    #expect(fixture.requests.contains { $0.path.hasSuffix("/delete-for-replacement") })
 }
 
 @MainActor @Test(arguments: [

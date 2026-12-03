@@ -189,9 +189,11 @@ extension SupervisorClient {
                     if !saved {
                         try await checkCreation(id: id, namespace: namespace, fields: payload)
                     }
-                    try await stopForReplacement(id: id, expectedInstanceID: expectedInstanceID)
-                    let deletion = try await request(.delete, path: path)
-                    guard try Self.replacementReply(deletion, command: "vm.delete", id: id).vm.deleted == true else {
+                    let instanceID = try await stopForReplacement(id: id, expectedInstanceID: expectedInstanceID)
+                    let deletion = try await request(.post, path: path + "/delete-for-replacement",
+                                                     body: JSONEncoder().encode(["instance_id": instanceID]))
+                    let receipt = try Self.replacementReply(deletion, command: "vm.delete-for-replacement", id: id)
+                    guard receipt.vm.deleted == true, receipt.identity?.instance_id == instanceID else {
                         throw SupervisorProtocolError.unexpectedResponse
                     }
                     if saved { return NativeMessage("Deklaration gespeichert und altes Bundle entfernt. Der nächste Stack-Apply erstellt die VM neu.", "Declaration saved and old bundle removed. The next stack apply will recreate the VM.") }
@@ -309,17 +311,19 @@ private extension SupervisorClient {
         return reply
     }
 
-    func stopForReplacement(id: String, expectedInstanceID: String?) async throws {
+    func stopForReplacement(id: String, expectedInstanceID: String?) async throws -> String {
         let path = Self.vmPath(id)
         func inspect() async throws -> ReplacementReply {
             try Self.replacementReply(await requestOnce(.get, path: path), command: "vm.inspect", id: id)
         }
         let initial = try await inspect()
-        if let expectedInstanceID, initial.identity?.instance_id != expectedInstanceID {
-            throw NativeMessage("Das VM-Bundle wurde inzwischen ersetzt. Bitte den Editor erneut öffnen.",
-                                "The VM bundle has changed. Reopen the editor.")
+        guard let instanceID = initial.identity?.instance_id,
+              !instanceID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              expectedInstanceID == instanceID else {
+            throw NativeMessage("Die bestätigte VM-Instanz lässt sich nicht zuordnen. Bitte den Editor erneut öffnen.",
+                                "Could not match the confirmed VM instance. Reopen the editor.")
         }
-        if initial.confirmsStopped() { return }
+        if initial.confirmsStopped() { return instanceID }
         let unconfirmed = NativeMessage("Der Stillstand von \(id) ist nicht bestätigt. Das Bundle bleibt erhalten.",
                                         "Could not confirm that \(id) is stopped. The bundle was kept.")
         guard initial.vm.state == "running", let pid = initial.vm.pid, pid > 0 else { throw unconfirmed }
@@ -336,6 +340,7 @@ private extension SupervisorClient {
         }
         guard errno == ESRCH else { throw unconfirmed }
         let final = try await inspect()
-        guard final.confirmsStopped(previousPID: pid), final.identity?.instance_id == initial.identity?.instance_id else { throw unconfirmed }
+        guard final.confirmsStopped(previousPID: pid), final.identity?.instance_id == instanceID else { throw unconfirmed }
+        return instanceID
     }
 }

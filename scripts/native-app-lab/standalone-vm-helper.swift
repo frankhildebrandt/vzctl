@@ -41,6 +41,17 @@ private struct FixtureError: Error, CustomStringConvertible {
         term.activate()
         defer { term.cancel() }
 
+        // The headless race test pauses the actual start RPC before helper lock/hello.
+        let barrier = lab.appending(path: "start-barrier.sock")
+        if FileManager.default.fileExists(atPath: barrier.path) {
+            let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+            guard fd >= 0 else { throw FixtureError("cannot open start barrier") }
+            defer { close(fd) }
+            SocketIO.setReceiveTimeout(fd, seconds: 4)
+            var reply: UInt8 = 0
+            guard SocketIO.withUnixAddress(path: barrier.path, { connect(fd, $0, $1) }) == 0,
+                  read(fd, &reply, 1) == 1, reply == 49 else { throw FixtureError("start barrier failed") }
+        }
         let pid = Data("\(getpid())\n".utf8)
         let lock = state.appending(path: "helpers/" + StateFileName.component("solo") + ".lock")
         let fd = open(lock.path, O_RDWR | O_CREAT | O_NOFOLLOW, 0o600)
