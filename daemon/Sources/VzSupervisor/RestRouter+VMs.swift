@@ -44,6 +44,13 @@ extension RestRouter {
 
         if rest.count == 3 {
             switch (rest[2], method) {
+            case ("delete-for-replacement", "POST"):
+                guard let body = try? bodyObject(request), let instanceID = optionalString(body["instance_id"]),
+                      !instanceID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw RestRouteError(400, .badRequest, "instance_id required")
+                }
+                guard let server else { throw RestRouteError(503, .failedPrecondition, "supervisor unavailable") }
+                return try server.deleteForReplacement(vmID: vmId, instanceID: instanceID)
             case ("check-replacement", "POST"):
                 return try createVM(request, checking: vmId)
             case ("start", "POST"):

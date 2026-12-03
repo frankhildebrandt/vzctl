@@ -71,7 +71,7 @@ final class ScopedDirectory {
         return text
     }
 
-    func lock(_ name: String) throws -> FileHandle {
+    func lock(_ name: String, shared: Bool = false) throws -> FileHandle {
         try Self.checkName(name)
         // Competing O_CREAT opens on the first save can report ENOENT on macOS.
         // Elect one creator, then open its persistent lock inode.
@@ -82,7 +82,7 @@ final class ScopedDirectory {
         let handle = FileHandle(fileDescriptor: lock, closeOnDealloc: true)
         var info = stat()
         guard fstat(lock, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw SettingsError.invalidPath }
-        guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { throw SettingsError.busy }
+        guard flock(lock, (shared ? LOCK_SH : LOCK_EX) | LOCK_NB) == 0 else { throw SettingsError.busy }
         return handle
     }
 

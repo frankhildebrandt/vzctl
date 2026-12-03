@@ -66,6 +66,13 @@ pub(crate) fn vm_create_command(args: Vec<String>) -> ExitCode {
         }
     };
 
+    let _mutation = match crate::vm::lock_bundle(&options.id) {
+        Ok(lock) => lock,
+        Err(failure) => {
+            emit_vm_create_failure(options.format, &failure);
+            return ExitCode::from(failure.code);
+        }
+    };
     let socket_path = supervisor_socket_path();
     let selection = match network::ensure_vm_network(
         &socket_path,
@@ -499,27 +506,35 @@ pub(crate) fn create_vm_bundle_in_dirs(
     vms_directory: &Path,
 ) -> Result<VmCreateResult, Failure> {
     let (source, size_bytes) = check_create_image(options, images_directory)?;
-    fs::create_dir_all(vms_directory).map_err(|error| {
+    let bundle_path = vms_directory.join(&options.id);
+    let parent = bundle_path.parent().unwrap_or(vms_directory);
+    fs::create_dir_all(parent).map_err(|error| {
         Failure::new(
             EXIT_VM_DISK,
-            format!(
-                "cannot create VM directory {}: {error}",
-                vms_directory.display()
-            ),
+            format!("cannot create VM directory {}: {error}", parent.display()),
         )
     })?;
-    let bundle_path = vms_directory.join(&options.id);
-    if bundle_path.exists() {
+    if options.id.contains('/') && parent.join("vm.json").exists() {
         return Err(Failure::new(
             EXIT_INVALID_INPUT,
-            format!("VM bundle already exists: {}", bundle_path.display()),
+            format!(
+                "VM project directory is a standalone VM bundle: {}",
+                parent.display()
+            ),
         ));
     }
-    fs::create_dir_all(&bundle_path).map_err(|error| {
-        Failure::new(
-            EXIT_VM_DISK,
-            format!("cannot create VM bundle {}: {error}", bundle_path.display()),
-        )
+    fs::create_dir(&bundle_path).map_err(|error| {
+        if error.kind() == io::ErrorKind::AlreadyExists {
+            Failure::new(
+                EXIT_INVALID_INPUT,
+                format!("VM bundle already exists: {}", bundle_path.display()),
+            )
+        } else {
+            Failure::new(
+                EXIT_VM_DISK,
+                format!("cannot create VM bundle {}: {error}", bundle_path.display()),
+            )
+        }
     })?;
 
     let result = prepare_vm_disks(

@@ -164,6 +164,7 @@ Der Body von `PATCH …/vm-config/{project%2Fvm}` enthält `action`. Bei `create
 | `POST` | `/v1/vms/{id}/stop` | Stop |
 | `POST` | `/v1/vms/{id}/restart` | Restart (`stop --wait` + `start`) |
 | `POST` | `/v1/vms/{id}/check-replacement` | Prüft Create-Body, versiegeltes Image und Disk-Größe vor dem Löschen. Keine Runtime-Mutation. |
+| `POST` | `/v1/vms/{id}/delete-for-replacement` | Entfernt die bestätigte, gestoppte Instanz. Body `{"instance_id":"…"}` aus Inspect. |
 | `GET` | `/v1/vms/{id}/logs/serial` | Bis zu 400 redigierte serielle Logzeilen aus dem Logverzeichnis des Supervisors |
 | `GET` | `/v1/vms/{id}/stats` | Guest-Agent CPU/RAM/IOPS (`vm.agent.stats`) |
 | `GET` | `/v1/vms/{id}/guest-services` | Named guest publishers (`vm.agent.services.list`) |
@@ -177,6 +178,12 @@ Der Body von `PATCH …/vm-config/{project%2Fvm}` enthält `action`. Bei `create
 | `GET` | `/v1/vms/{id}/systemd/units?type=&all=` | List units (`vm.agent.systemd.list`) |
 | `GET` | `/v1/vms/{id}/systemd/units/{unit}` | Show unit (`vm.agent.systemd.show`) |
 | `POST` | `/v1/vms/{id}/systemd/units/{unit}/start\|stop\|restart` | Control unit |
+
+Bei der bestätigten Ersetzung sendet der Client die vollständige VM-ID als einzelnes Segment (z. B. `east%2Fhost`) und die Instanz-ID aus dem bestätigten VM-Detail. Der Supervisor hält die Bundle- und Helper-Sperren bis zum Entfernen. Er prüft den tatsächlichen Bundle-Pfad, `managed-by=vzctl`, die VM-ID, `identity.instance_id` und den Stillstand des Helpers. Bei älteren Manifesten ohne `vm_id` gilt der vollständige Name auf dem Datenträger. Eine fehlende Instanz-ID verhindert den Ersatz.
+
+`200` bestätigt `command: vm.delete-for-replacement`, `vm.id`, `vm.deleted: true` und `identity.instance_id`. Eine fehlende oder leere Bedingung ergibt `400`. Eine belegte Sperre, ein unklarer Zustand oder eine abweichende Identität ergibt `409` vor der Bereinigung. Bei einem Fehler im Edge-Abgleich bleibt das Bundle für einen erneuten Versuch erhalten. Bereits bereinigte Netz- und Portzuordnungen können dann fehlen. Alte Supervisoren antworten auf die Unterroute mit `404`. Der native Client bricht dann ab. Ein vorheriger regulärer Stop und eine bereits gespeicherte Stack-Deklaration bleiben wirksam. Für normales Löschen und `down --purge` gilt weiter der separate DELETE-Vertrag.
+
+Die Sperre umfasst REST- und CLI-Worker, die lokale Apply-Bundleänderung und den Start-RPC einschließlich Netzwerk-Recovery. Supervisor und schreibende CLI müssen das gleiche Sperrprotokoll verwenden. Direkte Dateisystemeingriffe und ältere lokale CLI-Binaries liegen außerhalb dieser Garantie. Das Anlegen der Ersatzinstanz ist ein eigener Vorgang. Ein zwischenzeitlich belegter Name führt dort zum Fehler.
 
 ### Networks / Ports
 

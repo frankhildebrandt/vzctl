@@ -59,6 +59,7 @@ pub(super) fn mount_vm(
     read_only: bool,
     socket_path: &Path,
 ) -> Result<Value, Failure> {
+    let _mutation = lock_bundle(id)?;
     let bundle = bundle_path(id);
     let _ = read_manifest(&bundle)?;
     let mut flag = format!("source={},target={}", source.display(), target);
@@ -162,6 +163,7 @@ pub(super) fn unmount_vm(
     name: Option<&str>,
     socket_path: &Path,
 ) -> Result<Value, Failure> {
+    let _mutation = lock_bundle(id)?;
     let bundle = bundle_path(id);
     let _ = read_manifest(&bundle)?;
     let mut mounts = crate::mounts::read_manifest_mounts(&bundle)
