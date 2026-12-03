@@ -92,11 +92,33 @@ private struct UI {
     }
 
     func sheet(containing id: String, above parent: AXUIElement) throws -> AXUIElement {
-        try wait("active sheet containing " + id) {
-            guard attribute(root, kAXFrontmostAttribute) as? Bool == true,
-                  let sheet = activeSurface, sheet != win, sheet != parent,
-                  find(sheet, matching: { attribute($0, kAXIdentifierAttribute) as? String == id }) != nil else { return nil }
-            return sheet
+        do {
+            return try wait("active sheet containing " + id) {
+                guard focusedApplicationPID() == app.processIdentifier,
+                      let sheet = activeSurface, sheet != win, sheet != parent,
+                      find(sheet, matching: { attribute($0, kAXIdentifierAttribute) as? String == id }) != nil else { return nil }
+                return sheet
+            }
+        } catch {
+            let surface = activeSurface
+            let role = surface.flatMap { attribute($0, kAXRoleAttribute) as? String } ?? "none"
+            let hasMarker = surface.flatMap { find($0) { attribute($0, kAXIdentifierAttribute) as? String == id } } != nil
+            let frontmost = attribute(root, kAXFrontmostAttribute) as? Bool == true
+            let keyboardInFixture = focusedApplicationPID() == app.processIdentifier
+            throw Failure("\(error.localizedDescription) (frontmost=\(frontmost), keyboardInFixture=\(keyboardInFixture), role=\(role), parentFocused=\(surface == parent), markerOnSurface=\(hasMarker))")
+        }
+    }
+
+    func openVMManagement(for id: String) throws -> AXUIElement {
+        // AXPress can open a sheet even while another app has keyboard focus.
+        requestLabAppFocus(app, root: root)
+        _ = try wait("fixture in foreground with its original workspace focused") {
+            focusedApplicationPID() == app.processIdentifier && activeSurface == win ? win : nil
+        }
+        return try press(activeControl("vm.manage", in: win)) {
+            let management = try sheet(containing: "vm.manage.close", above: win)
+            _ = try named(management, id)
+            return management
         }
     }
 
@@ -389,10 +411,8 @@ private func compareVMRoutes(_ ui: UI, _ lab: Lab) throws {
     }
 }
 
-private func checkSoloMount(_ ui: UI, _ lab: Lab) throws {
+private func checkSoloMount(_ ui: UI, _ lab: Lab, in management: AXUIElement) throws {
     let share = lab.dir.appending(path: "project").path
-    let management = try ui.sheet(containing: "vm.manage.close", above: ui.win)
-    _ = try named(management, "solo")
     try press(ui.segment("Inspect", in: management))
     try ui.checkInspect(id: "solo", expected: lab.get("vms/solo"))
     try press(ui.segment("Mounts", in: management))
@@ -458,7 +478,9 @@ private func management(_ ui: UI, _ lab: Lab) throws {
     try ui.change("vm.editor.name", to: "solo")
     try ui.change("Versiegeltes Image", to: lab.image("one"))
     try ui.change("Disk-Größe (GiB)", to: "1")
-    try ui.click("vm.editor.save")
+    try press(ui.control("vm.editor.save"), dismissesSheet: true) {
+        _ = try ui.activeControl("vm.manage", in: ui.win)
+    }
     try ensure("Standalone create did not write vm.json") { FileManager.default.fileExists(atPath: lab.manifest.path) }
     let initial = try Data(contentsOf: lab.manifest)
     let created = try JSONSerialization.jsonObject(with: initial) as? JSON
@@ -466,12 +488,11 @@ private func management(_ ui: UI, _ lab: Lab) throws {
           let disks = created?["disks"] as? JSON, (disks["root"] as? JSON)?["clone"] as? String == "linked",
           FileManager.default.fileExists(atPath: lab.manifest.deletingLastPathComponent().appending(path: "cidata.iso").path)
     else { throw Failure("Expected an APFS linked clone with NoCloud seed") }
-    _ = try ui.control("vm.manage")
     _ = try ui.text("10.230.1.10")
     _ = try ui.text("10.230.2.10")
     print("Global create: real bundle, 2 NICs visible, project-1/solo still exists")
-    try ui.click("vm.manage")
-    try checkSoloMount(ui, lab)
+    let management = try ui.openVMManagement(for: "solo")
+    try checkSoloMount(ui, lab, in: management)
     try lab.setup("running")
     try changeSoloMemory(ui, lab)
     try lab.setup("stopped")
@@ -479,10 +500,12 @@ private func management(_ ui: UI, _ lab: Lab) throws {
     try ui.click("workspace.back")
     try ui.click("workspace.vm.solo")
     _ = try named(ui.win, "1.536 MiB")
-    try ui.click("vm.manage")
+    let reopened = try ui.openVMManagement(for: "solo")
     let initialToken = try Data(contentsOf: lab.manifest.deletingLastPathComponent().appending(path: "agent.token"))
     let beforeReplace = try Data(contentsOf: lab.manifest)
-    try ui.click("vm.replace")
+    try press(ui.activeControl("vm.replace", in: reopened)) {
+        _ = try ui.sheet(containing: "vm.editor.cpus", above: reopened)
+    }
     try ui.change("Versiegeltes Image", to: lab.image("two"))
     try ui.change("Disk-Größe (GiB)", to: "1")
     try ui.change("vm.editor.cpus", to: "3")
