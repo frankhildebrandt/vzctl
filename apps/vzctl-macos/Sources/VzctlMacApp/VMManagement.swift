@@ -272,8 +272,12 @@ private struct VMManagement: View {
             HStack {
                 if inspection?.vm.state == "running" {
                     Button(l("Stoppen …", "Stop…")) { confirm = .lifecycle(.stop) }
+                        .accessibilityIdentifier("vm.stop")
                     Button(l("Neustarten …", "Restart…")) { confirm = .lifecycle(.restart) }
-                } else if present && stable { Button(l("Starten", "Start")) { perform(.lifecycle(.start)) } }
+                } else if present && stable {
+                    Button(l("Starten", "Start")) { perform(.lifecycle(.start)) }
+                        .accessibilityIdentifier("vm.start")
+                }
                 Button(l("Ressourcen ändern …", "Change resources…")) { edit(.resources) }.disabled(!editable)
                     .accessibilityIdentifier("vm.resources")
                 Button(l("Ersetzen …", "Replace…")) { edit(.replace) }.disabled(!editable).accessibilityIdentifier("vm.replace")
