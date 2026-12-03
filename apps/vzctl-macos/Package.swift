@@ -11,11 +11,15 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/jpsim/Yams.git", exact: "6.2.2"),
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
+        // Only the Apple renderer is used; no trait keeps the portable PNG decoder out.
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm", exact: "1.99.5", traits: []),
     ],
     targets: [
         .target(name: "CHTTPTransport", linkerSettings: [.linkedLibrary("curl")]),
         .target(name: "SupervisorKit", dependencies: ["CHTTPTransport", "Yams"]),
-        .target(name: "NativeToolsKit", dependencies: ["SupervisorKit"]),
+        .target(name: "NativeToolsKit", dependencies: [
+            "SupervisorKit", .product(name: "SwiftTerm", package: "SwiftTerm"),
+        ]),
         .executableTarget(
             name: "VzctlMacApp",
             dependencies: ["SupervisorKit", "NativeToolsKit", .product(name: "Sparkle", package: "Sparkle")],

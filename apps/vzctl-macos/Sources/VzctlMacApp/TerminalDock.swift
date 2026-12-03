@@ -32,7 +32,7 @@ final class TerminalDock {
     }
 
     struct Tab: Identifiable {
-        let session: NativeToolSession
+        let session: TerminalSession
         let scope: Scope
         let mode: TerminalMode
         let title: String
@@ -67,7 +67,7 @@ final class TerminalDock {
             if !previous.session.closed { select(previous); return }
             remove(previous)
         }
-        let session = NativeToolSession(terminal: mode, windowID: windowID, vmID: scope.vmID)
+        let session = TerminalSession(terminal: mode, windowID: windowID, vmID: scope.vmID)
         let tab = Tab(session: session, scope: scope, mode: mode, title: title)
         tabs.append(tab)
         select(tab)
@@ -86,39 +86,63 @@ final class TerminalDock {
     }
 }
 
+/// Logs and open sessions are the tabs of one strip. Its end opens new sessions.
 struct TerminalActions: View {
     @Environment(\.language) private var l
+    @Environment(\.workspacePalette) private var palette
     let dock: TerminalDock
     let vm: String
     let running: Bool
 
     var body: some View {
-        HStack {
-            Button(l("Live-Logs", "Live logs")) { dock.showLogs(vm) }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { tabs; Spacer(minLength: 12); open }
+            VStack(alignment: .leading, spacing: 8) { ScrollView(.horizontal) { tabs }.scrollIndicators(.hidden); open }
+        }
+    }
+
+    private var tabs: some View {
+        HStack(spacing: 4) {
+            tab(l("Live-Logs", "Live logs"), "text.alignleft", selected: dock.selected(.vm(vm)) == nil) { dock.showLogs(vm) }
+                .help(l("Live-Logs (⌘L)", "Live logs (⌘L)"))
                 .accessibilityIdentifier("terminal.logs")
-            Button(l("Konsole öffnen", "Open console")) { dock.openConsole(on: vm) }
+            ForEach(dock.tabs.filter { $0.scope == .vm(vm) }) { item in
+                tab(item.mode == .console ? l("Konsole", "Console") : item.title,
+                    item.mode == .console ? "apple.terminal" : "terminal",
+                    selected: item.id == dock.selected(.vm(vm))) { dock.select(item) }
+                    .opacity(item.session.closed ? 0.6 : 1)
+                    .contextMenu { Button(l("Tab schließen", "Close tab")) { dock.remove(item) } }
+                    .accessibilityIdentifier("terminal.tab." + item.title)
+            }
+        }
+    }
+
+    private func tab(_ title: String, _ symbol: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .fontWeight(selected ? .semibold : .regular)
+                .foregroundStyle(selected ? palette.accent : palette.muted)
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(selected ? palette.accent.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 7))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var open: some View {
+        HStack(spacing: 6) {
+            Button(l("Konsole öffnen", "Open console"), systemImage: "apple.terminal") { dock.openConsole(on: vm) }
+                .help(l("Serielle Konsole (⇧⌘T)", "Serial console (⇧⌘T)"))
                 .accessibilityIdentifier("terminal.console")
                 .disabled(!running)
-            Button(l("Shell öffnen", "Open shell")) { dock.openShell(on: vm) }
+            Button(l("Shell öffnen", "Open shell"), systemImage: "plus") { dock.openShell(on: vm) }
+                .help(l("Neue Shell im Gast (⌘T)", "New guest shell (⌘T)"))
                 .accessibilityIdentifier("terminal.shell")
                 .disabled(!running || !dock.canOpenShell(on: vm))
         }
-        .buttonStyle(.bordered)
-
-        let tabs = dock.tabs.filter { $0.scope == .vm(vm) }
-        if !tabs.isEmpty {
-            ScrollView(.horizontal) {
-                HStack {
-                    ForEach(tabs) { tab in
-                        Button(tab.mode == .console ? l("Konsole", "Console") : tab.title) { dock.select(tab) }
-                            .buttonStyle(.bordered)
-                            .tint(tab.id == dock.selected(.vm(vm)) ? .accentColor : nil)
-                            .accessibilityAddTraits(tab.id == dock.selected(.vm(vm)) ? .isSelected : [])
-                            .accessibilityIdentifier("terminal.tab." + tab.title)
-                    }
-                }
-            }
-        }
+        .buttonStyle(.bordered).fixedSize()
     }
 }
 
@@ -134,17 +158,21 @@ struct WindowTerminals: View {
                     Text(status(tab.session)).textSelection(.enabled)
                         .accessibilityIdentifier("terminal.status")
                     Spacer()
+                    Button(l("Trennen", "Detach")) { tab.session.close() }
+                        .help(l("Sitzung trennen (Ctrl-P Ctrl-Q)", "Detach session (Ctrl-P Ctrl-Q)"))
+                        .disabled(tab.session.closed)
+                        .accessibilityIdentifier("terminal.detach")
                     Button(l("Tab schließen", "Close tab"), systemImage: "xmark") { dock.remove(tab) }
                         .accessibilityIdentifier("terminal.remove")
                 }
                 .font(.callout)
                 .padding(.horizontal)
             }
-            // Keep each WebView mounted in the same slot through VM, log and tab
-            // changes. xterm owns its scrollback and incremental UTF-8 decoder.
+            // Each session owns its screen. Hidden tabs stay mounted and keep
+            // receiving output through VM, log and tab changes.
             ZStack {
                 ForEach(dock.tabs) { tab in
-                    NativeToolView(session: tab.session, language: l, active: selected == tab.id)
+                    TerminalSessionView(session: tab.session, active: selected == tab.id)
                         .accessibilityHidden(selected != tab.id)
                         .allowsHitTesting(selected == tab.id)
                 }
@@ -155,7 +183,7 @@ struct WindowTerminals: View {
         .accessibilityHidden(selected == nil)
     }
 
-    private func status(_ session: NativeToolSession) -> String {
+    private func status(_ session: TerminalSession) -> String {
         if let error = session.error { return error.text(l) }
         if let code = session.exitStatus { return l("Beendet (\(code))", "Exited (\(code))") }
         if session.closed { return l("Getrennt", "Disconnected") }

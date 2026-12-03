@@ -110,10 +110,10 @@ private struct RenderFailure: LocalizedError {
 
 /// The same sidebar and detail hierarchy used by the workspace, without
 /// window-level actions, title bar or permission prompts.
-@MainActor private func workspace(_ page: WorkspacePage, model: ProjectWindowModel,
+@MainActor private func workspace(_ page: WorkspacePage, model: ProjectWindowModel, monitor: HostMonitor,
                                   detail: some View) -> some View {
     NavigationSplitView {
-        WorkspaceSidebar(model: model, page: page, saving: false, navigate: { _, _ in })
+        WorkspaceSidebar(model: model, page: page, saving: false, monitor: monitor, navigate: { _, _ in })
             .navigationSplitViewColumnWidth(min: 185, ideal: 225, max: 300)
     } detail: {
         detail.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -132,6 +132,8 @@ func exportWorkspaceDesignPreviews() async throws {
     inventory.start(loadVMs: false)
     defer { inventory.close() }
     let store = ProjectOperationStore()
+    let monitor = HostMonitor(client: client, operations: store)
+    await monitor.refresh()
     let deadline = ContinuousClock.now.advanced(by: .seconds(5))
     while inventory.projects.count != 4 {
         guard ContinuousClock.now < deadline else { throw RenderFailure("The fixture registry did not load.") }
@@ -165,22 +167,63 @@ func exportWorkspaceDesignPreviews() async throws {
                          language: german ? .deDE : .enUS) { host in
             try await checkServiceFilters(in: host, language: german ? .deDE : .enUS)
         }
+        try await renderWorkspacePages(theme: theme, client: client, inventory: inventory, monitor: monitor, output: output)
         for width in [CGFloat(1100), 725] {
             let suffix = theme.rawValue + (width == 725 ? "-narrow" : "") + ".png"
             let dashboard = ProjectDashboard(model: inventory, operations: store, client: client, refreshID: 0,
                                             create: {}, open: {}, select: { _ in }, showVMs: {}, showNetworks: {},
-                                            showImages: {}, didForget: { _ in })
-            try await render(workspace(.dashboard, model: inventory, detail: dashboard), appearance: theme, width: width, height: 730,
+                                            showImages: {}, didForget: { _ in }, send: { _ in })
+            try await render(workspace(.dashboard, model: inventory, monitor: monitor, detail: dashboard), appearance: theme, width: width, height: 730,
                              file: output.appending(path: "dashboard-" + suffix),
                              logicalCopy: width == 1100 && theme == .light ? output.appending(path: "dashboard-light-1100.png") : nil)
             if width == 1100, theme == .light {
-                try await render(workspace(.dashboard, model: inventory, detail: dashboard), appearance: theme, width: width, height: 730,
+                try await render(workspace(.dashboard, model: inventory, monitor: monitor, detail: dashboard), appearance: theme, width: width, height: 730,
                                  file: output.appending(path: "dashboard-light-en.png"), language: .enUS)
             }
             let operations = ProjectOperationsView(model: job, refreshID: 0)
-            try await render(workspace(.project(project.id), model: selected, detail: operations), appearance: theme,
+            try await render(workspace(.project(project.id), model: selected, monitor: monitor, detail: operations), appearance: theme,
                              width: width, height: 730, file: output.appending(path: "operations-" + suffix),
                              logicalCopy: width == 1100 && theme == .dark ? output.appending(path: "operations-dark-1100.png") : nil)
         }
     }
+}
+
+/// The pages around the dashboard and the running operation.
+@MainActor private func renderWorkspacePages(theme: NativeTheme, client: SupervisorClient, inventory: ProjectWindowModel,
+                                             monitor: HostMonitor, output: URL) async throws {
+    let suffix = "-" + theme.rawValue + ".png"
+    let project = try #require(inventory.projects.first { $0.id == "edge-dmz" })
+    let stopped = try #require(inventory.projects.first { $0.id == "playground" })
+    let machines = ProjectWindowModel(api: client)
+    machines.start()
+    machines.selectProject(project)
+    defer { machines.close() }
+    let power = VMPower(client: client)
+    let dock = TerminalDock()
+    func detail(_ section: VMSection) -> some View {
+        WorkspaceDetail(model: machines, terminals: dock, client: client, power: power, section: .constant(section))
+    }
+    try await render(workspace(.projectVMs(project.id), model: machines, monitor: monitor, detail: detail(.live)), appearance: theme,
+                     width: 1100, height: 730, file: output.appending(path: "vms" + suffix))
+    machines.selectVM("edge-dmz/host")
+    try await Task.sleep(for: .milliseconds(300))
+    for (section, name) in [(VMSection.live, "vm-live"), (.overview, "vm-overview")] {
+        try await render(workspace(.projectVMs(project.id), model: machines, monitor: monitor, detail: detail(section)), appearance: theme,
+                         width: section == .live ? 725 : 1100, height: 730, file: output.appending(path: name + suffix))
+    }
+    let idle = ProjectWindowModel(api: client)
+    idle.start(loadVMs: false)
+    idle.selectProject(stopped, loadVMs: false)
+    defer { idle.close() }
+    let operations = ProjectOperationsView(model: monitor.operations(for: stopped), refreshID: 0, openVM: { _ in }, navigate: { _ in })
+    try await render(workspace(.project(stopped.id), model: idle, monitor: monitor, detail: operations), appearance: theme,
+                     width: 1100, height: 730, file: output.appending(path: "operations-stopped" + suffix))
+    let entries = QuickEntries.build(.deDE, projects: inventory.projects, project: project, vms: machines.vms, monitor: monitor,
+                                     readPlan: { _ in }, send: { _ in })
+    try await render(QuickOpenView(entries: entries, choose: { _ in }), appearance: theme, width: 560, height: 430,
+                     file: output.appending(path: "quick-open" + suffix))
+    try await render(ShortcutsWindow(), appearance: theme, width: 440, height: 700, file: output.appending(path: "shortcuts" + suffix))
+    let networks = NetworkResourcesView(project: nil, client: client)
+    try await render(workspace(.networks, model: inventory, monitor: monitor, detail: networks), appearance: theme,
+                     width: 1100, height: 730, file: output.appending(path: "networks" + suffix))
 }

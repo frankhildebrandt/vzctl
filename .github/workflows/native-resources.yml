@@ -34,16 +34,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: apps/vzctl-ui/package-lock.json
       - name: Build the supervisor and sign the native app
         run: |
           sw_vers
           swift build --package-path daemon --product vz-supervisor -Xswiftc -warnings-as-errors
-          npm --prefix apps/vzctl-ui ci --no-audit --no-fund
           apps/vzctl-macos/build-app.sh
           codesign --verify --deep --strict "$APP"
       - name: Verify the simulated workers over the private supervisor socket

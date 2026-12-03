@@ -5,24 +5,18 @@ private extension String {
     var nonEmpty: String? { isEmpty ? nil : self }
 }
 
-/// Every sheet keeps its original VM ID and registry entry for its entire life,
-/// including while a confirmation or a worker request is pending.
-struct VMManagementButton: View {
+struct VMCreateButton: View {
     @Environment(\.language) private var l
     let model: ProjectWindowModel
     let client: SupervisorClient
-    let vmID: String?
     @State private var opened = false
 
     var body: some View {
-        Button(vmID == nil ? l("VM erstellen …", "Create VM…") : l("VM verwalten …", "Manage VM…")) { opened = true }
-            .accessibilityIdentifier(vmID == nil ? "vm.create" : "vm.manage")
+        Button(l("VM erstellen …", "Create VM…"), systemImage: "plus") { opened = true }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("vm.create")
             .sheet(isPresented: $opened) {
-                if let vmID {
-                    VMManagement(model: model, client: client, id: vmID, project: model.selectedProject)
-                } else {
-                    VMCreateSheet(model: model, client: client, project: model.selectedProject)
-                }
+                VMCreateSheet(model: model, client: client, project: model.selectedProject)
             }
     }
 }
@@ -62,14 +56,16 @@ private struct VMCreateSheet: View {
     }
 }
 
-private struct VMManagement: View {
+/// Keeps its VM ID and registry entry for its entire life, including while a
+/// confirmation or a worker request is pending.
+struct VMManagement: View {
     @Environment(\.language) private var l
+    @Environment(\.workspacePalette) private var palette
     let model: ProjectWindowModel
     let client: SupervisorClient
     let id: String
     let project: SupervisorProject?
-    @Environment(\.dismiss) private var dismiss
-    @State private var section = Section.overview
+    @Binding var section: VMSection
     @State private var stack: VMStack?
     @State private var contextReady = false
     @State private var mounts: [VMMount] = []
@@ -90,26 +86,11 @@ private struct VMManagement: View {
     @State private var contextError: NativeMessage?
     @State private var revision = 0
 
-    enum Section: String, CaseIterable {
-        case overview, mounts, services, inspect, serial
-
-        func label(_ l: NativeLanguage) -> String {
-            switch self {
-            case .overview: l("Übersicht", "Overview")
-            case .mounts: "Mounts"
-            case .services: l("Dienste", "Services")
-            case .inspect: "Inspect"
-            case .serial: l("Serielles Log", "Serial log")
-            }
-        }
-    }
     enum Confirmation: Hashable, Identifiable {
         var id: Self { self }
-        case lifecycle(VMAction), delete, unmount(tag: String, target: String)
+        case delete, unmount(tag: String, target: String)
         func button(_ l: NativeLanguage) -> String {
             switch self {
-            case .lifecycle(.stop): l("Stoppen", "Stop")
-            case .lifecycle: l("Neustarten", "Restart")
             case .delete: l("Löschen", "Delete")
             case .unmount: l("Aushängen", "Unmount")
             }
@@ -126,17 +107,6 @@ private struct VMManagement: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                VStack(alignment: .leading) {
-                    Text(id).font(.title2.bold()).textSelection(.enabled)
-                    if declaration != nil { Text(l("Deklariert in hypernetwork.config.yaml", "Declared in hypernetwork.config.yaml")).foregroundStyle(.secondary) }
-                }
-                Spacer()
-                Button(l("Schließen", "Close")) { dismiss() }.keyboardShortcut(.cancelAction).accessibilityIdentifier("vm.manage.close")
-            }
-            Picker(l("VM-Bereich", "VM section"), selection: $section) {
-                ForEach(Section.allCases, id: \.self) { Text($0.label(l)).tag($0) }
-            }.pickerStyle(.segmented)
             if let message { Text(message.text(l)).foregroundStyle(.secondary).textSelection(.enabled) }
             if let error { problem(error.text(l)) }
             if let contextError {
@@ -144,7 +114,8 @@ private struct VMManagement: View {
             }
             if let dataError { problem(dataError.text(l)) }
             switch section {
-            case .overview: overview
+            case .live: EmptyView()
+            case .overview: ScrollView { overview.frame(maxWidth: .infinity, alignment: .leading) }
             case .mounts: mountList
             case .services:
                 if inspection?.supports("systemd") == true { VMServices(id: id, client: client) }
@@ -166,9 +137,8 @@ private struct VMManagement: View {
             Spacer(minLength: 0)
         }
         .padding(20)
-        .frame(minWidth: 620, minHeight: 420)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .disabled(busy)
-        .interactiveDismissDisabled(busy)
         .task(id: revision) {
             contextReady = false; contextError = nil
             do {
@@ -227,7 +197,6 @@ private struct VMManagement: View {
         switch choice {
         case .delete: l("\(id) und die zugehörigen VM-Daten werden gelöscht.", "\(id) and its VM data will be deleted.")
         case .unmount(_, let target): l("\(target) von \(id) aushängen?", "Unmount \(target) from \(id)?")
-        case .lifecycle: l("Die laufenden Dienste von \(id) werden unterbrochen.", "Running services on \(id) will be interrupted.")
         }
     }
 
@@ -248,7 +217,36 @@ private struct VMManagement: View {
 
     private var overview: some View {
         VStack(alignment: .leading, spacing: 14) {
+            facts
+            HStack {
+                Button(l("Ressourcen ändern …", "Change resources…")) { edit(.resources) }.disabled(!editable)
+                    .accessibilityIdentifier("vm.resources")
+                Button(l("Ersetzen …", "Replace…")) { edit(.replace) }.disabled(!editable).accessibilityIdentifier("vm.replace")
+                Spacer()
+                Button(l("Löschen …", "Delete…"), role: .destructive) { confirm = .delete }
+                    .foregroundStyle(editable ? palette.danger : palette.muted.opacity(0.6))
+                    .disabled(!editable)
+                    .accessibilityIdentifier("vm.delete")
+            }
+            if present && inspection?.vm.state == "running" {
+                LabeledContent(l("Serielle Konsole", "Serial console")) {
+                    HStack {
+                        Text("vzctl vm attach \(id)").font(.body.monospaced()).textSelection(.enabled)
+                        Button(l("Befehl kopieren", "Copy command")) { ProjectFolder.copy("vzctl vm attach \(id)") }
+                    }
+                }
+                .labeledContentStyle(FactStyle())
+                .workspacePanel()
+            }
+        }
+    }
+
+    private var facts: some View {
+        VStack(alignment: .leading, spacing: 9) {
             LabeledContent(l("Zustand", "State"), value: inspection?.vm.stateLabel(l) ?? l("Unbekannt", "Unknown"))
+            if declaration != nil {
+                LabeledContent(l("Herkunft", "Origin"), value: l("Deklariert in hypernetwork.config.yaml", "Declared in hypernetwork.config.yaml"))
+            }
             if let cpus = inspection?.cpus, let memory = inspection?.memoryMiB {
                 LabeledContent(l("Ressourcen", "Resources")) {
                     Text("\(cpus) vCPU · \(memory) MiB")
@@ -262,7 +260,8 @@ private struct VMManagement: View {
                 LabeledContent(l("Fähigkeiten", "Capabilities"), value: caps.sorted().joined(separator: ", ")).lineLimit(2)
             }
             if let stats {
-                HStack {
+                Divider()
+                HStack(spacing: 18) {
                     if let cpu = stats.cpu.percent { Text("CPU \(cpu, specifier: "%.1f") %") }
                     if let used = stats.memory.used_mib, let total = stats.memory.total_mib {
                         Text("RAM \(Int(used)) / \(Int(total)) MiB")
@@ -270,34 +269,12 @@ private struct VMManagement: View {
                     if let read = stats.disk?.read_iops, let write = stats.disk?.write_iops {
                         Text("IOPS ↓ \(read, specifier: "%.1f") ↑ \(write, specifier: "%.1f")")
                     }
-                }
-            }
-            HStack {
-                if inspection?.vm.state == "running" {
-                    Button(l("Stoppen …", "Stop…")) { confirm = .lifecycle(.stop) }
-                        .accessibilityIdentifier("vm.stop")
-                    Button(l("Neustarten …", "Restart…")) { confirm = .lifecycle(.restart) }
-                } else if present && stable {
-                    Button(l("Starten", "Start")) { perform(.lifecycle(.start)) }
-                        .accessibilityIdentifier("vm.start")
-                }
-                Button(l("Ressourcen ändern …", "Change resources…")) { edit(.resources) }.disabled(!editable)
-                    .accessibilityIdentifier("vm.resources")
-                Button(l("Ersetzen …", "Replace…")) { edit(.replace) }.disabled(!editable).accessibilityIdentifier("vm.replace")
-                Button(l("Löschen …", "Delete…"), role: .destructive) { confirm = .delete }.disabled(!editable)
-                    .accessibilityIdentifier("vm.delete")
-            }
-            if present && inspection?.vm.state == "running" {
-                Divider()
-                LabeledContent(l("Serielle Konsole", "Serial console")) {
-                    Text("vzctl vm attach \(id)").font(.body.monospaced()).textSelection(.enabled)
-                    Button(l("Befehl kopieren", "Copy command")) {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString("vzctl vm attach \(id)", forType: .string)
-                    }
-                }
+                }.monospacedDigit()
             }
         }
+        .labeledContentStyle(FactStyle())
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .workspacePanel()
     }
 
     private var mountList: some View {
@@ -353,12 +330,10 @@ private struct VMManagement: View {
             defer { busy = false }
             do {
                 switch action {
-                case .lifecycle(let action): try await client.lifecycle(action, id: id)
                 case .delete:
                     message = try await client.editVM(.delete, id: id, stack: stack, fields: VMEditFields(), present: present)
                     if model.selectedVMID == id { model.selectVM(nil) }
                     model.refresh()
-                    dismiss()
                     return
                 case .unmount(let tag, let target):
                     var fields = VMEditFields()
@@ -367,6 +342,19 @@ private struct VMManagement: View {
                 }
             } catch { self.error = NativeMessage(error) }
             refresh()
+        }
+    }
+}
+
+/// Aligned label column for the facts of one VM.
+private struct FactStyle: LabeledContentStyle {
+    @Environment(\.workspacePalette) private var palette
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            configuration.label.foregroundStyle(palette.muted).frame(width: 130, alignment: .leading)
+            configuration.content.textSelection(.enabled)
+            Spacer(minLength: 0)
         }
     }
 }

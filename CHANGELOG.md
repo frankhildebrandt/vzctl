@@ -12,6 +12,12 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 - Auf macOS 26 wird die SwiftUI-App zum Standard. Sie öffnet die vorhandenen
   Projektdateien und verwaltet dieselben VMs über den Supervisor. Das Übergangsrelease
   enthält die native App (`-native.pkg`) und den Tauri-Rückfall (`-tauri-compat.pkg`).
+- Bedienung überarbeitet: vollständige Menüs mit Tastaturkürzeln, Schnellzugriff (⌘K),
+  Symbol in der Menüleiste, Verlauf mit Zurück und Vorwärts, Kontextmenüs. Der Betrieb nennt
+  den nächsten Schritt und kann Aufträge abbrechen. VMs werden direkt auf ihrer Seite verwaltet.
+- Terminal und Topologie-Editor sind nativ; die App enthält keine Webview mehr. Die Topologie
+  zeigt Netze als Spuren, dazu eine Zugriffsmatrix und eine Liste. Vor dem Speichern zeigt sie
+  die Änderungen an `hypernetwork.config.yaml`.
 - Wer den Verlauf, die Sprache und das Farbschema aus Alpha 3 oder Alpha 4
   mitnehmen möchte, installiert zuerst das Tauri-Kompatibilitätspaket und
   exportiert dort das Profil. Danach lässt es sich in der nativen App

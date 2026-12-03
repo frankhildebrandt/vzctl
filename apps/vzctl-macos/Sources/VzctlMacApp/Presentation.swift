@@ -85,17 +85,16 @@ struct ErrorHistoryView: View {
     @Environment(SessionDiagnostics.self) private var session
     @State private var confirmingClear = false
     var body: some View {
-        VStack(alignment: .leading) {
-            HStack {
-                Text(l("Fehler dieser Sitzung", "Session errors")).font(.title2.bold())
-                Spacer()
+        VStack(alignment: .leading, spacing: 0) {
+            PageHeader(title: l("Fehler dieser Sitzung", "Session errors"), symbol: "exclamationmark.triangle") {
                 if !session.entries.isEmpty {
                     CopyReport(report: session.entries.map(\.report).joined(separator: "\n"))
                     Button(l("Leeren", "Clear")) { confirmingClear = true }
                 }
-            }.padding()
+            }
             if session.entries.isEmpty {
                 ContentUnavailableView(l("Keine Fehler", "No errors"), systemImage: "checkmark.circle")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(session.entries) { entry in
                     VStack(alignment: .leading, spacing: 5) {
@@ -108,6 +107,7 @@ struct ErrorHistoryView: View {
                         IssueNotice(issue: entry.issue)
                     }.padding(.vertical, 4)
                 }
+                .scrollContentBackground(.hidden)
             }
         }
         .alert(l("Fehlerhistorie leeren?", "Clear session errors?"), isPresented: $confirmingClear) {

@@ -25,7 +25,7 @@ public enum TerminalMode: Equatable, Sendable {
 }
 
 // Network.framework owns asynchronous socket I/O. Only bounded chunks and
-// session state cross the main actor, including writes submitted by WebKit.
+// session state cross the main actor.
 @MainActor
 final class TerminalTransport {
     let mode: TerminalMode

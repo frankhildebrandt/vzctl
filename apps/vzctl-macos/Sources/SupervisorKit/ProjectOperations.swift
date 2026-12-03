@@ -7,12 +7,15 @@ import Observation
 public final class ProjectOperationStore {
     private struct Key: Hashable { let id, path: String }
     private var projects: [Key: ProjectOperations] = [:]
+    /// Reports each finished job once, including those of projects without an open window.
+    public var onFinish: ((ProjectOperations) -> Void)?
     public init() {}
 
     public func operations(for project: SupervisorProject, client: SupervisorClient) -> ProjectOperations {
         let key = Key(id: project.id, path: project.path)
         if let model = projects[key] { return model }
         let model = ProjectOperations(project: project, client: client)
+        model.onFinish = { [weak self] in self?.onFinish?($0) }
         projects[key] = model
         return model
     }
@@ -29,6 +32,9 @@ public final class ProjectOperations {
     public private(set) var operationError: NativeMessage?
     public private(set) var busy = false
     public private(set) var statusIsCurrent = false
+    public private(set) var cancelling = false
+    @ObservationIgnored public private(set) var statusDate: Date?
+    @ObservationIgnored public var onFinish: ((ProjectOperations) -> Void)?
     private var changedConfigJournalID: String?
     private let client: any StackOperationsAPI
     private let pollInterval: Duration
@@ -49,6 +55,7 @@ public final class ProjectOperations {
             let snapshot = try await client.stackStatus(project.id)
             guard !Task.isCancelled, revision > publishedRevision else { return }
             publishedRevision = revision
+            statusDate = Date()
             status = snapshot
             statusError = nil
             statusIsCurrent = true
@@ -154,6 +161,22 @@ public final class ProjectOperations {
         }
     }
 
+    /// The supervisor decides whether the job can still be interrupted. Steps
+    /// already applied stay in place and are recorded in the apply journal.
+    public func cancelJob() {
+        guard busy, !cancelling, let id = jobID else { return }
+        cancelling = true
+        Task {
+            do { try await client.cancelJob(id) }
+            catch {
+                // 409: the job ended while the confirmation was open.
+                if (error as? SupervisorAPIError)?.status != 409 { operationError = NativeMessage(error) }
+                cancelling = false
+            }
+            jobUpdates?.signal()
+        }
+    }
+
     private func discover(_ snapshot: StackStatus) {
         if !busy, let active = snapshot.activeJob, active.matches(project), active.jobId != jobID {
             observe(active, journalID: snapshot.recovery?.journal?.id)
@@ -164,6 +187,8 @@ public final class ProjectOperations {
         statusIsCurrent = false
         await refreshStatus()
         busy = false
+        cancelling = false
+        onFinish?(self)
         if statusIsCurrent, let status { discover(status) }
     }
 

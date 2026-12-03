@@ -247,14 +247,19 @@ def main():
     if args.native:
         native = root / "apps/vzctl-macos"
         pins = {pin["identity"]: pin for pin in json.loads((native / "Package.resolved").read_text())["pins"]}
-        if set(pins) != {"yams", "sparkle"}:
+        # swift-argument-parser belongs to SwiftTerm's termcast tool and is not linked into the app.
+        if set(pins) != {"yams", "sparkle", "swiftterm", "swift-argument-parser"}:
             raise ValueError("update native license coverage for the SwiftPM pins")
+        for identity, name in (("yams", "Yams"), ("swiftterm", "SwiftTerm")):
+            checkout = native / ".build/checkouts" / name
+            if run(["git", "rev-parse", "HEAD"], cwd=checkout).strip() != pins[identity]["state"]["revision"]:
+                raise ValueError(f"{name} checkout differs from Package.resolved")
         pin = pins["yams"]
-        checkout = native / ".build/checkouts/Yams"
-        if run(["git", "rev-parse", "HEAD"], cwd=checkout).strip() != pin["state"]["revision"]:
-            raise ValueError("Yams checkout differs from Package.resolved")
-        license_file = checkout / "LICENSE"
+        license_file = native / ".build/checkouts/Yams/LICENSE"
         libyaml_license = native / "Licenses/LibYAML-LICENSE.txt"
+        swiftterm = pins["swiftterm"]
+        swiftterm_license = native / ".build/checkouts/SwiftTerm/LICENSE"
+        ghostty_license = native / "Licenses/Ghostty-LICENSE.txt"
         sparkle = pins["sparkle"]
         sparkle_license = native / ".build/artifacts/sparkle/Sparkle/LICENSE"
         sections.append(("Swift packages and bundled libraries (native vzctl.app)", [{
@@ -267,6 +272,13 @@ def main():
         }, {
             "name": "Sparkle", "version": sparkle["state"]["version"], "url": sparkle["location"],
             "license": "MIT", "texts": [(sparkle_license.name, sparkle_license.read_text().strip())],
+        }, {
+            "name": "SwiftTerm", "version": swiftterm["state"]["version"], "url": swiftterm["location"],
+            "license": "MIT", "texts": [(swiftterm_license.name, swiftterm_license.read_text().strip())],
+        }, {
+            "name": "Ghostty", "version": f"(link policy in SwiftTerm {swiftterm['state']['version']})",
+            "url": "https://github.com/ghostty-org/ghostty/commit/77537c8065f3055d214144caab7d137543a6e133",
+            "license": "MIT", "texts": [(ghostty_license.name, ghostty_license.read_text().strip())],
         }]))
     else:
         sections.insert(1, ("Rust crates (vzctl.app / Tauri)", rust_packages(root / "apps/vzctl-ui/src-tauri/Cargo.toml")))

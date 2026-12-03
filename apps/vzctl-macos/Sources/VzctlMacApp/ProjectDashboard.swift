@@ -13,6 +13,8 @@ struct ProjectDashboard: View {
     var showVMs, showNetworks, showImages: () -> Void
     var didForget: (String) -> Void
     var localOpenedAt: [String: Date] = [:]
+    var send: ((WorkspaceIntent) -> Void)?
+    var openDemo: (() -> Void)?
     @Environment(\.language) private var l
     @Environment(\.workspacePalette) private var palette
     @State private var showsAll = false
@@ -50,13 +52,7 @@ struct ProjectDashboard: View {
                     }
                     notices
                     if model.projects.isEmpty, model.inventoryState == .ready {
-                        ContentUnavailableView {
-                            Label(l("Noch keine Projekte", "No projects yet"), systemImage: "folder")
-                        } actions: {
-                            Button(l("Vorhandenen Projektordner öffnen …", "Open an existing project folder…"), action: open)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .workspacePanel()
+                        firstSteps
                     } else if !model.projects.isEmpty {
                         projectList(narrow: narrow)
                     }
@@ -96,21 +92,64 @@ struct ProjectDashboard: View {
         }.fixedSize(horizontal: true, vertical: false)
     }
 
+    /// An empty host explains the way to the first running stack.
+    private var firstSteps: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(l("Noch keine Projekte", "No projects yet")).font(.title3.bold())
+            Text(l("Ein Projekt ist ein Ordner mit hypernetwork.config.yaml. Sie beschreibt VMs, Netze und Dienste. vzctl setzt sie um.",
+                   "A project is a folder with hypernetwork.config.yaml. It declares VMs, networks and services. vzctl makes it so."))
+                .foregroundStyle(palette.muted).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 0) {
+                step("1", l("Host prüfen", "Check the host"), l("Doctor prüft Dienste, DNS und Zertifikate.", "Doctor checks services, DNS and certificates."),
+                     l("Doctor öffnen", "Open Doctor")) { send?(.show(.doctor, nil)) }
+                Divider().overlay(palette.line)
+                step("2", l("Image bereitstellen", "Provide an image"), l("Laden, anpassen und versiegeln.", "Pull, bake and seal."),
+                     l("Images öffnen", "Open images"), run: showImages)
+                Divider().overlay(palette.line)
+                step("3", l("Projekt anlegen", "Create a project"), l("Oder einen vorhandenen Ordner öffnen.", "Or open an existing folder."),
+                     l("Projekt anlegen …", "Create project…"), run: create)
+                Divider().overlay(palette.line)
+                step("4", l("Topologie zeichnen und starten", "Draw the topology and start"), l("Plan zeigt jede Änderung, bevor Apply sie ausführt.", "Plan shows every change before Apply runs it."),
+                     openDemo == nil ? nil : l("Beispiel ansehen", "View example")) { openDemo?() }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .workspacePanel()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("dashboard.first-steps")
+    }
+
+    private func step(_ number: String, _ title: String, _ detail: String, _ action: String?, run: @escaping () -> Void) -> some View {
+        HStack(spacing: 12) {
+            Text(number).font(.headline.monospacedDigit()).foregroundStyle(palette.accent)
+                .frame(width: 28, height: 28).background(palette.accent.opacity(0.12), in: Circle())
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).fontWeight(.medium)
+                Text(detail).font(.callout).foregroundStyle(palette.muted).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            if let action { Button(action, action: run) }
+        }
+        .padding(.vertical, 9)
+    }
+
     private var actions: some View {
         HStack(spacing: 8) {
             Button(action: open) {
                 Label(l("Ordner öffnen …", "Open folder…"), systemImage: "folder")
-                    .foregroundStyle(palette.canvas)
-                    .padding(.horizontal, 12).padding(.vertical, 7)
-                    .background(palette.accent, in: RoundedRectangle(cornerRadius: 8))
-            }
-            .accessibilityIdentifier("dashboard.open-folder")
-            Button(action: create) {
-                Label(l("Projekt anlegen …", "Create project…"), systemImage: "plus")
                     .padding(.horizontal, 12).padding(.vertical, 7)
                     .background(palette.raised, in: RoundedRectangle(cornerRadius: 8))
                     .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(palette.line) }
             }
+            .help(l("Vorhandenes Projekt öffnen (⌘O)", "Open an existing project (⌘O)"))
+            .accessibilityIdentifier("dashboard.open-folder")
+            Button(action: create) {
+                Label(l("Projekt anlegen …", "Create project…"), systemImage: "plus")
+                    .foregroundStyle(palette.canvas)
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(palette.accent, in: RoundedRectangle(cornerRadius: 8))
+            }
+            .help(l("Neues Projekt anlegen (⇧⌘N)", "Create a project (⇧⌘N)"))
             .accessibilityIdentifier("dashboard.create")
         }
         .buttonStyle(DashboardButtonStyle(radius: 8))
@@ -200,26 +239,15 @@ struct ProjectDashboard: View {
     }
 
     private func projectRow(_ project: SupervisorProject, openedAt: Date?, narrow: Bool) -> some View {
-        HStack(spacing: 2) {
-            Button { select(project) } label: {
-                DashboardProjectRow(project: project, operations: operations.operations(for: project, client: client),
-                                    refreshID: refreshID, openedAt: openedAt, narrow: narrow)
-            }
-            .buttonStyle(DashboardButtonStyle(radius: 8))
-            .accessibilityIdentifier("dashboard.open." + project.id)
-            .help(project.path)
-            Button {
-                forgetError = nil
-                pending = project
-            } label: {
-                Image(systemName: "minus.circle").foregroundStyle(palette.muted)
-                    .frame(width: 28, height: 28).contentShape(Rectangle())
-            }
-            .buttonStyle(DashboardButtonStyle(radius: 6))
-            .accessibilityLabel(l("Projekt vergessen: \(project.name)", "Forget project: \(project.name)"))
-            .accessibilityIdentifier("dashboard.forget." + project.id)
-            .help(l("Projekt vergessen", "Forget project"))
-            .disabled(forgetting != nil)
+        DashboardRowActions(project: project, operations: operations.operations(for: project, client: client),
+                            forgetDisabled: forgetting != nil, send: send) {
+            select(project)
+        } forget: {
+            forgetError = nil
+            pending = project
+        } label: {
+            DashboardProjectRow(project: project, operations: operations.operations(for: project, client: client),
+                                refreshID: refreshID, openedAt: openedAt, narrow: narrow)
         }
     }
 
@@ -278,6 +306,67 @@ private struct DashboardButtonStyle: ButtonStyle {
                 .contentShape(shape)
                 .onHover { hovered = $0 }
         }
+    }
+}
+
+/// Start and stop stay one click away. Forgetting steps back until the pointer is there.
+private struct DashboardRowActions<Content: View>: View {
+    let project: SupervisorProject
+    let operations: ProjectOperations
+    let forgetDisabled: Bool
+    let send: ((WorkspaceIntent) -> Void)?
+    let select, forget: () -> Void
+    @ViewBuilder let label: Content
+    @Environment(\.language) private var l
+    @Environment(\.workspacePalette) private var palette
+    @State private var hovered = false
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Button(action: select) { label }
+                .buttonStyle(DashboardButtonStyle(radius: 8))
+                .accessibilityIdentifier("dashboard.open." + project.id)
+                .help(project.path)
+            if let send {
+                if let action {
+                    button(action.menuLabel(l) + " " + project.name, action.symbol, color: action == .up ? palette.positive : palette.ink) {
+                        send(.stack(action, project))
+                    }
+                    .disabled(!operations.allows(action))
+                    .accessibilityIdentifier("dashboard.\(action.rawValue)." + project.id)
+                } else { Color.clear.frame(width: 28, height: 28) }
+            }
+            button(l("Projekt vergessen: \(project.name)", "Forget project: \(project.name)"), "minus.circle",
+                   color: palette.muted, action: forget)
+                .opacity(hovered ? 1 : 0.35)
+                .accessibilityIdentifier("dashboard.forget." + project.id)
+                .disabled(forgetDisabled)
+        }
+        .onHover { hovered = $0 }
+        .contextMenu {
+            if let send { ProjectMenuItems(project: project, operations: operations, send: send) }
+            Divider()
+            Button(l("Projekt vergessen …", "Forget project…"), systemImage: "minus.circle", role: .destructive, action: forget)
+                .disabled(forgetDisabled)
+        }
+    }
+
+    private var action: StackOperation? {
+        switch operations.tone {
+        case .stopped: .up
+        case .running: .down
+        case .partial, .attention: operations.allows(.up) ? .up : nil
+        case .working, .unknown: nil
+        }
+    }
+
+    private func button(_ title: String, _ symbol: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).foregroundStyle(color).frame(width: 28, height: 28).contentShape(Rectangle())
+        }
+        .buttonStyle(DashboardButtonStyle(radius: 6))
+        .accessibilityLabel(title)
+        .help(title)
     }
 }
 
@@ -365,7 +454,7 @@ struct DashboardProjectRow: View {
             }
         }
         if operations.busy, let operation = operations.operation {
-            Label(operation.rawValue + (operations.job?.progress.map { " · \($0.percent) %" } ?? " …"),
+            Label(operation.label(l) + (operations.job?.progress.map { " · \($0.percent) %" } ?? " …"),
                   systemImage: "arrow.triangle.2.circlepath").font(.caption).foregroundStyle(palette.accent)
         }
     }

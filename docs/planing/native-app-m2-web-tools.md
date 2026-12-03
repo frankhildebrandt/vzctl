@@ -26,4 +26,4 @@ swiftc -warnings-as-errors scripts/native-app-lab/owned-app.swift scripts/native
 /tmp/vz-check-web-tools "$app"
 ```
 
-Der [WK-Integrationstest](../../apps/vzctl-macos/Tests/NativeToolsKitTests/NativeToolTests.swift) prüft zusätzlich Nachrichtentyp, Fenster-, Projekt- und Sitzungszuordnung, externe Navigation und Handler-Abbau beim Schließen. Der [Fenstertest](../../scripts/native-app-lab/check-web-tools.swift) bedient die im Bundle ausgelieferten X6- und xterm.js-Bibliotheken.
+Der [damalige WK-Integrationstest](https://github.com/frankhildebrandt/vzctl/blob/e67ae71/apps/vzctl-macos/Tests/NativeToolsKitTests/NativeToolTests.swift) prüft zusätzlich Nachrichtentyp, Fenster-, Projekt- und Sitzungszuordnung, externe Navigation und Handler-Abbau beim Schließen. Der [Fenstertest](../../scripts/native-app-lab/check-web-tools.swift) bedient die im Bundle ausgelieferten X6- und xterm.js-Bibliotheken.

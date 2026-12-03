@@ -16,15 +16,16 @@ struct ImageResourceView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                HStack {
-                    Text("Images").font(.title.bold())
-                    Spacer()
+                PageHeader(title: "Images", symbol: "externaldrive",
+                           detail: l("Laden, anpassen, versiegeln. Aus einem versiegelten Image entstehen VMs.",
+                                     "Pull, bake, seal. VMs are cloned from a sealed image.")) {
                     Button(l("Aktualisieren", "Refresh"), systemImage: "arrow.clockwise") {
                         Task { await model.reload() }
                     }
                     .accessibilityIdentifier("images.refresh")
                     .disabled(model.loading)
                 }
+                .padding(.horizontal, -20).padding(.vertical, -8)
                 if let error = model.inventoryError {
                     Label(error.text(l), systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange).textSelection(.enabled)
@@ -37,7 +38,7 @@ struct ImageResourceView: View {
                     ProgressView(l("Image-Katalog wird geladen …", "Loading image catalog…"))
                 }
             }
-            .padding()
+            .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .task { await model.reload() }

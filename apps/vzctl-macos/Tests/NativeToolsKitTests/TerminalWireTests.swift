@@ -3,8 +3,8 @@ import Foundation
 import Testing
 @testable import NativeToolsKit
 
-private struct WireFailure: Error {}
-private struct Peer {
+struct WireFailure: Error {}
+struct Peer {
     let fd: Int32
 
     func read(_ count: Int) throws -> Data {
@@ -48,7 +48,7 @@ private struct Peer {
 
 /// Each listener accepts exactly one client. Short private paths also exercise
 /// the actual AF_UNIX address limit on macOS.
-private final class TerminalLab {
+final class TerminalLab {
     let state: URL
     private var listeners: [Int32] = []
     private let workers = DispatchGroup()
@@ -86,7 +86,7 @@ private final class TerminalLab {
         }
     }
 
-    func done() async {
+    nonisolated(nonsending) func done() async {
         await withCheckedContinuation { result in workers.notify(queue: .global()) { result.resume() } }
     }
 

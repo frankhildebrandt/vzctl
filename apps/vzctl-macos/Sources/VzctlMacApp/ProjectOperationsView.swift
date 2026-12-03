@@ -6,6 +6,9 @@ struct ProjectOperationsView: View {
     @Environment(\.workspacePalette) private var palette
     let model: ProjectOperations
     let refreshID: Int
+    var planRequest: PlanRequest?
+    var openVM: ((ProjectVM) -> Void)?
+    var navigate: ((WorkspacePage) -> Void)?
     @State private var confirmation: Confirmation?
     @State private var plan: StackPlan?
     @State private var planError: NativeMessage?
@@ -16,14 +19,19 @@ struct ProjectOperationsView: View {
             VStack(alignment: .leading, spacing: 16) {
                 projectTitle
                 stackState
+                nextStep
                 actionBar
+                if interrupted { recovery }
                 if let operation = model.operation {
                     ProjectJobView(operation: operation.label(l), model: model)
+                }
+                if reading != nil, plan == nil, planError == nil {
+                    ProgressView(l("Plan wird gelesen …", "Reading plan…")).controlSize(.small)
                 }
                 if let planError { warning(planError.text(l)) }
                 if let plan, let reading { planPanel(plan, reading: reading) }
                 if let status = model.status { resources(status) }
-                recovery
+                if !interrupted { recovery }
             }
             .padding(22)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -31,6 +39,13 @@ struct ProjectOperationsView: View {
         .background(palette.canvas)
         .task(id: refreshID) {
             await model.watchStatus()
+        }
+        .onChange(of: planRequest, initial: true) { _, request in
+            if let request { read(details: request.details) }
+        }
+        .onChange(of: model.busy) { _, busy in
+            // A finished job makes the plan shown next to it obsolete.
+            if busy { plan = nil; reading = nil; planError = nil }
         }
         .task(id: reading) {
             guard reading != nil else { return }
@@ -150,6 +165,17 @@ struct ProjectOperationsView: View {
         }
     }
 
+    private var interrupted: Bool { model.status?.recovery?.journal != nil }
+
+    private var step: StackNextStep {
+        .next(status: model.status, current: model.statusIsCurrent, busy: model.busy, plan: plan, resumable: model.allows(.resume))
+    }
+
+    private var nextStep: some View {
+        NextStepCard(step: step,
+                     allows: model.allows, run: confirm, readPlan: { read(details: false) }, navigate: navigate)
+    }
+
     private var actionBar: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) {
@@ -170,8 +196,12 @@ struct ProjectOperationsView: View {
 
     private var readButtons: some View {
         HStack(spacing: 6) {
-            Button("Plan", systemImage: "list.bullet.rectangle") { read(details: false) }.accessibilityIdentifier("stack.plan")
-            Button("Diff", systemImage: "arrow.left.arrow.right") { read(details: true) }.accessibilityIdentifier("stack.diff")
+            Button("Plan", systemImage: "list.bullet.rectangle") { read(details: false) }
+                .help(l("Zeigt die geplanten Änderungen, ohne etwas zu verändern (⇧⌘P)", "Shows planned changes without applying them (⇧⌘P)"))
+                .accessibilityIdentifier("stack.plan")
+            Button("Diff", systemImage: "arrow.left.arrow.right") { read(details: true) }
+                .help(l("Plan mit Gründen für jede Änderung (⇧⌘D)", "Plan including the reason for each change (⇧⌘D)"))
+                .accessibilityIdentifier("stack.diff")
         }
         .buttonStyle(.bordered)
     }
@@ -182,8 +212,14 @@ struct ProjectOperationsView: View {
 
     private func planPanel(_ plan: StackPlan, reading: PlanRead) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("\(reading.title) · \(plan.actions.count) " + (plan.actions.count == 1 ? l("Änderung", "change") : l("Änderungen", "changes")))
-                .font(.headline)
+            HStack {
+                Text("\(reading.title) · \(plan.actions.count) " + (plan.actions.count == 1 ? l("Änderung", "change") : l("Änderungen", "changes")))
+                    .font(.headline)
+                Spacer()
+                Button(l("Schließen", "Close"), systemImage: "xmark") { self.plan = nil; self.reading = nil }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+                    .help(l("Plan schließen", "Close plan"))
+            }
             ForEach(Array(plan.actions.enumerated()), id: \.offset) { _, action in
                 Divider()
                 Text(verbatim: "\(action.action)  \(action.kind) / \(action.name)").font(.body.monospaced())
@@ -238,9 +274,14 @@ struct ProjectOperationsView: View {
                     Text(verbatim: vm.name).fontWeight(.medium)
                     Spacer(minLength: 6)
                     Text(vm.stateLabel(l)).font(.callout).foregroundStyle(palette.muted)
+                    if openVM != nil {
+                        Image(systemName: "chevron.forward").font(.caption2).foregroundStyle(palette.muted).accessibilityHidden(true)
+                    }
                 }
                 .padding(.vertical, 6)
+                .contentShape(Rectangle())
                 .accessibilityElement(children: .combine)
+                .modifier(OpensVM(open: openVM.map { open in { open(vm) } }))
             }
         }
     }
@@ -277,18 +318,21 @@ struct ProjectOperationsView: View {
     }
 
     @ViewBuilder private func actionButton(_ action: StackOperation) -> some View {
-        let button = Button(action.label(l), systemImage: action.symbol) {
-            confirmation = Confirmation(action: action, journalID: model.status?.recovery?.journal?.id)
-        }
+        let button = Button(action.label(l), systemImage: action.symbol) { confirm(action) }
         .disabled(!model.allows(action))
+        .help(action.explanation(l) + (action.shortcutHint.map { " (\($0))" } ?? ""))
         .accessibilityIdentifier("stack." + action.rawValue)
         switch action {
-        case .apply: button.buttonStyle(.borderedProminent).tint(palette.accent)
+        case .apply where !step.offersAction: button.buttonStyle(.borderedProminent).tint(palette.accent)
         case .purge:
             button.buttonStyle(.borderless).font(.callout)
                 .foregroundStyle(model.allows(action) ? palette.danger : palette.muted.opacity(0.5))
         default: button.buttonStyle(.bordered)
         }
+    }
+
+    private func confirm(_ action: StackOperation) {
+        confirmation = Confirmation(action: action, journalID: model.status?.recovery?.journal?.id)
     }
 
     private func warning(_ message: String) -> some View {
@@ -309,7 +353,27 @@ struct ProjectOperationsView: View {
     }
 }
 
-private extension StackOperation {
+struct PlanRequest: Equatable {
+    let id = UUID()
+    let details: Bool
+}
+
+private struct OpensVM: ViewModifier {
+    let open: (() -> Void)?
+    @State private var hovered = false
+    @Environment(\.workspacePalette) private var palette
+
+    func body(content: Content) -> some View {
+        if let open {
+            Button(action: open) { content }
+                .buttonStyle(.plain)
+                .background(hovered ? palette.accent.opacity(0.08) : .clear)
+                .onHover { hovered = $0 }
+        } else { content }
+    }
+}
+
+extension StackOperation {
     var symbol: String {
         switch self {
         case .up: "play.fill"
@@ -332,6 +396,26 @@ private extension StackOperation {
         }
     }
 
+    /// Every operation asks for confirmation in the window.
+    func menuLabel(_ l: NativeLanguage) -> String {
+        switch self {
+        case .up: l("Starten (Up) …", "Start (Up)…")
+        case .apply: l("Anwenden (Apply) …", "Apply…")
+        case .down: l("Stoppen (Down) …", "Stop (Down)…")
+        case .purge: label(l)
+        case .resume, .abort: label(l) + l(" …", "…")
+        }
+    }
+
+    var shortcutHint: String? {
+        switch self {
+        case .up: "⌥⌘↑"
+        case .apply: "⌥⌘↩"
+        case .down: "⌥⌘↓"
+        default: nil
+        }
+    }
+
     func explanation(_ l: NativeLanguage) -> String {
         switch self {
         case .up: l("Fehlende Ressourcen anlegen und gestoppte VMs starten.", "Create missing resources and start stopped VMs.")
@@ -344,7 +428,7 @@ private extension StackOperation {
     }
 }
 
-private struct ConfirmStackOperation: View {
+struct ConfirmStackOperation: View {
     @Environment(\.language) private var l
     let action: StackOperation
     let project: String

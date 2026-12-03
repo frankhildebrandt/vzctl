@@ -1,4 +1,3 @@
-import NativeToolsKit
 import SupervisorKit
 import SwiftUI
 
@@ -34,11 +33,10 @@ struct DemoProjectWindow: View {
 private struct DemoWorkspace: View {
     private enum Page { case operations, topology }
     @Environment(\.language) private var l
-    @Environment(\.controlActiveState) private var activation
     let demo: DemoProject
     @State private var operations: ProjectOperations
     @State private var page: Page = .operations
-    @State private var editor: NativeToolSession?
+    @State private var editor: TopologyEditorModel?
     @State private var windowID = UUID()
 
     init(demo: DemoProject) {
@@ -66,29 +64,23 @@ private struct DemoWorkspace: View {
                     ProjectOperationsView(model: operations, refreshID: 0)
                 }
                 if let editor {
-                    if let error = editor.error, page == .topology {
-                        ContentUnavailableView(l("Topologie nicht verfügbar", "Topology unavailable"), systemImage: "exclamationmark.triangle",
-                                               description: Text(error.text(l)))
-                    } else {
-                        NativeToolView(session: editor, language: l, active: page == .topology)
-                            .allowsHitTesting(page == .topology)
-                            .accessibilityHidden(page != .topology)
-                            .accessibilityIdentifier("demo.topology")
-                    }
+                    TopologyEditorView(model: editor, showPlan: { page = .operations })
+                        .opacity(page == .topology ? 1 : 0)
+                        .disabled(page != .topology)
+                        .allowsHitTesting(page == .topology)
+                        .accessibilityHidden(page != .topology)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("demo.topology")
                 }
             }
         }
         .navigationTitle("Demo · " + demo.project.name)
         .onChange(of: page) { _, page in
-            if page == .topology {
-                if editor == nil { editor = NativeToolSession(project: demo.project, windowID: windowID, files: demo) }
-                else { editor?.fitTopology() }
+            if page == .topology, editor == nil {
+                editor = TopologyEditorModel(project: demo.project, windowID: windowID, files: demo)
             }
         }
-        .onChange(of: activation) { _, state in
-            if state == .key, page == .topology { editor?.fitTopology() }
-        }
-        .windowDismissBehavior(editor?.topology?.saving == true ? .disabled : .automatic)
+        .windowDismissBehavior(editor?.saving == true ? .disabled : .automatic)
         .onDisappear { editor?.close() }
     }
 }
