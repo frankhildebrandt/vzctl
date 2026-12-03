@@ -14,7 +14,7 @@ let package = Package(
         .target(name: "SupervisorKit", dependencies: ["CHTTPTransport", "Yams"]),
         .target(name: "NativeToolsKit", dependencies: ["SupervisorKit"]),
         .executableTarget(name: "VzctlMacApp", dependencies: ["SupervisorKit", "NativeToolsKit"]),
-        .testTarget(name: "SupervisorKitTests", dependencies: ["SupervisorKit"]),
+        .testTarget(name: "SupervisorKitTests", dependencies: ["SupervisorKit"], resources: [.copy("Fixtures")]),
         .testTarget(name: "NativeToolsKitTests", dependencies: ["NativeToolsKit", "SupervisorKit"]),
         .testTarget(name: "VzctlMacAppTests", dependencies: ["VzctlMacApp", "SupervisorKit"]),
     ]

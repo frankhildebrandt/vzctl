@@ -54,6 +54,15 @@ public struct StackStatus: Decodable, Sendable {
         }
         public struct Warning: Decodable, Sendable {
             public let message: String
+            public let code, severity: String?
+
+            public func displayMessage(_ l: NativeLanguage) -> String {
+                // Configured host probes share this code and include their name in the message.
+                if code == "DNS_HOST_PROBE_FAIL", message == "host DNS listener is not healthy" {
+                    return l("Host-DNS-Prüfung fehlgeschlagen", "Host DNS check failed")
+                }
+                return message
+            }
         }
         public let summary: Summary
         public let warnings: [Warning]?
