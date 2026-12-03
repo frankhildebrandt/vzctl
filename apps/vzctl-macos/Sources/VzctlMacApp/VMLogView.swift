@@ -46,6 +46,7 @@ private struct LogBrowser: View {
     let l: (String, String) -> String
     @State private var filter = GuestLogFilter()
     @State private var detail: GuestLogLine?
+    @State private var scrollingByHand = false
 
     var body: some View {
         HStack {
@@ -68,9 +69,15 @@ private struct LogBrowser: View {
                     .disabled(!model.canLoadOlder)
                     .accessibilityIdentifier("logs.older")
             }
-            if model.history != nil {
-                Button(l("Zurück zu Live", "Back to live"), action: model.returnToLive)
+            if model.isFollowingLogs {
+                Button(l("Ansicht anhalten", "Pause view"), systemImage: "pause", action: model.pauseLogFollowing)
+                    .disabled(model.logState != .ready && model.displayedLines.isEmpty)
+                    .help(l("Leseposition halten und neue Zeilen weiter empfangen", "Keep your place while new lines arrive"))
+                    .accessibilityIdentifier("logs.pause")
+            } else {
+                Button(l("Zurück zu Live", "Back to live"), systemImage: "arrow.down.to.line", action: model.returnToLive)
                     .accessibilityIdentifier("logs.live")
+                PendingLogCount(model: model, l: l)
             }
         }
         .padding(.horizontal, 20)
@@ -95,9 +102,24 @@ private struct LogBrowser: View {
                 .font(.system(.body, design: .monospaced))
                 .padding(.horizontal, 20)
             }
-            .defaultScrollAnchor(model.history == nil ? .bottom : .top)
-            .onChange(of: rows.last?.id) { _, last in
-                if model.history == nil, let last { reader.scrollTo(last, anchor: .bottom) }
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(.topLeading, for: .alignment)
+            .onScrollPhaseChange { _, phase, context in
+                let interacting = phase == .interacting || phase == .decelerating
+                if (scrollingByHand || interacting) && Self.aboveEnd(context.geometry) {
+                    model.pauseLogFollowing()
+                }
+                scrollingByHand = interacting
+            }
+            .onScrollGeometryChange(for: Bool.self, of: Self.aboveEnd) { _, aboveEnd in
+                if scrollingByHand && aboveEnd { model.pauseLogFollowing() }
+            }
+            .onKeyPress(keys: [.upArrow, .pageUp, .home]) { _ in
+                model.pauseLogFollowing()
+                return .ignored
+            }
+            .onChange(of: model.isFollowingLogs && !scrollingByHand ? rows.last?.id : nil) { _, last in
+                if let last { reader.scrollTo(last, anchor: .bottom) }
             }
             .onChange(of: model.history?.first?.id) { _, cursor in
                 if cursor != nil, let first = rows.first { reader.scrollTo(first.id, anchor: .top) }
@@ -113,6 +135,30 @@ private struct LogBrowser: View {
         }
         .sheet(item: $detail) { line in
             LogLineDetail(line: line, source: source, l: l)
+        }
+    }
+
+    nonisolated private static func aboveEnd(_ geometry: ScrollGeometry) -> Bool {
+        geometry.visibleRect.maxY + 2 < geometry.contentSize.height
+    }
+}
+
+// Incoming lines update this label while the filtered rows stay still.
+private struct PendingLogCount: View {
+    let model: ProjectWindowModel
+    let l: (String, String) -> String
+
+    var body: some View {
+        let count = model.unseenLogCount
+        if count > 0 {
+            Text(count == 1 ? l("1 neue Zeile", "1 new line") : l("\(count) neue Zeilen", "\(count) new lines"))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .help(l("Seit der Pause live empfangene Zeilen dieser Quelle, einschließlich ausgefilterter Zeilen.",
+                        "Lines received live from this source since pausing, including filtered-out lines."))
+                .accessibilityLabel(l("Neue Logzeilen", "New log lines"))
+                .accessibilityValue(String(count))
+                .accessibilityIdentifier("logs.pending")
         }
     }
 }

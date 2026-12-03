@@ -17,6 +17,9 @@ public final class ProjectWindowModel {
     public private(set) var selectedSource: String?
     public private(set) var lines: [GuestLogLine] = []
     public private(set) var history: [GuestLogLine]?
+    private var pausedLines: [GuestLogLine]?
+    // Reconnect snapshots may overlap or omit events. Count only accepted live lines.
+    public private(set) var unseenLogCount = 0
     public private(set) var historyState: ProjectWindowState = .idle
     public private(set) var inventoryState: ProjectWindowState = .idle
     public private(set) var detailState: ProjectWindowState = .idle
@@ -123,7 +126,13 @@ public final class ProjectWindowModel {
         setSource(name)
     }
 
-    public var displayedLines: [GuestLogLine] { history ?? lines }
+    public var displayedLines: [GuestLogLine] { history ?? pausedLines ?? lines }
+    public var isFollowingLogs: Bool { history == nil && pausedLines == nil }
+
+    public func pauseLogFollowing() {
+        guard selectedSource != nil, isFollowingLogs else { return }
+        pausedLines = lines
+    }
 
     public var supportsLogHistory: Bool {
         sources.first { $0.name == selectedSource }?.kind == .iwatch
@@ -139,6 +148,7 @@ public final class ProjectWindowModel {
         let window = displayedLines
         guard canLoadOlder, let vmID = selectedVMID, let source = selectedSource,
               let first = window.first, let before = first.index else { return }
+        pauseLogFollowing()
         historyState = .loading
         historyTask = Task { [weak self, api] in
             do {
@@ -156,6 +166,7 @@ public final class ProjectWindowModel {
                     exhaustedCursor = first.id
                 } else {
                     history = Array((older.suffix(100) + window).prefix(400))
+                    pausedLines = nil
                 }
                 historyState = .ready
             } catch {
@@ -166,10 +177,16 @@ public final class ProjectWindowModel {
     }
 
     public func returnToLive() {
+        cancelHistoryRequest()
+        history = nil
+        pausedLines = nil
+        unseenLogCount = 0
+        exhaustedCursor = nil
+    }
+
+    private func cancelHistoryRequest() {
         historyTask?.cancel()
         historyTask = nil
-        history = nil
-        exhaustedCursor = nil
         historyState = .idle
     }
 
@@ -280,7 +297,12 @@ public final class ProjectWindowModel {
 
     private func setSource(_ name: String?) {
         guard selectedSource != name || (name != nil && logTask == nil) else { return }
-        endStream()
+        if selectedSource == name {
+            // Discovery is retrying the same publisher after a failed subscription.
+            streamID = UUID()
+        } else {
+            endStream()
+        }
         guard let id = selectedVMID, let name else { return }
         selectedSource = name
         logState = .loading
@@ -328,7 +350,7 @@ public final class ProjectWindowModel {
     private func receive(snapshot: [GuestLogLine], generation: UUID) throws {
         try Task.checkCancellation()
         guard streamID == generation else { throw CancellationError() }
-        returnToLive()
+        cancelHistoryRequest()
         var seen = Set<GuestLogLine.ID>()
         lines = Array(snapshot.filter { seen.insert($0.id).inserted }.suffix(400))
         logState = .ready
@@ -344,5 +366,6 @@ public final class ProjectWindowModel {
            index <= previous { return }
         if lines.count == 400 { lines.removeFirst() }
         lines.append(line)
+        if !isFollowingLogs { unseenLogCount += 1 }
     }
 }

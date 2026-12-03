@@ -124,6 +124,7 @@ def main():
         def __init__(self, stream_path):
             super().__init__(stream_path)
             self.units = FixtureUnits(lab / (args.role + ".unit-actions"))
+            self.opened_streams = 0
 
         def reply(self, method, params):
             if method == "agent.version":
@@ -146,6 +147,8 @@ def main():
             return super().reply(method, params)
 
         async def stream(self, reader, writer):
+            self.opened_streams += 1
+            (lab / (args.role + ".stream-opens")).write_text(str(self.opened_streams))
             self.active += 1
             self.save_count()
             try:
