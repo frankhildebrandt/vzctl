@@ -31,6 +31,7 @@ struct ProjectDashboard: View {
                 }
                 Spacer()
                 Button(l("Ordner öffnen …", "Open folder…"), systemImage: "folder", action: open)
+                    .accessibilityIdentifier("dashboard.open-folder")
                 Button(l("Projekt anlegen …", "Create project…"), systemImage: "plus", action: create)
                     .accessibilityIdentifier("dashboard.create")
             }
@@ -71,7 +72,9 @@ struct ProjectDashboard: View {
             get: { pending != nil }, set: { if !$0 { pending = nil } }
         ), presenting: pending) { project in
             Button(l("Abbrechen", "Cancel"), role: .cancel) {}
+                .accessibilityIdentifier("dashboard.confirm-forget.cancel")
             Button(l("Vergessen", "Forget"), role: .destructive) { forget(project) }
+                .accessibilityIdentifier("dashboard.confirm-forget.accept")
         } message: { project in
             Text(l("„\(project.name)“ aus der Registrierung und den zuletzt geöffneten Projekten entfernen? Der Ordner \(project.path) bleibt erhalten.",
                    "Remove “\(project.name)” from the registry and recent projects? The folder at \(project.path) will be kept."))
@@ -112,6 +115,7 @@ struct ProjectDashboard: View {
                 DashboardProjectRow(project: project, operations: operations.operations(for: project, client: client),
                                     refreshID: refreshID, openedAt: openedAt)
             }.buttonStyle(.plain)
+            .accessibilityIdentifier("dashboard.open." + project.id)
             Button {
                 forgetError = nil
                 pending = project
