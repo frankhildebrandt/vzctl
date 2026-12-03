@@ -108,7 +108,7 @@ jobs:
         timeout-minutes: 5
         run: scripts/native-app-lab/measure-native.sh "$APP" units
 
-      - name: Switch from Debug to Topology twice in each project
+      - name: Switch from Debug to Topology and protect drafts on window close and Quit
         if: ${{ !cancelled() && steps.topology.outcome == 'success' }}
         timeout-minutes: 5
         run: '"$RUNNER_TEMP/check-debug-topology" "$APP"'

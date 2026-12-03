@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 @main
 struct VzctlMacApp: App {
+    @NSApplicationDelegateAdaptor(TopologyQuitDelegate.self) private var quitDelegate
     @State private var connection = Result { try HostResources() }
     @State private var recent = RecentProjects()
     @State private var preferences = NativePreferences()
@@ -14,7 +15,7 @@ struct VzctlMacApp: App {
         WindowGroup("vzctl Native Beta", id: "workspace") {
             Group {
                 switch connection {
-                case .success(let host): ProjectWindow(host: host)
+                case .success(let host): ProjectWindow(host: host, quitDelegate: quitDelegate)
                 case .failure(let error): OfflineWorkspace(issue: DiagnosticIssue(error))
                 }
             }
@@ -110,6 +111,7 @@ private struct ProjectWindow: View {
     @Environment(\.language) private var l
     @Environment(SessionDiagnostics.self) private var session
     let host: HostResources
+    let quitDelegate: TopologyQuitDelegate
     private var client: SupervisorClient { host.client }
     @State private var page: WorkspacePage = .dashboard
     @State private var model: ProjectWindowModel?
@@ -197,6 +199,14 @@ private struct ProjectWindow: View {
             model?.start(loadVMs: page.showsVMs)
         }
         .windowDismissBehavior(editor?.topology?.saving == true ? .disabled : .automatic)
+        .dismissalConfirmationDialog(l("Ungespeicherte Änderungen verwerfen?", "Discard unsaved changes?"),
+                                     shouldPresent: editor?.topology?.hasChanges == true) {
+            Button(l("Abbrechen", "Cancel"), role: .cancel) {}
+            Button(l("Verwerfen", "Discard"), role: .destructive) {}
+        } message: {
+            Text(l("Beim Schließen gehen die Topologieänderungen in diesem Fenster verloren.",
+                   "Closing this window will discard its topology changes."))
+        }
         .onChange(of: activation) { _, state in
             if state == .key { editor?.fitTopology() }
         }
@@ -306,7 +316,9 @@ private struct ProjectWindow: View {
         editor = nil
         model.selectProject(destination.project, loadVMs: destination.page.showsVMs)
         if destination.page == .topology, let project = destination.project {
-            editor = NativeToolSession(project: project, windowID: windowID, client: client)
+            let session = NativeToolSession(project: project, windowID: windowID, client: client)
+            quitDelegate.track(session)
+            editor = session
         }
         if case .project = destination.page, let project = destination.project {
             recent.remember(path: project.path, name: project.name)

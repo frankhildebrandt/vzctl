@@ -88,7 +88,11 @@ enum Project: String, CaseIterable {
     }
 }
 
-func prepare(_ lab: URL, repo: URL) throws -> [Project.Files] {
+func projectFiles(_ lab: URL) throws -> [Project: Project.Files] {
+    try Dictionary(uniqueKeysWithValues: Project.allCases.map { ($0, try $0.snapshot(lab)) })
+}
+
+func prepare(_ lab: URL, repo: URL) throws -> [Project: Project.Files] {
     let second = Project.loopback.directory(lab)
     try FileManager.default.createDirectory(at: second, withIntermediateDirectories: false)
     let fixture = repo.appendingPathComponent("crates/vzctl/tests/fixtures/validate/valid-data-sources-loopback.yaml")
@@ -102,8 +106,8 @@ func prepare(_ lab: URL, repo: URL) throws -> [Project.Files] {
     }
     let body = try JSONEncoder().encode(["path": second.path, "id": Project.loopback.rawValue, "name": Project.loopback.rawValue])
     _ = try rest("", ["-H", "Content-Type: application/json", "--data", String(decoding: body, as: UTF8.self)])
-    return try Project.allCases.map { project in
-        let files = try project.snapshot(lab)
+    let snapshots = try projectFiles(lab)
+    for (project, files) in snapshots {
         let prefix = "/" + project.rawValue
         guard try rest(prefix + "/config") == files.yaml else { throw Failure("Wrong YAML for " + project.rawValue) }
         let debug = try JSONSerialization.jsonObject(with: rest(prefix + "/debug/sources")) as? [String: Any]
@@ -119,11 +123,11 @@ func prepare(_ lab: URL, repo: URL) throws -> [Project.Files] {
         case .loopback:
             guard files.diagram == nil else { throw Failure("Expected loopback to start without an optional layout") }
         }
-        return files
     }
+    return snapshots
 }
 
-func check(_ bundle: URL, lab: URL) throws {
+func check(_ bundle: URL, lab: URL, baseline: [Project: Project.Files]) throws {
     let state = lab.appendingPathComponent("state").path
     guard let info = Bundle(url: bundle), info.bundleIdentifier == "dev.vzctl.ui.native-beta",
           let binary = info.executableURL else { throw Failure("Expected the native beta bundle") }
@@ -135,10 +139,17 @@ func check(_ bundle: URL, lab: URL) throws {
     let owned = try OwnedLabApp.start(process, executable: binary)
     defer { owned.closeAfterError() }
     let app = AXUIElementCreateApplication(process.processIdentifier)
-    let window = try wait("private window") { (attr(app, kAXWindowsAttribute) as? [AXUIElement])?.first }
+    let first = try wait("private window") { (attr(app, kAXWindowsAttribute) as? [AXUIElement])?.first }
+    var window = first
+    func activate(_ target: AXUIElement, _ name: String, mayDismiss: Bool = false) throws {
+        let result = AXUIElementPerformAction(target, kAXPressAction as CFString)
+        // AppKit sometimes detaches the pressed element before replying. The caller waits for the dismissal.
+        if mayDismiss, [.attributeUnsupported, .cannotComplete, .invalidUIElement].contains(result) { return }
+        guard result == .success else { throw Failure("AXPress \(name) failed (\(result.rawValue))") }
+    }
     func press(_ id: String) throws {
         let button = try wait(id) { find(window) { attr($0, kAXIdentifierAttribute) as? String == id } }
-        guard AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else { throw Failure("AXPress " + id) }
+        try activate(button, id)
     }
     for project in Project.allCases {
         try press("workspace.project." + project.rawValue)
@@ -172,6 +183,103 @@ func check(_ bundle: URL, lab: URL) throws {
         }
         print(project.rawValue + ": Debug → Topologie twice; visible " + project.visibleLabels.joined(separator: ", "))
     }
+    guard try projectFiles(lab) == baseline else { throw Failure("Debug navigation changed project files") }
+
+    func named(_ role: String, _ names: [String], in surface: AXUIElement) throws -> AXUIElement {
+        try wait(names.joined(separator: " / ")) {
+            find(surface) { attr($0, kAXRoleAttribute) as? String == role && !Set(labels($0)).isDisjoint(with: names) }
+        }
+    }
+    func requestClose() throws {
+        guard let button = attr(window, kAXCloseButtonAttribute), CFGetTypeID(button) == AXUIElementGetTypeID() else {
+            throw Failure("Missing project window close button")
+        }
+        try activate(button as! AXUIElement, "close window", mayDismiss: true)
+    }
+    func sheet() -> AXUIElement? {
+        (attr(window, "AXSheets") as? [AXUIElement])?.last ?? find(window) {
+            attr($0, kAXRoleAttribute) as? String == kAXSheetRole
+        }
+    }
+    func answerClose(_ names: [String]) throws {
+        let dialog = try wait("topology close confirmation", sheet)
+        try activate(named(kAXButtonRole, names, in: dialog), names[0], mayDismiss: true)
+    }
+    func waitForClose() throws {
+        _ = try wait("project window closed") {
+            if !process.isRunning { return process.terminationReason == .exit && process.terminationStatus == 0 ? true : nil }
+            guard let windows = attr(app, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
+            return windows.contains(window) ? nil : true
+        }
+    }
+
+    func commandKey(_ key: CGKeyCode) {
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down)
+            event?.flags = [.maskCommand]
+            event?.postToPid(process.processIdentifier)
+        }
+    }
+    // Keep the first workspace open to detect a dismissal that accidentally quits the whole app.
+    commandKey(45) // ⌘N
+    window = try wait("second workspace") {
+        (attr(app, kAXWindowsAttribute) as? [AXUIElement])?.first { $0 != first }
+    }
+    try press("workspace.project.edge-dmz")
+    try press("workspace.topology-nav")
+    try activate(named(kAXStaticTextRole, ["10.80.1.0/24"], in: window), "DMZ")
+    _ = try named(kAXStaticTextRole, ["#2"], in: window)
+    try activate(named(kAXButtonRole, ["Rule +", "Regel +"], in: window), "add draft rule")
+    _ = try named(kAXStaticTextRole, ["#3"], in: window)
+    try requestClose()
+    try answerClose(["Cancel", "Abbrechen"])
+    _ = try wait("close confirmation dismissed") { sheet() == nil ? true : nil }
+    _ = try named(kAXStaticTextRole, ["#3"], in: window)
+    guard try projectFiles(lab) == baseline else { throw Failure("Cancel wrote the unsubmitted rule") }
+
+    commandKey(12) // ⌘Q
+    let quitTitles = ["Topologieänderungen verwerfen und beenden?", "Discard topology changes and quit?"]
+    let quitDialog: AXUIElement = try wait("focused Quit confirmation") {
+        guard let focused = attr(app, kAXFocusedWindowAttribute) as! AXUIElement?,
+              find(focused, { !Set(labels($0)).isDisjoint(with: quitTitles) }) != nil else { return nil }
+        return focused
+    }
+    try activate(named(kAXButtonRole, ["Abbrechen", "Cancel"], in: quitDialog), "cancel Quit", mayDismiss: true)
+    _ = try wait("both workspaces after cancelling Quit") {
+        guard let windows = attr(app, kAXWindowsAttribute) as? [AXUIElement],
+              !windows.contains(quitDialog), windows.contains(first), windows.contains(window) else { return nil as Bool? }
+        return true
+    }
+    _ = try named(kAXStaticTextRole, ["#3"], in: window)
+    guard try projectFiles(lab) == baseline else { throw Failure("Cancelling Quit changed project files") }
+
+    try requestClose()
+    try answerClose(["Discard", "Verwerfen"])
+    try waitForClose()
+    guard (attr(app, kAXWindowsAttribute) as? [AXUIElement])?.contains(first) == true,
+          try projectFiles(lab) == baseline else {
+        throw Failure("Discard changed project files or closed the other workspace")
+    }
+
+    window = first
+    try press("workspace.project.edge-dmz")
+    try press("workspace.topology-nav")
+    try activate(named(kAXButtonRole, ["Network", "Netzwerk"], in: window), "add network")
+    try activate(named(kAXButtonRole, ["Save*", "Speichern*"], in: window), "save topology")
+    _ = try wait("saved network validated") {
+        find(window) { node in
+            labels(node).contains { $0.contains("Saved and validated.") || $0.contains("Gespeichert und validiert.") }
+        }
+    }
+    let saved = try Project.edge.snapshot(lab)
+    guard let edge = baseline[.edge], saved.yaml != edge.yaml, let layout = saved.diagram, layout != edge.diagram
+    else { throw Failure("Network was not saved") }
+    try requestClose()
+    try waitForClose()
+    guard try Project.edge.snapshot(lab) == saved, try Project.loopback.snapshot(lab) == baseline[.loopback] else {
+        throw Failure("Closing the saved topology changed project files")
+    }
+    print("Window close and Quit: Cancel retained rule #3 and both windows. Discard preserved both projects. Saved topology closed directly.")
     try owned.close()
 }
 
@@ -186,9 +294,12 @@ func run() throws {
     do {
         _ = try command(script, ["start", lab])
         let before = try prepare(folder, repo: scripts.deletingLastPathComponent().deletingLastPathComponent())
-        if argument != "--probe" { try check(URL(fileURLWithPath: argument).standardizedFileURL, lab: folder) }
-        guard try Project.allCases.map({ try $0.snapshot(folder) }) == before else { throw Failure("Project YAML or layout changed") }
-        print("Verified both registered projects, debug sources, unchanged YAML and present/absent layout.")
+        if argument == "--probe" {
+            guard try projectFiles(folder) == before else { throw Failure("Project YAML or layout changed") }
+            print("Verified both registered projects, debug sources, unchanged YAML and present/absent layout.")
+        } else {
+            try check(URL(fileURLWithPath: argument).standardizedFileURL, lab: folder, baseline: before)
+        }
     } catch {
         _ = try command(script, ["destroy", lab])
         throw error
