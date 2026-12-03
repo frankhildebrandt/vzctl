@@ -146,6 +146,37 @@ func guestAPIsPreserveEncodedPathsAndReadTheLogTail(bareArray: Bool) async throw
     #expect(fixture.requests.allSatisfy { $0.method == "GET" })
 }
 
+@Test(arguments: ["invalidEventStream", "invalidLogSnapshot", "invalidLogEvent", "not_found"])
+func guestLogDiagnosticsIdentifyTheFailedStageWithoutPayloads(reason: String) async throws {
+    let path = "/v1/vms/scope%2Fweb/guest-services/app/api/logs"
+    let fixture = try WireFixture { request, _ in
+        switch request.path {
+        case path + "/sse?tail=400":
+            switch reason {
+            case "invalidEventStream": return .http(200, "{}")
+            case "not_found": return .http(404, "{}")
+            default:
+                return .events([Data("event: line\ndata: {\"private\":\"fixture-secret\"}\n\n".utf8)], idle: true)
+            }
+        case path + "?tail=400":
+            return .http(200, reason == "invalidLogSnapshot" ? #"{"message":"fixture-secret"}"# : #"{"lines":[]}"#)
+        default:
+            return .http(500, "{}")
+        }
+    }
+    defer { fixture.close() }
+    let client = try api(fixture)
+    do {
+        try await client.subscribeLogs(vmID: "scope/web", source: "app", onSnapshot: { _ in }, onLine: { _ in })
+        Issue.record("The malformed stream succeeded")
+    } catch {
+        let issue = DiagnosticIssue(error)
+        #expect(issue.reason == reason)
+        #expect(issue.status == (reason == "not_found" ? 404 : nil))
+        #expect(!NativeLanguage.enUS.description(of: issue).contains("fixture-secret"))
+    }
+}
+
 @Test(arguments: [false, true])
 func olderGuestLogsUseExclusiveCursorAndKeepSelectedRowFields(bareArray: Bool) async throws {
     let row = #"{"index":41,"session":2,"source":"app","level":"warn","ts":"12:30","text":"exact\ntext","fields":{"pid":"42"}}"#
