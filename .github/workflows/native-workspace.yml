@@ -76,7 +76,12 @@ jobs:
         timeout-minutes: 7
         env:
           VZCTL_LAB_OPEN_INGRESS: '1'
-        run: scripts/native-app-lab/check-workspace.sh "$APP"
+        run: scripts/native-app-lab/check-workspace.sh "$APP" dashboard
+
+      - name: Compare project and global VM details and edit mounts, resources and base image
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 7
+        run: scripts/native-app-lab/check-workspace.sh "$APP" vm-management
 
       - name: Create, start, cancel and confirm stop, reopen and delete a standalone VM
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

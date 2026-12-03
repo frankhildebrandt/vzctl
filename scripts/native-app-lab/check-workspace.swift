@@ -4,7 +4,7 @@ import ApplicationServices
 private typealias JSON = [String: Any]
 
 private func step<T>(_ name: String, _ body: () throws -> T) throws -> T {
-    do { return try body() } catch { throw Failure("Dashboard [\(name)]: \(error.localizedDescription)") }
+    do { return try body() } catch { throw Failure("Workspace [\(name)]: \(error.localizedDescription)") }
 }
 
 private func ensure(_ message: String, _ match: () throws -> Bool) throws {
@@ -322,6 +322,9 @@ private func compareVMRoutes(_ ui: UI, _ lab: Lab) throws {
     for inProject in [true, false] {
         if inProject {
             try ui.click("workspace.project.project-1")
+            try ensure("project-1 was not selected") {
+                attribute(ui.win, kAXTitleAttribute) as? String == "project-1"
+            }
             try ui.click("workspace.project-vms")
         } else {
             try ui.click("workspace.show-vms")
@@ -527,26 +530,34 @@ private func management(_ ui: UI, _ lab: Lab, lifecycleOnly: Bool) throws {
     try deleteSolo(ui, lab)
 }
 
+private enum WorkspaceSuite: String {
+    case all, dashboard
+    case vmManagement = "vm-management"
+    case standaloneVM = "standalone-vm"
+}
+
 @main private struct CheckWorkspace {
     @MainActor static func main() async {
         do { try await run() }
         catch { FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8)); exit(1) }
     }
     @MainActor static func run() async throws {
-        guard CommandLine.arguments.count == 5, AXIsProcessTrusted() else { throw Failure("Expected fixture app, marked lab, helper, suite and Accessibility access") }
-        let lifecycleOnly = CommandLine.arguments[4] == "standalone-vm"
+        guard CommandLine.arguments.count == 5, let suite = WorkspaceSuite(rawValue: CommandLine.arguments[4]),
+              AXIsProcessTrusted() else { throw Failure("Expected fixture app, marked lab, helper, suite and Accessibility access") }
+        let runsDashboard = suite == .all || suite == .dashboard
         let url = URL(fileURLWithPath: CommandLine.arguments[1])
         let lab = Lab(dir: URL(fileURLWithPath: CommandLine.arguments[2]).resolvingSymlinksInPath(), seed: CommandLine.arguments[3])
         guard let id = Bundle(url: url)?.bundleIdentifier, id.hasPrefix("dev.vzctl.fixture.workspace."),
               (try String(contentsOf: lab.dir.appending(path: ".vzctl-native-app-lab"), encoding: .utf8)).trimmingCharacters(in: .whitespacesAndNewlines) == CommandLine.arguments[2] else { throw Failure("Expected private fixture") }
-        if lifecycleOnly { try lab.setup("populate") }
+        // The dashboard scenario starts empty and populates the registry after the picker checks.
+        if !runsDashboard { try lab.setup("populate") }
         UserDefaults.standard.setPersistentDomain(["vzctl.ui.settings.v1": ["locale": "deDE"], "NSNavLastRootDirectory": lab.dir.appending(path: "project").path], forName: id)
         defer { UserDefaults.standard.removePersistentDomain(forName: id) }
         let cfg = NSWorkspace.OpenConfiguration()
         cfg.activates = true
         cfg.createsNewApplicationInstance = true
         cfg.arguments = ["-ApplePersistenceIgnoreState", "YES", "-NSQuitAlwaysKeepsWindows", "NO"]
-        if lifecycleOnly {
+        if !runsDashboard {
             cfg.arguments += ["-AppleLanguages", "(de)", "-AppleLocale", "de_DE", "-vzctl.ui.settings.v1", "{ locale = deDE; }"]
         }
         cfg.environment = ["VZCTL_STATE_DIR": lab.dir.appending(path: "state").path,
@@ -564,11 +575,13 @@ private func management(_ ui: UI, _ lab: Lab, lifecycleOnly: Bool) throws {
         if let value = AXValueCreate(.cgSize, &size) { AXUIElementSetAttributeValue(win, kAXSizeAttribute as CFString, value) }
         let ui = UI(app: app, root: root, win: win)
         do {
-            if !lifecycleOnly {
-                try dashboard(ui, lab)
-                try compareVMRoutes(ui, lab)
+            if runsDashboard { try dashboard(ui, lab) }
+            if suite == .all || suite == .vmManagement {
+                try step("compare project and global VM details") { try compareVMRoutes(ui, lab) }
             }
-            try management(ui, lab, lifecycleOnly: lifecycleOnly)
+            if suite != .dashboard {
+                try step("manage standalone VM") { try management(ui, lab, lifecycleOnly: suite == .standaloneVM) }
+            }
         } catch {
             var entries = [String]()
             // A system picker may contain personal filenames. Only report app-owned controls.
