@@ -1,9 +1,8 @@
 name: Native resource window acceptance
 
 on:
-  push:
-    branches: ['native-app/**']
-    paths: &resource-paths
+  pull_request:
+    paths:
       - '.github/workflows/native-resources.yml'
       - 'apps/vzctl-macos/Sources/VzctlMacApp/ImageResourceView.swift'
       - 'apps/vzctl-macos/Sources/VzctlMacApp/NetworkContainerViews.swift'
@@ -14,15 +13,13 @@ on:
       - 'scripts/native-app-lab/check-resource*'
       - 'scripts/native-app-lab/lab.sh'
       - 'scripts/native-app-lab/owned-app.swift'
-  pull_request:
-    paths: *resource-paths
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: native-resources-${{ github.head_ref || github.ref_name }}
+  group: native-resources-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -46,7 +43,7 @@ jobs:
         run: |
           sw_vers
           swift build --package-path daemon --product vz-supervisor -Xswiftc -warnings-as-errors
-          npm --prefix apps/vzctl-ui ci
+          npm --prefix apps/vzctl-ui ci --no-audit --no-fund
           apps/vzctl-macos/build-app.sh
           codesign --verify --deep --strict "$APP"
       - name: Verify the simulated workers over the private supervisor socket
