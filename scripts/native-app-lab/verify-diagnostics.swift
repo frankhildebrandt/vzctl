@@ -178,15 +178,18 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
     }
 
     @MainActor static func run() async throws {
-        guard CommandLine.arguments.count == 3, AXIsProcessTrusted() else {
-            throw Failure("Supply the test bundle and allow Accessibility for the runner.")
+        let arguments = CommandLine.arguments
+        let settingsRestart = arguments.count == 4 && arguments[3] == "settings-restart"
+        guard arguments.count == 3 || settingsRestart else {
+            throw Failure("Usage: verify BUNDLE LAB [settings-restart]")
         }
-        let url = URL(fileURLWithPath: CommandLine.arguments[1])
+        guard AXIsProcessTrusted() else { throw Failure("Allow Accessibility for the runner.") }
+        let url = URL(fileURLWithPath: arguments[1])
         guard let id = Bundle(url: url)?.bundleIdentifier, id.hasPrefix("dev.vzctl.fixture.") else {
             throw Failure("Expected an isolated fixture bundle ID")
         }
         defer { UserDefaults.standard.removePersistentDomain(forName: id) }
-        let dir = URL(fileURLWithPath: CommandLine.arguments[2])
+        let dir = URL(fileURLWithPath: arguments[2])
         let folders = ["project-a","project-b"].map { dir.appendingPathComponent($0) }
         let configs = folders.map { $0.appendingPathComponent("hypernetwork.config.yaml") }
         let otherYAML = initialYAML.replacingOccurrences(of: "project: fixture", with: "project: other")
@@ -204,6 +207,12 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
                 FileHandle.standardError.write(Data(("Fixture routes: " + paths.suffix(24).joined(separator: ", ") + "\n").utf8))
                 fixture.close()
             }
+        }
+        if settingsRestart {
+            try await verifySettingsRestarts(url, fixture: fixture)
+            fixture.close()
+            closed = true
+            return
         }
         let launch = NSWorkspace.OpenConfiguration()
         launch.createsNewApplicationInstance = true

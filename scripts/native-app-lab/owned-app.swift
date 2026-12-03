@@ -71,7 +71,7 @@ struct LabLaunch {
     }
 
     /// The PID must come directly from this launch's Process or NSWorkspace result.
-    func capture(_ pid: pid_t, quit: (() -> Void)? = nil) throws -> OwnedLabApp {
+    func capture(_ pid: pid_t, quit: (() -> Bool)? = nil) throws -> OwnedLabApp {
         guard pid > 1, !existing.contains(pid), let info = try processInfo(pid),
               started(info) >= earliest, info.pbi_uid == getuid() else {
             throw LabAppError("Refusing ownership of PID \(pid) from another launch")
@@ -139,7 +139,7 @@ final class OwnedLabApp {
     private let birth: UInt64
     private let path: String
     private let token: audit_token_t?
-    private let quit: (() -> Void)?
+    private let quit: (() -> Bool)?
     private var closed = false
     private let closeLock = NSLock()
     private var interrupts: LabInterrupt?
@@ -150,7 +150,7 @@ final class OwnedLabApp {
         return self
     }
 
-    fileprivate init(pid: pid_t, birth: UInt64, path: String, token: audit_token_t?, quit: (() -> Void)?) {
+    fileprivate init(pid: pid_t, birth: UInt64, path: String, token: audit_token_t?, quit: (() -> Bool)?) {
         self.pid = pid
         self.birth = birth
         self.path = path
@@ -222,16 +222,22 @@ final class OwnedLabApp {
         return try !exited()
     }
 
-    func close(grace: TimeInterval = 2, signalWait: TimeInterval = 3) throws {
+    func close(grace: TimeInterval = 2, signalWait: TimeInterval = 3, requireNormalQuit: Bool = false) throws {
         closeLock.lock()
         defer { closeLock.unlock() }
         guard !closed else { return }
         // Hold the AppKit instance before the last identity check. It cannot
         // become a different NSRunningApplication if this PID is recycled.
-        let requestQuit = quit ?? { [app = NSRunningApplication(processIdentifier: pid)] in app?.terminate() }
+        let requestQuit = quit ?? { [app = NSRunningApplication(processIdentifier: pid)] in app?.terminate() ?? false }
         if try matchesExecutable() {
-            requestQuit()
-            if try !waitForExit(grace) { try sendTermAndWait(signalWait) }
+            let accepted = requestQuit()
+            if requireNormalQuit && !accepted { throw LabAppError("Normal Quit refused for lab PID \(pid)") }
+            if try !waitForExit(grace) {
+                if requireNormalQuit { throw LabAppError("Lab PID \(pid) did not exit after normal Quit") }
+                try sendTermAndWait(signalWait)
+            }
+        } else if requireNormalQuit {
+            throw LabAppError("Lab PID \(pid) exited before normal Quit")
         }
         closed = true
         interrupts = nil
