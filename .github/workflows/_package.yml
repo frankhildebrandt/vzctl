@@ -1,67 +1,99 @@
-name: macOS package acceptance
+# Baustein, keine eigene Pipeline: wird von pr.yml und dev.yml aufgerufen.
+# scripts/smoke-package-runner.sh hängt an den Job-Namen package-smoke/-upgrade.
+name: Paketabnahme (Baustein)
 
 on:
-  workflow_dispatch:
-  pull_request:
-    branches: [main, 'native-app/**']
-    paths:
-      - .github/workflows/package-smoke.yml
-      - .github/workflows/release.yml
-      - Makefile
-      - apps/vzctl-macos/build-app.sh
-      - apps/vzctl-macos/Info.plist
-      - apps/vzctl-ui/src-tauri/tauri.conf.json
-      - packaging/macos/**
-      - scripts/*package*
-      - scripts/sign-macos.sh
-      - scripts/third-party-licenses.py
+  workflow_call:
 
-permissions:
-  contents: read
+permissions: {}
 
 defaults:
   run:
     shell: bash
 
-concurrency:
-  group: package-smoke-${{ github.ref }}
-  cancel-in-progress: true
+env:
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+  HOMEBREW_NO_ENV_HINTS: "1"
+  CARGO_TERM_COLOR: always
 
 jobs:
   package-smoke:
+    name: Dev-Pakete bauen und installieren
     runs-on: macos-26
     timeout-minutes: 120
+    permissions:
+      contents: read
     env:
       RELEASE_TAG: dev
       QEMU_IMG_BUILD: source
-      HOMEBREW_NO_AUTO_UPDATE: '1'
-      APPLE_SIGNING_IDENTITY: ''
-      APPLE_INSTALLER_SIGNING_IDENTITY: ''
+      APPLE_SIGNING_IDENTITY: ""
+      APPLE_INSTALLER_SIGNING_IDENTITY: ""
       SWIFT_FLAGS: -Xswiftc -warnings-as-errors
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+
+      - name: Toolchains and caches
+        uses: ./.github/actions/setup
         with:
-          go-version: '1.26.x'
-          cache: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+          go: "true"
+          node: "true"
+          rust: package
+          rust-workspaces: |
+            . -> target
+            apps/vzctl-ui/src-tauri -> target
+          swift: package
+          swift-packages: daemon apps/vzctl-macos
+
+      - name: Vendor cache key
+        id: vendor-key
+        # The bundled Homebrew dylibs depend on the runner image.
+        run: echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+
+      - name: Vendor cache (Caddy, Dex, qemu-img)
+        id: vendor
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          node-version: '22'
-      - name: Prepare pinned QEMU source build
+          path: |
+            daemon/Vendor/caddy
+            daemon/Vendor/dex
+            daemon/Vendor/qemu-img
+          key: vendor-${{ steps.vendor-key.outputs.image }}-${{ hashFiles('scripts/fetch-*.sh') }}
+
+      - name: Build vendored dependencies (qemu-img from pinned source)
+        if: steps.vendor.outputs.cache-hit != 'true'
         run: |
           for formula in meson ninja pkg-config glib; do
             brew list --versions "$formula" >/dev/null 2>&1 || brew install "$formula"
           done
+          make vendor
+
+      - name: Save vendor cache
+        if: steps.vendor.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            daemon/Vendor/caddy
+            daemon/Vendor/dex
+            daemon/Vendor/qemu-img
+          key: ${{ steps.vendor.outputs.cache-primary-key }}
+
+      - name: Build release binaries
+        run: |
+          make release
+          scripts/sign-macos.sh vendor
+
       - name: Build and inspect the default and fallback release packages
         run: |
-          make test-packaging release vendor
-          scripts/sign-macos.sh vendor
           scripts/package-release-macos.sh build-apps
           scripts/package-release-macos.sh package
+
       - name: DMG launch, clean install, fallback and native upgrade
         run: scripts/smoke-package-runner.sh | tee dist/install-smoke.log
+
       - name: Keep candidate artefacts and evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -77,10 +109,12 @@ jobs:
           retention-days: 7
 
   package-upgrade:
-    name: Upgrade from published Tauri ${{ matrix.tag }}
+    name: Upgrade von Tauri ${{ matrix.tag }}
     needs: package-smoke
     runs-on: macos-26
     timeout-minutes: 20
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:

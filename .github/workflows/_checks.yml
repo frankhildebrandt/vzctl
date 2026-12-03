@@ -1,0 +1,200 @@
+# Baustein, keine eigene Pipeline: wird von pr.yml und dev.yml aufgerufen.
+name: Checks (Baustein)
+
+on:
+  workflow_call:
+
+permissions: {}
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+  HOMEBREW_NO_ENV_HINTS: "1"
+  CARGO_TERM_COLOR: always
+  # One set of flags for every cargo call: switching flags rebuilds all crates.
+  RUSTFLAGS: "-D warnings"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  SWIFT_FLAGS: "-Xswiftc -warnings-as-errors"
+
+jobs:
+  core:
+    name: CLI & Daemon
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchains and caches
+        uses: ./.github/actions/setup
+        with:
+          rust: core
+          swift: daemon
+          swift-packages: daemon
+
+      - name: Prepare strict X.509 verification
+        run: |
+          brew list --versions openssl@3 >/dev/null 2>&1 || brew install openssl@3
+          openssl_prefix="$(brew --prefix openssl@3)"
+          "${openssl_prefix}/bin/openssl" version
+          printf 'VZCTL_TEST_OPENSSL=%s/bin/openssl\n' "${openssl_prefix}" >> "$GITHUB_ENV"
+
+      - name: Rust formatting and clippy
+        timeout-minutes: 15
+        run: make fmt-check clippy
+
+      - name: Rust tests
+        timeout-minutes: 15
+        run: make test-cli
+
+      - name: Swift and daemon script tests
+        timeout-minutes: 8
+        env:
+          LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
+        run: make test-daemon
+
+      - name: Build and validate examples
+        timeout-minutes: 10
+        run: make build validate
+
+      - name: Validate and diff edge-dmz reference environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          state_dir="${RUNNER_TEMP}/vzctl-edge-dmz"
+          mkdir -p "${state_dir}"
+          VZCTL_STATE_DIR="${state_dir}" \
+            daemon/.build/debug/vz-supervisor serve \
+            >"${state_dir}/supervisor.log" 2>&1 &
+          supervisor_pid=$!
+          cleanup() {
+            kill "${supervisor_pid}" 2>/dev/null || true
+            wait "${supervisor_pid}" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          for _ in {1..100}; do
+            if [[ -S "${state_dir}/vz.sock" ]]; then
+              break
+            fi
+            if ! kill -0 "${supervisor_pid}" 2>/dev/null; then
+              cat "${state_dir}/supervisor.log"
+              exit 1
+            fi
+            sleep 0.1
+          done
+          test -S "${state_dir}/vz.sock"
+
+          target/debug/vzctl validate -C examples/edge-dmz
+          VZCTL_STATE_DIR="${state_dir}" \
+            target/debug/vzctl plan -C examples/edge-dmz --format json
+          VZCTL_STATE_DIR="${state_dir}" \
+            target/debug/vzctl diff -C examples/edge-dmz --format json
+
+  native:
+    name: Native App
+    runs-on: macos-26
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchains and caches
+        uses: ./.github/actions/setup
+        with:
+          swift: native
+          swift-packages: apps/vzctl-macos
+
+      - name: Native macOS app and supervisor client tests
+        timeout-minutes: 8
+        run: make test-native
+
+      - name: Build signed native beta
+        timeout-minutes: 8
+        run: apps/vzctl-macos/build-app.sh
+
+  ui:
+    name: UI & Tauri
+    runs-on: macos-26
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchains and caches
+        uses: ./.github/actions/setup
+        with:
+          node: "true"
+          rust: tauri
+          rust-workspaces: apps/vzctl-ui/src-tauri -> target
+
+      - name: Lint, types, unit and browser tests
+        timeout-minutes: 20
+        run: make ui-check
+
+      - name: Tauri clippy and tests
+        timeout-minutes: 15
+        run: make clippy-tauri test-tauri
+
+  contracts:
+    name: Pakete & Lizenzen
+    runs-on: macos-26
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchains and caches
+        uses: ./.github/actions/setup
+        with:
+          go: "true"
+          node: "true"
+
+      - name: Guest agent tests (macOS) and packaging contracts
+        run: make test-agent test-packaging
+
+      - name: Third-party license metadata
+        run: |
+          npm --prefix apps/vzctl-ui ci
+          make check-third-party-licenses
+
+  guest-agent:
+    name: Guest Agent (Linux, -race)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain and cache
+        uses: ./.github/actions/setup
+        with:
+          go: "true"
+
+      - name: go vet
+        run: make vet-agent
+
+      - name: go test -race
+        env:
+          GO_TEST_FLAGS: "-race"
+        run: make test-agent
