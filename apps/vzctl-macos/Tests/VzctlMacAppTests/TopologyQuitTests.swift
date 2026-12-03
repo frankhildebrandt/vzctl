@@ -123,8 +123,15 @@ import Testing
         var prompts: [TopologyQuitDelegate.Prompt] = []
         var replies: [Bool] = []
         let result = delegate.terminationReply(check: { _, answer in lateAnswer = answer },
-                                               present: { prompts.append($0); return false },
-                                               reply: { replies.append($0) })
+                                               present: { prompts.append($0); return false }) { answer in
+            replies.append(answer)
+            guard RunLoop.current.currentMode == .modalPanel else {
+                Issue.record("Expected the reply on the modal run loop")
+                return
+            }
+            // A timer firing does not end run(mode:before:) while AppKit input sources remain.
+            CFRunLoopStop(CFRunLoopGetCurrent())
+        }
         #expect(result == .terminateLater)
         let deadline = Date().addingTimeInterval(3)
         while replies.isEmpty && Date() < deadline {
