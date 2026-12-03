@@ -787,7 +787,73 @@ func management(_ ui: WindowUI, lab: URL, unitsOnly: Bool = false) throws {
     print("management,create+replace+delete=YAML,confirm-cancel=preserved,resources=3/4,systemd=2,mount+unmount=YAML+manifest,web=stopped")
 }
 
-func checkLogPause(ui: WindowUI, lab: URL, language: String) throws {
+func pageUpInLogs(_ app: AXUIElement, ui: WindowUI, prefix: String) throws {
+    var pid: pid_t = -1
+    var windowPID: pid_t = -1
+    guard AXUIElementGetPid(app, &pid) == .success, pid > 0,
+          AXUIElementGetPid(ui.root, &windowPID) == .success, windowPID == pid else {
+        throw Failure("Log window does not belong to the launched app")
+    }
+
+    func targetWindowIsFocused() -> Bool {
+        read(app, kAXFocusedWindowAttribute).map { CFEqual($0, ui.root) } == true
+    }
+    func element(_ node: AXUIElement, _ key: String) -> AXUIElement? {
+        guard let value = read(node, key), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+    func focusedLogControl() -> AXUIElement? {
+        var focusPID: pid_t = -1
+        guard targetWindowIsFocused(),
+              let focus = element(app, kAXFocusedUIElementAttribute), AXUIElementGetPid(focus, &focusPID) == .success, focusPID == pid,
+              let logs = find(in: ui.root, where: { read($0, kAXIdentifierAttribute) as? String == "workspace.log" })
+        else { return nil }
+        var current = focus
+        var seen = Set<AXUIElement>()
+        while seen.insert(current).inserted {
+            if CFEqual(current, logs) { return focus }
+            guard let parent = element(current, kAXParentAttribute) else { break }
+            current = parent
+        }
+        return find(in: logs) { CFEqual($0, focus) }
+    }
+
+    if read(app, kAXFrontmostAttribute) as? Bool != true {
+        _ = AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    }
+    _ = try waitFor("focused log window in the launched app", seconds: 4) {
+        targetWindowIsFocused() ? ui.root : nil
+    }
+    var attempts: [String] = []
+    func requestFocus(_ control: AXUIElement, name: String) throws -> Bool {
+        guard targetWindowIsFocused() else { throw Failure("Log window lost focus before selecting " + name) }
+        let result = AXUIElementSetAttributeValue(control, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        attempts.append("\(name)=\(result.rawValue)")
+        // SwiftUI can acknowledge AXFocused on the scroll area without moving keyboard focus.
+        return (try? waitFor("keyboard focus in the log view", seconds: 2, focusedLogControl)) != nil
+    }
+    let logs = try ui.control("workspace.log")
+    if try !requestFocus(logs, name: "scroll area") {
+        let rows = try ui.visibleLogRows(prefix: prefix, phase: "before focusing a row")
+        guard try requestFocus(rows[rows.count / 2].element, name: "visible row") else {
+            let focus = element(app, kAXFocusedUIElementAttribute)
+            let role = focus.flatMap { read($0, kAXRoleAttribute) as? String } ?? "unavailable"
+            let id = focus.flatMap { read($0, kAXIdentifierAttribute) as? String } ?? "unavailable"
+            throw Failure("Missing log focus: \(attempts.joined(separator: ", ")), focused role=\(role) id=\(id), target window=\(targetWindowIsFocused())")
+        }
+    }
+
+    let earliest = try ui.visibleLogRows(prefix: prefix, phase: "before Page Up").map(\.index).min()!
+    // Both events are addressed to the owned PID. Recheck its exact window and first responder after sampling.
+    guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 116, keyDown: true),
+          let up = CGEvent(keyboardEventSource: nil, virtualKey: 116, keyDown: false),
+          focusedLogControl() != nil else { throw Failure("Page Up could not be sent to the focused log view") }
+    down.postToPid(pid)
+    up.postToPid(pid)
+    _ = try ui.visibleLogRows(prefix: prefix, phase: "after Page Up", before: earliest)
+}
+
+func checkLogPause(_ app: AXUIElement, ui: WindowUI, lab: URL, language: String) throws {
     try ui.chooseProject("edge-dmz")
     try ui.openLogs("edge-dmz", source: "native-app-lab")
     _ = try ui.logNumber(after: latestServerIndex(lab: lab))
@@ -804,30 +870,7 @@ func checkLogPause(ui: WindowUI, lab: URL, language: String) throws {
             throw Failure("Could not press the log pause button")
         }
     } else {
-        let logs = try ui.control("workspace.log")
-        let rows = try ui.visibleLogRows(prefix: prefix, phase: "\(language) before focus")
-        // A scroll area or one of its visible row buttons can be the key-view loop target.
-        let targets = [logs, rows[rows.count / 2].element]
-        guard targets.contains(where: {
-            AXUIElementSetAttributeValue($0, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
-        }) else { throw Failure("Could not focus the log view for Page Up") }
-        var pid: pid_t = -1
-        guard AXUIElementGetPid(ui.root, &pid) == .success, pid > 0 else { throw Failure("No lab app PID") }
-        let app = AXUIElementCreateApplication(pid)
-        _ = try waitFor("keyboard focus in the log view") {
-            guard read(app, kAXFrontmostAttribute) as? Bool == true,
-                  let window = read(app, kAXFocusedWindowAttribute), CFEqual(window, ui.root),
-                  let focus = read(app, kAXFocusedUIElementAttribute) else { return nil }
-            return find(in: logs) { CFEqual($0, focus) }
-        }
-        let earliest = try ui.visibleLogRows(prefix: prefix, phase: "\(language) before Page Up").map(\.index).min()!
-        for down in [true, false] {
-            guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 116, keyDown: down) else {
-                throw Failure("Could not create Page Up event")
-            }
-            event.postToPid(pid)
-        }
-        _ = try ui.visibleLogRows(prefix: prefix, phase: "\(language) after Page Up", before: earliest)
+        try pageUpInLogs(app, ui: ui, prefix: prefix)
     }
 
     func waitForPendingLines(_ minimum: Int) throws -> Int {
@@ -871,7 +914,7 @@ func checkLogPause(ui: WindowUI, lab: URL, language: String) throws {
 
 // Exercise history and native row actions with the exact row returned by the private guest.
 func checkLogBrowser(_ app: AXUIElement, ui: WindowUI, lab: URL, language: String) throws {
-    try checkLogPause(ui: ui, lab: lab, language: language)
+    try checkLogPause(app, ui: ui, lab: lab, language: language)
     try ui.press("logs.older")
     _ = try ui.control("logs.live")
     let marker = try String(contentsOf: lab.appendingPathComponent("primary.older"), encoding: .utf8)
@@ -938,7 +981,7 @@ func run(app: URL, lab: URL, tool: URL, mode: String, number: Int, language: Str
         try checkLifecycle(WindowUI(root: target), lab: lab)
     case "log-pause":
         guard let language else { throw Failure("Missing smoke-test language") }
-        try checkLogPause(ui: ui, lab: lab, language: language)
+        try checkLogPause(target, ui: ui, lab: lab, language: language)
     case "logs":
         guard let language else { throw Failure("Missing smoke-test language") }
         try checkLogBrowser(target, ui: ui, lab: lab, language: language)
