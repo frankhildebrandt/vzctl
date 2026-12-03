@@ -78,10 +78,14 @@ public struct ProjectTopologyFiles: TopologyFiles {
 
 enum TopologyWriteError: LocalizedError {
     case conflict, unsupported
-    var errorDescription: String? {
+    var errorDescription: String? { message.errorDescription }
+
+    var message: NativeMessage {
         switch self {
-        case .conflict: "Die Datei wurde seit dem Laden geändert. Bitte öffne die Topologie erneut."
-        case .unsupported: "Bitte aktualisiere den Supervisor, um mit Konfliktprüfung zu speichern."
+        case .conflict: NativeMessage("Die Datei wurde seit dem Laden geändert. Bitte öffne die Topologie erneut.",
+                                      "The file has changed since it was loaded. Reopen the topology.")
+        case .unsupported: NativeMessage("Bitte aktualisiere den Supervisor, um mit Konfliktprüfung zu speichern.",
+                                         "Update the supervisor to save with conflict detection.")
         }
     }
 }

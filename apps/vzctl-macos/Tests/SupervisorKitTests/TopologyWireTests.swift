@@ -60,5 +60,11 @@ import Testing
     let files = ProjectTopologyFiles(client: SupervisorClient(endpoint: try .resolve(environment: fixture.environment)), project: project)
     await #expect(throws: TopologyWriteError.conflict) { try await files.write(.diagram, text: "{}", expected: nil) }
     await #expect(throws: TopologyWriteError.unsupported) { try await files.write(.diagram, text: "{}", expected: nil) }
+    let conflict = NativeMessage(TopologyWriteError.conflict)
+    #expect(conflict.text(.deDE).contains("Topologie erneut"))
+    #expect(conflict.text(.enUS).contains("Reopen the topology"))
+    let unsupported = NativeMessage(TopologyWriteError.unsupported)
+    #expect(unsupported.text(.deDE).contains("aktualisiere den Supervisor"))
+    #expect(unsupported.text(.enUS).contains("Update the supervisor"))
     #expect(fixture.requests.map(\.path) == Array(repeating: "/v1/stacks/test/diagram/if-current?revision=missing", count: 2))
 }

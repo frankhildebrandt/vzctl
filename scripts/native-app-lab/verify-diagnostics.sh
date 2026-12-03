@@ -12,5 +12,5 @@ ditto "$app" "$copy"
 codesign --force --sign - --timestamp=none "$copy"
 codesign --verify --strict "$copy"
 swiftc -warnings-as-errors "$root/scripts/native-app-lab/accessibility.swift" "$root/scripts/native-app-lab/owned-app.swift" "$root/scripts/native-app-lab/verify-diagnostics.swift" \
-    "$root/scripts/native-app-lab/diagnostics-fixture.swift" "$root/apps/vzctl-macos/Tests/SupervisorKitTests/WireFixture.swift" -o "$dir/verify"
+    "$root/daemon/Sources/VzSupervisor/ScopedFiles.swift" "$root/scripts/native-app-lab/diagnostics-fixture.swift" "$root/apps/vzctl-macos/Tests/SupervisorKitTests/WireFixture.swift" -o "$dir/verify"
 "$dir/verify" "$copy" "$dir"

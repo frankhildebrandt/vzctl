@@ -217,8 +217,8 @@ private struct VMManagement: View {
             }
         }
         .sheet(item: $confirm) { choice in
-            VMConfirmation(title: choice.button(l) + "?", message: confirmationMessage(choice),
-                           action: choice.button(l)) { perform(choice) }
+            ConfirmationSheet(id: "vm.confirm", title: choice.button(l) + "?", message: confirmationMessage(choice),
+                              action: choice.button(l)) { perform(choice) }
         }
     }
 
@@ -249,7 +249,9 @@ private struct VMManagement: View {
         VStack(alignment: .leading, spacing: 14) {
             LabeledContent(l("Zustand", "State"), value: inspection?.vm.stateLabel(l) ?? l("Unbekannt", "Unknown"))
             if let cpus = inspection?.cpus, let memory = inspection?.memoryMiB {
-                LabeledContent(l("Ressourcen", "Resources"), value: "\(cpus) vCPU · \(memory) MiB")
+                LabeledContent(l("Ressourcen", "Resources")) {
+                    Text("\(cpus) vCPU · \(memory) MiB")
+                }
             }
             if let agent = inspection?.agentState, inspection?.vm.state != "stopped" {
                 LabeledContent(l("Guest-Agent", "Guest agent"), value: agent)

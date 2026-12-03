@@ -1,4 +1,4 @@
-// Compile with owned-app.swift and run with the signed native beta bundle path.
+// Compile with owned-app.swift. Pass the signed native beta bundle or --probe for REST/files only.
 import AppKit
 import ApplicationServices
 
@@ -8,7 +8,7 @@ struct Failure: LocalizedError {
     var errorDescription: String? { message }
 }
 
-func command(_ executable: URL, _ args: [String]) throws -> String {
+func command(_ executable: URL, _ args: [String]) throws -> Data {
     let process = Process()
     process.executableURL = executable
     process.arguments = args
@@ -18,7 +18,7 @@ func command(_ executable: URL, _ args: [String]) throws -> String {
     let data = output.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()
     guard process.terminationStatus == 0 else { throw Failure(executable.lastPathComponent + " " + args.joined(separator: " ")) }
-    return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    return data
 }
 
 func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
@@ -61,10 +61,69 @@ func frame(_ node: AXUIElement) -> CGRect? {
     return CGRect(origin: point, size: size)
 }
 
+enum Project: String, CaseIterable {
+    case edge = "edge-dmz", loopback
+
+    var visibleLabels: [String] {
+        switch self {
+        case .edge: ["10.80.1.0/24", "Host: web", "via router"]
+        case .loopback: ["10.90.0.0/24", "Host: web", "● lan 10.90.0.10"]
+        }
+    }
+
+    func directory(_ lab: URL) -> URL { lab.appendingPathComponent("project/" + rawValue) }
+
+    struct Files: Equatable {
+        let yaml: Data
+        let diagram: Data?
+    }
+
+    func snapshot(_ lab: URL) throws -> Files {
+        let folder = directory(lab)
+        let yaml = try Data(contentsOf: folder.appendingPathComponent("hypernetwork.config.yaml"))
+        let diagram: Data?
+        do { diagram = try Data(contentsOf: folder.appendingPathComponent(".vzctl/diagram.json")) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { diagram = nil }
+        return Files(yaml: yaml, diagram: diagram)
+    }
+}
+
+func prepare(_ lab: URL, repo: URL) throws -> [Project.Files] {
+    let second = Project.loopback.directory(lab)
+    try FileManager.default.createDirectory(at: second, withIntermediateDirectories: false)
+    let fixture = repo.appendingPathComponent("crates/vzctl/tests/fixtures/validate/valid-data-sources-loopback.yaml")
+    try FileManager.default.copyItem(at: fixture, to: second.appendingPathComponent("hypernetwork.config.yaml"))
+
+    func rest(_ path: String, _ arguments: [String] = []) throws -> Data {
+        try command(URL(fileURLWithPath: "/usr/bin/curl"), [
+            "-qfsS", "--noproxy", "*", "--max-time", "5", "--unix-socket", lab.appendingPathComponent("state/api.sock").path,
+            "http://localhost/v1/stacks" + path,
+        ] + arguments)
+    }
+    let body = try JSONEncoder().encode(["path": second.path, "id": Project.loopback.rawValue, "name": Project.loopback.rawValue])
+    _ = try rest("", ["-H", "Content-Type: application/json", "--data", String(decoding: body, as: UTF8.self)])
+    return try Project.allCases.map { project in
+        let files = try project.snapshot(lab)
+        let prefix = "/" + project.rawValue
+        guard try rest(prefix + "/config") == files.yaml else { throw Failure("Wrong YAML for " + project.rawValue) }
+        let debug = try JSONSerialization.jsonObject(with: rest(prefix + "/debug/sources")) as? [String: Any]
+        guard let sources = (debug?["sources"] as? [String: Any])?["dataSources"] as? [String: Any],
+              Set(sources.keys) == (project == .edge ? [] : ["postgres", "mysql", "nats"]) else {
+            throw Failure("Wrong debug sources for " + project.rawValue)
+        }
+        switch project {
+        case .edge:
+            guard let diagram = files.diagram, try rest(prefix + "/diagram") == diagram else {
+                throw Failure("Missing edge-dmz layout")
+            }
+        case .loopback:
+            guard files.diagram == nil else { throw Failure("Expected loopback to start without an optional layout") }
+        }
+        return files
+    }
+}
+
 func check(_ bundle: URL, lab: URL) throws {
-    let folder = lab.appendingPathComponent("project/edge-dmz")
-    let files = ["hypernetwork.config.yaml", ".vzctl/diagram.json"].map { folder.appendingPathComponent($0) }
-    let before = try files.map { try Data(contentsOf: $0) }
     let state = lab.appendingPathComponent("state").path
     guard let info = Bundle(url: bundle), info.bundleIdentifier == "dev.vzctl.ui.native-beta",
           let binary = info.executableURL else { throw Failure("Expected the native beta bundle") }
@@ -81,40 +140,55 @@ func check(_ bundle: URL, lab: URL) throws {
         let button = try wait(id) { find(window) { attr($0, kAXIdentifierAttribute) as? String == id } }
         guard AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else { throw Failure("AXPress " + id) }
     }
-    try press("workspace.project.edge-dmz")
-    for _ in 0..<2 {
-        try press("nav.debug")
-        _ = try wait("debug sources loaded") {
-            find(window) { !Set(labels($0)).isDisjoint(with: ["Keine Debugquellen konfiguriert.", "No debug sources configured."]) }
-        }
-        try press("workspace.topology-nav")
-        _ = try wait("network, host and route visible inside the topology canvas") {
-            guard let canvas = find(window, { !Set(labels($0)).isDisjoint(with: ["Topologie-Canvas", "Topology canvas"]) }),
-                  let viewport = frame(canvas) else { return nil as Bool? }
-            let texts = ["10.80.1.0/24", "Host: web", "via router"]
-            for text in texts {
-                guard let item = find(canvas, { node in
-                    labels(node).contains { $0.replacingOccurrences(of: "\u{a0}", with: " ") == text }
-                }),
-                      let bounds = frame(item), bounds.intersects(viewport) else { return nil }
+    for project in Project.allCases {
+        try press("workspace.project." + project.rawValue)
+        for pass in 1...2 {
+            try press("nav.debug")
+            _ = try wait("debug sources loaded for " + project.rawValue) {
+                switch project {
+                case .edge:
+                    find(window) { !Set(labels($0)).isDisjoint(with: ["Keine Debugquellen konfiguriert.", "No debug sources configured."]) }
+                case .loopback:
+                    find(window) { attr($0, kAXIdentifierAttribute) as? String == "debug.sql" }
+                }
             }
-            return true
+            try press("workspace.topology-nav")
+            _ = try wait("visible topology for " + project.rawValue + " on pass " + String(pass)) {
+                guard let canvas = find(window, { !Set(labels($0)).isDisjoint(with: ["Topologie-Canvas", "Topology canvas"]) }),
+                      let viewport = frame(canvas) else { return nil as Bool? }
+                func contains(_ node: AXUIElement, _ text: String) -> Bool {
+                    labels(node).contains { $0.replacingOccurrences(of: "\u{a0}", with: " ") == text }
+                }
+                // The two fixtures share 'Host: web' and the LAN prefix. Reject
+                // the previous project's DMZ even if it is outside the viewport.
+                if project == .loopback, find(canvas, { contains($0, "10.80.1.0/24") }) != nil { return nil }
+                for text in project.visibleLabels {
+                    guard find(canvas, { node in
+                        contains(node, text) && frame(node).map { viewport.intersects($0) } == true
+                    }) != nil else { return nil }
+                }
+                return true
+            }
         }
+        print(project.rawValue + ": Debug → Topologie twice; visible " + project.visibleLabels.joined(separator: ", "))
     }
-    guard try files.map({ try Data(contentsOf: $0) }) == before else { throw Failure("Project files changed during navigation") }
-    print("edge-dmz: Debug → Topologie twice; visible subnet, host and route; unchanged YAML and layout.")
     try owned.close()
 }
 
 func run() throws {
-    guard CommandLine.arguments.count == 2, AXIsProcessTrusted() else {
-        throw Failure("Supply the signed app and allow macOS Accessibility for the runner.")
-    }
-    let script = URL(fileURLWithPath: #filePath).standardizedFileURL.deletingLastPathComponent().appendingPathComponent("lab.sh")
-    let lab = try command(script, ["create"])
+    guard CommandLine.arguments.count == 2 else { throw Failure("Supply the signed app or --probe") }
+    let argument = CommandLine.arguments[1]
+    guard argument == "--probe" || AXIsProcessTrusted() else { throw Failure("Allow macOS Accessibility for the window test") }
+    let scripts = URL(fileURLWithPath: #filePath).standardizedFileURL.deletingLastPathComponent()
+    let script = scripts.appendingPathComponent("lab.sh")
+    let lab = String(decoding: try command(script, ["create"]), as: UTF8.self).trimmingCharacters(in: .newlines)
+    let folder = URL(fileURLWithPath: lab, isDirectory: true)
     do {
         _ = try command(script, ["start", lab])
-        try check(URL(fileURLWithPath: CommandLine.arguments[1]).standardizedFileURL, lab: URL(fileURLWithPath: lab))
+        let before = try prepare(folder, repo: scripts.deletingLastPathComponent().deletingLastPathComponent())
+        if argument != "--probe" { try check(URL(fileURLWithPath: argument).standardizedFileURL, lab: folder) }
+        guard try Project.allCases.map({ try $0.snapshot(folder) }) == before else { throw Failure("Project YAML or layout changed") }
+        print("Verified both registered projects, debug sources, unchanged YAML and present/absent layout.")
     } catch {
         _ = try command(script, ["destroy", lab])
         throw error

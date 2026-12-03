@@ -239,7 +239,17 @@ destruktive Aktionen gesperrt.
 | `GET`/`PUT` | `/v1/oidc/uplink` | Host OIDC uplink |
 | `GET` | `/v1/oidc/status` | OIDC status |
 | `PUT` | `/v1/projects/{project}/oidc/secret` | Project OIDC secret (`{project}`: `[A-Za-z0-9][A-Za-z0-9._-]{0,62}`, kein `..`; sonst `400`) |
+| `GET` | `/v1/projects/{project}/oidc/secret/capabilities` | Read-only. Antwort `{"staging":1}` für die gemeinsame Speicherung mit der Projekt-YAML. |
+| `POST` | `/v1/projects/{project}/oidc/secret` | Befüllt eine vom lokalen Editor reservierte Ersatzdatei. JSON-Body `{slot, content}`, Antwort `{slot}`. |
 | `POST` | `/v1/host/reboot` | Request host reboot (osascript) |
+
+### Projekt-Secret speichern
+
+Das einfache Tauri-`PUT` veröffentlicht den UTF-8-Body (`text/plain`) mit atomarem Rename als `projects/{project}/oidc/uplink-secret`. Die neue Datei hat ab dem Anlegen Modus `0600`. Secret-Inhalte werden ausschließlich im Request-Body übertragen.
+
+Der native Editor fragt vor dem ersten Schreibzugriff die Capability ab. Unter der CLI-Projektsperre vergleicht er die YAML mit dem beim Öffnen gelesenen Stand und bereitet die neue YAML vor. Er reserviert eine leere `0600`-Datei namens `.vzctl-oidc-{UUID}` im Secret-Verzeichnis von `spec.project`. Der `POST` öffnet diese Datei relativ zum Projektverzeichnis, prüft Eigentümer, Modus, Dateityp, Linkanzahl und leeren Inhalt und bestätigt die UUID nach dem Schreiben. Client und Supervisor benötigen dafür dasselbe State-Verzeichnis.
+
+Nach der Bestätigung prüft der Editor die YAML erneut und veröffentlicht Secret und YAML. Die Secret-Veröffentlichung teilt sich die Sperre mit dem einfachen `PUT`. Scheitert der YAML-Rename, stellt der Editor die frühere Secret-Datei wieder her oder entfernt die neu angelegte Datei. Bleibt die Bestätigung aus, verwirft er die Ersatzdateien. Ein leeres Secret-Feld und das Entfernen eines Overrides behalten das bestehende Secret.
 
 ## Compatibility
 

@@ -15,15 +15,6 @@ extension NativeTheme {
         }
     }
 
-    var tint: Color? {
-        switch self {
-        case .crt: .green
-        case .hotPink: .pink
-        case .businessGray: .gray
-        default: nil
-        }
-    }
-
     func label(_ l: NativeLanguage) -> String {
         switch self {
         case .system: l("Systemstandard", "System default")
@@ -33,6 +24,33 @@ extension NativeTheme {
         case .hotPink: "Hot Pink"
         case .businessGray: "Business Gray"
         }
+    }
+}
+
+struct ConfirmationSheet: View {
+    let id: String
+    let title: String
+    let message: String
+    let action: String
+    let accept: () -> Void
+    @Environment(\.language) private var l
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(title).font(.headline)
+            Text(message).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button(l("Abbrechen", "Cancel")) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier(id + ".cancel")
+                Button(action, role: .destructive) { dismiss(); accept() }
+                    .accessibilityIdentifier(id + ".accept")
+            }
+        }
+        .padding(20)
+        .frame(width: 380)
     }
 }
 

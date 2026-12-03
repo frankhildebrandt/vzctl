@@ -23,16 +23,16 @@ struct VzctlMacApp: App {
                 .environment(session)
                 .environment(\.language, preferences.language)
                 .environment(\.locale, Locale(identifier: preferences.language("de-DE", "en-US")))
-                .preferredColorScheme(preferences.theme.scheme)
-                .tint(preferences.theme.tint)
+                .workspaceAppearance(preferences.theme)
         }
-        .defaultSize(width: 940, height: 600)
+        .defaultSize(width: 1100, height: 730)
         .commands {
             ProjectCommands(l: preferences.language)
             ToolCommands(l: preferences.language)
         }
         WindowGroup(preferences.language("Web-Werkzeuge", "Web tools"), id: "native-web-tools") {
             ToolWindow()
+                .workspaceAppearance(preferences.theme)
                 .environment(\.language, preferences.language)
                 .environment(\.locale, Locale(identifier: preferences.language("de-DE", "en-US")))
         }
@@ -44,10 +44,9 @@ struct VzctlMacApp: App {
                 .environment(session)
                 .environment(\.language, preferences.language)
                 .environment(\.locale, Locale(identifier: preferences.language("de-DE", "en-US")))
-                .preferredColorScheme(preferences.theme.scheme)
-                .tint(preferences.theme.tint)
+                .workspaceAppearance(preferences.theme)
         }
-        .defaultSize(width: 940, height: 600)
+        .defaultSize(width: 1100, height: 730)
     }
 }
 
@@ -63,7 +62,7 @@ struct VzctlMacApp: App {
     }
 }
 
-private enum Page: Hashable {
+enum WorkspacePage: Hashable {
     case dashboard, inventory, project(String), projectVMs(String), networks, containers, images
     case recent, settings, doctor, errors, debug, uplink, topology
 
@@ -77,7 +76,7 @@ private enum Page: Hashable {
 
 private struct WindowActions {
     let folder: () -> Void
-    let navigate: (Page) -> Void
+    let navigate: (WorkspacePage) -> Void
 }
 private extension FocusedValues {
     @Entry var workspaceActions: WindowActions?
@@ -112,7 +111,7 @@ private struct ProjectWindow: View {
     @Environment(SessionDiagnostics.self) private var session
     let host: HostResources
     private var client: SupervisorClient { host.client }
-    @State private var page: Page = .dashboard
+    @State private var page: WorkspacePage = .dashboard
     @State private var model: ProjectWindowModel?
     @Environment(\.controlActiveState) private var activation
     @State private var windowID = UUID()
@@ -130,8 +129,10 @@ private struct ProjectWindow: View {
         Group {
             if let model {
                 NavigationSplitView {
-                    sidebar(model)
-                        .navigationSplitViewColumnWidth(min: 190, ideal: 225, max: 300)
+                    WorkspaceSidebar(model: model, page: page, saving: editor?.topology?.saving == true) { next, project in
+                        navigate(next, model: model, project: project)
+                    }
+                    .navigationSplitViewColumnWidth(min: 185, ideal: 225, max: 300)
                 } detail: {
                     VStack(spacing: 0) {
                         pageContent(model)
@@ -265,7 +266,7 @@ private struct ProjectWindow: View {
             }
         case .uplink:
             if let project = model.selectedProject {
-                Form { UplinkEditor(scope: .stack(URL(fileURLWithPath: project.path))) }
+                Form { UplinkEditor(scope: .stack(URL(fileURLWithPath: project.path)), client: client) }
                     .formStyle(.grouped).id(project.id)
             }
         }
@@ -286,11 +287,11 @@ private struct ProjectWindow: View {
     }
 
     private struct Destination {
-        let page: Page
+        let page: WorkspacePage
         let project: SupervisorProject?
     }
 
-    private func navigate(_ next: Page, model: ProjectWindowModel, project: SupervisorProject? = nil) {
+    private func navigate(_ next: WorkspacePage, model: ProjectWindowModel, project: SupervisorProject? = nil) {
         guard next != page || project != model.selectedProject, editor?.topology?.saving != true else { return }
         let destination = Destination(page: next, project: project)
         guard let editor else { perform(destination, model: model); return }
@@ -313,84 +314,6 @@ private struct ProjectWindow: View {
         page = destination.page
     }
 
-    private func sidebar(_ model: ProjectWindowModel) -> some View {
-        VStack(spacing: 0) {
-            Button { navigate(.dashboard, model: model) } label: {
-                Label("vzctl", systemImage: "square.grid.2x2")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Dashboard")
-            .accessibilityLabel("vzctl – Dashboard")
-            .accessibilityIdentifier("workspace.dashboard")
-            .disabled(editor?.topology?.saving == true)
-            .padding(12)
-            Divider()
-            projectList(model)
-            Divider()
-            row(l("Einstellungen", "Settings"), icon: "gearshape", id: "nav.settings", page: .settings,
-                model: model, project: model.selectedProject).padding(12)
-        }
-    }
-
-    private func projectList(_ model: ProjectWindowModel) -> some View {
-        List(selection: Binding<Page?>(get: { page }, set: { item in
-            guard let item, item != page else { return }
-            switch item {
-            case .dashboard, .inventory, .recent: navigate(item, model: model)
-            case .networks, .containers, .images, .settings, .doctor, .errors, .debug, .uplink, .topology: navigate(item, model: model, project: model.selectedProject)
-            case .project(let id), .projectVMs(let id):
-                if let project = model.projects.first(where: { $0.id == id }) {
-                    navigate(item, model: model, project: project)
-                }
-            }
-        })) {
-            row(l("Alle VMs", "All VMs"), icon: "desktopcomputer", id: "workspace.show-vms", page: .inventory, model: model)
-            Section(l("Projekte", "Projects")) {
-                row(l("Zuletzt geöffnet", "Recent projects"), icon: "clock", id: "nav.recent", page: .recent, model: model)
-                ForEach(model.projects) { project in
-                    row(project.name, icon: "folder", id: "workspace.project." + project.id,
-                        page: .project(project.id), model: model, project: project).help(project.path)
-                    if model.selectedProject == project {
-                        row(l("Virtuelle Maschinen", "Virtual machines"), icon: "desktopcomputer", id: "workspace.project-vms",
-                            page: .projectVMs(project.id), model: model, project: project)
-                            .padding(.leading, 14)
-                        row(l("Netze", "Networks"), icon: "network", id: "workspace.networks",
-                            page: .networks, model: model, project: project).padding(.leading, 14)
-                        row(l("Topologie", "Topology"), icon: "point.3.connected.trianglepath.dotted",
-                            id: "workspace.topology-nav", page: .topology, model: model, project: project).padding(.leading, 14)
-                        row(l("Projekt-Debug", "Project debug"), icon: "ladybug", id: "nav.debug", page: .debug,
-                            model: model, project: project).padding(.leading, 14)
-                        row("OIDC", icon: "key", id: "nav.uplink", page: .uplink,
-                            model: model, project: project).padding(.leading, 14)
-                        row(l("Container", "Containers"), icon: "shippingbox", id: "workspace.containers",
-                            page: .containers, model: model, project: project).padding(.leading, 14)
-                    }
-                }
-            }
-            Section("Host") {
-                if model.selectedProject == nil {
-                    row(l("Netze", "Networks"), icon: "network", id: "workspace.networks", page: .networks, model: model)
-                }
-                row("Images", icon: "externaldrive", id: "workspace.images", page: .images, model: model,
-                    project: model.selectedProject)
-            }
-            Section(l("Diagnose", "Diagnostics")) {
-                row("Doctor", icon: "stethoscope", id: "nav.doctor", page: .doctor, model: model,
-                    project: model.selectedProject)
-                row(l("Fehler dieser Sitzung", "Session errors"), icon: "exclamationmark.triangle", id: "nav.errors",
-                    page: .errors, model: model, project: model.selectedProject)
-            }
-        }.listStyle(.sidebar).disabled(editor?.topology?.saving == true)
-    }
-
-    private func row(_ title: String, icon: String, id: String, page destination: Page,
-                     model: ProjectWindowModel, project: SupervisorProject? = nil) -> some View {
-        Button { navigate(destination, model: model, project: project) } label: { Label(title, systemImage: icon) }
-            .buttonStyle(.plain).tag(destination).accessibilityIdentifier(id)
-    }
 
 }
 
@@ -398,7 +321,7 @@ private struct OfflineWorkspace: View {
     let issue: DiagnosticIssue
     @Environment(\.language) private var l
     @Environment(SessionDiagnostics.self) private var session
-    @State private var page: Page = .doctor
+    @State private var page: WorkspacePage = .doctor
 
     var body: some View {
         NavigationSplitView {

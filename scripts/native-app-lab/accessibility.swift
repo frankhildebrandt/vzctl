@@ -42,9 +42,32 @@ func named(_ root: AXUIElement, _ label: String) throws -> AXUIElement {
     }
 }
 
-func press(_ node: AXUIElement) throws {
-    guard attribute(node, kAXEnabledAttribute) as? Bool != false,
-          AXUIElementPerformAction(node, kAXPressAction as CFString) == .success else { throw Failure("AX press failed") }
+private func pressOnce(_ node: AXUIElement, file: StaticString, line: UInt) throws -> (AXError, String) {
+    // Capture the target before pressing: a dismissed sheet can invalidate its AX button.
+    let role = attribute(node, kAXRoleAttribute) as? String ?? "?"
+    let id = attribute(node, kAXIdentifierAttribute) as? String ?? "?"
+    let target = "AXPress \(role) id=\(id) at \(file):\(line)"
+    guard attribute(node, kAXEnabledAttribute) as? Bool != false else { throw Failure("\(target): disabled") }
+    let result = AXUIElementPerformAction(node, kAXPressAction as CFString)
+    return (result, "\(target): AXError \(result.rawValue)")
+}
+
+func press(_ node: AXUIElement, file: StaticString = #fileID, line: UInt = #line) throws {
+    let (result, detail) = try pressOnce(node, file: file, line: line)
+    guard result == .success else { throw Failure(detail) }
+}
+
+func press<T>(_ node: AXUIElement, dismissesSheet: Bool = false, file: StaticString = #fileID, line: UInt = #line,
+              verifyTransition: () throws -> T) throws -> T {
+    let (result, detail) = try pressOnce(node, file: file, line: line)
+    // macOS 26 can also reply -25205 after the sheet button has disappeared.
+    guard [.success, .cannotComplete, .invalidUIElement].contains(result) ||
+            (dismissesSheet && result == .attributeUnsupported) else { throw Failure(detail) }
+    do {
+        let value = try verifyTransition()
+        if result != .success { print("\(detail); verified transition") }
+        return value
+    } catch { throw Failure("\(detail); \(error.localizedDescription)") }
 }
 
 func shortcut(_ pid: pid_t, key: CGKeyCode) {
