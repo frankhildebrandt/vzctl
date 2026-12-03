@@ -1,6 +1,7 @@
 #!/bin/bash
 # Installs only in the macos-26 GitHub-hosted package acceptance job.
 set -euo pipefail
+fail() { echo "Package smoke: $*" >&2; exit 1; }
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
    ${GITHUB_JOB:-} == package-smoke && $(sw_vers -productVersion) == 26.* ]] || {
     echo 'Requires the disposable macos-26 GitHub Actions package-smoke job.' >&2; exit 2;
@@ -47,15 +48,18 @@ trap - EXIT
 
 install_and_check() {
     local pkg=$1 variant=$2 executable=$3
+    local project="${manifest%/*}"
     sudo -n /usr/sbin/installer -pkg "$pkg" -target /
     for app in /Applications/vzctl.app "$HOME/Applications/vzctl.app"; do
         [[ $(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist") == "$executable" ]]
         [[ $(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist") == "$version" ]]
         codesign --verify --deep --strict "$app"
     done
-    [[ $(jq -r '.package_ui' /usr/local/share/vzctl/VERSION.json) == "$variant" ]]
-    [[ $(/usr/local/bin/vzctl version --format human) == "vzctl $version" ]]
-    /usr/local/bin/vzctl validate -C "$work/project" --format json
+    jq -e --arg variant "$variant" '.package_ui == $variant' /usr/local/share/vzctl/VERSION.json >/dev/null ||
+        fail "cannot verify installed package variant $variant"
+    [[ $(/usr/local/bin/vzctl version --format human) == "vzctl $version" ]] ||
+        fail "the installed CLI should report version $version"
+    /usr/local/bin/vzctl validate -C "$project" --format json
     for service in net edge supervisor; do
         launchctl print "gui/$(id -u)/com.vzctl.$service" >/dev/null
     done
