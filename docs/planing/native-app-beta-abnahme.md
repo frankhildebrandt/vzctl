@@ -18,6 +18,12 @@ Auf macOS 27.2.1 bestanden im gemeinsamen Stand 120 native Tests mit den Ressour
 
 Im früheren Fensterlauf auf `7960056` zeigte die App das erwartete Fenster als fokussiert. Die systemweite Abfrage lieferte keine Tastatur-PID. Im aktuellen Treiber prüfen gezielte Eingaben die PID des App-Fensters, das erwartete Bedienelement und den sichtbaren Übergang. Der systemweite Ordnerdialog behält seine Vordergrundprüfung. [Früherer Fensterlauf](https://github.com/frankhildebrandt/vzctl/actions/runs/47035408855/job/144010239561#step:17:1) · [Fenster-CI des gemeinsamen Stands](https://github.com/frankhildebrandt/vzctl/actions/workflows/native-workspace.yml?query=branch%3Anative-app%2Fbeta-zur-abnahme)
 
+### Topologie in beiden Beispielprojekten
+
+Auf macOS 26 zeigte die signierte integrierte Beta nach zwei Wechseln von Debug zur Topologie in `edge-dmz` das Netz `10.80.1.0/24`, den Host `web` und die Verbindung `via router`. In `loopback` waren nach beiden Wechseln `10.90.0.0/24`, `web` und die LAN-Adresse `10.90.0.10` sichtbar. Die YAML-Dateien blieben bytegleich. Das vorhandene Layout blieb erhalten, beim zweiten Projekt wurde keine Layoutdatei angelegt. Der eingesetzte Fenstertreiber entspricht dem Stand von #164. [Fensternachweis](https://github.com/frankhildebrandt/vzctl/actions/runs/46995846697/job/143874914130)
+
+Auf dem Topologie-Branch bestanden ergänzend alle 20 Browser-Regressionstests mit Chromium und WebKit, darunter die zwei Konflikttests gegen den privaten Supervisor.
+
 ### VM-Ersetzung im Kandidaten
 
 Auf der Basis `ebc7c4e` konnte das Löschen den laufenden Helper per SIGKILL beenden. Im Kandidaten validiert die App die Ersatzeingaben bzw. speichert die geprüfte Deklaration. Sie gleicht die Instanz-ID aus dem bestätigten Detail mit Inspect ab. Bei einer laufenden VM folgen regulärer Stop, Prüfung der Antwort, Ende der ursprünglichen PID und erneuter Inspect. Ist die VM bereits eindeutig gestoppt, entfällt der Stop. [Client #194](https://github.com/frankhildebrandt/vzctl/pull/194) · [Ersetzung im Kandidaten](../../apps/vzctl-macos/Sources/SupervisorKit/VMManagementAPI.swift)
