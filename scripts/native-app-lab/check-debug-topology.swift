@@ -220,50 +220,59 @@ func check(_ bundle: URL, lab: URL, baseline: [Project: Project.Files]) throws {
             event?.postToPid(process.processIdentifier)
         }
     }
-    // Keep the first workspace open to detect a dismissal that accidentally quits the whole app.
-    commandKey(45) // ⌘N
-    window = try wait("second workspace") {
-        (attr(app, kAXWindowsAttribute) as? [AXUIElement])?.first { $0 != first }
-    }
-    try press("workspace.project.edge-dmz")
-    try press("workspace.topology-nav")
-    try activate(named(kAXStaticTextRole, ["10.80.1.0/24"], in: window), "DMZ")
-    _ = try named(kAXStaticTextRole, ["#2"], in: window)
-    try activate(named(kAXButtonRole, ["Rule +", "Regel +"], in: window), "add draft rule")
-    _ = try named(kAXStaticTextRole, ["#3"], in: window)
-    try requestClose()
-    try answerClose(["Cancel", "Abbrechen"])
-    _ = try wait("close confirmation dismissed") { sheet() == nil ? true : nil }
-    _ = try named(kAXStaticTextRole, ["#3"], in: window)
-    guard try projectFiles(lab) == baseline else { throw Failure("Cancel wrote the unsubmitted rule") }
-
-    commandKey(12) // ⌘Q
-    let quitTitles = ["Topologieänderungen verwerfen und beenden?", "Discard topology changes and quit?"]
-    let quitDialog: AXUIElement = try wait("focused Quit confirmation") {
-        guard let focused = attr(app, kAXFocusedWindowAttribute) as! AXUIElement?,
-              find(focused, { !Set(labels($0)).isDisjoint(with: quitTitles) }) != nil else { return nil }
-        return focused
-    }
-    try activate(named(kAXButtonRole, ["Abbrechen", "Cancel"], in: quitDialog), "cancel Quit", mayDismiss: true)
-    _ = try wait("both workspaces after cancelling Quit") {
-        guard let windows = attr(app, kAXWindowsAttribute) as? [AXUIElement],
-              !windows.contains(quitDialog), windows.contains(first), windows.contains(window) else { return nil as Bool? }
-        return true
-    }
-    _ = try named(kAXStaticTextRole, ["#3"], in: window)
-    guard try projectFiles(lab) == baseline else { throw Failure("Cancelling Quit changed project files") }
-
-    try requestClose()
-    try answerClose(["Discard", "Verwerfen"])
-    try waitForClose()
-    guard (attr(app, kAXWindowsAttribute) as? [AXUIElement])?.contains(first) == true,
-          try projectFiles(lab) == baseline else {
-        throw Failure("Discard changed project files or closed the other workspace")
+    func openEdgeWorkspace() throws {
+        commandKey(45) // ⌘N
+        window = try wait("second workspace") {
+            (attr(app, kAXWindowsAttribute) as? [AXUIElement])?.first { $0 != first }
+        }
+        try press("workspace.project.edge-dmz")
+        try press("workspace.topology-nav")
     }
 
-    window = first
-    try press("workspace.project.edge-dmz")
-    try press("workspace.topology-nav")
+    func addRuleDraft() throws {
+        try activate(named(kAXStaticTextRole, ["10.80.1.0/24"], in: window), "DMZ")
+        _ = try named(kAXStaticTextRole, ["#2"], in: window)
+        try activate(named(kAXButtonRole, ["Rule +", "Regel +"], in: window), "add draft rule")
+        _ = try named(kAXStaticTextRole, ["#3"], in: window)
+    }
+
+    func quitWithBothDrafts() throws -> AXUIElement {
+        _ = try wait("workspace sheets dismissed") { sheet() == nil ? true : nil }
+        func focusedWorkspace() -> Bool {
+            guard let focused = attr(app, kAXFocusedWindowAttribute) else { return false }
+            return CFEqual(focused, window)
+        }
+        if !focusedWorkspace() {
+            let raised = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+            guard raised == .success else { throw Failure("Could not raise the edge-dmz workspace") }
+            _ = try wait("focused edge-dmz workspace") { focusedWorkspace() ? true : nil }
+        }
+        commandKey(12) // ⌘Q
+        return try wait("Quit confirmation naming edge-dmz and loopback") {
+            guard let focused = attr(app, kAXFocusedWindowAttribute),
+                  CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
+            let dialog = focused as! AXUIElement
+            let titles = ["Topologieänderungen verwerfen und beenden?", "Discard topology changes and quit?"]
+            guard find(dialog, { !Set(labels($0)).isDisjoint(with: titles) }) != nil else { return nil }
+            for project in Project.allCases {
+                guard find(dialog, { node in
+                    labels(node).contains { $0.components(separatedBy: .newlines).contains(project.rawValue) }
+                }) != nil else { return nil }
+            }
+            return dialog
+        }
+    }
+
+    func checkLoopbackDraft() throws {
+        let canvas = try wait("loopback topology canvas") {
+            find(first) { !Set(labels($0)).isDisjoint(with: ["Topologie-Canvas", "Topology canvas"]) }
+        }
+        _ = try named(kAXStaticTextRole, ["net"], in: canvas)
+        _ = try named(kAXButtonRole, ["Save*", "Speichern*"], in: first)
+    }
+
+    // Save and close edge-dmz while the original loopback workspace stays open.
+    try openEdgeWorkspace()
     try activate(named(kAXButtonRole, ["Network", "Netzwerk"], in: window), "add network")
     try activate(named(kAXButtonRole, ["Save*", "Speichern*"], in: window), "save topology")
     _ = try wait("saved network validated") {
@@ -271,15 +280,51 @@ func check(_ bundle: URL, lab: URL, baseline: [Project: Project.Files]) throws {
             labels(node).contains { $0.contains("Saved and validated.") || $0.contains("Gespeichert und validiert.") }
         }
     }
-    let saved = try Project.edge.snapshot(lab)
-    guard let edge = baseline[.edge], saved.yaml != edge.yaml, let layout = saved.diagram, layout != edge.diagram
-    else { throw Failure("Network was not saved") }
+    let saved = try projectFiles(lab)
+    guard let edge = saved[.edge], edge.yaml != baseline[.edge]?.yaml,
+          let layout = edge.diagram, layout != baseline[.edge]?.diagram,
+          saved[.loopback] == baseline[.loopback] else { throw Failure("Unexpected saved project files") }
     try requestClose()
     try waitForClose()
-    guard try Project.edge.snapshot(lab) == saved, try Project.loopback.snapshot(lab) == baseline[.loopback] else {
-        throw Failure("Closing the saved topology changed project files")
+    guard try projectFiles(lab) == saved else { throw Failure("Closing the saved topology changed project files") }
+
+    window = first
+    try activate(named(kAXButtonRole, ["Network", "Netzwerk"], in: first), "add loopback draft network")
+    try checkLoopbackDraft()
+    try openEdgeWorkspace()
+    try addRuleDraft()
+    try requestClose()
+    try answerClose(["Cancel", "Abbrechen"])
+    _ = try wait("close confirmation dismissed") { sheet() == nil ? true : nil }
+    _ = try named(kAXStaticTextRole, ["#3"], in: window)
+
+    let cancelDialog = try quitWithBothDrafts()
+    try activate(named(kAXButtonRole, ["Abbrechen", "Cancel"], in: cancelDialog), "cancel Quit", mayDismiss: true)
+    _ = try wait("both workspaces after cancelling Quit") {
+        guard let windows = attr(app, kAXWindowsAttribute) as? [AXUIElement],
+              !windows.contains(cancelDialog), windows.contains(first), windows.contains(window) else { return nil as Bool? }
+        return true
     }
-    print("Window close and Quit: Cancel retained rule #3 and both windows. Discard preserved both projects. Saved topology closed directly.")
+    try checkLoopbackDraft()
+    _ = try named(kAXStaticTextRole, ["#3"], in: window)
+    guard try projectFiles(lab) == saved else { throw Failure("Cancelling Quit changed project files") }
+
+    try requestClose()
+    try answerClose(["Discard", "Verwerfen"])
+    try waitForClose()
+    try checkLoopbackDraft()
+    guard try projectFiles(lab) == saved else { throw Failure("Discarding one window changed project files") }
+
+    try openEdgeWorkspace()
+    try addRuleDraft()
+    let discardDialog = try quitWithBothDrafts()
+    try activate(named(kAXButtonRole, ["Verwerfen und beenden", "Discard and Quit"], in: discardDialog),
+                 "discard both edits and quit", mayDismiss: true)
+    _ = try wait("normal exit after Discard and Quit") { process.isRunning ? nil : true }
+    process.waitUntilExit()
+    guard process.terminationReason == .exit, process.terminationStatus == 0,
+          try projectFiles(lab) == saved else { throw Failure("Quit did not preserve the saved project files") }
+    print("Quit named both dirty projects. Cancel kept both edits. Discard and Quit exited normally with YAML and layouts unchanged.")
     try owned.close()
 }
 
