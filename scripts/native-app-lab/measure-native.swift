@@ -189,28 +189,39 @@ struct WindowUI {
         _ = try control("workspace.log")
     }
 
-    func verifyDistinctRows(prefix: String) throws {
+    func visibleLogRows(prefix: String) throws -> [(index: Int, element: AXUIElement)] {
+        func frame(_ node: AXUIElement) -> CGRect? {
+            var origin = CGPoint.zero
+            var size = CGSize.zero
+            guard let point = read(node, kAXPositionAttribute), CFGetTypeID(point) == AXValueGetTypeID(),
+                  let dimensions = read(node, kAXSizeAttribute), CFGetTypeID(dimensions) == AXValueGetTypeID(),
+                  AXValueGetValue(point as! AXValue, .cgPoint, &origin),
+                  AXValueGetValue(dimensions as! AXValue, .cgSize, &size), size.width > 0, size.height > 0 else { return nil }
+            return CGRect(origin: origin, size: size)
+        }
         let logs = try control("workspace.log")
+        guard let viewport = frame(logs) else { throw Failure("No log viewport") }
         var pending = [logs]
         var visited = Set<AXUIElement>()
-        var indices: [Int] = []
+        var rows: [(index: Int, element: AXUIElement)] = []
         while let node = pending.popLast() {
             guard visited.insert(node).inserted else { continue }
             let labels = [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute]
                 .compactMap { read(node, $0) as? String }
             if let text = labels.first(where: { $0.hasPrefix(prefix) }),
                let index = Int(text.dropFirst(prefix.count)) {
-                indices.append(index)
+                if let bounds = frame(node), viewport.intersects(bounds) { rows.append((index, node)) }
                 // AX can expose the same row text on its child. Count the row once.
                 continue
             }
             let children = read(node, kAXVisibleChildrenAttribute) as? [AXUIElement]
                 ?? read(node, kAXChildrenAttribute) as? [AXUIElement] ?? []
-            pending.append(contentsOf: children)
+            pending.append(contentsOf: children.reversed())
         }
-        guard indices.count > 1, Set(indices).count == indices.count else {
+        guard rows.count > 1, Set(rows.map(\.index)).count == rows.count else {
             throw Failure("Expected unique rendered log rows for " + prefix)
         }
+        return rows
     }
 
     func logNumber(after threshold: Int, prefix: String = "native-app-log ", seconds: Double = 20) throws -> Int {
@@ -278,7 +289,7 @@ func recover(_ ui: WindowUI, lab: URL, tool: URL) throws {
     let resumed = try ui.logNumber(after: watermark + 60)
     let advancing = try ui.logNumber(after: max(resumed + 30, try latestServerIndex(lab: lab)))
     try activeStreams("primary", lab: lab, expected: 1)
-    try ui.verifyDistinctRows(prefix: "native-app-log ")
+    _ = try ui.visibleLogRows(prefix: "native-app-log ")
     try confirmStopped(lab)
     print("recovery,offline=visible,stopped=stopped,streams=1,log=\(watermark)->\(resumed)->\(advancing)")
 }
@@ -307,7 +318,7 @@ func checkWindows(_ app: AXUIElement, instance: NSRunningApplication, first: Win
     try second.openLogs("edge-alt", source: "native-app-alt")
     try activeStreams("second", lab: lab, expected: 1)
     _ = try second.logNumber(after: other + 40, prefix: "second-app-log ")
-    try second.verifyDistinctRows(prefix: "second-app-log ")
+    _ = try second.visibleLogRows(prefix: "second-app-log ")
     var closeButton: CFTypeRef?
     guard AXUIElementCopyAttributeValue(second.root, kAXCloseButtonAttribute as CFString, &closeButton) == .success,
           let closeButton,
@@ -746,11 +757,93 @@ func management(_ ui: WindowUI, lab: URL, unitsOnly: Bool = false) throws {
     print("management,create+replace+delete=YAML,confirm-cancel=preserved,resources=3/4,systemd=2,mount+unmount=YAML+manifest,web=stopped")
 }
 
-// Exercise history and native row actions with the exact row returned by the private guest.
-func checkLogBrowser(_ app: AXUIElement, ui: WindowUI, lab: URL, language: String) throws {
+func checkLogPause(ui: WindowUI, lab: URL, language: String) throws {
     try ui.chooseProject("edge-dmz")
     try ui.openLogs("edge-dmz", source: "native-app-lab")
     _ = try ui.logNumber(after: latestServerIndex(lab: lab))
+    try activeStreams("primary", lab: lab, expected: 1)
+    let opens = lab.appendingPathComponent("primary.stream-opens")
+    let originalSubscription = try Data(contentsOf: opens)
+    let pause = try ui.control("logs.pause")
+    guard ui.hasLabel(pause, language == "de" ? "Ansicht anhalten" : "Pause view") else {
+        throw Failure("Incorrect pause action in " + language)
+    }
+    let prefix = "native-app-log "
+    if language == "de" {
+        guard AXUIElementPerformAction(pause, kAXPressAction as CFString) == .success else {
+            throw Failure("Could not press the log pause button")
+        }
+    } else {
+        let logs = try ui.control("workspace.log")
+        let rows = try ui.visibleLogRows(prefix: prefix)
+        // A scroll area or one of its visible row buttons can be the key-view loop target.
+        let targets = [logs, rows[rows.count / 2].element]
+        guard targets.contains(where: {
+            AXUIElementSetAttributeValue($0, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
+        }) else { throw Failure("Could not focus the log view for Page Up") }
+        var pid: pid_t = -1
+        guard AXUIElementGetPid(ui.root, &pid) == .success, pid > 0 else { throw Failure("No lab app PID") }
+        let app = AXUIElementCreateApplication(pid)
+        _ = try waitFor("keyboard focus in the log view") {
+            guard read(app, kAXFrontmostAttribute) as? Bool == true,
+                  let window = read(app, kAXFocusedWindowAttribute), CFEqual(window, ui.root),
+                  let focus = read(app, kAXFocusedUIElementAttribute) else { return nil }
+            return find(in: logs) { CFEqual($0, focus) }
+        }
+        let earliest = try ui.visibleLogRows(prefix: prefix).map(\.index).min()!
+        for down in [true, false] {
+            guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 116, keyDown: down) else {
+                throw Failure("Could not create Page Up event")
+            }
+            event.postToPid(pid)
+        }
+        _ = try waitFor("Page Up reveals earlier log rows") {
+            (try? ui.visibleLogRows(prefix: prefix))?.first { $0.index < earliest }?.element
+        }
+    }
+
+    func waitForPendingLines(_ minimum: Int) throws -> Int {
+        var count = 0
+        _ = try waitFor("at least \(minimum) pending log lines") {
+            find(in: ui.root) { node in
+                guard read(node, kAXIdentifierAttribute) as? String == "logs.pending" else { return false }
+                let value = read(node, kAXValueAttribute)
+                guard let pending = (value as? NSNumber)?.intValue ?? Int(value as? String ?? ""),
+                      pending >= minimum else { return false }
+                count = pending
+                return true
+            }
+        }
+        return count
+    }
+    let live = try ui.control("logs.live")
+    guard ui.hasLabel(live, language == "de" ? "Zurück zu Live" : "Back to live") else {
+        throw Failure("Incorrect resume action in " + language)
+    }
+    // Sample the held viewport after the initial burst of pending lines.
+    let firstPending = try waitForPendingLines(10)
+    let frozen = try ui.visibleLogRows(prefix: prefix).map(\.index)
+    let lastPending = try waitForPendingLines(firstPending + 10)
+    guard try ui.visibleLogRows(prefix: prefix).map(\.index) == frozen else {
+        throw Failure("Displayed log rows changed during the reading pause")
+    }
+    let watermark = try latestServerIndex(lab: lab)
+    guard AXUIElementPerformAction(live, kAXPressAction as CFString) == .success else {
+        throw Failure("Could not resume the live log")
+    }
+    let resumed = try ui.logNumber(after: watermark)
+    _ = try ui.control("logs.pause")
+    guard find(in: ui.root, where: { read($0, kAXIdentifierAttribute) as? String == "logs.pending" }) == nil,
+          try Data(contentsOf: opens) == originalSubscription else {
+        throw Failure("Resume retained a pending count or opened another log subscription")
+    }
+    try activeStreams("primary", lab: lab, expected: 1)
+    print("logs,language=\(language),frozen-rows=\(frozen.count),pending=\(firstPending)->\(lastPending),same-stream-resumed=\(resumed)")
+}
+
+// Exercise history and native row actions with the exact row returned by the private guest.
+func checkLogBrowser(_ app: AXUIElement, ui: WindowUI, lab: URL, language: String) throws {
+    try checkLogPause(ui: ui, lab: lab, language: language)
     try ui.press("logs.older")
     _ = try ui.control("logs.live")
     let marker = try String(contentsOf: lab.appendingPathComponent("primary.older"), encoding: .utf8)
@@ -815,6 +908,9 @@ func run(app: URL, lab: URL, tool: URL, mode: String, number: Int, language: Str
         try checkOperations(WindowUI(root: target), lab: lab)
     case "lifecycle":
         try checkLifecycle(WindowUI(root: target), lab: lab)
+    case "log-pause":
+        guard let language else { throw Failure("Missing smoke-test language") }
+        try checkLogPause(ui: ui, lab: lab, language: language)
     case "logs":
         guard let language else { throw Failure("Missing smoke-test language") }
         try checkLogBrowser(target, ui: ui, lab: lab, language: language)
@@ -855,7 +951,7 @@ func run(app: URL, lab: URL, tool: URL, mode: String, number: Int, language: Str
 
 func runMeasurements() async throws {
     let args = CommandLine.arguments
-    guard args.count == 5 else { throw Failure("usage: measure APP LAB LAB.SH {runs|operations|lifecycle|management|units|logs|recovery|windows}") }
+    guard args.count == 5 else { throw Failure("usage: measure APP LAB LAB.SH {runs|operations|lifecycle|management|units|logs|log-pause|recovery|windows}") }
     let app = URL(fileURLWithPath: args[1]).standardizedFileURL
     let lab = URL(fileURLWithPath: args[2]).standardizedFileURL
     let marker = try String(contentsOf: lab.appendingPathComponent(".vzctl-native-app-lab"), encoding: .utf8)
@@ -874,8 +970,8 @@ func runMeasurements() async throws {
     let tool = URL(fileURLWithPath: args[3])
     guard count > 0 else { throw Failure("Invalid run count") }
     if Int(args[4]) != nil { print("run,ready_ms,footprint_mib,log_cpu_percent,webkit_count,first_visible_log,last_visible_log") }
-    if args[4] == "logs" {
-        for language in ["de", "en"] { try await run(app: app, lab: lab, tool: tool, mode: "logs", number: 1, language: language) }
+    if ["logs", "log-pause"].contains(args[4]) {
+        for language in ["de", "en"] { try await run(app: app, lab: lab, tool: tool, mode: args[4], number: 1, language: language) }
         return
     }
     for n in 1...count {

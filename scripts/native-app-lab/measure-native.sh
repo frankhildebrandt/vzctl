@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-[[ $# == 1 || $# == 2 ]] || { echo "usage: $0 'vzctl Native Beta.app' [runs|operations|lifecycle|management|units|logs] | --probe {operations|lifecycle}" >&2; exit 2; }
+[[ $# == 1 || $# == 2 ]] || { echo "usage: $0 'vzctl Native Beta.app' [runs|operations|lifecycle|management|units|logs|log-pause] | --probe {operations|lifecycle}" >&2; exit 2; }
 if [[ ${2:-} == lifecycle && $1 != --probe && ( ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted || ${RUNNER_OS:-} != macOS ) ]]; then
     echo "Lifecycle window acceptance runs on the hosted macOS runner. Use --probe lifecycle locally." >&2; exit 2
 fi
@@ -82,8 +82,8 @@ wait_for_source() {
 python3 "$here/measure-native-fixture.py" primary "$lab" "$m0" >"$lab/primary.log" 2>&1 &
 primary=$!
 wait_for_source edge-dmz native-app-lab
-if [[ ${2:-} == units ]]; then
-    "$lab/measure" "$1" "$lab" "$m0/lab.sh" units
+if [[ ${2:-} == units || ${2:-} == log-pause ]]; then
+    "$lab/measure" "$1" "$lab" "$m0/lab.sh" "$2"
     exit 0
 fi
 if [[ ${2:-} != management && ${2:-} != logs ]]; then

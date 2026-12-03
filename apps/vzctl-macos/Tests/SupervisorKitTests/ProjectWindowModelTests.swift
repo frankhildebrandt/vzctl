@@ -275,6 +275,8 @@ private struct WindowTestFailure: Error {
     try await waitFor("page request") { await api.suspended(page) }
     await api.publish(record(501), to: stream)
     try await waitFor("live advance during read") { model.lines.last?.index == 501 }
+    #expect(!model.isFollowingLogs && model.unseenLogCount == 1)
+    #expect(model.displayedLines.first?.index == 101)
     await api.release(page)
     try await waitFor("older page visible") { model.history != nil }
     #expect(model.displayedLines.compactMap(\.index) == Array(1...400))
@@ -285,7 +287,10 @@ private struct WindowTestFailure: Error {
     try await waitFor("no cursor progress") { model.historyState == .ready }
     #expect(!model.canLoadOlder)
     #expect(model.displayedLines.first?.index == 1)
+    model.pauseLogFollowing()
+    #expect(model.displayedLines.first?.index == 1 && model.unseenLogCount == 1)
     model.returnToLive()
+    #expect(model.isFollowingLogs && model.unseenLogCount == 0)
     #expect(model.displayedLines.compactMap(\.index) == Array(102...501))
     #expect(await api.attempts[stream] == 1)
     model.selectSource("z.service")
@@ -293,7 +298,91 @@ private struct WindowTestFailure: Error {
     #expect(!model.canLoadOlder)
 }
 
-@MainActor @Test(arguments: ["source", "vm", "close", "reconnect"])
+@MainActor @Test(arguments: ["main", "z.service"])
+func pausingLogFollowKeepsTheReadingWindowWithABoundedLiveTail(source: String) async throws {
+    let api = WindowAPI()
+    let reader = ProjectWindowModel(api: api)
+    let follower = ProjectWindowModel(api: api)
+    defer { reader.close(); follower.close() }
+    let key = firstVM + "/" + source
+    // Both windows watch the same source. Only one of them stops following.
+    for model in [reader, follower] {
+        model.start()
+        model.selectVM(firstVM)
+        try await waitFor("source discovered") { model.sources.contains { $0.name == source } }
+        model.selectSource(source)
+        try await waitFor("source ready") { model.logState == .ready }
+    }
+    reader.pauseLogFollowing()
+    #expect(reader.history == nil && !reader.isFollowingLogs)
+    #expect(reader.canLoadOlder == (source == "main"))
+    let original = reader.displayedLines
+    let connections = await api.attempts[key]
+
+    for index in 1...405 { await api.publish(record(index), to: key) }
+    await api.publish(record(1), to: key) // Already evicted from the live tail.
+    await api.publish(record(405), to: key)
+    await api.publish(record(406), to: key)
+    try await waitFor("both streams advanced") { reader.lines.last?.index == 406 && follower.lines.last?.index == 406 }
+    #expect(reader.displayedLines == original)
+    #expect(reader.unseenLogCount == 405)
+    #expect(follower.isFollowingLogs && follower.unseenLogCount == 0)
+    #expect(follower.displayedLines.compactMap(\.index) == Array(7...406))
+    reader.returnToLive()
+    #expect(reader.isFollowingLogs && reader.unseenLogCount == 0)
+    #expect(reader.displayedLines == follower.displayedLines)
+    #expect(await api.attempts[key] == connections)
+    #expect(await api.subscriberCount(key) == 2)
+}
+
+@MainActor @Test func pausedJournalKeepsItsPlaceAcrossReconnectAndResetsOnNavigation() async throws {
+    let api = WindowAPI()
+    let model = ProjectWindowModel(api: api, pollInterval: .seconds(5), retryInterval: .milliseconds(10))
+    defer { model.close() }
+    let key = firstVM + "/z.service"
+    model.start()
+    model.selectVM(firstVM)
+    try await waitFor("journal available") { model.sources.contains { $0.name == "z.service" } }
+    model.selectSource("z.service")
+    try await waitFor("journal snapshot") { model.logState == .ready }
+    model.pauseLogFollowing()
+    let reading = model.displayedLines
+    await api.publish(record(2), to: key)
+    try await waitFor("unseen live row") { model.unseenLogCount == 1 }
+    await api.setOnline(false)
+    try await waitFor("disconnected") { if case .offline = model.logState { true } else { false } }
+    await api.setSnapshot([record(2), record(3)], for: key)
+    await api.setOnline(true)
+    try await waitFor("resynchronized live buffer") { model.lines.last?.index == 3 && model.logState == .ready }
+    await api.publish(record(3), to: key)
+    await api.publish(record(4), to: key)
+    try await waitFor("post-reconnect live row") { model.lines.last?.index == 4 }
+    #expect(model.displayedLines == reading)
+    #expect(model.unseenLogCount == 2) // The recovered snapshot and its replay are not live arrivals.
+    // Two journal events can have identical text and omit an index.
+    await api.publish(GuestLogLine(text: "service tick"), to: key)
+    await api.publish(GuestLogLine(text: "service tick"), to: key)
+    try await waitFor("both unindexed events received") { model.unseenLogCount == 4 }
+    #expect(model.lines.suffix(2).map(\.text) == ["service tick", "service tick"])
+    #expect(model.displayedLines == reading)
+    model.selectSource("main")
+    try await waitFor("other source ready") { model.logState == .ready }
+    #expect(model.isFollowingLogs && model.unseenLogCount == 0)
+    model.pauseLogFollowing()
+    model.selectVM(secondVM)
+    try await waitFor("other VM ready") { model.logState == .ready }
+    #expect(model.isFollowingLogs && model.unseenLogCount == 0)
+    model.pauseLogFollowing()
+    model.selectProject(second)
+    #expect(model.isFollowingLogs && model.displayedLines.isEmpty)
+    model.selectVM(secondVM)
+    try await waitFor("project VM ready") { model.logState == .ready }
+    model.pauseLogFollowing()
+    model.close()
+    #expect(model.isFollowingLogs && model.displayedLines.isEmpty && model.unseenLogCount == 0)
+}
+
+@MainActor @Test(arguments: ["source", "vm", "close", "reconnect", "resume"])
 func latePageCannotReplaceANewLogSelection(action: String) async throws {
     let api = WindowAPI()
     let model = ProjectWindowModel(api: api, pollInterval: .seconds(5), retryInterval: .milliseconds(10))
@@ -311,6 +400,8 @@ func latePageCannotReplaceANewLogSelection(action: String) async throws {
         model.selectSource("other")
     case "vm":
         model.selectVM(secondVM)
+    case "resume":
+        model.returnToLive()
     case "reconnect":
         await api.setOnline(false)
         try await waitFor("offline") { if case .offline = model.logState { true } else { false } }
@@ -323,5 +414,6 @@ func latePageCannotReplaceANewLogSelection(action: String) async throws {
     try await waitFor("cancelled page returned") { await api.reads.contains("cancelled:" + page) }
     #expect(model.historyState == .idle)
     #expect(model.history == nil)
+    #expect(model.isFollowingLogs == (action != "reconnect"))
     #expect(model.lines.map(\.index) == (action == "close" ? [] : [1]))
 }
