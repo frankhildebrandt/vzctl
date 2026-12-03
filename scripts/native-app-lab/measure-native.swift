@@ -1003,12 +1003,11 @@ func checkLogPause(_ app: AXUIElement, ui: WindowUI, lab: URL, language: String)
     guard AXUIElementPerformAction(live, kAXPressAction as CFString) == .success else {
         throw Failure("Could not resume the live log")
     }
-    let resumed = try ui.logNumber(after: watermark, phase: "\(language) after returning to live")
-    try confirmSameSubscription("after returning to live")
     _ = try waitFor("\(language) live toolbar with the pending count cleared") {
         guard logToolbarControl("logs.pending") == nil, logToolbarControl("logs.live") == nil else { return nil }
         return logToolbarControl("logs.pause")
     }
+    let resumed = try ui.logNumber(after: watermark, phase: "\(language) after returning to live")
     try activeStreams("primary", lab: lab, expected: 1)
     try confirmSameSubscription("after the toolbar settled")
     print("logs,language=\(language),frozen-rows=\(frozen.count),pending=\(firstPending)->\(lastPending),same-stream-resumed=\(resumed)")
