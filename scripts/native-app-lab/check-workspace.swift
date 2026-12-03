@@ -504,8 +504,28 @@ private func checkSoloMount(_ ui: UI, _ lab: Lab) throws {
     print("AX solo: src at /mnt/src is read-only in the mount list and REST. Cancel retained it. Confirm removed it and the overview reopened.")
 }
 
+private func changeSoloMemory(_ ui: UI, _ lab: Lab) throws {
+    let management = try ui.sheet(containing: "vm.manage.close", above: ui.win)
+    _ = try named(management, "solo")
+    let editor = try press(ui.activeControl("vm.resources", in: management)) {
+        try ui.sheet(containing: "vm.editor.memory", above: management)
+    }
+    try ui.change("vm.editor.memory", to: "1536", in: editor)
+    try press(ui.activeControl("vm.editor.save", in: editor), dismissesSheet: true) {
+        _ = try ui.activeControl("vm.resources", in: management)
+        _ = try named(management, "Ressourcen gespeichert. Die Änderung wird beim nächsten VM-Start wirksam.")
+    }
+    let vm = try lab.get("vms/solo")["vm"] as? JSON
+    let manifest = try JSONSerialization.jsonObject(with: Data(contentsOf: lab.manifest)) as? JSON
+    let expected = ["cpus": 2, "memory_mib": 1536]
+    guard vm?["id"] as? String == "solo", vm?["resources"] as? [String: Int] == expected,
+          manifest?["resources"] as? [String: Int] == expected else {
+        throw Failure("Expected 2 vCPU and 1536 MiB in both REST and the manifest for solo")
+    }
+    _ = try named(management, "2 vCPU · 1.536 MiB")
+}
+
 private func replaceSolo(_ ui: UI, _ lab: Lab) throws {
-    _ = try ui.text("1536 MiB")
     try ui.click("vm.manage")
     let initialToken = try Data(contentsOf: lab.manifest.deletingLastPathComponent().appending(path: "agent.token"))
     let beforeReplace = try Data(contentsOf: lab.manifest)
@@ -564,15 +584,14 @@ private func management(_ ui: UI, _ lab: Lab, lifecycleOnly: Bool) throws {
     try ui.click("vm.manage")
     if !lifecycleOnly { try checkSoloMount(ui, lab) }
     try startSolo(ui, lab)
-    if !lifecycleOnly {
-        try ui.click("vm.resources")
-        try ui.change("Arbeitsspeicher (MiB oder Größe)", to: "1536")
-        try ui.click("vm.editor.save")
-        _ = try ui.text("Die Änderung wird beim nächsten VM-Start wirksam.")
-        _ = try ui.text("1536 MiB")
-    }
+    if !lifecycleOnly { try step("save memory for running solo") { try changeSoloMemory(ui, lab) } }
     try stopSolo(ui, lab)
-    if !lifecycleOnly { try replaceSolo(ui, lab) }
+    if !lifecycleOnly {
+        try step("read memory after reopening stopped solo") {
+            _ = try named(ui.win, "1.536 MiB")
+        }
+        try step("replace stopped solo") { try replaceSolo(ui, lab) }
+    }
     try deleteSolo(ui, lab)
 }
 
