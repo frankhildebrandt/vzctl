@@ -107,6 +107,7 @@ private struct LogBrowser: View {
         }
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(.topLeading, for: .alignment)
+        .defaultScrollAnchor(model.isFollowingLogs ? .bottom : nil, for: .sizeChanges)
         .scrollPosition($position)
         .focusable()
         .onKeyPress(.pageUp, action: pageUp)
@@ -128,7 +129,7 @@ private struct LogBrowser: View {
             return .ignored
         }
         .onChange(of: model.isFollowingLogs && !scrollingByHand ? rows.last?.id : nil) { _, last in
-            if let last { position.scrollTo(id: last, anchor: .bottom) }
+            if last != nil { position.scrollTo(edge: .bottom) }
         }
         .onChange(of: model.history?.first?.id) { _, cursor in
             if cursor != nil, let first = rows.first { position.scrollTo(id: first.id, anchor: .top) }

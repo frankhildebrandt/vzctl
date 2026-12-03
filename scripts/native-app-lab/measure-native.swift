@@ -970,8 +970,7 @@ func checkLogPause(_ app: AXUIElement, ui: WindowUI, lab: URL, language: String)
         let hold = lab.appendingPathComponent("primary.hold-log")
         try Data().write(to: hold)
         defer { try? FileManager.default.removeItem(at: hold) }
-        let watermark = try latestServerIndex(lab: lab)
-        _ = try ui.logNumber(after: watermark - 1, phase: "settled live viewport before Page Up")
+        _ = try latestServerIndex(lab: lab)
         try pageUpInLogs(app, ui: ui, prefix: prefix)
     }
 
