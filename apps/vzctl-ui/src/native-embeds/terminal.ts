@@ -17,6 +17,7 @@ terminal.open(container);
 const limit = 4096;
 let closing = false;
 let closed = false;
+let disconnected = "";
 let pendingControlP = false;
 let lastSize = "";
 
@@ -43,9 +44,15 @@ const bridge = bind("terminal", (type, payload) => {
       terminal.options.disableStdin = true;
       observer.disconnect();
       detach.disabled = true;
-      status.textContent = "Getrennt";
+      status.textContent = disconnected;
       break;
   }
+}, (locale) => {
+  const de = locale === "deDE";
+  disconnected = de ? "Getrennt" : "Disconnected";
+  detach.textContent = de ? "Trennen" : "Detach";
+  detach.title = de ? "Sitzung trennen (Ctrl-P Ctrl-Q)" : "Detach session (Ctrl-P Ctrl-Q)";
+  if (closed) status.textContent = disconnected;
 });
 
 function closeSession() {

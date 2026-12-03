@@ -18,6 +18,12 @@ const bridge = bind("graph", (type, payload) => {
   if (type !== "graph.position" || payload.nodeID !== node.id || !coordinate(payload.x) || !coordinate(payload.y)) return;
   node.position(payload.x, payload.y);
   reportPosition();
+}, (locale) => {
+  const de = locale === "deDE";
+  document.title = de ? "Topologie" : "Topology";
+  node.attr("title/text", de ? "Test-VM" : "Test VM");
+  container.setAttribute("aria-label", de ? "Topologie. Test-VM ziehen oder mit den Pfeiltasten verschieben."
+    : "Topology. Drag the test VM or move it with the arrow keys.");
 });
 
 function reportPosition() {

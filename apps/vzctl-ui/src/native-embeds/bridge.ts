@@ -1,3 +1,6 @@
+import { detectSystemLocale, localeToHtmlLang } from "@/lib/i18n/detect";
+import type { LocaleId } from "@/lib/i18n/types";
+
 export type Tool = "graph" | "terminal" | "topology";
 
 interface Context {
@@ -9,6 +12,7 @@ interface Context {
 }
 
 interface HostPage extends Window {
+  vzctlLocale?: LocaleId;
   vzctlEmbed?: Readonly<Context>;
   vzctlReceive?: (message: unknown) => unknown;
   webkit?: { messageHandlers?: { vzctlEmbed?: { postMessage: (message: unknown) => void } } };
@@ -18,19 +22,34 @@ export function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-export function bind(tool: Tool, receive: (type: string, payload: Record<string, unknown>) => unknown) {
+export function bind(
+  tool: Tool,
+  receive: (type: string, payload: Record<string, unknown>) => unknown,
+  onLocale: (locale: LocaleId) => void,
+) {
   const page = window as HostPage;
+  function setLocale(locale: LocaleId) {
+    document.documentElement.lang = localeToHtmlLang(locale);
+    onLocale(locale);
+  }
+  const initial = page.vzctlLocale ?? detectSystemLocale();
+  setLocale(initial);
   const context = page.vzctlEmbed;
   const handler = page.webkit?.messageHandlers?.vzctlEmbed;
   if (!context || context.v !== 1 || context.tool !== tool || !handler ||
       ![context.windowID, context.scopeID, context.sessionID].every((id) => typeof id === "string" && id.length > 0)) {
-    throw new Error("Die lokale Verbindung zum App-Fenster fehlt.");
+    throw new Error(initial === "deDE" ? "Die lokale Verbindung zum App-Fenster fehlt." : "Missing local connection to the app window.");
   }
   const { windowID, scopeID, sessionID } = context;
   page.vzctlReceive = (message) => {
     if (!record(message) || message.v !== 1 || message.tool !== tool || message.windowID !== windowID ||
         message.scopeID !== scopeID || message.sessionID !== sessionID ||
         typeof message.type !== "string" || !record(message.payload)) return;
+    if (message.type === "ui.locale") {
+      const { locale } = message.payload;
+      if (locale === "deDE" || locale === "enUS") setLocale(locale);
+      return;
+    }
     return receive(message.type, message.payload);
   };
   return {

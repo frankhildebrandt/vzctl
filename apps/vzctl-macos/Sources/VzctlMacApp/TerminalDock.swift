@@ -1,3 +1,4 @@
+import SupervisorKit
 import NativeToolsKit
 import SwiftUI
 
@@ -86,18 +87,19 @@ final class TerminalDock {
 }
 
 struct TerminalActions: View {
+    @Environment(\.language) private var l
     let dock: TerminalDock
     let vm: String
     let running: Bool
 
     var body: some View {
         HStack {
-            Button("Live-Logs") { dock.showLogs(vm) }
+            Button(l("Live-Logs", "Live logs")) { dock.showLogs(vm) }
                 .accessibilityIdentifier("terminal.logs")
-            Button("Konsole öffnen") { dock.openConsole(on: vm) }
+            Button(l("Konsole öffnen", "Open console")) { dock.openConsole(on: vm) }
                 .accessibilityIdentifier("terminal.console")
                 .disabled(!running)
-            Button("Shell öffnen") { dock.openShell(on: vm) }
+            Button(l("Shell öffnen", "Open shell")) { dock.openShell(on: vm) }
                 .accessibilityIdentifier("terminal.shell")
                 .disabled(!running || !dock.canOpenShell(on: vm))
         }
@@ -108,7 +110,7 @@ struct TerminalActions: View {
             ScrollView(.horizontal) {
                 HStack {
                     ForEach(tabs) { tab in
-                        Button(tab.title) { dock.select(tab) }
+                        Button(tab.mode == .console ? l("Konsole", "Console") : tab.title) { dock.select(tab) }
                             .buttonStyle(.bordered)
                             .tint(tab.id == dock.selected(.vm(vm)) ? .accentColor : nil)
                             .accessibilityAddTraits(tab.id == dock.selected(.vm(vm)) ? .isSelected : [])
@@ -121,6 +123,7 @@ struct TerminalActions: View {
 }
 
 struct WindowTerminals: View {
+    @Environment(\.language) private var l
     let dock: TerminalDock
     let selected: UUID?
 
@@ -131,7 +134,7 @@ struct WindowTerminals: View {
                     Text(status(tab.session)).textSelection(.enabled)
                         .accessibilityIdentifier("terminal.status")
                     Spacer()
-                    Button("Tab schließen", systemImage: "xmark") { dock.remove(tab) }
+                    Button(l("Tab schließen", "Close tab"), systemImage: "xmark") { dock.remove(tab) }
                         .accessibilityIdentifier("terminal.remove")
                 }
                 .font(.callout)
@@ -141,7 +144,7 @@ struct WindowTerminals: View {
             // changes. xterm owns its scrollback and incremental UTF-8 decoder.
             ZStack {
                 ForEach(dock.tabs) { tab in
-                    NativeToolView(session: tab.session, active: selected == tab.id)
+                    NativeToolView(session: tab.session, language: l, active: selected == tab.id)
                         .accessibilityHidden(selected != tab.id)
                         .allowsHitTesting(selected == tab.id)
                 }
@@ -153,10 +156,10 @@ struct WindowTerminals: View {
     }
 
     private func status(_ session: NativeToolSession) -> String {
-        if let error = session.error { return error }
-        if let code = session.exitStatus { return "Beendet (\(code))" }
-        if session.closed { return "Getrennt" }
-        return session.connected ? "Verbunden" : "Verbindung wird geöffnet …"
+        if let error = session.error { return error.text(l) }
+        if let code = session.exitStatus { return l("Beendet (\(code))", "Exited (\(code))") }
+        if session.closed { return l("Getrennt", "Disconnected") }
+        return session.connected ? l("Verbunden", "Connected") : l("Verbindung wird geöffnet …", "Connecting…")
     }
 }
 

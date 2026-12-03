@@ -72,13 +72,20 @@ public struct ImageOperation: Identifiable, Sendable {
     public var target: String { tag.map { alias + "@" + $0 } ?? alias }
 }
 
-public enum ImageRunState: String, Sendable {
-    case submitting = "Wird eingereicht"
-    case queued = "Wartet"
-    case running = "Läuft"
-    case succeeded = "Erfolgreich"
-    case failed = "Fehlgeschlagen"
-    case unavailable = "Status unbekannt"
+public enum ImageRunState: Sendable {
+    case submitting, queued, running, succeeded, failed, unavailable
+
+    public func label(_ l: NativeLanguage) -> String {
+        switch self {
+        case .submitting: l("Wird eingereicht", "Submitting")
+        case .queued: l("Wartet", "Queued")
+        case .running: l("Läuft", "Running")
+        case .succeeded: l("Erfolgreich", "Succeeded")
+        case .failed: l("Fehlgeschlagen", "Failed")
+        case .unavailable: l("Status unbekannt", "Status unknown")
+        }
+    }
+
     var pending: Bool { self == .submitting || self == .queued || self == .running }
 }
 
@@ -86,11 +93,11 @@ public enum ImageRunState: String, Sendable {
 public final class ImageResourceModel {
     public private(set) var inventory: ImageInventory?
     public private(set) var loading = false
-    public private(set) var inventoryError: String?
+    public private(set) var inventoryError: NativeMessage?
     public private(set) var operation: ImageOperation?
     public private(set) var jobID: String?
     public private(set) var runState: ImageRunState?
-    public private(set) var jobMessage: String?
+    public private(set) var jobMessage: NativeMessage?
     public private(set) var log: [String] = []
     public private(set) var logMayHaveGap = false
     public var busy: Bool { runState?.pending == true }
@@ -122,7 +129,7 @@ public final class ImageResourceModel {
             }
         } catch {
             if !Task.isCancelled && generation == inventoryGeneration {
-                inventoryError = error.localizedDescription
+                inventoryError = NativeMessage(error)
             }
         }
     }
@@ -186,8 +193,9 @@ public final class ImageResourceModel {
         } catch {
             let uncertain = error as? SupervisorAPIError == nil
             runState = uncertain ? .unavailable : .failed
-            jobMessage = uncertain ? "Keine Job-ID empfangen. Annahme durch den Supervisor unklar. \(error.localizedDescription)" :
-                error.localizedDescription
+            let detail = NativeMessage(error)
+            jobMessage = uncertain ? NativeMessage("Keine Job-ID empfangen. Annahme durch den Supervisor unklar.",
+                                                    "No job ID received. The supervisor may have accepted the job.").appending(detail) : detail
             return
         }
 
@@ -195,7 +203,7 @@ public final class ImageResourceModel {
             do {
                 let job = try await client.job(accepted)
                 updateLog(job.log)
-                jobMessage = job.error
+                jobMessage = job.error.map(NativeMessage.init(verbatim:))
                 switch job.status {
                 case .queued: runState = .queued
                 case .running: runState = .running
@@ -206,13 +214,13 @@ public final class ImageResourceModel {
                             struct Summary: Decodable { let message: String? }
                             let summary: Summary?
                         }
-                        jobMessage = (try? JSONDecoder().decode(ResultBody.self, from: result))?.summary?.message
+                        jobMessage = (try? JSONDecoder().decode(ResultBody.self, from: result))?.summary?.message.map(NativeMessage.init(verbatim:))
                     }
                     await reload()
                     return
                 }
             } catch {
-                jobMessage = error.localizedDescription
+                jobMessage = NativeMessage(error)
                 guard SupervisorClient.isTransient(error) else { runState = .unavailable; return }
             }
             do { try await Task.sleep(for: pollInterval) } catch { return }
