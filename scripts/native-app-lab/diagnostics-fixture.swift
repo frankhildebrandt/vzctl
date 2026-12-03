@@ -4,10 +4,11 @@ import Synchronization
 /// Only simulates host actions and read-only source responses. No service is contacted.
 final class DiagnosticsFixture: Sendable {
     let folders: [URL]
+    let state: URL
     private struct Checks { var ca = false, trusted = false, edge = false, bind = false }
     private let checks = Mutex(Checks())
 
-    init(folders: [URL]) { self.folders = folders }
+    init(folders: [URL], state: URL) { self.folders = folders; self.state = state }
 
     private func json(_ data: [String: Any]) -> WireReply {
         .http(200, String(decoding: try! JSONSerialization.data(withJSONObject: data), as: UTF8.self))
@@ -34,10 +35,22 @@ final class DiagnosticsFixture: Sendable {
             return json(["stacks":[["id":"fixture","name":"Fixture","path":folders[0].path],
                                    ["id":"other","name":"Fixture","path":folders[1].path]]])
         case ("GET", "/v1/images"): return json(["images":[],"catalog":[]])
+        case ("GET", "/v1/nets"): return json(["networks":[],"attachments":[]])
         case ("GET", "/v1/vms"): return json(["vms":[["id":"fixture/vm","state":"running"]]])
         case ("GET", "/v1/stacks/fixture/status"), ("GET", "/v1/stacks/other/status"):
             let name = request.path.contains("/other/") ? "other" : "fixture"
             return json(["sections":["stack":["ok":true,"data":["project":name,"phase":"running","items":[]]]]])
+        case ("GET", "/v1/stacks/fixture/config"):
+            let config = folders[0].appendingPathComponent("hypernetwork.config.yaml")
+            guard let yaml = try? String(contentsOf: config, encoding: .utf8) else { return .http(404, "{}") }
+            return .http(200, yaml, mime: "text/yaml")
+        case ("GET", "/v1/projects/fixture/oidc/secret/capabilities"): return json(["staging": 1])
+        case ("POST", "/v1/projects/fixture/oidc/secret"):
+            do {
+                let upload = try JSONDecoder().decode(ProjectSecretUpload.self, from: request.body)
+                try ScopedDirectory.projectSecrets(state: state, project: "fixture", create: false).fill(upload)
+                return json(["slot": upload.slot.uuidString])
+            } catch { return .http(400, #"{"error":{"code":"bad_request"}}"#) }
         case ("GET", "/v1/doctor"): return doctor()
         case ("POST", "/v1/dns/bind-helper"):
             if attempt == 1 { return .http(500, #"{"error":{"code":"internal","message":"User canceled. (-128)"}}"#) }

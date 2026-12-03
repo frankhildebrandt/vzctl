@@ -9,10 +9,14 @@ public enum DiagnosticOperation: String, Sendable {
     case hostUplink, stackUplink
 }
 
-public enum SettingsError: String, LocalizedError {
-    case invalidPath, invalidURL, invalidDocument, noOIDC, missingSecret, invalidClient, invalidTenant
-    case changed, busy, adminCancelled
-    public var errorDescription: String? { rawValue }
+public enum HostLinks {
+    public static func webURL(_ text: String) throws -> URL {
+        guard (text.hasPrefix("https://") || text.hasPrefix("http://")),
+              !text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+              let url = URL(string: text, encodingInvalidCharacters: false),
+              let host = url.host, !host.isEmpty else { throw SettingsError.invalidURL }
+        return url
+    }
 }
 
 /// Store only known categories and numeric protocol metadata. Worker messages,
