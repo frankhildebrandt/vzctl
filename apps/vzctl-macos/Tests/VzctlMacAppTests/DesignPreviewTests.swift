@@ -13,7 +13,7 @@ private struct RenderFailure: LocalizedError {
 /// The real SwiftUI .task and native List/ScrollView require an attached host.
 /// A deferred, unordered NSWindow provides layout without appearing on screen.
 @MainActor private func render(_ content: some View, appearance: NativeTheme, width: CGFloat,
-                               height: CGFloat, file: URL, logicalCopy: URL? = nil) async throws {
+                               height: CGFloat, file: URL, logicalCopy: URL? = nil, language: NativeLanguage = .deDE) async throws {
     let size = CGSize(width: width, height: height)
     let appKitTheme = try #require(NSAppearance(named: appearance == .dark ? .darkAqua : .aqua))
     let previous = NSApplication.shared.appearance
@@ -21,9 +21,9 @@ private struct RenderFailure: LocalizedError {
     defer { NSApplication.shared.appearance = previous }
     let view = content
         .workspaceAppearance(appearance)
-        .environment(\.language, .deDE)
+        .environment(\.language, language)
         .environment(\.controlActiveState, .key)
-        .environment(\.locale, Locale(identifier: "de_DE"))
+        .environment(\.locale, Locale(identifier: language.usesGerman ? "de_DE" : "en_US"))
         .environment(\.colorScheme, appearance == .dark ? .dark : .light)
         .frame(width: width, height: height)
     let host = NSHostingView(rootView: view)
@@ -54,6 +54,26 @@ private struct RenderFailure: LocalizedError {
         rep.size = size
         try write(rep, to: logicalCopy)
     }
+}
+
+@MainActor private func checkRowAccessibility(_ operations: ProjectOperations, language: NativeLanguage) throws {
+    let row = Button(action: {}) {
+        DashboardProjectRow(project: operations.project, operations: operations, refreshID: 0, openedAt: nil, narrow: false)
+    }
+    .environment(\.language, language)
+    .environment(\.accessibilityEnabled, true)
+    .frame(width: 720, height: 85)
+    let host = NSHostingView(rootView: row)
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 720, height: 85),
+                          styleMask: [.borderless], backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    defer { window.contentView = nil; window.close() }
+    host.layoutSubtreeIfNeeded()
+    let button = try #require(host.accessibilityChildren()?.first)
+    let label = try #require((button as AnyObject).accessibilityLabel?())
+    #expect(label.contains(language("Kritisch · Host-DNS-Prüfung fehlgeschlagen", "Critical · Host DNS check failed")))
+    #expect(!window.isVisible)
 }
 
 /// The same sidebar and detail hierarchy used by the workspace, without
@@ -99,6 +119,10 @@ func exportWorkspaceDesignPreviews() async throws {
         try await Task.sleep(for: .milliseconds(20))
     }
     #expect(job.job?.log.count == 4)
+    let picker = try #require(inventory.projects.first { $0.id == "picker-project" })
+    for language in [NativeLanguage.deDE, .enUS] {
+        try checkRowAccessibility(store.operations(for: picker, client: client), language: language)
+    }
     for theme in [NativeTheme.light, .dark] {
         for width in [CGFloat(1100), 725] {
             let suffix = theme.rawValue + (width == 725 ? "-narrow" : "") + ".png"
@@ -108,6 +132,10 @@ func exportWorkspaceDesignPreviews() async throws {
             try await render(workspace(.dashboard, model: inventory, detail: dashboard), appearance: theme, width: width, height: 730,
                              file: output.appending(path: "dashboard-" + suffix),
                              logicalCopy: width == 1100 && theme == .light ? output.appending(path: "dashboard-light-1100.png") : nil)
+            if width == 1100, theme == .light {
+                try await render(workspace(.dashboard, model: inventory, detail: dashboard), appearance: theme, width: width, height: 730,
+                                 file: output.appending(path: "dashboard-light-en.png"), language: .enUS)
+            }
             let operations = ProjectOperationsView(model: job, refreshID: 0)
             try await render(workspace(.project(project.id), model: selected, detail: operations), appearance: theme,
                              width: width, height: 730, file: output.appending(path: "operations-" + suffix),
