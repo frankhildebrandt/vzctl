@@ -217,8 +217,8 @@ private struct VMManagement: View {
             }
         }
         .sheet(item: $confirm) { choice in
-            VMConfirmation(title: choice.button(l) + "?", message: confirmationMessage(choice),
-                           action: choice.button(l)) { perform(choice) }
+            ConfirmationSheet(id: "vm.confirm", title: choice.button(l) + "?", message: confirmationMessage(choice),
+                              action: choice.button(l)) { perform(choice) }
         }
     }
 
