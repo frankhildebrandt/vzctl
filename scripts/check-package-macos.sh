@@ -51,6 +51,9 @@ done
 cmp "$share/VERSION.json" "$tar_payload/VERSION.json"
 cmp "$share/THIRD_PARTY_LICENSES" "$tar_payload/THIRD_PARTY_LICENSES"
 cmp "$share/THIRD_PARTY_LICENSES" "$payload/Applications/vzctl.app/Contents/Resources/THIRD_PARTY_LICENSES"
+if [[ ${PACKAGE_UI:-tauri} == native ]]; then
+    python3 "$root/scripts/package-metadata.py" --check-native-notices "$root" "$payload/Applications/vzctl.app/Contents/Resources"
+fi
 diff -qr "$app" "$payload/Applications/vzctl.app"
 codesign --verify --deep --strict "$payload/Applications/vzctl.app"
 if [[ ${2:-} == --gatekeeper ]]; then

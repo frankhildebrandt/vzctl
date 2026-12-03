@@ -197,11 +197,15 @@ erfasst (Online-Prüfung, kein Stapling für tar.gz möglich).
 `scripts/third-party-licenses.py` erzeugt `THIRD_PARTY_LICENSES` aus
 `cargo metadata --locked` (Workspace und Tauri, normale + Build-Abhängigkeiten
 für `aarch64-apple-darwin`), den npm-Produktionsabhängigkeiten der UI und den
-Go-Modulen des Guest-Agents. Die native Variante ergänzt den MIT-Lizenztext
-von Yams aus dem in `Package.resolved` gepinnten Checkout und lässt den
-Tauri-Crate-Baum aus. Die npm-Liste
-enthält X6, xterm.js und dessen Fit-Addon. Es liegt im tar.gz, unter
-`/usr/local/share/vzctl/`, im DMG und in `vzctl.app/Contents/Resources/`.
+Go-Modulen des Guest-Agents. Die npm-Liste enthält X6, xterm.js und dessen Fit-Addon.
+Die native Variante führt Yams und das darin eingebettete C-Target `CYaml` (LibYAML)
+mit ihren jeweiligen MIT-Lizenztexten auf. Beta- und Produktions-App enthalten
+beide Texte auch einzeln in `Contents/Resources/`. Der LibYAML-Text stammt aus
+der von Yams übernommenen Fassung und ist in den drei nachgezogenen Upstream-Commits
+bytegleich. [LibYAML-Original](https://github.com/yaml/libyaml/blob/acd6f6f014c25e46363e718381e0b35205df2d83/License) · [Import in Yams](https://github.com/jpsim/Yams/commit/409e565756cfdf50642a59c8f4290a6961fe7f1d) · [Nachgezogene Änderungen](https://github.com/jpsim/Yams/commit/c7a3398466895c46c875966fc9da6ad11619bce6)
+
+Die erzeugte Lizenzsammlung liegt im tar.gz, unter `/usr/local/share/vzctl/`,
+im DMG und in `vzctl.app/Contents/Resources/`.
 `make check-third-party-licenses` (CI) bricht bei fehlenden Lizenzangaben oder
 Lizenzen außerhalb der Allowlist ab; `cargo deny` prüft dieselbe Allowlist
 (`deny.toml`).

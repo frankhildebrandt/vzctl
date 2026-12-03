@@ -13,6 +13,21 @@ def run(argv):
     return subprocess.run(argv, check=True, text=True, capture_output=True, timeout=10).stdout.strip()
 
 
+def check_native_notices(root, resources):
+    notices = (resources / "THIRD_PARTY_LICENSES").read_text()
+    for component in ("Yams", "LibYAML", "@antv/x6", "@xterm/xterm", "@xterm/addon-fit"):
+        if not re.search(rf"^{re.escape(component)} [^\r\n]+ — MIT — ", notices, re.MULTILINE):
+            raise ValueError(f"missing {component} notice in {resources}")
+    filename = "LibYAML-LICENSE.txt"
+    original = (root / "apps/vzctl-macos/Licenses" / filename).read_bytes()
+    bundled = resources / filename
+    if bundled.is_symlink() or not bundled.is_file() or bundled.read_bytes() != original:
+        raise ValueError(f"missing or incorrect {filename} in {resources}")
+    license_text = original.decode("utf-8").strip()
+    if not license_text or license_text not in notices:
+        raise ValueError(f"missing LibYAML license text in {resources}/THIRD_PARTY_LICENSES")
+
+
 def validate(root, tag, app, variant):
     def cargo(path):
         text = (root / path).read_text()
@@ -52,10 +67,7 @@ def validate(root, tag, app, variant):
     versions["app_build"] = info["CFBundleVersion"]
     if variant == "native":
         resources = app / "Contents/Resources"
-        notices = (resources / "THIRD_PARTY_LICENSES").read_text()
-        for component in ("Yams", "@antv/x6", "@xterm/xterm", "@xterm/addon-fit"):
-            if not re.search(rf"^{re.escape(component)} [^ ]+ — MIT — ", notices, re.MULTILINE):
-                raise ValueError(f"missing {component} notice in {app.name}")
+        check_native_notices(root, resources)
         for tool in ("graph", "terminal", "topology"):
             for extension in ("html", "js", "css"):
                 if (resources / f"NativeEmbeds/{tool}.{extension}").stat().st_size == 0:
@@ -115,8 +127,12 @@ def validate(root, tag, app, variant):
 
 if __name__ == "__main__":
     try:
-        root, tag, app, variant = sys.argv[1:]
-        print(json.dumps(validate(pathlib.Path(root), tag, pathlib.Path(app), variant), indent=2))
+        if sys.argv[1:2] == ["--check-native-notices"]:
+            root, resources = map(pathlib.Path, sys.argv[2:])
+            check_native_notices(root, resources)
+        else:
+            root, tag, app, variant = sys.argv[1:]
+            print(json.dumps(validate(pathlib.Path(root), tag, pathlib.Path(app), variant), indent=2))
     except (ValueError, OSError, KeyError, AttributeError, IndexError, subprocess.SubprocessError) as error:
         print(f"package-macos: {error}", file=sys.stderr)
         sys.exit(1)
