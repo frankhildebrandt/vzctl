@@ -1,7 +1,7 @@
 import AppKit
 import ApplicationServices
 
-private func expectLanguage(_ window: AXUIElement, _ option: String, heading: String) throws {
+func expectLanguage(_ window: AXUIElement, _ option: String, heading: String) throws {
     _ = try named(window, heading)
     let languages = try node(window, id: "settings.language")
     _ = try wait("settings.language selected segment '\(option)'") {
