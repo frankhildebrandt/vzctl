@@ -3,7 +3,58 @@ import Foundation
 import Darwin
 
 @main private enum VerifyOwnedApp {
+    static func checkStartTimeout(_ fixture: URL, ignoringTerm: Bool) throws {
+        let control = Process()
+        control.executableURL = fixture
+        control.arguments = ["--timeout-fixture"]
+        control.standardOutput = FileHandle.nullDevice
+        try control.run()
+        defer { if control.isRunning { control.terminate() }; control.waitUntilExit() }
+
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        let mode = ignoringTerm ? "--timeout-fixture-ignore-term" : "--timeout-fixture"
+        child.arguments = ["-p", "(version 1)(allow default)", fixture.path, mode]
+        let ready = Pipe()
+        child.standardOutput = ready
+        defer {
+            if child.isRunning {
+                child.terminate()
+                child.waitUntilExit()
+            }
+        }
+        let expected = URL(fileURLWithPath: "/bin/cat")
+        let start = ProcessInfo.processInfo.systemUptime
+        do {
+            let app = try OwnedLabApp.start(child, executable: expected)
+            try app.close()
+            throw LabAppError("Captured the mismatched timeout fixture")
+        } catch let error as LabAppError {
+            guard error.message == "Could not verify launched child PID \(child.processIdentifier) at \(expected.path)" else { throw error }
+        }
+
+        guard ProcessInfo.processInfo.systemUptime - start >= 3 else { throw LabAppError("Expected the capture timeout") }
+        guard !child.isRunning else { throw LabAppError("Startup timeout left its child running") }
+        guard control.isRunning else { throw LabAppError("Startup timeout stopped the control") }
+        guard child.terminationReason == .uncaughtSignal, child.terminationStatus == (ignoringTerm ? SIGKILL : SIGTERM) else {
+            throw LabAppError("Unexpected termination status for the timeout fixture: \(child.terminationStatus)")
+        }
+        let marker = ready.fileHandleForReading.readDataToEndOfFile()
+        guard String(decoding: marker, as: UTF8.self) == "\(child.processIdentifier)\n",
+              waitpid(child.processIdentifier, nil, WNOHANG) == -1, errno == ECHILD else {
+            throw LabAppError("Expected the sandbox fixture to start and its child to be reaped")
+        }
+    }
+
     static func main() throws {
+        if let mode = CommandLine.arguments.last, ["--timeout-fixture", "--timeout-fixture-ignore-term"].contains(mode) {
+            if mode == "--timeout-fixture-ignore-term" { signal(SIGTERM, SIG_IGN) }
+            print(getpid())
+            fflush(stdout)
+            Thread.sleep(forTimeInterval: 12)
+            return
+        }
+
         if CommandLine.arguments.last == "--ignore-term" {
             signal(SIGTERM, SIG_IGN)
             print("ready")
@@ -23,6 +74,10 @@ import Darwin
             Thread.sleep(forTimeInterval: 12)
             throw LabAppError("Runner did not respond to SIGTERM")
         }
+
+        let current = URL(fileURLWithPath: CommandLine.arguments[0])
+        try checkStartTimeout(current, ignoringTerm: false)
+        try checkStartTimeout(current, ignoringTerm: true)
 
         let binary = URL(fileURLWithPath: "/bin/sleep")
         func child(_ seconds: String) throws -> Process {
@@ -79,7 +134,6 @@ import Darwin
         guard failure.terminationStatus == SIGINT, existing.isRunning else { throw LabAppError("Failed assertion leaked its child") }
 
         let ignoring = Process()
-        let current = URL(fileURLWithPath: CommandLine.arguments[0])
         let ignoringLaunch = try LabLaunch(executable: current)
         ignoring.executableURL = current
         ignoring.arguments = ["--ignore-term"]
@@ -110,6 +164,6 @@ import Darwin
         interrupted.waitUntilExit()
         guard interrupted.terminationStatus == 128 + SIGTERM, kill(childPID, 0) < 0, errno == ESRCH,
               existing.isRunning else { throw LabAppError("Interrupted runner left its child alive") }
-        print("Offline cleanup passed: normal quit, failed assertion, modal SIGTERM fallback, bounded failure, runner interrupt, pre-existing PID and mismatched path.")
+        print("Offline cleanup passed: startup timeout reaped its sandbox child and preserved the control, normal quit, failed assertion, modal SIGTERM fallback, bounded failure, runner interrupt, pre-existing PID and mismatched path.")
     }
 }
