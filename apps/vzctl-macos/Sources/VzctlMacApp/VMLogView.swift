@@ -47,6 +47,8 @@ private struct LogBrowser: View {
     @State private var filter = GuestLogFilter()
     @State private var detail: GuestLogLine?
     @State private var scrollingByHand = false
+    @State private var position = ScrollPosition(idType: GuestLogLine.ID.self)
+    @State private var viewport = CGRect.zero
 
     var body: some View {
         HStack {
@@ -97,13 +99,18 @@ private struct LogBrowser: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel(line.text)
                         .accessibilityHint(l("Zeilendetails öffnen", "Open line details"))
+                        .onKeyPress(.pageUp, action: pageUp)
                     }
                 }
+                .scrollTargetLayout()
                 .font(.system(.body, design: .monospaced))
                 .padding(.horizontal, 20)
             }
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(.topLeading, for: .alignment)
+            .scrollPosition($position)
+            .focusable()
+            .onKeyPress(.pageUp, action: pageUp)
             .onScrollPhaseChange { _, phase, context in
                 let interacting = phase == .interacting || phase == .decelerating
                 if (scrollingByHand || interacting) && Self.aboveEnd(context.geometry) {
@@ -111,10 +118,13 @@ private struct LogBrowser: View {
                 }
                 scrollingByHand = interacting
             }
+            .onScrollGeometryChange(for: CGRect.self, of: \.visibleRect) { _, rect in
+                viewport = rect
+            }
             .onScrollGeometryChange(for: Bool.self, of: Self.aboveEnd) { _, aboveEnd in
                 if scrollingByHand && aboveEnd { model.pauseLogFollowing() }
             }
-            .onKeyPress(keys: [.upArrow, .pageUp, .home]) { _ in
+            .onKeyPress(keys: [.upArrow, .home]) { _ in
                 model.pauseLogFollowing()
                 return .ignored
             }
@@ -136,6 +146,13 @@ private struct LogBrowser: View {
         .sheet(item: $detail) { line in
             LogLineDetail(line: line, source: source, l: l)
         }
+    }
+
+    private func pageUp() -> KeyPress.Result {
+        guard viewport.height > 0 else { return .ignored }
+        model.pauseLogFollowing()
+        position.scrollTo(y: max(0, viewport.minY - viewport.height * 0.9))
+        return .handled
     }
 
     nonisolated private static func aboveEnd(_ geometry: ScrollGeometry) -> Bool {

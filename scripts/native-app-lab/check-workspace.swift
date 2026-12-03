@@ -214,8 +214,9 @@ private struct UI {
         }
     }
     func change(_ label: String, to value: String, in surface: AXUIElement) throws {
+        requestLabAppFocus(app, root: root)
         let item = try wait("editor field " + label) {
-            guard activeLabSurface == surface else { return nil }
+            guard activeLabSurface == surface, focusedApplicationPID() == app.processIdentifier else { return nil }
             return find(surface) { field in
                 guard attribute(field, kAXRoleAttribute) as? String == kAXTextFieldRole else { return false }
                 if attribute(field, kAXIdentifierAttribute) as? String == label || labels(field).contains(label) { return true }
@@ -223,7 +224,15 @@ private struct UI {
                 return labels(title as! AXUIElement).contains(label)
             }
         }
-        guard AXUIElementSetAttributeValue(item, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else { throw Failure(label) }
+        func focusedField() -> AXUIElement? {
+            guard let focus = attribute(root, kAXFocusedUIElementAttribute),
+                  CFGetTypeID(focus) == AXUIElementGetTypeID() else { return nil }
+            return (focus as! AXUIElement)
+        }
+        let result = AXUIElementSetAttributeValue(item, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        try ensure("Could not focus editor field \(label), AX=\(result.rawValue)") {
+            activeLabSurface == surface && focusedField() == item
+        }
         try key(0, flags: .maskCommand, in: surface)
         // The sealed image path is longer than a single keyboard event's text payload.
         var remaining = value[...]
@@ -232,8 +241,11 @@ private struct UI {
             try key(0, text: String(part), in: surface)
             remaining = remaining[part.endIndex...]
         }
-        try key(48, in: surface)
         try ensure("Could not edit " + label) { attribute(item, kAXValueAttribute) as? String == value }
+        try key(48, in: surface)
+        try ensure("Editor focus did not leave " + label) {
+            activeLabSurface == surface && focusedField() != item
+        }
     }
     func openFolder(_ url: URL?) throws {
         let panel = try press(activeControl("dashboard.open-folder", in: win)) {
@@ -504,8 +516,8 @@ private func checkSoloMount(_ ui: UI, _ lab: Lab, in management: AXUIElement) th
     let editor = try press(ui.activeControl("vm.mount", in: management)) {
         try ui.sheet(containing: "vm.editor.target", above: management)
     }
-    try ui.change("Host-Verzeichnis", to: share, in: editor)
-    try ui.change("Tag (optional)", to: "src", in: editor)
+    try ui.change("vm.editor.source", to: share, in: editor)
+    try ui.change("vm.editor.tag", to: "src", in: editor)
     try ui.change("vm.editor.target", to: "/mnt/src", in: editor)
     try ui.check("vm.editor.read-only", in: editor)
     try press(ui.activeControl("vm.editor.save", in: editor), dismissesSheet: true) {

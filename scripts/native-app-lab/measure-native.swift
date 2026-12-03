@@ -830,11 +830,14 @@ func pageUpInLogs(_ app: AXUIElement, ui: WindowUI, prefix: String) throws {
         guard let value = read(node, key), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         return (value as! AXUIElement)
     }
+    let system = AXUIElementCreateSystemWide()
     func targetWindowIsFocused() -> Bool {
-        element(app, kAXFocusedWindowAttribute).map { CFEqual($0, ui.root) } == true
+        element(system, kAXFocusedApplicationAttribute).map { CFEqual($0, app) } == true &&
+            element(app, kAXFocusedWindowAttribute).map { CFEqual($0, ui.root) } == true
     }
-    if read(app, kAXFrontmostAttribute) as? Bool != true {
-        _ = AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    if !targetWindowIsFocused(),
+       AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue) != .success {
+        _ = NSRunningApplication(processIdentifier: pid)?.activate()
     }
     _ = try waitFor("focused log window in the launched app", seconds: 4) {
         targetWindowIsFocused() ? ui.root : nil
@@ -871,7 +874,9 @@ func pageUpInLogs(_ app: AXUIElement, ui: WindowUI, prefix: String) throws {
     }
     func focusedLogControl(expected: AXUIElement? = nil) -> AXUIElement? {
         guard targetWindowIsFocused(), let focus = element(app, kAXFocusedUIElementAttribute),
-              expected.map({ CFEqual(focus, $0) }) == true || belongsToLog(focus) else { return nil }
+              expected.map({ CFEqual(focus, $0) }) == true ||
+                CFEqual(focus, logs) ||
+                (read(focus, kAXRoleAttribute) as? String == kAXButtonRole && belongsToLog(focus)) else { return nil }
         return focus
     }
     func markers(_ phase: String, before: [RenderedLogRow?]? = nil) throws -> [RenderedLogRow?] {
@@ -914,6 +919,9 @@ func pageUpInLogs(_ app: AXUIElement, ui: WindowUI, prefix: String) throws {
     }
     let before = try markers("before Page Up")
     if focusedLogControl() == nil {
+        _ = AXUIElementSetAttributeValue(logs, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    }
+    if focusedLogControl() == nil {
         guard targetWindowIsFocused(), let row = before.compactMap({ $0 }).last else {
             throw Failure("Log window lost focus before selecting a row: \(focusDiagnostic())")
         }
@@ -924,9 +932,12 @@ func pageUpInLogs(_ app: AXUIElement, ui: WindowUI, prefix: String) throws {
             throw Failure("Visible log row did not receive keyboard focus: \(focusDiagnostic())")
         }
     }
+    guard focusedLogControl() != nil else {
+        throw Failure("Lost keyboard focus before Page Up: \(focusDiagnostic())")
+    }
     down.postToPid(pid)
     up.postToPid(pid)
-    _ = try markers("after Page Up", before: before)
+    _ = try markers("after Page Up (\(focusDiagnostic()))", before: before)
 }
 
 func checkLogPause(_ app: AXUIElement, ui: WindowUI, lab: URL, language: String) throws {
