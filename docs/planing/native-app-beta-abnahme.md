@@ -1,0 +1,111 @@
+# Abnahme der integrierten macOS-Beta
+
+## Messaufbau
+
+Am 2. Dezember 2026 lief das signierte Release-Bundle auf einem MacBook Pro `MacBookPro18,1` mit Apple M1 Pro, 10 CPU-Kernen, 32 GiB RAM und macOS 27.2.1 (26B131). Für alle fünf Starts wurde dieselbe signaturgeprüfte Kopie verwendet. Die Beta lief im Vordergrund. Für dieses Zeitfenster waren keine weiteren GUI-Abnahmen eingeplant. Die anfängliche Systemlast betrug 4,35 / 6,81 / 10,67 über 1 / 5 / 15 Minuten. Der Rechner war kein exklusiver Benchmark-Host.
+
+Das private M0-Labor enthielt `edge-dmz` mit vier deklarierten VMs. Die CLI und der Supervisor waren echte Release-Binaries aus der VM-Verwaltung. Ein Gast-Publisher simulierte einen Snapshot mit 400 Zeilen und anschließend 20 nummerierte SSE-Zeilen pro Sekunde. Die Tauri-Referenz und die M1-Messung benutzten frühere CLI- und Supervisor-Builds. Projekt, Loglast, Hardware und Messpunkte sind vergleichbar. [Tauri-Referenz](native-app-referenzmessung.md) · [M1-Abnahme](native-app-m1-abnahme.md)
+
+- **Startdauer** umfasst den neuen Prozess, das Öffnen der VM-Liste vom Dashboard und eine bedienbare Zeile für `edge-dmz/host`. Dateicaches blieben warm. Die Tauri-Referenz benötigte diesen Navigationsschritt ebenfalls. Das frühere M1-Bundle startete direkt mit der Liste.
+- **Speicher** ist der physische Footprint von App und eindeutig zugeordneten WebKit-Prozessen, sobald die VM-Zeile bedienbar ist.
+- **CPU** ist die User- und Kernelzeit der UI-Prozesse während zehn Sekunden mit laufendem Logstrom, in Prozent eines CPU-Kerns. Vor und nach dem Zeitfenster wurden neue sichtbare Zeilen kontrolliert. Topologie-Editor und Terminal waren währenddessen geschlossen.
+
+| Prüfobjekt | SHA-256 |
+| --- | --- |
+| Signiertes `vzctl-macos`, Bundle-ID `dev.vzctl.ui.native-beta` | `fbff5ad1d276b760d291a4ee722a452c5b4fdf1413a46a0a4180b95adb10cab5` |
+| `vzctl` | `9ea79dad538233e5b2ec36e7fc983866167eaa9b50af5c7252a2af089f2e8848` |
+| `vz-supervisor` | `6418f87caf4517ce94025122c3e4a1f2739ad70e08669f7e8230de598c8819c1` |
+
+## Fünf Starts und Live-Loglast
+
+| Lauf | VM-Liste bedienbar | App + WebKit | CPU bei 20 Zeilen/s | WebKit-Prozesse | Sichtbare Lognummern vor/nach CPU-Fenster |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 1 | 827 ms | 45,31 MiB | 24,74 % | 0 | 436 → 610 |
+| 2 | 754 ms | 45,00 MiB | 24,58 % | 0 | 675 → 849 |
+| 3 | 727 ms | 45,09 MiB | 23,88 % | 0 | 913 → 1.090 |
+| 4 | 794 ms | 45,25 MiB | 29,50 % | 0 | 1.154 → 1.328 |
+| 5 | 805 ms | 45,27 MiB | 24,49 % | 0 | 1.395 → 1.569 |
+
+| Median aus fünf Läufen | Tauri M0 | Native M1 | Integrierte Beta | Integrierte Beta gegenüber Tauri |
+| --- | ---: | ---: | ---: | ---: |
+| VM-Liste bedienbar | 830 ms | 613 ms | **794 ms** | −4,3 % |
+| Physischer Footprint | 170,21 MiB | 37,16 MiB | **45,25 MiB** | −73,4 % |
+| CPU bei 20 Zeilen/s | 40,60 % | 26,45 % | **24,58 %** | −39,5 % |
+
+Die integrierte Beta brauchte im Median 124,96 MiB weniger physischen Speicher und 16,02 Prozentpunkte weniger CPU als Tauri. Der Startunterschied von 36 ms ist klein gegenüber der Streuung der fünf Einzelstarts. Bei Tauri gehörten drei WebKit-Prozesse zur Messinstanz. Diese Messung beschreibt den VM-/Log-Ablauf mit geschlossenem Terminal und Editor.
+
+## Wiederverbindung, Fenster und Abbau
+
+Nach den fünf Starts ergänzte der Treiber die gestoppte Fixture-VM `edge-dmz/web`. Beim Supervisor-Ausfall zeigte das bestehende Fenster den Offlinezustand. Nach weiteren vier Sekunden startete der Treiber den Supervisor neu. Ohne Bedienaktion stieg die sichtbare Lognummer von **1.631** über **1.697** auf **1.735**. Es lief genau ein Stream mit eindeutigen sichtbaren Zeilennummern. Der unabhängige VM-Inspect meldete vor und nach dem Ausfall `stopped`. Tauri hatte im Referenzlauf ein erneutes Öffnen der Quelle verlangt.
+
+Im ersten Fenster liefen die Logs von `edge-dmz/host`, im zweiten die von `edge-alt/host`. Beide Quellen lieferten unterscheidbare, fortlaufende Daten. Beim Projektwechsel im zweiten Fenster sank die Zahl der zugehörigen aktiven Streams auf 0, während das erste Fenster seinen Stream behielt. Nach Rückkehr und anschließendem Schließen des zweiten Fensters zählten die Quellen erneut **1 / 0**. Die Ausgabe im ersten Fenster lief weiter.
+
+Der vollständige Treiber endete mit Exitcode 0. Das temporäre Messlabor `/tmp/vzn-qTdxwg` und beide Supervisor-Sockets waren danach entfernt. Die separate signierte Messkopie wurde abgebaut. Sämtliche VM-Zustände in diesem Messlauf kamen aus privaten Fixtures.
+
+## Projekt-Debug und Topologie
+
+Im selben signierten Build wurde `edge-dmz` im Projekt-Debug geöffnet. Nach dem geladenen Leerzustand zeigte der Wechsel zur Topologie das Netz `10.80.1.0/24`, `Host: web` und die Verbindung `via router` im sichtbaren Ausschnitt des X6-Canvas. Dieser Wechsel gelang zweimal im selben Fenster. Projekt-YAML und Diagrammdatei waren nach beiden Durchgängen bytegleich zum Anfang. Der Test beendete seine App-Instanz und baute sein M0-Labor ab. [Fenstertest](../../scripts/native-app-lab/check-debug-topology.swift)
+
+## Demofenster und acht Shell-Tabs
+
+Am 2. Dezember 2026 bediente ein Accessibility-Treiber eine separate Kopie des signierten Release-Bundles. Das geprüfte App-Binary hatte den SHA-256-Wert `85e9825510dc9d17ea555b727114ef899ec7d86e47e096345687ee38496138cc`. Das Hauptfenster verwendete eigene REST- und TTY-Sockets unter `/private/tmp`. Ein lokaler Simulator lieferte feste Antworten. Die Prüfung benötigte keine laufende VM.
+
+1. **Demo öffnen.** „Ablage → Beispielprojekt öffnen“ bzw. „File → Open example project“ öffnete die Szene `demo`. Die Betriebsansicht zeigte vier VMs für `/demo/edge-dmz`. „Plan“ (`stack.plan`) ergab null Änderungen. „Down“ (`stack.down`) und die Bestätigung (`stack.confirm.run`) lieferten eine eigene `demo-…`-Job-ID (`stack.job-id`).
+2. **Topologie und zweiter Start.** Die Auswahl über `demo.pages` öffnete den echten Editor unter `vzctl-embed://bundle/topology.html` (`demo.topology`). Nach Schließen und erneutem Öffnen zeigte die Demo wieder den laufenden Beispiel-Stack und keine vorherige Job-ID. YAML und Diagramm im App-Bundle waren anschließend bytegleich mit den versionierten Beispieldateien. Der private HTTP-Mitschnitt enthielt nur Leseanfragen des Hauptfensters. Zwei Swift-Tests prüfen zusätzlich, dass Topologieänderungen im ersten Fenster dessen Plan verändern und ein zweites Fenster die ursprünglichen Daten behält. [Demo-Tests](../../apps/vzctl-macos/Tests/SupervisorKitTests/DemoProjectTests.swift) · [Beispielprojekt](../../examples/edge-dmz)
+3. **Acht Shells einer VM.** Im Hauptfenster öffnete der Treiber über `terminal.shell` acht Shells für `demo-lab/host`. Jede zeigte ihre eigene Kennung `SESSION-1` bis `SESSION-8` im sichtbaren xterm und besaß eine eigene TTY-Verbindung. Nach der achten Shell war der Knopf deaktiviert. „Tab schließen“ (`terminal.remove`) ließ sieben Verbindungen übrig. Eine weitere Shell zeigte `SESSION-9` und belegte den freien Platz. Beim Schließen des Fensters sank die Zahl der privaten TTY-Sockets von acht auf null. Die Grenze gilt pro Fenster und VM für deren Shell-Tabs. [TerminalDock](../../apps/vzctl-macos/Sources/VzctlMacApp/TerminalDock.swift) · [TTY-Wire-Tests](../../apps/vzctl-macos/Tests/NativeToolsKitTests/TerminalWireTests.swift)
+
+In einem separaten Fensterlauf am Integrationsstand `a96c25e` blieb die Shell-Ausgabe nach Navigation über Images, Dashboard und Projekt erhalten. Im Containerdetail (`resources.container.shell`) öffnete dieselbe Container-ID in `edge-dmz/host` und `edge-alt/host` je eine eigene Sitzung. Beide RPC-Aufrufe enthielten exakt `["docker","exec","-it","a11111111111","/bin/sh"]`. Die Rückkehr zum ersten Projekt zeigte wieder dessen Ausgabe. Der Fensterschluss beendete beide Verbindungen. Beim ersten Versuch des VM-Navigationstests fehlte eine über die Zwischenablage eingespeiste Größenabfrage. Der vollständige Wiederholungslauf bestätigte die Eingabe am privaten TTY und den Resize von 19 × 87 auf 19 × 104 Zeilen × Spalten. [AX-Treiber](../../scripts/native-app-lab/check-web-tools.swift)
+
+## Wiederholen
+
+Mit lokal gebauten Release-Binaries für CLI und Supervisor die beiden Prüfungen nacheinander vom Repository-Stamm aus starten. Für Binärdateien außerhalb der üblichen Buildpfade `VZCTL_LAB_CLI_BIN` und `VZCTL_LAB_SUPERVISOR_BIN` auf deren absolute Pfade setzen. Die grafische Sitzung und der Messtreiber benötigen Bedienungshilfe-Zugriff.
+
+```sh
+app="$PWD/apps/vzctl-macos/.build/vzctl Native Beta.app"
+scripts/native-app-lab/measure-native.sh "$app" 5
+swiftc -warnings-as-errors scripts/native-app-lab/{owned-app,check-debug-topology}.swift -o /tmp/vz-check-debug-topology
+/tmp/vz-check-debug-topology "$app"
+```
+
+## Wechsel zwischen Tauri und nativer App
+
+Zwei Fensterläufe am 2. Dezember 2026 unter macOS 27.2.1 verwendeten jeweils ein frisches M0-Labor mit dem Beispielprojekt `edge-dmz`, einem echten Supervisor und zwei separat signierten Clientprofilen. Der Messtreiber beendete nach jedem Schritt die jeweilige App regulär. Die fünf Wechsel umfassten insgesamt sechs neue App-Prozesse pro Lauf. [Fenstertest](../../scripts/native-app-lab/check-client-switch.swift)
+
+| Schritt | Beobachtung |
+| --- | --- |
+| Native Topologie speichern | Der Editor schrieb das zusätzliche Netz `10.110.0.0/24` in die Projekt-YAML. |
+| In Tauri weiterarbeiten | Der frisch geöffnete Editor zeigte dieses Netz und speicherte das zweite Netz `10.120.0.0/24`. |
+| Native Topologie erneut öffnen | Beide Netzbeschriftungen lagen im sichtbaren Canvas. Die echte CLI validierte die resultierende YAML mit Exitcode 0 und leerer Fehlerliste. |
+| Native App löst Apply aus | Die Job-ID im Fenster stimmte mit dem an Registry-ID und Pfad gebundenen `activeJob` des Supervisors überein. |
+| Tauri → native App → Tauri öffnen | Jede neue Instanz zeigte dieselbe Job-ID. Der Supervisor meldete bei jedem Wechsel 25 % und den Status `running`. |
+| Worker freigeben | Das letzte Tauri-Fenster zeigte beim beobachteten Apply den Status `failed` und die absichtlich erzeugte Diagnose „Lab-Worker unterbrochen“. Das Audit enthielt genau einen Apply-Aufruf. Die Projekt-YAML blieb während des Jobs bytegleich. |
+
+Die Job-IDs waren `ee64a09d-ef79-4ffc-a279-631e5df33820` und `15f02389-f9b6-49cb-9838-2c6858bbddb5`. Der zweite Lauf prüfte zusätzlich die Bildschirmkoordinaten der Canvas-Beschriftungen und die konkrete Anzeige `apply · running` und `apply · failed` im Tauri-Fenster. Der kontrollierte Fehler stammt aus dem isolierten Testworker. Der Worker bildete den Checkpoint über das echte Journal und die Fortschrittsausgabe ab. Nutzer-VMs waren an diesem Lauf nicht beteiligt. [Testworker](../../scripts/native-app-lab/operations-worker.swift)
+
+Die automatische Jobbeobachtung beim Rückwechsel setzt die Tauri-Übergangsversion und den aktualisierten Supervisor voraus. Älteres Tauri kann das Bindungsfeld im Debug-Status eines Projektes anzeigen. [REST-Vertrag](../specs/supervisor-rest-v1.md)
+
+Zum Wiederholen die Tauri-App mit der separaten Bundle-ID bauen und ihre Signatur prüfen. Auf dem verwendeten Xcode 27 wurde beim Rust-Releasebuild `CARGO_PROFILE_RELEASE_STRIP=none` gesetzt. Der Treiber erstellt selbst eine native Kopie mit einer neuen Profilkennung und räumt das Labor nach dem Lauf auf. [Startskript](../../scripts/native-app-lab/check-client-switch.sh)
+
+```sh
+(cd apps/vzctl-ui && CARGO_PROFILE_RELEASE_STRIP=none npm run tauri -- build --bundles app \
+  --config '{"identifier":"dev.vzctl.ui.switchtest","productName":"vzctl Switchtest"}')
+tauri="$PWD/apps/vzctl-ui/src-tauri/target/release/bundle/macos/vzctl Switchtest.app"
+codesign --verify --deep --strict "$tauri" || codesign --force --sign - --timestamp=none "$tauri"
+scripts/native-app-lab/check-client-switch.sh "$PWD/apps/vzctl-macos/.build/vzctl Native Beta.app" "$tauri"
+```
+
+## Doctor, OIDC, Projekt-Debug und Fehlerhistorie
+
+Am 2. Dezember 2026 unter macOS 27.2.1 bediente der Accessibility-Treiber zwei Fenster einer signierten Release-Kopie mit eigenem App-Profil. Der Treiber legte zwei temporäre Projekte an. Ein lokaler Unix-Socket lieferte kontrollierte Supervisor-Antworten für Doctor, PostgreSQL, MySQL und NATS. Host-Dienste, Schlüsselbund und Datenbanken des Nutzers blieben unberührt. [Fenstertest](../../scripts/native-app-lab/verify-diagnostics.swift) · [Antworten und Aufrufzähler](../../scripts/native-app-lab/diagnostics-fixture.swift)
+
+| Bedienung im Fenster | Geprüftes Ergebnis |
+| --- | --- |
+| Doctor | Der erste Bind-Installationsversuch zeigte einen simulierten Abbruch des Admin-Dialogs. Der zweite gelang. CA initialisieren, CA vertrauen und Edge neu starten lösten jeweils genau einen Aufruf aus. Der aktualisierte Bericht zeigte drei erfolgreiche Checks, null Warnungen und null Fehler. |
+| Host-OIDC | Der Treiber speicherte Issuer, Client-ID und ein synthetisches Secret. Beim erneuten Öffnen der Einstellungen waren Client-ID und der Hinweis auf das gespeicherte Secret sichtbar. Der Inhalt lag nur unter `config/oidc/client-secret` mit Modus `0600`. |
+| Stack-OIDC | Das Fenster speicherte den Override in `hypernetwork.config.yaml` und das synthetische Secret separat unter `projects/fixture/oidc/uplink-secret` mit Modus `0600`. Nach erneuter Navigation erschienen Client-ID und Secret-Hinweis wieder. Abbrechen ließ die gespeicherte YAML unverändert. Nach bestätigtem Entfernen entsprach sie einschließlich Kommentar und Nachbarfeldern wieder dem Original. Die YAML des zweiten Projekts, die Host-Konfiguration und beide Secret-Dateien blieben erhalten. |
+| SQL und NATS | PostgreSQL und MySQL lieferten je eine sichtbare Ergebniszeile für `SELECT 1` mit `maxRows=100` aus den Quellen `pg-read` und `mysql-read`. Die Quelle `nats/main` lieferte die Streamliste, eine Nachricht zu `orders.fixture` und einen Wert für Bucket `sessions`, Key `one`. Sämtliche Debug-Aufrufe gehörten zum ausgewählten Projekt `fixture`. |
+| Fehlerhistorie | Ein zweiter PostgreSQL-Aufruf lieferte HTTP 400 mit einem synthetischen Passwort in der Fehlermeldung. „Eintrag kopieren“ enthielt die Operation und den HTTP-Status. „Alle kopieren“ enthielt zusätzlich den abgebrochenen Bind-Versuch. Beide Kopien bestanden die Prüfung auf Redaktion. Nach Abbruch des Leerens blieb der Eintrag sichtbar, nach Bestätigung erschien die leere Ansicht. |
+
+**Speichervertrag beim Clientwechsel.** Tauri schreibt ein neu eingegebenes Projekt-Secret über `PUT /v1/projects/{project}/oidc/secret`. Die Route ersetzt die Secret-Datei atomar, setzt danach per `chmod` den Modus und wertet dessen Rückgabewert nicht aus. Die native App schreibt denselben Pfad direkt. Sie legt die neue Secret-Datei bereits mit Modus `0600` an, sperrt die Änderung und stellt bei fehlgeschlagenem YAML-Commit den vorherigen Secret-Zustand wieder her. Beim Entfernen des YAML-Overrides bleibt ein früher gespeichertes Secret in beiden Clients erhalten. Für diese Aktion gibt es keinen DELETE-Endpunkt. [Supervisor-Route](../../daemon/Sources/VzSupervisor/RestRouter+Resources.swift) · [Native OIDC-Konfiguration](../../apps/vzctl-macos/Sources/SupervisorKit/UplinkSettings.swift) · [Dateisperre und Rollback](../../apps/vzctl-macos/Sources/SupervisorKit/ScopedFiles.swift)
+
+Zum Wiederholen das integrierte Release-Bundle lokal bauen und im Repository-Stamm `scripts/native-app-lab/verify-diagnostics.sh` ausführen. Die grafische Sitzung braucht Bedienungshilfe-Zugriff. Das Skript prüft die Signatur, signiert eine Kopie mit neuer Profilkennung und entfernt nach dem Test das private Labor. [Startskript](../../scripts/native-app-lab/verify-diagnostics.sh)

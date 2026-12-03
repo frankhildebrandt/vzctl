@@ -1348,7 +1348,7 @@ pub(super) fn json_path_key(base: &str, key: &str) -> String {
 }
 
 impl ValidationIssue {
-    pub(super) fn new(
+    pub(crate) fn new(
         path: impl Into<String>,
         message: impl Into<String>,
         kind: &'static str,

@@ -4,10 +4,6 @@ import Observation
 public enum ProjectWindowState: Equatable, Sendable {
     case idle, loading, ready
     case offline(String), failed(String)
-
-    fileprivate init(error: any Error) {
-        self = SupervisorClient.isTransient(error) ? .offline(error.localizedDescription) : .failed(error.localizedDescription)
-    }
 }
 
 @MainActor @Observable
@@ -20,16 +16,23 @@ public final class ProjectWindowModel {
     public private(set) var sources: [GuestLogSource] = []
     public private(set) var selectedSource: String?
     public private(set) var lines: [GuestLogLine] = []
+    public private(set) var history: [GuestLogLine]?
+    public private(set) var historyState: ProjectWindowState = .idle
     public private(set) var inventoryState: ProjectWindowState = .idle
     public private(set) var detailState: ProjectWindowState = .idle
     public private(set) var logState: ProjectWindowState = .idle
+
+    public var reportFailure: ((DiagnosticOperation, DiagnosticIssue) -> Void)?
 
     private let api: any ProjectAPI
     private let pollInterval: Duration
     private let retryInterval: Duration
     @ObservationIgnored private var active = false
+    @ObservationIgnored private var loadsVMs = true
     @ObservationIgnored private var inventoryTask: Task<Void, Never>?
     @ObservationIgnored private var detailTask: Task<Void, Never>?
+    private var exhaustedCursor: GuestLogLine.ID?
+    @ObservationIgnored private var historyTask: Task<Void, Never>?
     @ObservationIgnored private var logTask: Task<Void, Never>?
     @ObservationIgnored private var streamID = UUID()
     @ObservationIgnored private var preferredSource: String?
@@ -45,9 +48,10 @@ public final class ProjectWindowModel {
         self.retryInterval = retryInterval
     }
 
-    public func start() {
+    public func start(loadVMs: Bool = true) {
         guard !active else { return }
         active = true
+        loadsVMs = loadVMs
         refresh()
     }
 
@@ -68,7 +72,9 @@ public final class ProjectWindowModel {
         }
     }
 
-    public func openProject(folder: URL) {
+    public func openProject(folder: URL, loadVMs: Bool = true,
+                            onOpen: ((SupervisorProject) -> Void)? = nil,
+                            onError: ((any Error) -> Void)? = nil) {
         guard active else { return }
         inventoryTask?.cancel()
         clearVMSelection()
@@ -79,17 +85,25 @@ public final class ProjectWindowModel {
                 // actions invoke it, including after an ambiguous interruption.
                 let project = try await api.openProject(folder: folder)
                 try Task.checkCancellation()
-                self?.selectProject(project)
+                if let onOpen {
+                    // A dirty editor can decline the switch after registration.
+                    self?.loadInventory()
+                    onOpen(project)
+                } else {
+                    self?.selectProject(project, loadVMs: loadVMs)
+                }
             } catch {
                 guard !Task.isCancelled else { return }
-                self?.inventoryState = ProjectWindowState(error: error)
+                self?.failure(error, operation: .openProject, state: \.inventoryState)
+                onError?(error)
             }
         }
     }
 
-    public func selectProject(_ project: SupervisorProject?) {
+    public func selectProject(_ project: SupervisorProject?, loadVMs: Bool = true) {
         guard active else { return }
         clearVMSelection()
+        loadsVMs = loadVMs
         selectedProject = project
         vms = []
         loadInventory()
@@ -109,6 +123,56 @@ public final class ProjectWindowModel {
         setSource(name)
     }
 
+    public var displayedLines: [GuestLogLine] { history ?? lines }
+
+    public var supportsLogHistory: Bool {
+        sources.first { $0.name == selectedSource }?.kind == .iwatch
+    }
+
+    public var canLoadOlder: Bool {
+        guard supportsLogHistory, logState == .ready, historyState != .loading,
+              let first = displayedLines.first, let index = first.index else { return false }
+        return index > 0 && first.id != exhaustedCursor
+    }
+
+    public func loadOlder() {
+        let window = displayedLines
+        guard canLoadOlder, let vmID = selectedVMID, let source = selectedSource,
+              let first = window.first, let before = first.index else { return }
+        historyState = .loading
+        historyTask = Task { [weak self, api] in
+            do {
+                let page = try await api.olderLogLines(vmID: vmID, source: source, before: before)
+                try Task.checkCancellation()
+                guard let self else { return }
+                // Publishers may ignore the cursor, overlap pages or restart their index.
+                var seen = Set(window.map(\.id))
+                let older = page.filter { line in
+                    guard line.session == first.session, let index = line.index, index >= 0, index < before
+                    else { return false }
+                    return seen.insert(line.id).inserted
+                }
+                if older.isEmpty {
+                    exhaustedCursor = first.id
+                } else {
+                    history = Array((older.suffix(100) + window).prefix(400))
+                }
+                historyState = .ready
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.failure(error, operation: .liveLogs, state: \.historyState)
+            }
+        }
+    }
+
+    public func returnToLive() {
+        historyTask?.cancel()
+        historyTask = nil
+        history = nil
+        exhaustedCursor = nil
+        historyState = .idle
+    }
+
     private func clearVMSelection() {
         detailTask?.cancel()
         detailTask = nil
@@ -124,22 +188,24 @@ public final class ProjectWindowModel {
     private func loadInventory() {
         inventoryTask?.cancel()
         inventoryState = .loading
-        inventoryTask = Task { [weak self, api, selectedProject, pollInterval, retryInterval] in
+        inventoryTask = Task { [weak self, api, selectedProject, loadsVMs, pollInterval, retryInterval] in
             while !Task.isCancelled {
                 var interval = pollInterval
                 do {
                     async let registry = api.listProjects()
-                    let rows = try await api.listVMs(project: selectedProject)
-                    try Task.checkCancellation()
-                    guard self != nil else { return }
-                    self?.vms = rows
-                    self?.inventoryState = .ready
+                    if loadsVMs {
+                        let rows = try await api.listVMs(project: selectedProject)
+                        try Task.checkCancellation()
+                        self?.vms = rows
+                    }
                     let entries = try await registry
                     try Task.checkCancellation()
+                    guard self != nil else { return }
                     self?.projects = entries
+                    self?.inventoryState = .ready
                 } catch {
                     guard !Task.isCancelled, self != nil else { return }
-                    self?.inventoryState = ProjectWindowState(error: error)
+                    self?.failure(error, operation: .inventory, state: \.inventoryState)
                     if SupervisorClient.isTransient(error) { interval = retryInterval }
                 }
                 do { try await Task.sleep(for: interval) } catch { return }
@@ -165,14 +231,18 @@ public final class ProjectWindowModel {
                     self?.inspection = latest
                     // A stopped or missing guest is a normal inventory entry.
                     // Probe guest services only on a running VM.
-                    let available = latest.vm.present && latest.vm.state == "running"
+                    let published = latest.supports("guest_publish")
                         ? try await api.logSources(vmID: id) : []
                     try Task.checkCancellation()
                     self?.detailState = .ready
-                    self?.reconcileSources(available)
+                    let journals = latest.supports("systemd") ? latest.journalUnits : []
+                    let publishedNames = Set(published.map(\.name))
+                    let builtins = Set(journals).subtracting(publishedNames)
+                    let available = published + builtins.map { GuestLogSource(name: $0, kind: .journald) }
+                    self?.reconcileSources(available.sorted { $0.name < $1.name })
                 } catch {
                     guard !Task.isCancelled, self != nil else { return }
-                    self?.detailState = ProjectWindowState(error: error)
+                    self?.failure(error, operation: .inspection, state: \.detailState)
                     if SupervisorClient.isTransient(error) { interval = retryInterval }
                 }
                 do { try await Task.sleep(for: interval) } catch { return }
@@ -181,8 +251,12 @@ public final class ProjectWindowModel {
     }
 
     private func reconcileSources(_ available: [GuestLogSource]) {
-        sources = available
         let current = preferredSource ?? selectedSource
+        if let old = sources.first(where: { $0.name == selectedSource }),
+           let new = available.first(where: { $0.name == old.name }), old.kind != new.kind {
+            endStream()
+        }
+        sources = available
         if let current, available.contains(where: { $0.name == current }) {
             setSource(current)
         } else {
@@ -191,6 +265,7 @@ public final class ProjectWindowModel {
     }
 
     private func endStream() {
+        returnToLive()
         streamID = UUID()
         logTask?.cancel()
         logTask = nil
@@ -220,7 +295,7 @@ public final class ProjectWindowModel {
                     throw SupervisorProtocolError.streamClosed
                 } catch {
                     guard !Task.isCancelled, let model = self, model.streamID == generation else { return }
-                    model.logState = ProjectWindowState(error: error)
+                    model.failure(error, operation: .liveLogs, state: \.logState)
                     if !SupervisorClient.isTransient(error) {
                         // Discovery will recheck the selected publisher on the
                         // next detail refresh (it may be republishing after boot).
@@ -235,12 +310,21 @@ public final class ProjectWindowModel {
 
     private func disconnected(_ error: any Error, generation: UUID) {
         guard streamID == generation, !Task.isCancelled else { return }
-        logState = ProjectWindowState(error: error)
+        failure(error, operation: .liveLogs, state: \.logState)
+    }
+
+    private func failure(_ error: any Error, operation: DiagnosticOperation,
+                         state: ReferenceWritableKeyPath<ProjectWindowModel, ProjectWindowState>) {
+        let issue = DiagnosticIssue(error)
+        let next: ProjectWindowState = SupervisorClient.isTransient(error) ? .offline(issue.reason) : .failed(issue.reason)
+        if self[keyPath: state] != next { reportFailure?(operation, issue) }
+        self[keyPath: state] = next
     }
 
     private func receive(snapshot: [GuestLogLine], generation: UUID) throws {
         try Task.checkCancellation()
         guard streamID == generation else { throw CancellationError() }
+        returnToLive()
         var seen = Set<GuestLogLine.ID>()
         lines = Array(snapshot.filter { seen.insert($0.id).inserted }.suffix(400))
         logState = .ready

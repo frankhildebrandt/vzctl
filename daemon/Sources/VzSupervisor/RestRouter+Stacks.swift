@@ -38,6 +38,8 @@ extension RestRouter {
 
         if rest.count == 3 {
             switch (rest[2], method) {
+            case ("vm-config", "GET"):
+                return try workerJSON(["stack", "vm", "config", "-C", stack.path, "--format", "json"])
             case ("config", "GET"):
                 let text = try RestStackStore.readText(at: RestStackStore.configURL(for: stack.path))
                 return RestHTTPResponse.text(200, text, contentType: "text/yaml; charset=utf-8")
@@ -57,30 +59,34 @@ extension RestRouter {
             case ("diff", "GET"):
                 return try workerJSON(["diff", "-C", stack.path, "--format", "json"])
             case ("status", "GET"):
-                return try RestHTTPResponse.jsonValue(
-                    200,
-                    try statusCache.get(
-                        path: stack.path,
-                        config: try? Data(contentsOf: RestStackStore.configURL(for: stack.path))
-                    ) {
-                        try RestStatusBundle.build(
-                            path: stack.path, jobs: jobs,
-                            rpcVMs: { try self.rpcResult("vm.list") },
-                            inspectStack: { try self.database.stackState(stackID: $0) }
-                        )
-                    }
-                )
+                let cached = try statusCache.get(
+                    path: stack.path, config: try? Data(contentsOf: RestStackStore.configURL(for: stack.path))
+                ) {
+                    try RestStatusBundle.build(path: stack.path, jobs: jobs, rpcVMs: { try self.rpcResult("vm.list") },
+                                               inspectStack: { try self.database.stackState(stackID: $0) })
+                }
+                guard case var .object(bundle) = cached else { throw RestRouteError(500, .internalError, "invalid stack status") }
+                // The CLI snapshot is cached. Job admission and completion must be visible immediately.
+                bundle["activeJob"] = jobs.activeStackJob(projectID: stack.id, path: stack.path)
+                return try RestHTTPResponse.jsonValue(200, .object(bundle))
             case ("up", "POST"):
-                return try startStackJob(kind: "up", path: stack.path, body: request.body)
+                return try startStackJob(kind: "up", stack: stack, body: request.body)
             case ("apply", "POST"):
-                return try startStackJob(kind: "apply", path: stack.path, body: request.body)
+                return try startStackJob(kind: "apply", stack: stack, body: request.body)
             case ("down", "POST"):
-                return try startStackJob(kind: "down", path: stack.path, body: request.body)
+                return try startStackJob(kind: "down", stack: stack, body: request.body)
             default:
                 break
             }
         }
 
+        if rest.count == 4, rest[2] == "vm-config", method == "PATCH" {
+            let id = rest[3]
+            guard id.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._-]{0,62}\/[A-Za-z0-9][A-Za-z0-9._-]{0,62}/) != nil else {
+                throw RestRouteError(400, .badRequest, "expected project/vm")
+            }
+            return try workerJSON(["stack", "vm", "edit", id, "-C", stack.path, "--format", "json"], stdin: request.body)
+        }
         if rest.count >= 4, rest[2] == "debug" {
             return try routeStackDebug(
                 stackPath: stack.path,
@@ -258,20 +264,22 @@ extension RestRouter {
         return try RestHTTPResponse.jsonValue(201, record.json)
     }
 
-    func startStackJob(kind: String, path: String, body: Data) throws -> RestHTTPResponse {
+    func startStackJob(kind: String, stack: StackRegistryRecord, body: Data) throws -> RestHTTPResponse {
         let obj = (try? JSONDecoder().decode(JSONValue.self, from: body)).flatMap { value -> [String: JSONValue]? in
             if case let .object(o) = value { return o }
             return nil
         } ?? [:]
-        var args = [kind, "-C", path, "--format", "json", "--progress", "plain"]
+        var args = [kind, "-C", stack.path, "--format", "json", "--progress", "plain"]
+        var operation = kind
         if kind == "down" {
-            if optionalBool(obj["purge"]) == true { args.append("--purge") }
+            if optionalBool(obj["purge"]) == true { args.append("--purge"); operation = "purge" }
         } else {
             if optionalBool(obj["force"]) == true { args.append("--force") }
-            if optionalBool(obj["resume"]) == true { args.append("--resume") }
-            if optionalBool(obj["abort"]) == true { args.append("--abort") }
+            if optionalBool(obj["resume"]) == true { args.append("--resume"); operation = "resume" }
+            if optionalBool(obj["abort"]) == true { args.append("--abort"); operation = "abort" }
         }
-        let jobId = try jobs.start(kind: "stack.\(kind)", arguments: args)
+        let scope = RestStackJobScope(projectID: stack.id, projectPath: stack.path, operation: operation)
+        let jobId = try jobs.start(kind: "stack.\(kind)", arguments: args, stack: scope)
         return try RestHTTPResponse.jsonValue(202, .object(["jobId": .string(jobId)]))
     }
 }

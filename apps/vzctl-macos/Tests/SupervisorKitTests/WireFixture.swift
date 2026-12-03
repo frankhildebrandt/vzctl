@@ -83,7 +83,9 @@ final class WireFixture: Sendable {
             guard let self else { return }
             let client = accept(fd, nil, nil)
             guard client >= 0 else { return }
-            DispatchQueue.global().async {
+            // The clients block GCD workers in curl_multi_poll. Serve accepted
+            // sockets independently so parallel tests can always make progress.
+            Thread.detachNewThread {
                 defer { Darwin.close(client) }
                 self.serve(client)
             }
@@ -109,8 +111,6 @@ final class WireFixture: Sendable {
     }
 
     private func serve(_ fd: Int32) {
-        var sigpipe: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &sigpipe, socklen_t(MemoryLayout.size(ofValue: sigpipe)))
         var timeout = timeval(tv_sec: 4, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout.size(ofValue: timeout)))
         guard let request = Self.readRequest(fd) else { return }
@@ -124,7 +124,8 @@ final class WireFixture: Sendable {
             let sent = part.withUnsafeBytes { bytes in
                 var offset = 0
                 while offset < bytes.count {
-                    let n = send(fd, bytes.baseAddress!.advanced(by: offset), bytes.count - offset, 0)
+                    // A cancelled peer can already be gone before serve() starts.
+                    let n = send(fd, bytes.baseAddress!.advanced(by: offset), bytes.count - offset, MSG_NOSIGNAL)
                     guard n > 0 else { return false }
                     offset += n
                 }

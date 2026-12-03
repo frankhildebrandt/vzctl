@@ -1,4 +1,4 @@
-// Build with swiftc measure-native.swift -o measure. Intended for a logged-in macOS session.
+// Built by measure-native.sh. Intended for a logged-in macOS session.
 import AppKit
 import ApplicationServices
 import Darwin
@@ -78,16 +78,19 @@ func appGroup(_ appPID: pid_t) throws -> Set<pid_t> {
     return group
 }
 
-func launch(_ url: URL, state: String) async throws -> NSRunningApplication {
+func launch(_ url: URL, state: String, language: String?) async throws -> (NSRunningApplication, OwnedLabApp) {
     let configuration = NSWorkspace.OpenConfiguration()
     configuration.createsNewApplicationInstance = true
     configuration.activates = true
     configuration.arguments = ["-ApplePersistenceIgnoreState", "YES", "-NSQuitAlwaysKeepsWindows", "NO"]
+    if let language {
+        configuration.arguments += ["-AppleLanguages", "(\(language))", "-AppleLocale", language == "de" ? "de_DE" : "en_US"]
+    }
     configuration.environment = [
         "VZCTL_STATE_DIR": state,
         "VZCTL_API_LISTEN": "unix:\(state)/api.sock",
     ]
-    return try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+    return try await OwnedLabApp.open(url, configuration: configuration)
 }
 
 func command(_ executable: URL, _ args: [String]) throws -> Data {
@@ -128,9 +131,10 @@ struct WindowUI {
     }
 
     func press(_ identifier: String) throws {
-        let node = try control(identifier)
-        guard read(node, kAXEnabledAttribute) as? Bool != false else {
-            throw Failure("Disabled control: " + identifier)
+        let node = try waitFor("enabled " + identifier) {
+            find(in: root) {
+                read($0, kAXIdentifierAttribute) as? String == identifier && read($0, kAXEnabledAttribute) as? Bool != false
+            }
         }
         let pressed = AXUIElementPerformAction(node, kAXPressAction as CFString)
         if pressed != .success {
@@ -142,6 +146,7 @@ struct WindowUI {
 
     func chooseProject(_ project: String) throws {
         try press("workspace.project." + project)
+        try press("workspace.project-vms")
         _ = try control("workspace.vm-list")
     }
 
@@ -282,19 +287,358 @@ func checkWindows(_ app: AXUIElement, instance: NSRunningApplication, first: Win
     print("windows,independent=2,after-switch=1/0,after-close=1/0,first-stream=live")
 }
 
-func run(app: URL, lab: URL, tool: URL, mode: String, number: Int) async throws {
+/// Drive only the new instance launched with the marked M0 state.
+func checkOperations(_ ui: WindowUI, lab: URL) throws {
+    func visible(_ text: String) throws {
+        _ = try waitFor(text) {
+            find(in: ui.root) { node in
+                [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute].contains {
+                    (read(node, $0) as? String)?.contains(text) == true
+                }
+            }
+        }
+    }
+    func enabled(_ control: String) throws -> Bool {
+        read(try ui.control(control), kAXEnabledAttribute) as? Bool == true
+    }
+    func pressEnabled(_ identifier: String) throws {
+        _ = try waitFor(identifier + " enabled") {
+            find(in: ui.root) { node in
+                read(node, kAXIdentifierAttribute) as? String == identifier && read(node, kAXEnabledAttribute) as? Bool == true
+            }
+        }
+        try ui.press(identifier)
+    }
+    func confirm(_ control: String) throws {
+        try pressEnabled(control)
+        try ui.press("stack.confirm.run")
+    }
+    func jobLabel() throws -> String {
+        let node = try ui.control("stack.job-id")
+        guard let value = read(node, kAXValueAttribute) as? String,
+              value.hasPrefix("Job-ID · "), UUID(uuidString: String(value.dropFirst("Job-ID · ".count))) != nil else {
+            throw Failure("Expected visible supervisor job ID")
+        }
+        return value
+    }
+    let project = "workspace.project.edge-dmz"
+    try ui.press(project)
+    _ = try ui.control("stack.ingress.web.svc.edge-dmz.vz.test")
+    _ = try ui.control("stack.ingress.web.localhost")
+    try visible("Gestoppt")
+    try visible("Gastprüfungen pausiert")
+    try ui.press("stack.plan")
+    try visible("1 Änderung")
+    try ui.press("stack.diff")
+    try visible("VM is stopped")
+    try ui.press("stack.purge")
+    try visible("down --purge")
+    try ui.press("stack.confirm.cancel")
+    try confirm("stack.apply")
+    try visible("Lab-Worker gestartet")
+    let before = try jobLabel()
+    let jobID = String(before.dropFirst("Job-ID · ".count))
+    let snapshot = try command(URL(fileURLWithPath: "/usr/bin/curl"), [
+        "-q", "--noproxy", "*", "--unix-socket", lab.appendingPathComponent("state/api.sock").path,
+        "--max-time", "3", "-fsS", "http://localhost/v1/jobs/" + jobID,
+    ])
+    struct Job: Decodable {
+        struct Progress: Decodable { let percent: Int }
+        let jobId, status: String
+        let progress: Progress
+    }
+    let job = try JSONDecoder().decode(Job.self, from: snapshot)
+    guard job.jobId == jobID, job.status == "running", job.progress.percent == 25 else {
+        throw Failure("Displayed job does not match running supervisor job at checkpoint")
+    }
+    try ui.press("workspace.dashboard")
+    _ = try ui.control("dashboard.create")
+    try ui.press(project)
+    guard try jobLabel() == before, try !enabled("stack.apply") else { throw Failure("Lost or duplicated active job") }
+    try visible("Lab-Phase")
+    try Data().write(to: lab.appendingPathComponent("release-worker"))
+    try visible("Lab-Worker unterbrochen")
+    try visible("Labordienst in fixture ist eingeschränkt")
+    try visible("Lease belegt")
+    guard try !enabled("stack.resume"), try !enabled("stack.abort") else { throw Failure("Lease did not block recovery") }
+    // Expire only this fixture's lease, instead of waiting five minutes.
+    _ = try command(URL(fileURLWithPath: "/usr/bin/sqlite3"), [
+        lab.appendingPathComponent("state/state.sqlite").path,
+        "UPDATE locks SET expires_at='2000-01-01T00:00:00Z' WHERE stack_id='edge-dmz:lab';",
+    ])
+    try visible("Lease abgelaufen")
+    try confirm("stack.resume")
+    try visible("desired config changed")
+    try pressEnabled("stack.abort")
+    try ui.press("stack.confirm.cancel")
+    try confirm("stack.abort")
+    try visible("Abgeschlossen")
+    try visible("Kein offener Vorgang")
+    try ui.press("workspace.dashboard")
+    try ui.press("dashboard.create")
+    var pid: pid_t = 0
+    guard AXUIElementGetPid(ui.root, &pid) == .success else { throw Failure("Missing application PID") }
+    func key(_ code: CGKeyCode, text: String? = nil) {
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+            if let text { event?.keyboardSetUnicodeString(stringLength: text.utf16.count, unicodeString: Array(text.utf16)) }
+            event?.postToPid(pid)
+        }
+    }
+    func enter(_ value: String, in identifier: String) throws {
+        let field = try ui.control(identifier)
+        guard AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else {
+            throw Failure("Could not focus " + identifier)
+        }
+        key(0, text: value)
+        key(48)
+    }
+    try enter("native-created", in: "project.name")
+    try enter(lab.appendingPathComponent("project").path, in: "project.parent")
+    let config = lab.appendingPathComponent("project/native-created/hypernetwork.config.yaml")
+    try visible(config.path)
+    try pressEnabled("project.create")
+    _ = try ui.control("stack.apply")
+    try visible(config.deletingLastPathComponent().path)
+    guard try String(contentsOf: config, encoding: .utf8).contains("project: \"native-created\"") else {
+        throw Failure("Missing native project scaffold")
+    }
+    let calls = try String(contentsOf: lab.appendingPathComponent("calls"), encoding: .utf8)
+    guard !FileManager.default.fileExists(atPath: lab.appendingPathComponent("unexpected-call").path),
+          calls == "apply\nresume\nabort\n" else { throw Failure("Unexpected worker calls: " + calls) }
+    print("operations,\(before),same-after-navigation=true,progress=25%,worker-calls=apply/resume/abort,lease=blocked/expired,journal=aborted,health=stopped/degraded,created=native-created")
+}
+
+// Drive the shipped views through Accessibility and verify their effects with
+// the independent REST reader. The M0 supervisor can only write inside the lab.
+func management(_ ui: WindowUI, lab: URL) throws {
+    func get(_ route: String) throws -> [String: Any] {
+        let data = try command(URL(fileURLWithPath: "/usr/bin/curl"), [
+            "-q", "--noproxy", "*", "--unix-socket", lab.appendingPathComponent("state/api.sock").path,
+            "-fsS", "--max-time", "5", "http://localhost" + route
+        ])
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["status"] as? String != "fail" else { throw Failure("Failed lab read: " + route) }
+        return json
+    }
+    func config(_ project: String) throws -> [String: [String: Any]] {
+        try get("/v1/stacks/" + project + "/vm-config")["vms"] as? [String: [String: Any]] ?? [:]
+    }
+    func waitUntil(_ name: String, _ condition: () throws -> Bool) throws {
+        let deadline = Date().addingTimeInterval(10)
+        repeat {
+            if try condition() { return }
+            Thread.sleep(forTimeInterval: 0.1)
+        } while Date() < deadline
+        throw Failure("State timeout: " + name)
+    }
+    var appPID: pid_t = 0
+    guard AXUIElementGetPid(ui.root, &appPID) == .success else { throw Failure("Missing application PID") }
+    let app = AXUIElementCreateApplication(appPID)
+    func modalRoot() -> AXUIElement {
+        let focused = read(app, kAXFocusedWindowAttribute) as! AXUIElement?
+        var root = focused ?? ui.root
+        while let sheet = (read(root, "AXSheets") as? [AXUIElement])?.last { root = sheet }
+        return root
+    }
+    func pressTitle(_ title: String) throws {
+        let node: AXUIElement
+        do {
+            node = try waitFor(title, seconds: 8) {
+                find(in: modalRoot()) { node in
+                    (read(node, kAXTitleAttribute) as? String == title || read(node, kAXDescriptionAttribute) as? String == title)
+                    && read(node, kAXEnabledAttribute) as? Bool != false
+                    && ["AXButton", "AXRadioButton", "AXCheckBox"].contains(read(node, kAXRoleAttribute) as? String ?? "")
+                }
+            }
+        } catch {
+            var controls: [String] = []
+            _ = find(in: app) { element in
+                if let role = read(element, kAXRoleAttribute) as? String, ["AXButton","AXWindow","AXSheet","AXRadioButton"].contains(role) {
+                    let name = (read(element, kAXTitleAttribute) as? String) ?? (read(element, kAXDescriptionAttribute) as? String) ?? "?"
+                    controls.append(name)
+                }
+                return false
+            }
+            throw Failure("Missing " + title + " in lab window. Controls: " + controls.joined(separator: ", "))
+        }
+        guard AXUIElementPerformAction(node, kAXPressAction as CFString) == .success else { throw Failure(title) }
+        Thread.sleep(forTimeInterval: 0.3)
+    }
+    func setField(_ key: String, _ value: String) throws {
+        let node = try ui.control(key)
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(node, &pid) == .success,
+              AXUIElementSetAttributeValue(node, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
+        else { throw Failure("Cannot focus " + key) }
+        func sendKey(_ code: CGKeyCode, flags: CGEventFlags = [], text: String? = nil) {
+            for down in [true, false] {
+                let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+                event?.flags = flags
+                if let text {
+                    let characters = Array(text.utf16)
+                    event?.keyboardSetUnicodeString(stringLength: characters.count, unicodeString: characters)
+                }
+                event?.postToPid(pid)
+            }
+        }
+        sendKey(0, flags: .maskCommand)
+        sendKey(0, text: value)
+        sendKey(48) // Commit the edit by moving focus to the next control.
+        try waitUntil("edit " + key) { read(node, kAXValueAttribute) as? String == value }
+    }
+
+    try ui.chooseProject("edge-dmz")
+    try ui.press("vm.create")
+    try setField("vm.editor.name", "native-test")
+    try ui.press("vm.editor.save")
+    try waitUntil("declared create") { try config("edge-dmz")["native-test"] != nil }
+    try ui.press("workspace.vm.edge-dmz/native-test")
+    try ui.press("vm.manage")
+    try ui.press("vm.replace")
+    try ui.press("vm.editor.save")
+    try ui.press("vm.confirm.cancel")
+    try ui.press("vm.editor.cancel")
+    try ui.press("vm.replace")
+    try setField("vm.editor.cpus", "5")
+    try ui.press("vm.editor.save")
+    try ui.press("vm.confirm.accept")
+    try waitUntil("declared replacement") { try config("edge-dmz")["native-test"]?["cpus"] as? Int == 5 }
+    try ui.press("vm.delete")
+    try ui.press("vm.confirm.cancel")
+    guard try config("edge-dmz")["native-test"] != nil else { throw Failure("Cancelled delete mutated YAML") }
+    try ui.press("vm.delete")
+    try ui.press("vm.confirm.accept")
+    try waitUntil("declared delete") { try config("edge-dmz")["native-test"] == nil }
+
+    for (project, count) in [("edge-dmz", "3"), ("edge-alt", "4")] {
+        try ui.chooseProject(project)
+        try ui.press("workspace.vm." + project + "/host")
+        try ui.press("vm.manage")
+        try ui.press("vm.resources")
+        try setField("vm.editor.cpus", count)
+        try ui.press("vm.editor.save")
+        try waitUntil("resource YAML and manifest for " + project) {
+            let vm = try get("/v1/vms/" + project + "%2Fhost")["vm"] as? [String: Any]
+            let resources = vm?["resources"] as? [String: Any]
+            return try config(project)["host"]?["cpus"] as? Int == Int(count) && resources?["cpus"] as? Int == Int(count)
+        }
+        try pressTitle("Dienste")
+        try pressTitle("Neustarten")
+        try ui.press("vm.confirm.accept")
+        try waitUntil("systemd restart for " + project) {
+            let file = (project == "edge-dmz" ? "primary" : "second") + ".unit-action"
+            return (try? String(contentsOf: lab.appendingPathComponent(file), encoding: .utf8)) == "restart"
+        }
+        try ui.press("vm.manage.close")
+    }
+    guard try config("edge-dmz")["host"]?["cpus"] as? Int == 3 else { throw Failure("Other host changed") }
+
+    try ui.chooseProject("edge-dmz")
+    try ui.press("workspace.vm.edge-dmz/web")
+    try ui.press("vm.manage")
+    try pressTitle("Mounts")
+    try ui.press("vm.mount")
+    try setField("vm.editor.target", "/mnt/native-test")
+    try ui.press("vm.editor.save")
+    try waitUntil("mount YAML and manifest") {
+        let desired = try config("edge-dmz")["web"]?["mounts"] as? [[String: Any]]
+        let actual = try get("/v1/vms/edge-dmz%2Fweb/mounts")["mounts"] as? [[String: Any]]
+        return desired?.first?["target"] as? String == "/mnt/native-test" && actual?.first?["target"] as? String == "/mnt/native-test"
+    }
+    _ = try ui.control("vm.resources")
+    try pressTitle("Mounts")
+    try ui.press("vm.unmount.lab-share")
+    try ui.press("vm.confirm.accept")
+    try waitUntil("unmount YAML and manifest") {
+        let desired = try config("edge-dmz")["web"]?["mounts"] as? [[String: Any]]
+        let actual = try get("/v1/vms/edge-dmz%2Fweb/mounts")["mounts"] as? [[String: Any]]
+        return desired?.isEmpty == true && actual?.isEmpty == true
+    }
+    try confirmStopped(lab)
+    try ui.press("vm.manage.close")
+    try ui.press("workspace.back")
+    print("management,create+replace+delete=YAML,confirm-cancel=preserved,resources=3/4,systemd=2,mount+unmount=YAML+manifest,web=stopped")
+}
+
+// Exercise history and native row actions with the exact row returned by the private guest.
+func checkLogBrowser(_ app: AXUIElement, ui: WindowUI, lab: URL, language: String) throws {
+    try ui.chooseProject("edge-dmz")
+    try ui.openLogs("edge-dmz", source: "native-app-lab")
+    _ = try ui.logNumber(after: latestServerIndex(lab: lab))
+    try ui.press("logs.older")
+    _ = try ui.control("logs.live")
+    let marker = try String(contentsOf: lab.appendingPathComponent("primary.older"), encoding: .utf8)
+
+    let field = try ui.control("logs.filter")
+    guard AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, marker as CFString) == .success
+    else { throw Failure("Cannot set the log filter") }
+    func labels(_ node: AXUIElement) -> [String] {
+        [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute].compactMap { read(node, $0) as? String }
+    }
+    func chooseLevel(_ title: String) throws {
+        try ui.press("logs.level")
+        let item = try waitFor(title) {
+            find(in: app) { read($0, kAXRoleAttribute) as? String == "AXMenuItem" && labels($0).contains(title) }
+        }
+        guard AXUIElementPerformAction(item, kAXPressAction as CFString) == .success else { throw Failure(title) }
+    }
+    try chooseLevel("FATAL")
+    _ = try waitFor("no fatal lines") {
+        find(in: ui.root) { !Set(labels($0)).isDisjoint(with: ["Keine passenden Zeilen", "No matching lines"]) }
+    }
+    try chooseLevel("INFO")
+    let logs = try ui.control("workspace.log")
+    let row = try waitFor(marker) {
+        find(in: logs) { read($0, kAXRoleAttribute) as? String == "AXButton" && labels($0).contains(marker) }
+    }
+    guard AXUIElementPerformAction(row, kAXPressAction as CFString) == .success else { throw Failure("Open row") }
+    let modal = WindowUI(root: app)
+    let detail = try modal.control("logs.detail.text")
+    guard labels(detail).contains(marker) else { throw Failure("Detail text differs from selected row") }
+    guard labels(try modal.control("logs.copy")).contains(language == "de" ? "Text kopieren" : "Copy text")
+    else { throw Failure("Incorrect log language: " + language) }
+    for id in ["logs.copy", "logs.share"] {
+        let control = try modal.control(id)
+        guard read(control, kAXEnabledAttribute) as? Bool == true else { throw Failure(id + " is disabled") }
+    }
+    try modal.press("logs.share")
+    let picker = try waitFor("native sharing menu") {
+        find(in: app) { read($0, kAXRoleAttribute) as? String == "AXMenu" }
+    }
+    guard AXUIElementPerformAction(picker, kAXCancelAction as CFString) == .success
+    else { throw Failure("Cannot dismiss the native sharing menu") }
+    try modal.press("logs.detail.close")
+    try ui.press("logs.live")
+    guard AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, "" as CFString) == .success
+    else { throw Failure("Cannot clear log filter") }
+    _ = try ui.logNumber(after: latestServerIndex(lab: lab))
+    try activeStreams("primary", lab: lab, expected: 1)
+    try confirmStopped(lab)
+    print("logs,language=\(language),page-and-detail=\(marker),text-and-level=passed,copy=enabled,share-menu=opened,stream=live,stopped=stopped")
+}
+
+func run(app: URL, lab: URL, tool: URL, mode: String, number: Int, language: String? = nil) async throws {
     let start = ProcessInfo.processInfo.systemUptime
-    let instance = try await launch(app, state: lab.appendingPathComponent("state").path)
-    defer { if !instance.isTerminated { instance.terminate() } }
+    let (instance, owned) = try await launch(app, state: lab.appendingPathComponent("state").path, language: language)
+    defer { owned.closeAfterError() }
     let pid = instance.processIdentifier
     let target = AXUIElementCreateApplication(pid)
     let ui = try window(in: target)
     switch mode {
+    case "operations":
+        try checkOperations(WindowUI(root: target), lab: lab)
+    case "logs":
+        guard let language else { throw Failure("Missing smoke-test language") }
+        try checkLogBrowser(target, ui: ui, lab: lab, language: language)
+    case "management":
+        try management(ui, lab: lab)
     case "recovery":
         try recover(ui, lab: lab, tool: tool)
     case "windows":
         try checkWindows(target, instance: instance, first: ui, lab: lab)
     default:
+        try ui.press("workspace.show-vms")
         _ = try ui.control("workspace.vm-list")
         let vm = try ui.control("workspace.vm.edge-dmz/host")
         guard read(vm, kAXEnabledAttribute) as? Bool != false else { throw Failure("disabled VM") }
@@ -319,17 +663,12 @@ func run(app: URL, lab: URL, tool: URL, mode: String, number: Int) async throws 
                      cpu, group.count - 1, first, last))
         fflush(stdout)
     }
-    guard instance.terminate() else { throw Failure("could not close lab instance") }
-    for _ in 0..<100 {
-        if instance.isTerminated { return }
-        try await Task.sleep(for: .milliseconds(50))
-    }
-    throw Failure("lab instance did not exit")
+    try owned.close()
 }
 
-func main() async throws {
+func runMeasurements() async throws {
     let args = CommandLine.arguments
-    guard args.count == 5 else { throw Failure("usage: measure APP LAB LAB.SH {runs|recovery|windows}") }
+    guard args.count == 5 else { throw Failure("usage: measure APP LAB LAB.SH {runs|operations|management|logs|recovery|windows}") }
     let app = URL(fileURLWithPath: args[1]).standardizedFileURL
     let lab = URL(fileURLWithPath: args[2]).standardizedFileURL
     let marker = try String(contentsOf: lab.appendingPathComponent(".vzctl-native-app-lab"), encoding: .utf8)
@@ -340,10 +679,18 @@ func main() async throws {
     let tool = URL(fileURLWithPath: args[3])
     guard count > 0 else { throw Failure("Invalid run count") }
     if Int(args[4]) != nil { print("run,ready_ms,footprint_mib,log_cpu_percent,webkit_count,first_visible_log,last_visible_log") }
+    if args[4] == "logs" {
+        for language in ["de", "en"] { try await run(app: app, lab: lab, tool: tool, mode: "logs", number: 1, language: language) }
+        return
+    }
     for n in 1...count { try await run(app: app, lab: lab, tool: tool, mode: args[4], number: n) }
 }
 
-do { try await main() } catch {
-    FileHandle.standardError.write(Data("measure-native: \(error.localizedDescription)\n".utf8))
-    exit(1)
+@main private enum Runner {
+    static func main() async {
+        do { try await runMeasurements() } catch {
+            FileHandle.standardError.write(Data("measure-native: \(error.localizedDescription)\n".utf8))
+            exit(1)
+        }
+    }
 }

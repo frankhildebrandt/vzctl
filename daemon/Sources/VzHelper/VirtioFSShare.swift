@@ -83,8 +83,9 @@ enum VirtioFSShare {
 
     static func makeShare(
         mounts: [VirtioFSMountSpec],
-        bundleURL: URL
-    ) throws -> VZDirectoryShare {
+        bundleURL: URL,
+        retaining existing: [String: VZSharedDirectory] = [:]
+    ) throws -> VZMultipleDirectoryShare {
         try ensureHostDirectories(mounts)
         var directories: [String: VZSharedDirectory] = [:]
         if mounts.isEmpty {
@@ -92,10 +93,14 @@ enum VirtioFSShare {
             directories["_empty"] = VZSharedDirectory(url: placeholder, readOnly: true)
         } else {
             for mount in mounts {
-                directories[mount.name] = VZSharedDirectory(
-                    url: mount.sourceURL,
-                    readOnly: mount.readOnly
-                )
+                if let directory = existing[mount.name],
+                   directory.url.standardizedFileURL == mount.sourceURL.standardizedFileURL,
+                   directory.isReadOnly == mount.readOnly {
+                    // Retain the identity of unchanged exports across live share changes.
+                    directories[mount.name] = directory
+                } else {
+                    directories[mount.name] = VZSharedDirectory(url: mount.sourceURL, readOnly: mount.readOnly)
+                }
             }
         }
         return VZMultipleDirectoryShare(directories: directories)

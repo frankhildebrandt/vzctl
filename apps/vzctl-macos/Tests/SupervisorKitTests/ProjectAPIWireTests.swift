@@ -73,6 +73,7 @@ func projectInventoryMergesDeclaredAndRuntimeVMs(rpcArray: Bool) async throws {
     #expect(scoped.map(\.id) == ["scope/a", "scope/down", "scope/extra", "scope/waiting"])
     #expect(scoped.first?.state == "running" && scoped.first?.name == "A")
     #expect(scoped.last?.present == false)
+    #expect(scoped.first { $0.id == "scope/down" }?.present == rpcArray)
     #expect(fixture.requests.allSatisfy { $0.method == "GET" })
 }
 
@@ -143,4 +144,20 @@ func guestAPIsPreserveEncodedPathsAndReadTheLogTail(bareArray: Bool) async throw
     #expect(received.withLock { $0.map(\.text) } == ["snapshot", "live"])
     #expect(received.withLock { $0.map(\.id) } == [.indexed(session: 4, index: 3), .indexed(session: 4, index: 4)])
     #expect(fixture.requests.allSatisfy { $0.method == "GET" })
+}
+
+@Test(arguments: [false, true])
+func olderGuestLogsUseExclusiveCursorAndKeepSelectedRowFields(bareArray: Bool) async throws {
+    let row = #"{"index":41,"session":2,"source":"app","level":"warn","ts":"12:30","text":"exact\ntext","fields":{"pid":"42"}}"#
+    let fixture = try WireFixture { request, _ in
+        guard request.path == "/v1/vms/other%2Fhost/guest-services/web%2Flogs%20%2B%25/api/logs?before=42&limit=100"
+        else { return .http(404, "{}") }
+        return .http(200, bareArray ? "[" + row + "]" : #"{"lines":["# + row + "]}")
+    }
+    defer { fixture.close() }
+    let client = try api(fixture)
+    let lines = try await client.olderLogLines(vmID: "other/host", source: "web/logs +%", before: 42)
+    #expect(lines == [GuestLogLine(text: "exact\ntext", index: 41, session: 2, source: "app",
+                                  level: "warn", ts: "12:30", fields: ["pid": "42"])])
+    #expect(fixture.requests.map(\.method) == ["GET"])
 }

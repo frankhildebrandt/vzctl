@@ -33,9 +33,15 @@ enum SupervisorProtocolError: String, LocalizedError {
 public struct SupervisorJob: Sendable {
     public enum Status: String, Decodable, Sendable { case queued, running, succeeded, failed }
 
+    public struct Progress: Decodable, Sendable {
+        public let percent: Int
+        public let label: String?
+    }
+
     public let jobId: String
     public let status: Status
     public let kind: String?
+    public let progress: Progress?
     public let log: [String]
     public let error: String?
     /// JSON-encoded command result, if the job published one.
@@ -76,7 +82,7 @@ public struct SupervisorClient: Sendable {
                     contentType: contentType ?? (body == nil ? nil : "application/json")
                 )
                 try Task.checkCancellation()
-                return try Self.interpret(response)
+                return try Self.interpret(response, doctorReport: method == .get && path == "/v1/doctor")
             } catch {
                 guard method == .get else { throw error }
                 try await Self.waitToRetry(error, after: &retries)
@@ -103,7 +109,9 @@ public struct SupervisorClient: Sendable {
             throw SupervisorProtocolError.unexpectedResponse
         }
         return SupervisorJob(
-            jobId: id, status: status, kind: fields["kind"] as? String, log: fields["log"] as? [String] ?? [],
+            jobId: id, status: status, kind: fields["kind"] as? String,
+            progress: try fields["progress"].map { try JSONDecoder().decode(SupervisorJob.Progress.self, from: Self.jsonData($0)) },
+            log: fields["log"] as? [String] ?? [],
             error: fields["error"] as? String, result: try fields["result"].map(Self.jsonData)
         )
     }
@@ -123,7 +131,7 @@ public struct SupervisorClient: Sendable {
         try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed])
     }
 
-    private static func interpret(_ response: HTTPResponse) throws -> SupervisorResponse {
+    private static func interpret(_ response: HTTPResponse, doctorReport: Bool) throws -> SupervisorResponse {
         let status = response.status
         let mime = response.contentType?.components(separatedBy: ";").first?
             .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -142,6 +150,9 @@ public struct SupervisorClient: Sendable {
         }
         let exit = fields["exit_code"] as? Int
         let cliStatus = fields["status"] as? String
+        // Failed checks are the result of a Doctor run. Preserve them for remediation.
+        if doctorReport, success, isJSON, fields["command"] as? String == "doctor",
+           fields["checks"] is [[String: Any]] { return .json(response.body) }
         if !success || cliStatus == "fail" || (exit ?? 0) != 0 {
             let error = fields["error"] as? [String: Any]
             let code = error?["code"] as? String ?? (success ? "cli_failed" : "http_\(status)")
@@ -154,7 +165,8 @@ public struct SupervisorClient: Sendable {
                 let fallback = isJSON || response.body.isEmpty
                     ? "Supervisor request failed (HTTP \(status))."
                     : String(decoding: response.body.prefix(1024), as: UTF8.self)
-                message = error?["message"] as? String ?? summary?["message"] as? String
+                let validation = (fields["errors"] as? [[String: Any]])?.first?["message"] as? String
+                message = error?["message"] as? String ?? validation ?? summary?["message"] as? String
                     ?? fields["message"] as? String ?? fallback
             }
             throw SupervisorAPIError(

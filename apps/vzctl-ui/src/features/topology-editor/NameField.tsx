@@ -1,8 +1,9 @@
-import { useEffect, useState, type KeyboardEvent } from "react";
+import { useLayoutEffect, useEffect, useState, type KeyboardEvent } from "react";
 import { FormField } from "@/components/ui";
 import { useT } from "@/lib/i18n";
 
 type Props = {
+  onDraft?: (dirty: boolean) => void;
   label?: string;
   value: string;
   onCommit: (next: string) => void;
@@ -11,6 +12,7 @@ type Props = {
 
 /** Local draft; commits on blur or Enter. Escape resets. */
 export function NameField({
+  onDraft,
   label,
   value,
   onCommit,
@@ -23,6 +25,11 @@ export function NameField({
   useEffect(() => {
     setDraft(value);
   }, [value]);
+
+  useLayoutEffect(() => {
+    onDraft?.(draft !== value);
+    return () => onDraft?.(false);
+  }, [draft, value, onDraft]);
 
   const commit = () => {
     const next = draft.trim();

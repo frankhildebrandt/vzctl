@@ -99,6 +99,11 @@ enum HelperExecTTYBridge {
 
     private static func bridge(session: Session) {
         defer { cleanup(session: session) }
+        // An opener can disappear after vm.exec_tty creates the one-shot socket.
+        var listener = pollfd(fd: session.listener, events: Int16(POLLIN), revents: 0)
+        var ready: Int32
+        repeat { ready = Darwin.poll(&listener, 1, 65_000) } while ready < 0 && errno == EINTR
+        guard ready > 0 else { return }
         var address = sockaddr_un()
         var length = socklen_t(MemoryLayout<sockaddr_un>.size)
         let clientFD = withUnsafeMutablePointer(to: &address) {
@@ -111,35 +116,38 @@ enum HelperExecTTYBridge {
         Darwin.close(session.listener)
         session.listener = -1
 
-        let group = DispatchGroup()
-        group.enter()
-        DispatchQueue.global().async {
-            defer { group.leave() }
-            while true {
-                do {
+        forward(clientFD: clientFD, guest: session.client)
+    }
+
+    static func forward(clientFD: Int32, guest: GuestAgentClient) {
+        SocketIO.setNoSigPipe(clientFD)
+        let input = DispatchGroup()
+        DispatchQueue.global().async(group: input) {
+            // A protocol stdin_eof still permits the client to read the exit
+            // status. Only a transport disconnect tears down the guest PTY.
+            defer { guest.interruptIO() }
+            do {
+                var ended = false
+                while true {
                     let (type, payload) = try readMux(from: clientFD)
-                    try session.client.writeMux(type: type, payload: payload)
-                    if type == .stdinEOF { return }
-                } catch {
-                    return
+                    if !ended { try guest.writeMux(type: type, payload: payload) }
+                    if type == .stdinEOF { ended = true }
                 }
-            }
+            } catch { return }
         }
-        group.enter()
-        DispatchQueue.global().async {
-            defer { group.leave() }
+        defer {
+            // Wake both blocked directions before their owners close the FDs.
+            Darwin.shutdown(clientFD, SHUT_RDWR)
+            guest.interruptIO()
+            input.wait()
+        }
+        do {
             while true {
-                do {
-                    let (type, payload) = try session.client.readMux(timeout: 3600)
-                    let frame = try GuestAgentMux.encode(type: type, payload: payload)
-                    if !SocketIO.writeAll(frame, to: clientFD) { return }
-                    if type == .exit { return }
-                } catch {
-                    return
-                }
+                let (type, payload) = try guest.readMux(timeout: 3600)
+                let frame = try GuestAgentMux.encode(type: type, payload: payload)
+                if !SocketIO.writeAll(frame, to: clientFD) || type == .exit { return }
             }
-        }
-        _ = group.wait(timeout: .distantFuture)
+        } catch { return }
     }
 
     private static func readMux(from fd: Int32) throws -> (GuestAgentMuxType, Data) {

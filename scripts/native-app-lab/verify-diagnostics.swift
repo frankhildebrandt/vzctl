@@ -1,0 +1,339 @@
+// Compile with the native WireFixture. Only drives the signed, disposable bundle passed by the wrapper.
+import AppKit
+import ApplicationServices
+
+private func strings(_ node: AXUIElement) -> [String] {
+    [kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute]
+        .compactMap { attribute(node, $0) as? String }
+}
+
+private func activate(_ item: AXUIElement, line: Int = #line) throws {
+    let role = attribute(item, kAXRoleAttribute) as? String ?? ""
+    let id = attribute(item, kAXIdentifierAttribute) as? String ?? ""
+    do { try press(item) } catch {
+        throw Failure("AX press at verify-diagnostics.swift:\(line) failed: \(role) \(id) \(strings(item).prefix(1))")
+    }
+}
+
+private func label(_ node: AXUIElement, _ name: String) -> Bool {
+    if strings(node).contains(name) { return true }
+    guard let title = attribute(node, kAXTitleUIElementAttribute), CFGetTypeID(title) == AXUIElementGetTypeID() else { return false }
+    return strings(title as! AXUIElement).contains(name)
+}
+
+private func control(_ root: AXUIElement, _ name: String, _ roles: [String] = ["AXButton"]) throws -> AXUIElement {
+    try wait(name) {
+        find(root) { item in
+            roles.contains(attribute(item, kAXRoleAttribute) as? String ?? "") && label(item, name) &&
+                attribute(item, kAXEnabledAttribute) as? Bool != false
+        }
+    }
+}
+
+private func text(_ root: AXUIElement, _ fragment: String) throws {
+    _ = try wait(fragment) { find(root) { strings($0).contains { $0.contains(fragment) } } }
+}
+
+private func type(_ root: AXUIElement, _ name: String, _ value: String, pid: pid_t) throws {
+    let field = try control(root, name, ["AXTextField","AXTextArea"])
+    guard AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else {
+        throw Failure("Could not focus " + name)
+    }
+    shortcut(pid, key: 0) // select all within the target field
+    for down in [true, false] {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
+        event?.keyboardSetUnicodeString(stringLength: value.utf16.count, unicodeString: Array(value.utf16))
+        event?.postToPid(pid)
+    }
+    for down in [true, false] {
+        CGEvent(keyboardEventSource: nil, virtualKey: 48, keyDown: down)?.postToPid(pid)
+    }
+    Thread.sleep(forTimeInterval: 0.1)
+}
+
+private func picker(_ root: AXUIElement, label name: String, option: String) throws {
+    let menu = try control(root, name, ["AXPopUpButton"])
+    try activate(menu)
+    try activate(named(menu, option))
+    _ = try wait("selected " + option) {
+        let picker = find(root) { item in
+            attribute(item, kAXRoleAttribute) as? String == "AXPopUpButton" && label(item, name) &&
+                attribute(item, kAXValueAttribute) as? String == option
+        }
+        return picker
+    }
+}
+
+private func sheet(_ root: AXUIElement) throws -> AXUIElement {
+    try wait("confirmation sheet") { find(root) { attribute($0, kAXRoleAttribute) as? String == "AXSheet" } }
+}
+
+private func answer(_ owner: AXUIElement, _ name: String) throws {
+    let modal = try sheet(owner)
+    let button = try control(modal, name)
+    // AppKit sometimes invalidates the AX button as the sheet dismisses, before AXPress returns.
+    _ = AXUIElementPerformAction(button, kAXPressAction as CFString)
+    _ = try wait("dismiss " + name) {
+        find(owner) { $0 == modal } == nil ? owner : nil
+    }
+}
+
+private let initialYAML = """
+# shared fixture document
+apiVersion: hypernetwork/v1
+kind: Environment
+metadata: {name: fixture}
+spec:
+  project: fixture
+  oidc:
+    enabled: true # preserve neighbour
+  networks: {}
+"""
+
+/// Restore the clipboard after the copy check, unless another app changed it in the meantime.
+@MainActor private func verifyCopy(_ button: AXUIElement) throws -> String {
+    let board = NSPasteboard.general
+    let previous: [[NSPasteboard.PasteboardType: Data]] = board.pasteboardItems?.map { item in
+        Dictionary(uniqueKeysWithValues: item.types.compactMap { type in item.data(forType: type).map { (type, $0) } })
+    } ?? []
+    let before = board.changeCount
+    try activate(button)
+    _ = try wait("clipboard") { board.changeCount != before ? button : nil }
+    let read = board.changeCount
+    let report = board.string(forType: .string) ?? ""
+    if report.contains("postgresQuery"), board.changeCount == read {
+        board.clearContents()
+        let items = previous.map { content in
+            let item = NSPasteboardItem()
+            for (type, data) in content { item.setData(data, forType: type) }
+            return item
+        }
+        if !items.isEmpty { board.writeObjects(items) }
+    }
+    return report
+}
+
+private func checkRequests(_ requests: [WireRequest]) throws {
+    let debug = "/v1/stacks/fixture/debug/"
+    let expectedPosts = [
+        "/v1/dns/bind-helper":2, "/v1/certs/ca/init":1, "/v1/certs/ca/install":1,
+        "/v1/services/edge/restart":1, debug + "postgres/query":2, debug + "mysql/query":1,
+        debug + "nats/sub":1, debug + "nats/kv/get":1,
+    ]
+    let writes = requests.filter { $0.method != "GET" }
+    guard writes.allSatisfy({ $0.method == "POST" }), Dictionary(grouping: writes, by: \.path).mapValues(\.count) == expectedPosts,
+          !requests.contains(where: { $0.path.hasPrefix("/v1/stacks/other/debug/") }),
+          requests.contains(where: { $0.method == "GET" && $0.path == debug + "nats/streams?source=nats%2Fmain" }) else {
+        throw Failure("Unexpected request method, count or project")
+    }
+    for req in writes where req.path.hasPrefix(debug) {
+        let values = try JSONSerialization.jsonObject(with: req.body) as? [String:Any]
+        let source = values?["source"] as? String
+        switch req.path {
+        case debug + "postgres/query", debug + "mysql/query":
+            guard source == (req.path.contains("postgres") ? "pg-read" : "mysql-read"),
+                  values?["sql"] as? String == "SELECT 1", values?["maxRows"] as? Int == 100 else { throw Failure("SQL request mismatch") }
+        case debug + "nats/sub":
+            guard source == "nats/main", values?["subject"] as? String == "orders.fixture", values?["count"] as? Int == 10 else {
+                throw Failure("NATS subject mismatch")
+            }
+        case debug + "nats/kv/get":
+            guard source == "nats/main", values?["bucket"] as? String == "sessions", values?["key"] as? String == "one" else {
+                throw Failure("NATS KV mismatch")
+            }
+        default: throw Failure("Unexpected debug request")
+        }
+    }
+}
+
+@main private struct Verify {
+    @MainActor static func main() async {
+        do { try await run() } catch {
+            FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+            exit(1)
+        }
+    }
+
+    @MainActor static func run() async throws {
+        guard CommandLine.arguments.count == 3, AXIsProcessTrusted() else {
+            throw Failure("Supply the test bundle and allow Accessibility for the runner.")
+        }
+        let url = URL(fileURLWithPath: CommandLine.arguments[1])
+        guard let id = Bundle(url: url)?.bundleIdentifier, id.hasPrefix("dev.vzctl.fixture.") else {
+            throw Failure("Expected an isolated fixture bundle ID")
+        }
+        defer { UserDefaults.standard.removePersistentDomain(forName: id) }
+        let dir = URL(fileURLWithPath: CommandLine.arguments[2])
+        let folders = ["project-a","project-b"].map { dir.appendingPathComponent($0) }
+        let configs = folders.map { $0.appendingPathComponent("hypernetwork.config.yaml") }
+        for (folder, config) in zip(folders, configs) {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            try initialYAML.write(to: config, atomically: true, encoding: .utf8)
+        }
+        let replies = DiagnosticsFixture(folders: folders)
+        let fixture = try WireFixture { request, attempt in replies.reply(request, attempt) }
+        var closed = false
+        defer {
+            if !closed {
+                let paths = fixture.requests.map { $0.method + " " + $0.path }
+                FileHandle.standardError.write(Data(("Fixture routes: " + paths.suffix(24).joined(separator: ", ") + "\n").utf8))
+                fixture.close()
+            }
+        }
+        let launch = NSWorkspace.OpenConfiguration()
+        launch.createsNewApplicationInstance = true
+        launch.environment = fixture.environment
+        launch.arguments = ["-ApplePersistenceIgnoreState", "YES", "-NSQuitAlwaysKeepsWindows", "NO"]
+        let (app, owned) = try await OwnedLabApp.open(url, configuration: launch)
+        defer { owned.closeAfterError() }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        let first = try window(root)
+        try activate(node(first, id: "workspace.show-vms"))
+        _ = try node(first, id: "workspace.vm.fixture/vm")
+
+        shortcut(app.processIdentifier, key: 45) // Cmd-N
+        let second = try window(root, otherThan: first)
+        _ = try node(second, id: "nav.settings")
+        AXUIElementPerformAction(second, kAXRaiseAction as CFString)
+        shortcut(app.processIdentifier, key: 43) // Cmd-comma
+        let language = try node(second, id: "settings.language")
+        try activate(named(language, "Deutsch"))
+        _ = try named(first, "Virtuelle Maschinen")
+        let menu = try wait("menu bar") { attribute(root, kAXMenuBarAttribute).map { $0 as! AXUIElement } }
+        _ = try named(menu, "Projektordner öffnen …")
+        try activate(named(language, "English"))
+        _ = try named(first, "Virtual machines")
+        _ = try named(second, "Host OIDC defaults")
+        _ = try named(menu, "Open Project Folder…")
+        _ = try named(menu, "Diagnostics")
+        let theme = try node(second, id: "settings.theme")
+        try activate(theme)
+        try activate(named(theme, "Dark"))
+        _ = try wait("dark theme") { attribute(theme, kAXValueAttribute) as? String == "Dark" ? theme : nil }
+        try activate(theme)
+        try activate(named(theme, "System default"))
+        try activate(named(language, "System default"))
+        try activate(named(language, "English"))
+        print("DE/EN/system and dark/system: two live windows and app commands; Cmd-N and Cmd-comma OK")
+
+        try type(second, "Issuer (HTTPS)", "https://host.fixture.invalid", pid: app.processIdentifier)
+        try type(second, "Client ID", "fixture-host-client", pid: app.processIdentifier)
+        try type(second, "New client secret", "fixture-only-host-secret", pid: app.processIdentifier)
+        try activate(control(second, "Save"))
+        _ = try named(second, "Saved")
+        let hostConfig = fixture.state.appendingPathComponent("config/oidc-uplink.yaml")
+        let hostSecret = fixture.state.appendingPathComponent("config/oidc/client-secret")
+        let hostYAML = try Data(contentsOf: hostConfig)
+        guard String(decoding: hostYAML, as: UTF8.self).contains("fixture-host-client"),
+              !String(decoding: hostYAML, as: UTF8.self).contains("fixture-only-host-secret"),
+              try String(contentsOf: hostSecret, encoding: .utf8) == "fixture-only-host-secret\n",
+              try FileManager.default.attributesOfItem(atPath: hostSecret.path)[.posixPermissions] as? Int == 0o600 else {
+            throw Failure("Host OIDC profile or secret mismatch")
+        }
+        try activate(node(second, id: "nav.doctor"))
+        try activate(node(second, id: "nav.settings"))
+        _ = try named(second, "fixture-host-client")
+        _ = try named(second, "Secret configured. Leave empty to keep it.")
+        try activate(node(second, id: "nav.doctor"))
+        try activate(node(second, id: "doctor.bind"))
+        _ = try named(second, "Administrator dialog cancelled.")
+        try activate(control(second, "Install bind helper"))
+        try text(second, "fixture bind ready")
+        try activate(control(second, "Initialize CA"))
+        try activate(control(second, "Trust CA"))
+        try text(second, "fixture CA trusted")
+        try activate(control(second, "Restart vz-edge"))
+        try text(second, "fixture edge ready")
+        _ = try named(second, "doctor · ok=3 warnings=0 failures=0")
+        print("Doctor: bind cancellation + success, CA initialize/trust, edge restart, all three refreshed checks OK.")
+
+        try activate(node(second, id: "workspace.project.fixture"))
+        try activate(node(second, id: "nav.uplink"))
+        try type(second, "Issuer (HTTPS)", "https://issuer.fixture.invalid", pid: app.processIdentifier)
+        try type(second, "Client ID", "fixture-client", pid: app.processIdentifier)
+        try activate(control(second, "Use host secret", ["AXCheckBox","AXSwitch"]))
+        try type(second, "New client secret", "fixture-only-secret", pid: app.processIdentifier)
+        try activate(control(second, "Save"))
+        _ = try named(second, "Saved")
+        let updated = try String(contentsOf: configs[0], encoding: .utf8)
+        let secretPath = fixture.state.appendingPathComponent("projects/fixture/oidc/uplink-secret")
+        guard updated.contains("fixture-client"), updated.contains("https://issuer.fixture.invalid"), updated.contains("# preserve neighbour"),
+              updated.contains("uplink-secret"), !updated.contains("fixture-only-secret"),
+              try String(contentsOf: secretPath, encoding: .utf8) == "fixture-only-secret\n",
+              try FileManager.default.attributesOfItem(atPath: secretPath.path)[.posixPermissions] as? Int == 0o600 else {
+            throw Failure("Project YAML/secret mismatch")
+        }
+        try activate(node(second, id: "nav.debug"))
+        try activate(node(second, id: "nav.uplink"))
+        _ = try named(second, "fixture-client")
+        _ = try named(second, "Secret configured. Leave empty to keep it.")
+        try activate(control(second, "Remove overrides…"))
+        try answer(second, "Cancel")
+        guard try String(contentsOf: configs[0], encoding: .utf8) == updated else { throw Failure("Cancelled remove changed YAML") }
+        try activate(control(second, "Remove overrides…"))
+        try answer(second, "Remove")
+        _ = try named(second, "Saved")
+        let restored = try String(contentsOf: configs[0], encoding: .utf8)
+        guard restored == initialYAML, try String(contentsOf: configs[1], encoding: .utf8) == initialYAML,
+              try Data(contentsOf: hostConfig) == hostYAML,
+              try String(contentsOf: hostSecret, encoding: .utf8) == "fixture-only-host-secret\n",
+              try String(contentsOf: secretPath, encoding: .utf8) == "fixture-only-secret\n" else {
+            throw Failure("Removing the override changed adjacent YAML or a different project")
+        }
+        print("Project OIDC: saved signed-window override, 0600 separate secret, reopened, cancelled and confirmed removal.")
+        try activate(node(second, id: "nav.debug"))
+        let sql = try node(second, id: "debug.sql")
+        guard AXUIElementSetAttributeValue(sql, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else {
+            throw Failure("SQL field must accept keyboard/VoiceOver focus")
+        }
+        let run = try node(second, id: "debug.run")
+        guard attribute(run, kAXRoleAttribute) as? String == kAXButtonRole else { throw Failure("Missing button semantics") }
+        _ = try named(second, "Run query")
+        try activate(run)
+        try text(second, "fixture-postgres-row")
+        _ = try node(second, id: "diagnostics.copy")
+        try activate(run)
+        _ = try node(second, id: "diagnostics.notice")
+        try picker(second, label: "Type", option: "mysql")
+        _ = try named(second, "mysql-read")
+        try activate(control(second, "Run query"))
+        try text(second, "fixture-mysql-row")
+        try picker(second, label: "Type", option: "nats")
+        try activate(control(second, "List streams"))
+        try text(second, "fixture-orders-stream")
+        try type(second, "Subject", "orders.fixture", pid: app.processIdentifier)
+        try activate(control(second, "Read messages"))
+        try text(second, "fixture-order-event")
+        try type(second, "Bucket", "sessions", pid: app.processIdentifier)
+        try type(second, "Key", "one", pid: app.processIdentifier)
+        try activate(control(second, "Read value"))
+        try text(second, "fixture-stored-value")
+        try activate(node(second, id: "nav.errors"))
+        let postgresRow = try wait("Postgres error entry") {
+            find(second) { row in
+                attribute(row, kAXRoleAttribute) as? String == "AXRow" && find(row) { label($0, "postgresQuery") } != nil
+            }
+        }
+        let single = try verifyCopy(node(postgresRow, id: "diagnostics.copy"))
+        guard single.contains("postgresQuery"), single.contains("HTTP 400"), !single.contains("private-sentinel"),
+              !single.contains("adminCancelled") else { throw Failure("Unexpected single clipboard entry") }
+        let report = try verifyCopy(node(second, id: "diagnostics.copy"))
+        guard !report.contains("private-sentinel"), report.components(separatedBy: "postgresQuery").count == 2,
+              report.contains("HTTP 400"), report.contains("adminCancelled") else { throw Failure("Unexpected exported diagnosis") }
+        try activate(control(second, "Clear"))
+        try answer(second, "Cancel")
+        _ = try named(second, "postgresQuery")
+        try activate(control(second, "Clear"))
+        try answer(second, "Clear")
+        _ = try named(second, "No errors")
+        try checkRequests(fixture.requests)
+        print("Postgres, MySQL, NATS streams/subject/KV in the selected project; single/all clipboard reports redacted; clear cancel/confirm OK.")
+
+        fixture.close()
+        closed = true
+        _ = try node(first, id: "workspace.offline")
+        _ = try named(first, "Supervisor unavailable. Check that it is running.")
+        print("Unreachable supervisor visible; all requests used fixture socket")
+        try owned.close()
+    }
+}

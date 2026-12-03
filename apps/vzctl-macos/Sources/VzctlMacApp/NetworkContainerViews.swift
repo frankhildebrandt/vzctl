@@ -1,3 +1,4 @@
+import NativeToolsKit
 import Observation
 import SupervisorKit
 import SwiftUI
@@ -12,9 +13,10 @@ struct NetworkResourcesView: View {
 struct ContainerResourcesView: View {
     let project: SupervisorProject?
     let client: SupervisorClient
+    let terminals: TerminalDock
     var body: some View {
         if let project {
-            ContainerPage(project: project, client: client).id(project)
+            ContainerPage(project: project, client: client, terminals: terminals).id(project)
         } else {
             ContentUnavailableView("Projekt auswählen", systemImage: "shippingbox")
         }
@@ -135,6 +137,7 @@ private struct NetworkPage: View {
 private struct ContainerPage: View {
     let project: SupervisorProject
     let client: SupervisorClient
+    let terminals: TerminalDock
     @State private var feed = ResourceFeed<ContainerResources>()
     @State private var selectedID: String?
     @State private var inspect = ""
@@ -156,7 +159,7 @@ private struct ContainerPage: View {
                     } else {
                         ContentUnavailableView("Docker-VM: \(state)", systemImage: "desktopcomputer")
                     }
-                case .running: inventory(value)
+                case .running(let vmID): inventory(value, vmID: vmID)
                 }
             } else if feed.readError == nil { ProgressView("Container laden …").padding() }
             ResourceMessage(error: feed.actionError ?? feed.readError)
@@ -165,7 +168,7 @@ private struct ContainerPage: View {
         .task { await feed.poll(read) }
         .sheet(isPresented: $showRun) {
             ContainerRunForm { input in
-                guard let value = feed.value, value.host == .running else { return }
+                guard let value = feed.value, case .running = value.host else { return }
                 showRun = false
                 Task {
                     await feed.perform({ selectedID = try await client.runContainer(input, projectName: value.projectName) }, then: read)
@@ -182,14 +185,26 @@ private struct ContainerPage: View {
         } message: { Text($0.container.names ?? $0.container.id) }
     }
 
-    @ViewBuilder private func inventory(_ value: ContainerResources) -> some View {
+    @ViewBuilder private func inventory(_ value: ContainerResources, vmID: String) -> some View {
         if let id = selectedID {
             Button("Zur Containerliste", systemImage: "chevron.left") { selectedID = nil }
                 .accessibilityIdentifier("resources.container.back").padding(.horizontal)
-            if let row = value.containers.first(where: { $0.id == id || $0.id.hasPrefix(id) || id.hasPrefix($0.id) }) {
+            if let row = value.container(matching: id) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(row.names ?? row.id).font(.title2)
-                    actions(row)
+                    HStack {
+                        actions(row)
+                        if let id = DockerContainerID(row.id) {
+                            let target = ContainerTerminalTarget(projectID: project.id, vmID: vmID, id: id)
+                            Button("Container-Shell öffnen") { terminals.openContainer(target) }
+                                .disabled(!row.running || feed.busy || feed.readError != nil)
+                                .accessibilityIdentifier("resources.container.shell")
+                                .preference(key: ContainerTerminalPreference.self,
+                                            value: terminals.selected(.container(target)).map {
+                                                .init(projectID: project.id, tabID: $0)
+                                            })
+                        }
+                    }
                     if let inspectError { ResourceMessage(error: inspectError) }
                     else if inspect.isEmpty { ProgressView("Details laden …") }
                     else {
@@ -252,7 +267,7 @@ private struct ContainerPage: View {
         confirming = true
     }
     private func run(_ action: ContainerAction, on row: ProjectContainer) {
-        guard let value = feed.value, value.host == .running else { return }
+        guard let value = feed.value, case .running = value.host else { return }
         Task {
             await feed.perform({ try await client.updateContainer(action, projectName: value.projectName, id: row.id) }, then: read)
             inspectRevision += 1

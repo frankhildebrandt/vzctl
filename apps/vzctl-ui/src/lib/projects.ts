@@ -4,7 +4,7 @@ import type { LocaleId } from "@/lib/i18n/types";
 import { useSettingsStore } from "@/store/settingsStore";
 import { basename, invalidateStackId } from "@/lib/vzctl";
 
-const STORAGE_KEY = "vzctl.ui.projects.v1";
+export const PROJECTS_STORAGE_KEY = "vzctl.ui.projects.v1";
 
 export type Project = {
   path: string;
@@ -18,7 +18,7 @@ export const projectKeys = {
 };
 
 function readLocal(): Project[] {
-  const raw = localStorage.getItem(STORAGE_KEY);
+  const raw = localStorage.getItem(PROJECTS_STORAGE_KEY);
   if (!raw) return [];
   try {
     const parsed = JSON.parse(raw) as unknown;
@@ -30,7 +30,7 @@ function readLocal(): Project[] {
 }
 
 function writeLocal(projects: Project[]) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(projects));
+  localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify(projects));
 }
 
 function isProject(value: unknown): value is Project {

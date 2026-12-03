@@ -1,7 +1,7 @@
 import { useForm, useFieldArray } from "react-hook-form";
 import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useEffect, useMemo } from "react";
+import { useLayoutEffect, useEffect, useMemo } from "react";
 import {
   ActionRow,
   Button,
@@ -26,6 +26,8 @@ function portsToText(ports: number[]): string {
 }
 
 type Props = {
+  confirmDelete: (items: string, perform: () => void) => void;
+  onDraft: (dirty: boolean) => void;
   policyName: string;
   networkName: string;
   networks: string[];
@@ -34,6 +36,8 @@ type Props = {
 };
 
 export function PolicyRuleEditor({
+  confirmDelete,
+  onDraft,
   policyName,
   networkName,
   networks,
@@ -105,6 +109,12 @@ export function PolicyRuleEditor({
     });
   }, [allow, form, policyName]);
 
+  const dirty = form.formState.isDirty;
+  useLayoutEffect(() => {
+    onDraft(dirty);
+    return () => onDraft(false);
+  }, [dirty, onDraft]);
+
   const submit = form.handleSubmit((data) => {
     const next: AllowRule[] = data.rules.map((r) => ({
       to: r.to,
@@ -175,7 +185,7 @@ export function PolicyRuleEditor({
                     <Button
                       tone="secondary"
                       aria-label={t("common.delete")}
-                      onClick={() => remove(index)}
+                      onClick={() => confirmDelete(t("firewall.ruleN", { n: index + 1 }), () => remove(index))}
                     >
                       {t("common.delete")}
                     </Button>

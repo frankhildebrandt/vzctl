@@ -1,19 +1,23 @@
 import CoreFoundation
 import Foundation
 import Observation
+import SupervisorKit
 
 public enum NativeTool: String, Sendable {
-    case graph, terminal
+    case graph, terminal, topology
 }
 
 @MainActor @Observable
 public final class NativeToolSession {
     public let tool: NativeTool
+    public private(set) var topology: TopologyBridge?
     public let windowID: UUID
     public let scopeID: String
-    public let sessionID = UUID()
+    public nonisolated let sessionID = UUID()
     public private(set) var ready = false
     public private(set) var closed = false
+    public private(set) var connected = false
+    public private(set) var exitStatus: Int32?
     public private(set) var error: String?
     public private(set) var nodePosition: CGPoint?
     public private(set) var lastInput = ""
@@ -21,6 +25,8 @@ public final class NativeToolSession {
     public private(set) var rows: Int?
 
     @ObservationIgnored weak var host: NativeToolHost?
+    @ObservationIgnored private var transport: TerminalTransport?
+    @ObservationIgnored private var started = false
     @ObservationIgnored private var recentInput: [UInt8] = []
 
     public init(tool: NativeTool, windowID: UUID, scopeID: String) {
@@ -31,6 +37,50 @@ public final class NativeToolSession {
         if scopeID.isEmpty || scopeID.utf8.count > 256 {
             error = "Der Werkzeugkontext ist ungültig."
         }
+    }
+
+    public convenience init(terminal mode: TerminalMode, windowID: UUID, vmID: String) {
+        self.init(tool: .terminal, windowID: windowID, scopeID: vmID)
+        transport = TerminalTransport(mode: mode, vmID: vmID, state: TerminalTransport.stateDirectory())
+    }
+
+    private func startTerminal(_ transport: TerminalTransport, columns: Int, rows: Int) {
+        started = true
+        Task { [weak self] in
+            do {
+                let status = try await transport.run(columns: columns, rows: rows) {
+                    self?.connected = true
+                } output: { bytes in
+                    guard let self, !self.closed, let host = self.host else { throw CancellationError() }
+                    try await host.writeOutput(bytes)
+                }
+                guard let self, !self.closed else { return }
+                self.exitStatus = status
+                self.close()
+            } catch {
+                self?.fail(error.localizedDescription)
+            }
+        }
+    }
+
+    public convenience init(project: SupervisorProject, windowID: UUID, client: SupervisorClient) {
+        self.init(project: project, windowID: windowID, files: ProjectTopologyFiles(client: client, project: project))
+    }
+
+    public convenience init(project: SupervisorProject, windowID: UUID, files: any TopologyFiles) {
+        self.init(tool: .topology, windowID: windowID, scopeID: project.id)
+        topology = TopologyBridge(files: files)
+    }
+
+    public func checkTopologyChanges(_ answer: @escaping (Bool) -> Void) {
+        guard ready, !closed, tool == .topology, let host else { answer(false); return }
+        // Query at navigation time so a just-committed field or rule draft is included.
+        host.send("topology.hasChanges", [:]) { value in answer(value as? Bool ?? true) }
+    }
+
+    public func fitTopology() {
+        guard ready, !closed, tool == .topology else { return }
+        host?.send("topology.fit", [:])
     }
 
     var contextFields: [String: Any] {
@@ -55,7 +105,10 @@ public final class NativeToolSession {
 
     public func close() {
         guard !closed else { return }
+        topology?.close()
         closed = true
+        connected = false
+        transport?.close()
         host?.closePage(notifyTerminal: tool == .terminal && ready)
         ready = false
     }
@@ -74,7 +127,7 @@ public final class NativeToolSession {
         return value.doubleValue
     }
 
-    private static func integer(_ value: Any?, in range: ClosedRange<Int>) -> Int? {
+    static func integer(_ value: Any?, in range: ClosedRange<Int>) -> Int? {
         guard let number = number(value), let result = Int(exactly: number), range.contains(result) else { return nil }
         return result
     }
@@ -93,6 +146,7 @@ public final class NativeToolSession {
             return true
         }
         guard ready else { return false }
+        if let topology { return topology.receive(type, payload, in: self) }
         switch (tool, type) {
         case (.graph, "graph.move"):
             guard payload.count == 3, payload["nodeID"] as? String == "fixture-vm",
@@ -108,6 +162,11 @@ public final class NativeToolSession {
                 guard let byte = Self.integer(value, in: 0...255) else { return false }
                 bytes.append(UInt8(byte))
             }
+            if let transport {
+                do { try transport.write(Data(bytes)) } catch { fail(error.localizedDescription) }
+                return true
+            }
+            // Only the standalone test terminal echoes and displays local input.
             recentInput.append(contentsOf: bytes)
             if recentInput.count > 4096 { recentInput.removeFirst(recentInput.count - 4096) }
             lastInput = String(decoding: recentInput, as: UTF8.self)
@@ -117,6 +176,10 @@ public final class NativeToolSession {
                   let rows = Self.integer(payload["rows"], in: 1...500) else { return false }
             self.columns = columns
             self.rows = rows
+            if let transport {
+                if started { transport.resize(columns: columns, rows: rows) }
+                else { startTerminal(transport, columns: columns, rows: rows) }
+            }
         case (.terminal, "terminal.close"):
             guard payload.isEmpty else { return false }
             close()

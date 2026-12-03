@@ -1,0 +1,18 @@
+(version 1)
+(allow default)
+
+; A separate state directory isolates inventory. These rules also contain
+; worker commands that otherwise reach macOS services and shared host files.
+(deny file-write*)
+(allow file-write* (subpath (param "LAB")) (literal "/dev/null"))
+; Foundation stages atomic config/layout PUTs in a process-specific replacement directory.
+(allow file-write* (require-all (subpath (param "REPLACEMENTS")) (regex #"/NSIRD_vz-supervisor_[A-Za-z0-9]+(/|$)")))
+(deny network-outbound network-bind network-inbound)
+(allow network-outbound network-bind network-inbound (subpath (param "LAB")))
+(deny process-exec*)
+(allow process-exec*
+    (literal (param "SUPERVISOR"))
+    (literal (param "CLI"))
+    (literal "/usr/bin/sw_vers")
+    (literal "/usr/sbin/netstat")
+    (literal "/sbin/route"))

@@ -99,6 +99,16 @@ meldet Offline/Captive/Konflikt als WARN und nur `internal_ok=false` als FAIL.
 
 Jobs sind flüchtig und auf die letzten 32 Einträge begrenzt; aktive Jobs werden nie
 verdrängt. Höchstens vier Jobs laufen gleichzeitig, weitere Starts erhalten `429`.
+Beim Öffnen oder Wechseln eines Clients liefert `GET /v1/stacks/{id}/status` im Feld `activeJob` den angenommenen, noch laufenden REST-Auftrag dieses Registrierungseintrags. Beispiel:
+
+```json
+{"jobId":"a1","projectId":"team","projectPath":"/work/team","operation":"apply","status":"running"}
+```
+
+`activeJob` ist sonst `null`. Ältere Supervisor-Versionen lassen das Feld weg. Der Wert wird auch bei einem zwischengespeicherten Stackstatus bei jeder Abfrage neu bestimmt. Die Registrierung wird anhand von ID und Pfad zugeordnet. Die möglichen Operationen sind `up`, `apply`, `down`, `purge`, `resume` und `abort`. Ihr Jobstatus ist `queued` oder `running`. Der Client fragt ausschließlich die konkrete `jobId` per GET bis zum Endstatus ab. Ein zweiter Start für dieselbe Registry-ID oder denselben Projektpfad liefert atomar `409 conflict`. Andere Projekte und Image-Jobs laufen unabhängig weiter.
+
+Jobs bleiben an den gestarteten Supervisorprozess gebunden. Nach dessen Neustart zeigen Journal und Lease den Wiederherstellungszustand. Ein im CLI außerhalb der REST-API gestarteter Prozess hat keine REST-Job-ID. Tauri-Versionen vor Einführung der Jobbeobachtung können das neue Feld über „Status“ → „Debug“ einsehen. Die automatische Fortschrittsanzeige beim Rückwechsel setzt die aktualisierte Tauri-Version voraus.
+
 Synchron gestartete CLI-Aufrufe haben ein Zeitlimit von 60 Sekunden, Hintergrundjobs
 von zwei Stunden. Timeout und Abbruch enden mit `failed` und einer eindeutigen Meldung.
 Der CLI-Prozess wird beendet; bereits angewendete VM-/Netzwerk-Änderungen werden nicht
@@ -122,6 +132,8 @@ SSE. stdout bleibt das JSON-Ergebnis.
 | `DELETE` | `/v1/stacks/{id}` | Aus Registry entfernen (kein FS-Delete) |
 | `GET` | `/v1/stacks/{id}` | Meta + path |
 | `GET`/`PUT` | `/v1/stacks/{id}/config` | `hypernetwork.config.yaml` (text/plain oder JSON `{content}`) |
+| `GET` | `/v1/stacks/{id}/vm-config` | Editierbare VM-Felder, Revision je VM, Image- und Netzwerkschlüssel sowie Volumes des registrierten Stacks |
+| `PATCH` | `/v1/stacks/{id}/vm-config/{project%2Fvm}` | Validierte, atomare Änderung in `hypernetwork.config.yaml` über `stack vm edit` |
 | `GET`/`PUT` | `/v1/stacks/{id}/diagram` | `.vzctl/diagram.json` |
 | `POST` | `/v1/stacks/{id}/validate` | `vzctl validate` |
 | `GET` | `/v1/stacks/{id}/diff` | `vzctl diff` |
@@ -131,6 +143,8 @@ SSE. stdout bleibt das JSON-Ergebnis.
 | `POST` | `/v1/stacks/{id}/down` | Body `{purge?}` → Job |
 
 Stack-`id` ist ein stabiler Key (Default: Directory-Basename); Registry in SQLite.
+
+Der Body von `PATCH …/vm-config/{project%2Fvm}` enthält `action`. Bei `create` heißen die Felder `from`, `disk`, `cpus`, `memory`, `roles` und optional `network`. Für bestehende VMs ist die zuletzt gelesene `revision` erforderlich. `resources` setzt `cpus` und `memory`, `replace` zusätzlich `from` und `disk`. `mount` erwartet den Volume-Schlüssel `source`, den Gastpfad `target` und `readOnly`. `unmount` erwartet `target`. `delete` entfernt die Deklaration. Der Worker prüft Projekt, Revision und das resultierende Dokument unter der Schreibsperre. Als Antwort liefert er die aktualisierte Projektion. Ein Stack-Apply ist eine gesonderte Aktion.
 
 ### VMs
 
@@ -142,6 +156,8 @@ Stack-`id` ist ein stabiler Key (Default: Directory-Basename); Registry in SQLit
 | `POST` | `/v1/vms/{id}/start` | Start |
 | `POST` | `/v1/vms/{id}/stop` | Stop |
 | `POST` | `/v1/vms/{id}/restart` | Restart (`stop --wait` + `start`) |
+| `POST` | `/v1/vms/{id}/check-replacement` | Prüft Create-Body, versiegeltes Image und Disk-Größe vor dem Löschen. Keine Runtime-Mutation. |
+| `GET` | `/v1/vms/{id}/logs/serial` | Bis zu 400 redigierte serielle Logzeilen aus dem Logverzeichnis des Supervisors |
 | `GET` | `/v1/vms/{id}/stats` | Guest-Agent CPU/RAM/IOPS (`vm.agent.stats`) |
 | `GET` | `/v1/vms/{id}/guest-services` | Named guest publishers (`vm.agent.services.list`) |
 | `*` | `/v1/vms/{id}/guest-services/{name}/api/...` | Proxy onto the published loopback API (`services.http`; SSE via `services.stream`). Includes iwatch `POST /api/restart`. |

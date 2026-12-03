@@ -33,11 +33,19 @@ public struct ProjectContainer: Decodable, Identifiable, Sendable {
     }
 }
 
-public enum ContainerHostState: Equatable, Sendable { case missing, inactive(String), running }
+public enum ContainerHostState: Equatable, Sendable { case missing, inactive(String), running(vmID: String) }
 public struct ContainerResources: Sendable {
     public let projectName: String
     public let host: ContainerHostState
     public let containers: [ProjectContainer]
+
+    public func container(matching id: String) -> ProjectContainer? {
+        if let exact = containers.first(where: { $0.id == id }) { return exact }
+        guard !id.isEmpty else { return nil }
+        // docker run returns the full ID, while docker ps usually returns 12 characters.
+        let matches = containers.filter { !$0.id.isEmpty && (id.hasPrefix($0.id) || $0.id.hasPrefix(id)) }
+        return matches.count == 1 ? matches.first : nil
+    }
 }
 public struct ContainerRunRequest: Encodable, Sendable {
     public var image: String
@@ -59,6 +67,7 @@ private enum ResourceIssue: String, LocalizedError {
     case scope = "Das Projekt lässt sich keinem eindeutigen Laufzeit-Kontext zuordnen."
     case network = "Das Netz fehlt, ist belegt oder lässt sich nicht eindeutig zuordnen."
     case reply = "Unerwartete Antwort des Supervisors."
+    case dockerHost = "Mehrere Docker-VMs im Projekt. Der Docker-Kontext ist nicht eindeutig."
     var errorDescription: String? { rawValue }
 }
 
@@ -188,15 +197,17 @@ extension SupervisorClient {
         else { rows = try decoder.decode([VM].self, from: data) }
         var host: ContainerHostState = .missing
         for vm in rows {
-            guard let id = vm.id ?? vm.vm_id, id.hasPrefix(scope + "/") else { continue }
+            guard let id = vm.id ?? vm.vm_id else { continue }
+            let components = id.split(separator: "/", omittingEmptySubsequences: false)
+            guard components.count == 2, components[0] == scope, !components[1].isEmpty else { continue }
             let roles: [String]
             if let known = vm.roles { roles = known } else { roles = try await inspectVM(id).roles }
             guard roles.contains("docker") else { continue }
             let state = vm.state ?? "unknown"
-            if state == "running" { host = .running; break }
-            host = .inactive(state)
+            guard host == .missing else { throw ResourceIssue.dockerHost }
+            host = state == "running" ? .running(vmID: id) : .inactive(state)
         }
-        guard host == .running else { return ContainerResources(projectName: scope, host: host, containers: []) }
+        guard case .running = host else { return ContainerResources(projectName: scope, host: host, containers: []) }
         struct Reply: Decodable {
             struct Summary: Decodable { let containers: [ProjectContainer]? }
             let summary: Summary?

@@ -225,6 +225,14 @@ pub(super) fn inspect_vm(id: &str, socket_path: &Path) -> Result<Value, Failure>
         }
     }
 
+    let journald = if agent["capabilities"]
+        .as_array()
+        .is_some_and(|caps| caps.iter().any(|cap| cap == "systemd"))
+    {
+        journald_units_for_vm(id, socket_path)
+    } else {
+        Vec::new()
+    };
     let status = if warnings.is_empty() { "ok" } else { "warn" };
     Ok(json!({
         "apiVersion": API_VERSION,
@@ -255,6 +263,7 @@ pub(super) fn inspect_vm(id: &str, socket_path: &Path) -> Result<Value, Failure>
         "agent": agent,
         "logs": {
             "serial": serial_log_path(id).display().to_string(),
+            "journald": journald,
         },
         "warnings": warnings,
     }))

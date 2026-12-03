@@ -3,15 +3,21 @@ import WebKit
 
 public struct NativeToolView: NSViewRepresentable {
     public let session: NativeToolSession
-    public init(session: NativeToolSession) { self.session = session }
+    public let active: Bool
+    public init(session: NativeToolSession, active: Bool = true) {
+        self.session = session
+        self.active = active
+    }
 
     public func makeNSView(context: Context) -> NSView {
         let host = NativeToolHost(directory: Bundle.main.resourceURL?.appendingPathComponent("NativeEmbeds"))
+        host.isHidden = !active
         host.mount(session)
         return host
     }
 
     public func updateNSView(_ nsView: NSView, context: Context) {
+        nsView.isHidden = !active
         (nsView as? NativeToolHost)?.mount(session)
     }
 
@@ -118,16 +124,30 @@ final class NativeToolHost: NSView, WKNavigationDelegate, WKUIDelegate {
         controller?.removeAllUserScripts()
     }
 
-    func send(_ type: String, _ payload: [String: Any]) {
-        guard let webView, let session, webView.url == page else { return }
+    // Await xterm's write callback before reading more from the socket. This also
+    // preserves output/exit order when the WebView is slower than the guest.
+    func writeOutput(_ bytes: Data) async throws {
+        guard let webView, let session, webView.url == page else { throw CancellationError() }
+        var message = session.contextFields
+        message["type"] = "terminal.output"
+        message["payload"] = ["bytes": bytes.map(Int.init)]
+        _ = try await webView.callAsyncJavaScript("await window.vzctlReceive(message); return true",
+                                                   arguments: ["message": message], contentWorld: .page)
+    }
+
+    func send(_ type: String, _ payload: [String: Any], completion: ((Any?) -> Void)? = nil) {
+        guard let webView, let session, webView.url == page else { completion?(nil); return }
         var message = session.contextFields
         message["type"] = type
         message["payload"] = payload
         // WebKit serializes arguments separately; terminal bytes never enter executable JS.
-        webView.callAsyncJavaScript("window.vzctlReceive(message)", arguments: ["message": message],
+        webView.callAsyncJavaScript("return window.vzctlReceive(message)", arguments: ["message": message],
                                     in: nil, in: .page) { [weak session] result in
-            if case .failure = result, session?.closed == false {
-                session?.fail("Das lokale Werkzeug konnte die Nachricht nicht verarbeiten.")
+            switch result {
+            case .success(let value): completion?(value)
+            case .failure:
+                if session?.closed == false { session?.fail("Das lokale Werkzeug konnte die Nachricht nicht verarbeiten.") }
+                completion?(nil)
             }
         }
     }

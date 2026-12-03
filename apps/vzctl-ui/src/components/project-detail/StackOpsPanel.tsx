@@ -1,3 +1,5 @@
+import { Card } from "@/components/ui";
+import { useT } from "@/lib/i18n";
 import { ApplyJournalPanel } from "@/components/ApplyJournalPanel";
 import { ApplyProgress, ConsoleLog } from "@/components/ApplyProgress";
 import { IngressLinksCard } from "@/components/IngressLinks";
@@ -18,7 +20,8 @@ export function StackOpsPanel({
   openedAt: number | null;
   ops: StackOperations;
 }) {
-  const { progress, statusQuery, stack, ingress, result } = ops;
+  const t = useT();
+  const { observed, progress, statusQuery, stack, ingress, result } = ops;
   return (
     <>
       <StackStatusCard
@@ -31,10 +34,23 @@ export function StackOpsPanel({
         loading={statusQuery.isFetching && !stack.inventory}
       />
 
+      {observed && (
+        <Card title={t("stack.observedJob")} data-testid="stack-observed-job">
+          <p><code>{observed.target.jobId}</code> · {observed.target.operation} · {observed.job?.status ?? observed.target.status}</p>
+          {!ops.runPending && (
+            <>
+              {observed.job?.progress && <p>{observed.job.progress.percent}% {observed.job.progress.label}</p>}
+              {observed.job?.log?.length ? <pre>{observed.job.log.join("\n")}</pre> : null}
+              {(observed.error || observed.job?.error) && <p role="alert">{String(observed.error ?? observed.job?.error)}</p>}
+            </>
+          )}
+        </Card>
+      )}
+
       <ApplyJournalPanel
         raw={statusQuery.data}
         path={path}
-        disabled={progress.state.active}
+        disabled={progress.state.active || observed?.active}
         onDone={ops.refreshAfterRecovery}
       />
 
