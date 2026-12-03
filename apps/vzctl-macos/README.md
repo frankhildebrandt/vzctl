@@ -8,6 +8,8 @@ Die Job-ID, der letzte Fortschritt und das Log bleiben beim Wechsel zwischen Pro
 
 **Alle VMs** öffnet das Host-Inventar, **Virtuelle Maschinen** unter einem Projekt dessen VM-Liste. Jedes Fenster verwaltet seine VM und Logquelle. **⌘N** öffnet ein weiteres Fenster.
 
+In den **Live-Logs** hält **Ansicht anhalten** die Zeilen zum Lesen fest. Auch das Scrollen zu älteren Zeilen unterbricht das automatische Mitlaufen. Der Zähler zeigt, wie viele neue Zeilen währenddessen eingetroffen sind. **Zurück zu Live** springt zu den neuesten Zeilen. Das gilt für iwatch und Journald in jedem Fenster einzeln.
+
 In der Detailansicht einer laufenden VM öffnet **Konsole öffnen** die serielle Konsole. **Shell öffnen** startet jeweils eine eigene interaktive `/bin/sh` über den Gast-Agenten mit `exec_tty`. Die Tabs behalten ihre Ausgabe beim Wechsel zwischen VMs und Live-Logs. **Ctrl-P Ctrl-Q** trennt die aktive Sitzung. Beim Schließen eines Projektfensters werden seine Sitzungen freigegeben.
 
 Im Projektfenster öffnet **Topologie** den X6-Editor. Palette und Inspector bearbeiten Netze, VMs und Firewall-Regeln. **Speichern** schreibt die Projektdatei `hypernetwork.config.yaml` und das Layout in `.vzctl/diagram.json` über den Supervisor. Anschließend prüft `vzctl validate` die gespeicherte Konfiguration.
