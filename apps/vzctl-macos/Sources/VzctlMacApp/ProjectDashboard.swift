@@ -284,7 +284,7 @@ private struct DashboardButtonStyle: ButtonStyle {
     }
 }
 
-private struct DashboardProjectRow: View {
+struct DashboardProjectRow: View {
     let project: SupervisorProject
     let operations: ProjectOperations
     let refreshID: Int
@@ -357,15 +357,12 @@ private struct DashboardProjectRow: View {
             Label(error.text(l), systemImage: "exclamationmark.triangle").font(.caption)
                 .foregroundStyle(palette.warning)
         } else if let status = operations.status {
-            switch status.health?.summary.health {
-            case "ok": EmptyView()
-            case "critical":
-                Label(l("Kritischer Dienstzustand", "Critical service health"), systemImage: "exclamationmark.octagon")
-                    .font(.caption).foregroundStyle(palette.danger)
-            case "degraded":
-                Label(l("Dienstzustand eingeschränkt", "Degraded service health"), systemImage: "exclamationmark.triangle")
-                    .font(.caption).foregroundStyle(palette.warning)
-            default:
+            if let health = status.health, let warning = health.dashboardWarning(l) {
+                let critical = health.summary.health == "critical"
+                Label(warning, systemImage: critical ? "exclamationmark.octagon" : "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(critical ? palette.danger : palette.warning)
+                    .lineLimit(2).help(warning)
+            } else if status.health?.summary.health != "ok" {
                 Label(l("Dienstzustand unbekannt", "Unknown service health"), systemImage: "questionmark.circle")
                     .font(.caption).foregroundStyle(palette.muted)
             }

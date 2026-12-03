@@ -13,12 +13,14 @@ import threading
 from urllib.parse import urlsplit
 
 
-PROJECTS = ['edge-dmz', 'build-lab', 'identity', 'playground']
-STATES = ['reconciling', 'running', 'running', 'down']
+PACKAGE = Path(__file__).resolve().parents[2] / 'apps/vzctl-macos'
+PICKER_HEALTH = json.loads((PACKAGE / 'Tests/SupervisorKitTests/Fixtures/picker-project-health.json').read_text())
+PROJECTS = ['edge-dmz', 'build-lab', 'picker-project', 'playground']
+STATES = ['reconciling', 'running', 'down', 'down']
 VMS = [
     ('router', 'web', 'docker', 'host'),
     ('builder', 'cache'),
-    ('dex', 'postgres'),
+    tuple(vm['name'] for vm in PICKER_HEALTH['vms']),
     ('test',),
 ]
 JOB = 'd174a571-1de3-4f20-9b82-ae80cce8fd03'
@@ -34,7 +36,7 @@ LOG = [
 def machines(index):
     rows = []
     for name in VMS[index]:
-        state = 'stopped' if index == 3 else 'running'
+        state = 'stopped' if STATES[index] == 'down' else 'running'
         rows.append(dict(id=PROJECTS[index] + '/' + name, name=name, state=state))
     return rows
 
@@ -64,9 +66,11 @@ def payload(path):
         sections = dict(stack={'ok': True, 'data': dict(project=name, stack_id=name + ':local',
                                                          phase=STATES[i], items=machines(i))},
                         health={'ok': True, 'data': {'summary': dict(health='ok',
-                                                                    checks='evaluated' if i < 3 else 'skipped')}},
+                                                                    checks='skipped' if STATES[i] == 'down' else 'evaluated')}},
                         apply={'ok': True, 'data': {'journal': None, 'lease': None}})
         result = {'sections': sections}
+        if name == 'picker-project':
+            sections['health'] = {'ok': False, 'data': PICKER_HEALTH}
         if i == 0:
             result['activeJob'] = dict(jobId=JOB, projectId=name, projectPath=f'{BASE}/{name}',
                                        operation='apply', status='running')
@@ -111,8 +115,7 @@ def main():
     args.output.mkdir(mode=0o700, parents=True, exist_ok=True)
     expected = [f'{page}-{theme}{suffix}.png' for page in ('dashboard', 'operations')
                 for theme in ('light', 'dark') for suffix in ('', '-narrow')]
-    expected += ['dashboard-light-1100.png', 'operations-dark-1100.png']
-    package = Path(__file__).resolve().parents[2] / 'apps/vzctl-macos'
+    expected += ['dashboard-light-1100.png', 'operations-dark-1100.png', 'dashboard-light-en.png']
     with tempfile.TemporaryDirectory(prefix='vz-preview-', dir='/private/tmp') as state:
         with Server(str(Path(state) / 'api.sock'), Handler) as server:
             server.stopped = threading.Event()
@@ -120,7 +123,7 @@ def main():
             thread.start()
             try:
                 env = dict(os.environ, VZCTL_DESIGN_PREVIEW_OUTPUT=str(args.output.resolve()), VZCTL_DESIGN_PREVIEW_STATE=state)
-                subprocess.run(['swift', 'test', '--package-path', str(package), '--filter', 'exportWorkspaceDesignPreviews',
+                subprocess.run(['swift', 'test', '--package-path', str(PACKAGE), '--filter', 'exportWorkspaceDesignPreviews',
                                 '-Xswiftc', '-warnings-as-errors'], env=env, check=True)
                 if missing := [name for name in expected if not (args.output / name).is_file()]:
                     raise RuntimeError(f'Missing design previews: {missing}')

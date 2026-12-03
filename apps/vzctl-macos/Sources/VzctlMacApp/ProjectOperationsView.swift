@@ -83,7 +83,9 @@ struct ProjectOperationsView: View {
                     warning(status.health?.summary.message ?? status.healthError.flatMap { $0.isEmpty ? nil : $0 }
                             ?? l("Dienstzustand unbekannt.", "Unknown service health."))
                 }
-                ForEach(Array((status.health?.warnings ?? []).enumerated()), id: \.offset) { _, item in warning(item.message) }
+                ForEach(Array((status.health?.warnings ?? []).enumerated()), id: \.offset) { _, item in
+                    warning(item.displayMessage(l))
+                }
             }
             .padding(16).frame(maxWidth: .infinity, alignment: .leading)
             .background(tone.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
