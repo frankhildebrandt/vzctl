@@ -162,7 +162,7 @@ install -m 0755 "$stop_helpers_src" "$scripts_dir/stop-vz-helpers.sh"
 
 # Do not let Installer redirect the app into an existing build/runtime mirror.
 components="$dist/components-${name}.plist"
-python3 - "$components" <<'PY'
+python3 - "$components" "$variant" <<'PY'
 import plistlib
 import sys
 with open(sys.argv[1], "wb") as output:
@@ -170,7 +170,8 @@ with open(sys.argv[1], "wb") as output:
         "RootRelativeBundlePath": "Applications/vzctl.app",
         "BundleIsRelocatable": False,
         "BundleHasStrictIdentifier": True,
-        "BundleIsVersionChecked": True,
+        # Sparkle can give the same release a higher internal version than Tauri.
+        "BundleIsVersionChecked": sys.argv[2] != "tauri-compat",
         "BundleOverwriteAction": "upgrade",
     }], output)
 PY

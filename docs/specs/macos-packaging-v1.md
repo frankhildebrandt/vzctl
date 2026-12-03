@@ -66,6 +66,8 @@ vom veröffentlichten alpha4 zum aktuellen Build derselben Version unterscheidba
 
 Für den Rückwechsel die App beenden und das `-tauri-compat.pkg` derselben
 Version installieren. Beide Varianten verwenden die regulären Installerhooks.
+Das Rückfallpaket ersetzt das App-Bundle auch bei einer höheren internen
+Buildnummer der nativen App. Sparkle verwendet diese Nummer zur Update-Prüfung.
 Developer ID, Gatekeeper und Notarisierung brauchen das Releaseprofil (#108).
 Die Freigabe zur Übernahme des nativen Paketstandards wird in #128 und #129 dokumentiert.
 
