@@ -2712,6 +2712,24 @@ button.danger:hover:not(:disabled) {
   min-height: 0;
 }
 
+.topology-inspector {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
+.topology-inspector > .topology-field {
+  flex: none;
+  padding: 0.75rem 0.75rem 0;
+}
+
+.topology-inspector-fields {
+  min-height: 0;
+  overflow: auto;
+  padding: 0.25rem 0.75rem 0.75rem;
+}
+
 .topology-panel-title {
   margin: 0 0 0.65rem;
   font-size: 0.95rem;

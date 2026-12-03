@@ -4,6 +4,7 @@ import type { Dnd, Graph } from "@antv/x6";
 import { createTopologyGraph } from "@/diagram/graph/createGraph";
 import { projectToGraph } from "@/diagram/projections/projectToGraph";
 import { useEditorStore } from "@/store/editorStore";
+import type { SelectionState } from "@/application/commands/mutations";
 import { validateConnection } from "@/application/validation/connection";
 import type { PaletteKind } from "@/features/topology-editor/PaletteIcons";
 import type { ContextMenuState } from "@/features/topology-editor/TopologyContextMenu";
@@ -40,6 +41,8 @@ function deletableFromCell(
 }
 
 type Props = {
+  hasDraft: boolean;
+  onSelect: (selection: SelectionState) => boolean;
   onDelete: () => void;
   onReady?: (graph: Graph, dnd: Dnd) => void;
   onPaletteMaterialize?: (
@@ -52,6 +55,8 @@ type Props = {
 
 export function TopologyCanvas({
   onReady,
+  onSelect,
+  hasDraft,
   onDelete,
   onPaletteMaterialize,
   onContextMenu,
@@ -62,6 +67,10 @@ export function TopologyCanvas({
   const containerRef = useRef<HTMLDivElement>(null);
   const minimapRef = useRef<HTMLDivElement>(null);
   const graphRef = useRef<Graph | null>(null);
+  const hasDraftRef = useRef(hasDraft);
+  hasDraftRef.current = hasDraft;
+  const selectRef = useRef(onSelect);
+  selectRef.current = onSelect;
   const materializeRef = useRef(onPaletteMaterialize);
   materializeRef.current = onPaletteMaterialize;
   const contextMenuRef = useRef(onContextMenu);
@@ -69,10 +78,8 @@ export function TopologyCanvas({
 
   const env = useEditorStore((s) => s.env);
   const diagram = useEditorStore((s) => s.diagram);
-  const projecting = useEditorStore((s) => s.ui.projecting);
   const validation = useEditorStore((s) => s.validation);
   const setProjecting = useEditorStore((s) => s.setProjecting);
-  const setSelection = useEditorStore((s) => s.setSelection);
   const setConnectionHint = useEditorStore((s) => s.setConnectionHint);
   const moveNode = useEditorStore((s) => s.moveNode);
   const moveNodes = useEditorStore((s) => s.moveNodes);
@@ -154,9 +161,7 @@ export function TopologyCanvas({
         const edgeIds = cell?.isEdge() ? [cellId] : [];
         if (nodeIds.length || edgeIds.length) {
           selection = { nodeIds, edgeIds };
-          setSelection(selection);
-          graph.cleanSelection();
-          if (cell) graph.select(cell);
+          if (!selectRef.current(selection)) return;
         }
       }
       const editId = editableCellId(cellId);
@@ -183,9 +188,11 @@ export function TopologyCanvas({
       openContextMenu(e, x, y, cell.id);
     });
 
-    graph.on("selection:changed", ({ selected }) => {
-      if (store().ui.projecting) return;
-      setSelection({
+    graph.on("selection:changed", ({ selected, removed, options }) => {
+      if (options.fromEditor) return;
+      // Removing an obsolete cell during projection can emit a deselection.
+      if (store().ui.projecting && removed.some((cell) => !graph.getCellById(cell.id))) return;
+      selectRef.current({
         nodeIds: selected.filter((c) => c.isNode()).map((c) => c.id),
         edgeIds: selected.filter((c) => c.isEdge()).map((c) => c.id),
       });
@@ -326,11 +333,13 @@ export function TopologyCanvas({
       if (isEditableTarget(document.activeElement)) return;
       if (!document.querySelector('[aria-modal="true"]')) onDelete();
     });
-    graph.bindKey(["meta+z", "ctrl+z"], () => undo());
-    graph.bindKey(["meta+shift+z", "ctrl+shift+z", "ctrl+y", "meta+y"], () =>
-      redo(),
-    );
-    graph.bindKey("escape", () => {
+    const canUseHistory = () => !hasDraftRef.current && !document.querySelector('[aria-modal="true"]');
+    graph.bindKey(["meta+z", "ctrl+z"], () => { if (canUseHistory()) undo(); });
+    graph.bindKey(["meta+shift+z", "ctrl+shift+z", "ctrl+y", "meta+y"], () => {
+      if (canUseHistory()) redo();
+    });
+    graph.bindKey("escape", (e: KeyboardEvent) => {
+      if (isEditableTarget(e.target) || document.querySelector('[aria-modal="true"]')) return;
       graph.cleanSelection();
       setConnectionHint(null);
     });
@@ -370,8 +379,6 @@ export function TopologyCanvas({
   useEffect(() => {
     if (graphRef.current) updateDiagramGrid(graphRef.current);
   }, [theme]);
-
-  void projecting;
 
   return (
     <div className="topology-canvas-wrap">

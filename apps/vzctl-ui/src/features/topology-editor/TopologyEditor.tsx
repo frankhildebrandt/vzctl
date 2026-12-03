@@ -16,6 +16,7 @@ import {
 } from "@/features/topology-editor/TopologyContextMenu";
 import { useEditorStore } from "@/store/editorStore";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import type { SelectionState } from "@/application/commands/mutations";
 import type { Environment } from "@/domain/hypernetwork/schema";
 import type { DiagramState } from "@/domain/diagram/types";
 import { layoutByNetwork } from "@/diagram/projections/layout";
@@ -45,20 +46,10 @@ type Props = {
   toolbarHost?: HTMLElement | null;
 };
 
-function focusInspectorName() {
-  requestAnimationFrame(() => {
-    const input = document.querySelector<HTMLInputElement>(
-      ".topology-inspector input[data-topology-name]",
-    );
-    if (!input) return;
-    input.focus();
-    input.select();
-  });
-}
-
 export function TopologyEditor({ projectPath, toolbarHost, save, validate, onDraftChange }: Props) {
   const t = useT();
   const graphRef = useRef<Graph | null>(null);
+  const pickerRef = useRef<HTMLSelectElement>(null);
   const dndRef = useRef<Dnd | null>(null);
   const env = useEditorStore((s) => s.env);
   const diagram = useEditorStore((s) => s.diagram);
@@ -68,6 +59,7 @@ export function TopologyEditor({ projectPath, toolbarHost, save, validate, onDra
   const createNetwork = useEditorStore((s) => s.createNetwork);
   const createVm = useEditorStore((s) => s.createVm);
   const deleteSelection = useEditorStore((s) => s.deleteSelection);
+  const selection = useEditorStore((s) => s.selection);
   const setSelection = useEditorStore((s) => s.setSelection);
   const undo = useEditorStore((s) => s.undo);
   const redo = useEditorStore((s) => s.redo);
@@ -82,7 +74,8 @@ export function TopologyEditor({ projectPath, toolbarHost, save, validate, onDra
   const confirmDelete = (items: string, perform: () => void) => setPendingDelete({ items, perform });
   const [policyDraft, setPolicyDraft] = useState(false);
   const [nameDraft, setNameDraft] = useState(false);
-  useLayoutEffect(() => onDraftChange?.(policyDraft || nameDraft), [onDraftChange, policyDraft, nameDraft]);
+  const hasDraft = policyDraft || nameDraft;
+  useLayoutEffect(() => onDraftChange?.(hasDraft), [onDraftChange, hasDraft]);
 
   const [busy, setBusy] = useState<string | null>(null);
   const [validateMsg, setValidateMsg] = useState<string | null>(null);
@@ -90,6 +83,41 @@ export function TopologyEditor({ projectPath, toolbarHost, save, validate, onDra
     null,
   );
   const [graphReady, setGraphReady] = useState(0);
+  const [pendingSelection, setPendingSelection] = useState<SelectionState | null>(null);
+
+  function focusInspectorName() {
+    const input = pickerRef.current?.closest("aside")?.querySelector<HTMLInputElement>("input[data-topology-name]");
+    input?.focus();
+    input?.select();
+  }
+
+  const selectElements = (next: SelectionState) => {
+    const current = useEditorStore.getState().selection;
+    if (hasDraft) {
+      // A context click can target the element whose form is already open.
+      if (next.nodeIds.length === 1 && next.nodeIds[0] === current.nodeIds[0] && !next.edgeIds.length) return true;
+      setPendingSelection(next);
+      return false;
+    }
+    setSelection(next);
+    return true;
+  };
+
+  const finishSelection = (discard: boolean) => {
+    if (discard && pendingSelection) {
+      setSelection(pendingSelection);
+      setLastError(null);
+    }
+    setPendingSelection(null);
+    pickerRef.current?.focus();
+  };
+
+  // X6 also changes its own selection on pointer input. Reflect the accepted
+  // store selection after projection, including while a draft decision is open.
+  useEffect(() => {
+    graphRef.current?.resetSelection([...selection.nodeIds, ...selection.edgeIds], { fromEditor: true });
+  }, [selection, env, graphReady, pendingSelection]);
+
   const fitOnceForPath = useRef<string | null>(null);
 
   useEffect(() => {
@@ -190,30 +218,25 @@ export function TopologyEditor({ projectPath, toolbarHost, save, validate, onDra
     } });
   }, [setSelection, deleteSelection]);
 
-  const onContextEdit = useCallback(() => {
+  const onContextEdit = () => {
     if (!contextMenu) return;
-    let editId = contextMenu.cellId;
-    if (editId?.startsWith("igw:")) {
-      editId = `net:${editId.slice(4)}`;
+    if (contextMenu.cellId?.startsWith("igw:")) {
+      if (!selectElements({ nodeIds: [`net:${contextMenu.cellId.slice(4)}`], edgeIds: [] })) return;
     }
-    if (editId && (editId.startsWith("vm:") || editId.startsWith("net:"))) {
-      setSelection({ nodeIds: [editId], edgeIds: [] });
-      const graph = graphRef.current;
-      const cell = graph?.getCellById(editId);
-      if (graph && cell) {
-        graph.cleanSelection();
-        graph.select(cell);
-      }
-    }
-    focusInspectorName();
-  }, [contextMenu, setSelection]);
+    requestAnimationFrame(focusInspectorName);
+  };
 
   const onSave = async () => {
-    const nameInput = document.activeElement;
-    if (nameInput instanceof HTMLInputElement && nameInput.hasAttribute("data-topology-name")) nameInput.blur();
+    const nameInput = pickerRef.current?.closest("aside")?.querySelector<HTMLInputElement>("input[data-topology-name]");
+    // Retry an uncommitted rename even when the field already lost focus.
+    if (nameDraft && nameInput) {
+      nameInput.focus();
+      nameInput.blur();
+    }
     const snapshot = useEditorStore.getState();
     const { env, diagram } = snapshot;
     if (!env || snapshot.projectPath !== projectPath) return;
+    if (nameDraft && nameInput?.value.trim() && snapshot.ui.lastError) return;
     if (policyDraft) { setLastError(t("topo.applyDraft")); return; }
     setBusy(t("topo.saveBusy"));
     setValidateMsg(null);
@@ -279,7 +302,7 @@ export function TopologyEditor({ projectPath, toolbarHost, save, validate, onDra
       <IconButton
         label={t("topo.undo")}
         showLabel
-        disabled={pastLen === 0}
+        disabled={hasDraft || pastLen === 0}
         tone="quiet"
         onClick={() => undo()}
       >
@@ -288,7 +311,7 @@ export function TopologyEditor({ projectPath, toolbarHost, save, validate, onDra
       <IconButton
         label={t("topo.redo")}
         showLabel
-        disabled={futureLen === 0}
+        disabled={hasDraft || futureLen === 0}
         tone="quiet"
         onClick={() => redo()}
       >
@@ -346,11 +369,23 @@ export function TopologyEditor({ projectPath, toolbarHost, save, validate, onDra
             setGraphReady((n) => n + 1);
           }}
           onPaletteMaterialize={materializeAt}
+          hasDraft={hasDraft}
+          onSelect={selectElements}
           onDelete={onContextDelete}
           onContextMenu={setContextMenu}
         />
-        <TopologyInspector confirmDelete={confirmDelete} onPolicyDraft={setPolicyDraft} onNameDraft={setNameDraft} />
+        <TopologyInspector
+          pickerRef={pickerRef}
+          onEditName={focusInspectorName}
+          onSelect={selectElements}
+          confirmDelete={confirmDelete}
+          onPolicyDraft={setPolicyDraft}
+          onNameDraft={setNameDraft}
+        />
       </div>
+      <ConfirmDialog open={pendingSelection !== null} title={t("topo.discardTitle")}
+        message={t("topo.discardEdits")} confirmLabel={t("topo.discard")}
+        onCancel={() => finishSelection(false)} onConfirm={() => finishSelection(true)} />
       <ConfirmDialog open={pendingDelete !== null} title={t("common.delete")}
         message={t("topo.confirmDeleteItems", { items: pendingDelete?.items ?? "" })}
         onCancel={() => setPendingDelete(null)}

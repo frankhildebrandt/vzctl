@@ -38,6 +38,8 @@ import { layoutByNetwork } from "@/diagram/projections/layout";
 
 const HISTORY_LIMIT = 80;
 
+type HistoryEntry = EditorSnapshot & { selection: SelectionState };
+
 type EditorStore = {
   projectPath: string | null;
   env: Environment | null;
@@ -45,8 +47,8 @@ type EditorStore = {
   selection: SelectionState;
   validation: ValidationIssue[];
   ui: EditorUiState;
-  past: EditorSnapshot[];
-  future: EditorSnapshot[];
+  past: HistoryEntry[];
+  future: HistoryEntry[];
 
   load: (path: string, env: Environment, diagram: DiagramState) => void;
   reset: () => void;
@@ -126,7 +128,7 @@ type EditorStore = {
   }) => void;
   deleteRoute: (name: string) => void;
   ensurePolicy: (networkName: string) => void;
-  setAllowRules: (policyName: string, allow: AllowRule[]) => void;
+  setAllowRules: (policyName: string, allow: AllowRule[]) => boolean;
   upsertPolicy: (policy: {
     name: string;
     network: string;
@@ -150,10 +152,11 @@ function applyMutation(
   set: (fn: (s: EditorStore) => Partial<EditorStore>) => void,
   get: () => EditorStore,
   mutate: (snap: EditorSnapshot) => EditorSnapshot,
-): void {
+): boolean {
   const state = get();
-  if (!state.env) return;
-  const before: EditorSnapshot = {
+  if (!state.env) return false;
+  const before: HistoryEntry = {
+    selection: state.selection,
     env: cloneEditorEnvironment(state.env),
     diagram: structuredClone(state.diagram),
   };
@@ -168,10 +171,12 @@ function applyMutation(
       future: [],
       ui: { ...state.ui, dirty: true, lastError: null },
     }));
+    return true;
   } catch (err) {
     set(() => ({
       ui: { ...state.ui, lastError: String(err instanceof Error ? err.message : err) },
     }));
+    return false;
   }
 }
 
@@ -230,7 +235,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   pushHistory: (before) =>
     set((s) => ({
-      past: [...s.past, before].slice(-HISTORY_LIMIT),
+      past: [...s.past, { ...before, selection: s.selection }].slice(-HISTORY_LIMIT),
       future: [],
     })),
 
@@ -238,11 +243,13 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     const s = get();
     const prev = s.past[s.past.length - 1];
     if (!prev || !s.env) return;
-    const current: EditorSnapshot = {
+    const current: HistoryEntry = {
+      selection: s.selection,
       env: cloneEditorEnvironment(s.env),
       diagram: structuredClone(s.diagram),
     };
     set({
+      selection: prev.selection,
       env: prev.env,
       diagram: prev.diagram,
       validation: revalidate(prev.env),
@@ -256,11 +263,13 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     const s = get();
     const next = s.future[0];
     if (!next || !s.env) return;
-    const current: EditorSnapshot = {
+    const current: HistoryEntry = {
+      selection: s.selection,
       env: cloneEditorEnvironment(s.env),
       diagram: structuredClone(s.diagram),
     };
     set({
+      selection: next.selection,
       env: next.env,
       diagram: next.diagram,
       validation: revalidate(next.env),
@@ -328,26 +337,15 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   updateVm: (name, patch) =>
     applyMutation(set, get, (snap) => applyUpdateVm(snap, name, patch)),
   renameVm: (oldName, newName) => {
-    applyMutation(set, get, (snap) => applyRenameVm(snap, oldName, newName));
-    const state = get();
-    if (state.env?.spec.vms[newName.trim()]) {
-      set({
-        selection: { nodeIds: [`vm:${newName.trim()}`], edgeIds: [] },
-      });
+    if (applyMutation(set, get, (snap) => applyRenameVm(snap, oldName, newName))) {
+      set({ selection: { nodeIds: [`vm:${newName.trim()}`], edgeIds: [] } });
     }
   },
   updateNetwork: (name, patch) =>
     applyMutation(set, get, (snap) => applyUpdateNetwork(snap, name, patch)),
   renameNetwork: (oldName, newName) => {
-    applyMutation(set, get, (snap) =>
-      applyRenameNetwork(snap, oldName, newName),
-    );
-    const trimmed = newName.trim();
-    const state = get();
-    if (state.env?.spec.networks[trimmed]) {
-      set({
-        selection: { nodeIds: [`net:${trimmed}`], edgeIds: [] },
-      });
+    if (applyMutation(set, get, (snap) => applyRenameNetwork(snap, oldName, newName))) {
+      set({ selection: { nodeIds: [`net:${newName.trim()}`], edgeIds: [] } });
     }
   },
   updateNicIp: (vmName, networkName, ip) =>

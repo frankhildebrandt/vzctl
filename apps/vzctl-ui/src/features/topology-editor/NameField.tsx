@@ -1,4 +1,4 @@
-import { useLayoutEffect, useEffect, useState, type KeyboardEvent } from "react";
+import { useLayoutEffect, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { FormField } from "@/components/ui";
 import { useT } from "@/lib/i18n";
 
@@ -21,6 +21,7 @@ export function NameField({
   const t = useT();
   const fieldLabel = label ?? t("topo.field.name");
   const [draft, setDraft] = useState(value);
+  const cancelBlur = useRef(false);
 
   useEffect(() => {
     setDraft(value);
@@ -32,6 +33,10 @@ export function NameField({
   }, [draft, value, onDraft]);
 
   const commit = () => {
+    if (cancelBlur.current) {
+      cancelBlur.current = false;
+      return;
+    }
     const next = draft.trim();
     if (!next || next === value) {
       setDraft(value);
@@ -45,6 +50,8 @@ export function NameField({
       e.preventDefault();
       (e.target as HTMLInputElement).blur();
     } else if (e.key === "Escape") {
+      e.stopPropagation();
+      cancelBlur.current = true;
       setDraft(value);
       (e.target as HTMLInputElement).blur();
     }
