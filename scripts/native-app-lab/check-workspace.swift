@@ -96,11 +96,33 @@ private struct UI {
     }
 
     func sheet(containing id: String, above parent: AXUIElement) throws -> AXUIElement {
-        try wait("active sheet containing " + id) {
-            guard attribute(root, kAXFrontmostAttribute) as? Bool == true,
-                  let sheet = activeSurface, sheet != win, sheet != parent,
-                  find(sheet, matching: { attribute($0, kAXIdentifierAttribute) as? String == id }) != nil else { return nil }
-            return sheet
+        do {
+            return try wait("active sheet containing " + id) {
+                guard focusedApplicationPID() == app.processIdentifier,
+                      let sheet = activeSurface, sheet != win, sheet != parent,
+                      find(sheet, matching: { attribute($0, kAXIdentifierAttribute) as? String == id }) != nil else { return nil }
+                return sheet
+            }
+        } catch {
+            let surface = activeSurface
+            let role = surface.flatMap { attribute($0, kAXRoleAttribute) as? String } ?? "none"
+            let hasMarker = surface.flatMap { find($0) { attribute($0, kAXIdentifierAttribute) as? String == id } } != nil
+            let frontmost = attribute(root, kAXFrontmostAttribute) as? Bool == true
+            let keyboardInFixture = focusedApplicationPID() == app.processIdentifier
+            throw Failure("\(error.localizedDescription) (frontmost=\(frontmost), keyboardInFixture=\(keyboardInFixture), role=\(role), parentFocused=\(surface == parent), markerOnSurface=\(hasMarker))")
+        }
+    }
+
+    func openVMManagement(for id: String) throws -> AXUIElement {
+        // AXPress can open a sheet even while another app has keyboard focus.
+        requestLabAppFocus(app, root: root)
+        _ = try wait("fixture in foreground with its original workspace focused") {
+            focusedApplicationPID() == app.processIdentifier && activeSurface == win ? win : nil
+        }
+        return try press(activeControl("vm.manage", in: win)) {
+            let management = try sheet(containing: "vm.manage.close", above: win)
+            _ = try named(management, id)
+            return management
         }
     }
 
@@ -403,7 +425,9 @@ private func createSolo(_ ui: UI, _ lab: Lab) throws {
     try ui.change("vm.editor.name", to: "solo")
     try ui.change("vm.editor.image", to: lab.image("one"))
     try ui.change("vm.editor.disk", to: "1")
-    try press(ui.enabled("vm.editor.save")) { _ = try ui.enabled("vm.manage") }
+    try press(ui.enabled("vm.editor.save"), dismissesSheet: true) {
+        _ = try ui.activeControl("vm.manage", in: ui.win)
+    }
     try lab.verifySolo("created")
     let initial = try Data(contentsOf: lab.manifest)
     let created = try JSONSerialization.jsonObject(with: initial) as? JSON
@@ -435,8 +459,8 @@ private func startSolo(_ ui: UI, _ lab: Lab) throws {
     try press(ui.enabled("vm.start")) { _ = try ui.enabled("vm.stop") }
     try lab.verifySolo("running")
     try reopenSolo(ui, state: "Läuft")
-    try ui.click("vm.manage")
-    _ = try ui.enabled("vm.stop")
+    let panel = try ui.openVMManagement(for: "solo")
+    _ = try ui.activeControl("vm.stop", in: panel)
 }
 
 private func stopSolo(_ ui: UI, _ lab: Lab) throws {
@@ -464,10 +488,8 @@ private func stopSolo(_ ui: UI, _ lab: Lab) throws {
     print("AX solo: Start → running; cancel Stop → same live PID; confirm Stop → SIGTERM, stopped. List and reopened detail agree; identity retained.")
 }
 
-private func checkSoloMount(_ ui: UI, _ lab: Lab) throws {
+private func checkSoloMount(_ ui: UI, _ lab: Lab, in management: AXUIElement) throws {
     let share = lab.dir.appending(path: "project").path
-    let management = try ui.sheet(containing: "vm.manage.close", above: ui.win)
-    _ = try named(management, "solo")
     try press(ui.segment("Inspect", in: management))
     try ui.checkInspect(id: "solo", expected: lab.get("vms/solo"))
     try press(ui.segment("Mounts", in: management))
@@ -594,8 +616,8 @@ private func deleteSolo(_ ui: UI, _ lab: Lab) throws {
 
 private func management(_ ui: UI, _ lab: Lab, lifecycleOnly: Bool) throws {
     try createSolo(ui, lab)
-    try ui.click("vm.manage")
-    if !lifecycleOnly { try checkSoloMount(ui, lab) }
+    let panel = try ui.openVMManagement(for: "solo")
+    if !lifecycleOnly { try checkSoloMount(ui, lab, in: panel) }
     try startSolo(ui, lab)
     if !lifecycleOnly { try step("save memory for running solo") { try changeSoloMemory(ui, lab) } }
     try stopSolo(ui, lab)

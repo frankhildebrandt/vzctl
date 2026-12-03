@@ -244,33 +244,51 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
 }
 
 @MainActor private func openSettingsInSecondWindow(_ app: NSRunningApplication, root: AXUIElement,
-                                                   first: AXUIElement) throws -> (AXUIElement, AXUIElement) {
-    let second = try wait("second workspace with a settings sidebar") {
-        (attribute(root, kAXWindowsAttribute) as? [AXUIElement])?.first { window in
-            window != first && find(window) { attribute($0, kAXIdentifierAttribute) as? String == "nav.settings" } != nil
+                                                   first: AXUIElement) async throws -> (AXUIElement, AXUIElement) {
+    func contains(_ window: AXUIElement, _ id: String) -> Bool {
+        find(window) { attribute($0, kAXIdentifierAttribute) as? String == id } != nil
+    }
+    func isNewDashboard(_ window: AXUIElement) -> Bool {
+        !CFEqual(window, first) && contains(window, "dashboard.create")
+    }
+    func focusedWorkspace(_ step: String, matching: (AXUIElement) -> Bool) async throws -> AXUIElement {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+        repeat {
+            if focusedApplicationPID() == app.processIdentifier,
+               let focused = attribute(root, kAXFocusedWindowAttribute) as! AXUIElement?,
+               matching(focused) { return focused }
+            try await Task.sleep(for: .milliseconds(60))
+        } while ContinuousClock.now < deadline
+        let windows = attribute(root, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        func identity(_ attributeName: String) -> String {
+            guard let window = attribute(root, attributeName) as! AXUIElement? else { return "none" }
+            if CFEqual(window, first) { return "first" }
+            return isNewDashboard(window) ? "new dashboard" : "other"
         }
+        let frontmost = (attribute(root, kAXFrontmostAttribute) as? Bool).map(String.init) ?? "unavailable"
+        let details = [
+            "AXFrontmost=\(frontmost)", "keyboard PID=\(focusedApplicationPID() ?? -1) (expected \(app.processIdentifier))",
+            "first has fixture VM=\(contains(first, "workspace.vm.fixture/vm"))",
+            "new dashboard exists=\(windows.contains(where: isNewDashboard))",
+            "main=\(identity(kAXMainWindowAttribute))", "focused=\(identity(kAXFocusedWindowAttribute))"
+        ]
+        throw Failure("\(step): " + details.joined(separator: ", "))
     }
-    func hasFocus() -> Bool {
-        guard attribute(root, kAXFrontmostAttribute) as? Bool == true,
-              let focused = attribute(root, kAXFocusedWindowAttribute) else { return false }
-        return CFEqual(focused, second)
+
+    requestLabAppFocus(app, root: root)
+    _ = try await focusedWorkspace("Before ⌘N") { window in
+        CFEqual(window, first) && contains(window, "workspace.vm.fixture/vm")
     }
-    if !hasFocus() {
-        _ = app.activate()
-        let main = AXUIElementSetAttributeValue(second, kAXMainAttribute as CFString, kCFBooleanTrue)
-        let raise = AXUIElementPerformAction(second, kAXRaiseAction as CFString)
-        _ = try wait("second workspace to gain keyboard focus (AXMain \(main.rawValue), AXRaise \(raise.rawValue))") {
-            hasFocus() ? second : nil
-        }
-    }
+    shortcut(app.processIdentifier, key: 45) // ⌘N must open and focus the new workspace itself.
+    let second = try await focusedWorkspace("New dashboard after ⌘N", matching: isNewDashboard)
     let menu = try wait("application menu bar") { attribute(root, kAXMenuBarAttribute).map { $0 as! AXUIElement } }
-    _ = try wait("enabled Settings command in the focused second workspace") {
-        guard hasFocus() else { return nil }
+    _ = try await focusedWorkspace("Enabled Settings command before ⌘,") { window in
+        guard CFEqual(window, second) else { return false }
         return find(menu) { item in
             attribute(item, kAXRoleAttribute) as? String == kAXMenuItemRole &&
                 attribute(item, kAXEnabledAttribute) as? Bool == true &&
                 (label(item, "Einstellungen …") || label(item, "Settings…"))
-        }
+        } != nil
     }
     shortcut(app.processIdentifier, key: 43) // ⌘, once, in the second workspace
     do {
@@ -279,7 +297,8 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
         return (second, picker)
     } catch {
         let firstOpenedSettings = find(first) { attribute($0, kAXIdentifierAttribute) as? String == "settings.language" } != nil
-        throw Failure("After ⌘, in workspace 2: \(error.localizedDescription); workspace 2 focused=\(hasFocus()), workspace 1 shows Settings=\(firstOpenedSettings)")
+        let focused = attribute(root, kAXFocusedWindowAttribute).map { CFEqual($0, second) } == true
+        throw Failure("After ⌘, in workspace 2: \(error.localizedDescription); workspace 2 focused=\(focused), workspace 1 shows Settings=\(firstOpenedSettings)")
     }
 }
 
@@ -339,8 +358,7 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
         try activate(node(first, id: "workspace.show-vms"))
         _ = try node(first, id: "workspace.vm.fixture/vm")
 
-        shortcut(app.processIdentifier, key: 45) // Cmd-N
-        let (second, language) = try openSettingsInSecondWindow(app, root: root, first: first)
+        let (second, language) = try await openSettingsInSecondWindow(app, root: root, first: first)
         try activate(named(language, "Deutsch"))
         _ = try named(first, "Virtuelle Maschinen")
         let menu = try wait("menu bar") { attribute(root, kAXMenuBarAttribute).map { $0 as! AXUIElement } }
