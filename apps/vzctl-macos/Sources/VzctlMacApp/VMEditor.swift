@@ -107,6 +107,7 @@ struct VMEditor: View {
                     }
                     TextField("vCPUs", text: $cpus).accessibilityIdentifier("vm.editor.cpus")
                     TextField(l("Arbeitsspeicher (MiB oder Größe)", "Memory (MiB or size)"), text: $memory)
+                        .accessibilityIdentifier("vm.editor.memory")
                     if mode == .create || (mode == .replace && !declared) {
                         if declared {
                             Picker(l("Netzwerk", "Network"), selection: $network) {
