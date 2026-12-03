@@ -64,6 +64,14 @@ public extension NativeLanguage {
         case "busy": self("Die Datei wird gerade bearbeitet.", "Another writer is updating the file.")
         case "fileError": self("Die Datei konnte nicht gelesen oder geschrieben werden.", "The file could not be read or written.")
         case "invalidResponse": self("Unerwartete Antwort des Supervisors.", "Unexpected supervisor response.")
+        case "invalidEventStream":
+            self("Der Supervisor hat keinen gültigen Ereignisstrom geliefert.", "The supervisor returned an invalid event stream.")
+        case "invalidLogSnapshot":
+            self("Das bisherige VM-Log konnte nicht gelesen werden.", "The VM log snapshot could not be read.")
+        case "invalidLogEvent":
+            self("Eine Zeile im VM-Livestream hat ein ungültiges Format.", "A VM live log line has an invalid format.")
+        case "streamClosed":
+            self("Der Ereignisstrom wurde unterbrochen.", "The event stream was interrupted.")
         case "failed_precondition": self("Voraussetzung für die Aktion fehlt.", "A prerequisite for this action is missing.")
         case "bad_request": self("Der Supervisor hat die Anfrage abgelehnt.", "The supervisor rejected the request.")
         default: self("Die Aktion ist fehlgeschlagen.", "The operation failed.")

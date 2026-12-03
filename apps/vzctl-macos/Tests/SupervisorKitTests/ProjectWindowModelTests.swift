@@ -97,6 +97,9 @@ private actor WindowAPI: ProjectAPI {
     func publish(_ line: GuestLogLine, to key: String) {
         for subscriber in streams[key, default: [:]].values { subscriber.yield(line) }
     }
+    func endLogStream(_ key: String, with error: SupervisorProtocolError) {
+        for subscriber in streams[key, default: [:]].values { subscriber.finish(throwing: error) }
+    }
     func setOnline(_ value: Bool) {
         online = value
         if !value {
@@ -253,6 +256,37 @@ private struct WindowTestFailure: Error {
     await api.publish(record(1, session: 2), to: key)
     try await waitFor("new publisher session") { model.lines.last?.session == 2 }
     #expect(model.lines.count == 400)
+}
+
+@MainActor @Test func repeatedGuestLogErrorsAreReportedOnceUntilLiveDeliveryRecovers() async throws {
+    let api = WindowAPI()
+    let key = firstVM + "/main"
+    let failure = SupervisorProtocolError.invalidLogEvent
+    let model = ProjectWindowModel(api: api, pollInterval: .milliseconds(20), retryInterval: .milliseconds(10))
+    var reported: [DiagnosticIssue] = []
+    model.reportFailure = { operation, issue in
+        if operation == .liveLogs { reported.append(issue) }
+    }
+    defer { model.close() }
+    model.start()
+    model.selectVM(firstVM)
+
+    for attempt in 1...3 {
+        try await waitFor("subscription started") {
+            guard model.logState == .ready else { return false }
+            return await api.attempts[key, default: 0] >= attempt
+        }
+        await api.endLogStream(key, with: failure)
+        try await waitFor("malformed event displayed") { model.logState == .failed("invalidLogEvent") }
+    }
+    #expect(reported == [DiagnosticIssue(failure)])
+
+    try await waitFor("recovery subscription") { model.logState == .ready }
+    await api.publish(record(2), to: key)
+    try await waitFor("live event delivered") { model.lines.last?.index == 2 }
+    await api.endLogStream(key, with: failure)
+    try await waitFor("new live failure reported") { reported.count == 2 }
+    #expect(reported == [DiagnosticIssue(failure), DiagnosticIssue(failure)])
 }
 
 @MainActor @Test func historyPagesStayBoundedAndLiveKeepsReceiving() async throws {

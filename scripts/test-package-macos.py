@@ -388,6 +388,15 @@ exec /bin/mv "$@"
         self.assertEqual(components[0]["RootRelativeBundlePath"], "Applications/vzctl.app")
         self.assertIs(components[0]["BundleIsRelocatable"], False)
 
+    def test_only_the_tauri_rollback_package_overrides_bundle_version_check(self):
+        for variant in ("native", "tauri", "tauri-compat"):
+            with self.subTest(variant=variant):
+                result = self.package(PACKAGE_UI=variant, CAPTURE_VARIANTS="1")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                components = plistlib.loads((self.root / "components.plist").read_bytes())
+                self.assertIs(components[0]["BundleIsVersionChecked"], variant != "tauri-compat")
+                self.assertEqual(components[0]["BundleOverwriteAction"], "upgrade")
+
     def test_make_package_builds_native_by_default(self):
         env = self.env.copy()
         for key in ("PACKAGE_UI", "MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS"):

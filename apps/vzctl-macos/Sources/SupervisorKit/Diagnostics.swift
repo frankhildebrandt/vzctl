@@ -28,7 +28,10 @@ public struct DiagnosticIssue: Equatable, Sendable {
 
     public init(_ error: any Error) {
         let api = error as? SupervisorAPIError
-        status = api?.status
+        switch error {
+        case SupervisorTransportError.httpStatus(let status): self.status = status
+        default: status = api?.status
+        }
         exitCode = api?.exitCode
         if let local = error as? SettingsError {
             reason = local.rawValue
@@ -39,13 +42,24 @@ public struct DiagnosticIssue: Equatable, Sendable {
             case .invalidToken: reason = "invalidToken"
             case .invalidEndpoint: reason = "invalidEndpoint"
             case .connection: reason = "offline"
+            case .httpStatus(404): reason = "not_found"
+            case .httpStatus: reason = "requestFailed"
+            case .invalidEventStream: reason = "invalidEventStream"
             default: reason = "invalidResponse"
             }
         } else if let api {
             let known = ["bad_request", "not_found", "conflict", "unauthorized", "forbidden",
                          "failed_precondition", "internal", "not_implemented", "cli_failed"]
             reason = known.contains(api.code) ? api.code : "requestFailed"
-        } else if error is DecodingError || error is SupervisorProtocolError {
+        } else if let protocolError = error as? SupervisorProtocolError {
+            switch protocolError {
+            case .unexpectedResponse: reason = "invalidResponse"
+            case .invalidEvent: reason = "invalidEventStream"
+            case .invalidLogSnapshot: reason = "invalidLogSnapshot"
+            case .invalidLogEvent: reason = "invalidLogEvent"
+            case .streamClosed: reason = "streamClosed"
+            }
+        } else if error is DecodingError {
             reason = "invalidResponse"
         } else if error is CocoaError || error is POSIXError {
             reason = "fileError"

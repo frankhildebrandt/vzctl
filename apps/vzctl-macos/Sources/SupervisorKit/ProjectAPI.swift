@@ -291,11 +291,14 @@ extension SupervisorClient: ProjectAPI {
     private func logLines(path: String) async throws -> [GuestLogLine] {
         struct Snapshot: Decodable { let lines: [GuestLogLine] }
         guard case let .json(data) = try await request(path: path) else {
-            throw SupervisorProtocolError.unexpectedResponse
+            throw SupervisorProtocolError.invalidLogSnapshot
         }
         let decoder = JSONDecoder()
         if let snapshot = try? decoder.decode(Snapshot.self, from: data) { return snapshot.lines }
-        return try decoder.decode([GuestLogLine].self, from: data)
+        guard let lines = try? decoder.decode([GuestLogLine].self, from: data) else {
+            throw SupervisorProtocolError.invalidLogSnapshot
+        }
+        return lines
     }
 
     public func subscribeLogs(vmID: String, source: String,
@@ -307,7 +310,9 @@ extension SupervisorClient: ProjectAPI {
             try await onSnapshot(logSnapshot(vmID: vmID, source: source))
         } onEvent: { event in
             guard event.type == "line" || event.type == "message" else { return }
-            let line = try JSONDecoder().decode(GuestLogLine.self, from: Data(event.data.utf8))
+            guard let line = try? JSONDecoder().decode(GuestLogLine.self, from: Data(event.data.utf8)) else {
+                throw SupervisorProtocolError.invalidLogEvent
+            }
             try await onLine(line)
         }
     }

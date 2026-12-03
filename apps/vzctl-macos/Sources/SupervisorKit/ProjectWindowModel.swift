@@ -38,6 +38,7 @@ public final class ProjectWindowModel {
     @ObservationIgnored private var historyTask: Task<Void, Never>?
     @ObservationIgnored private var logTask: Task<Void, Never>?
     @ObservationIgnored private var streamID = UUID()
+    @ObservationIgnored private var lastStreamIssue: DiagnosticIssue?
     @ObservationIgnored private var preferredSource: String?
     @ObservationIgnored private var autoSelectSource = true
 
@@ -291,6 +292,7 @@ public final class ProjectWindowModel {
         logTask?.cancel()
         logTask = nil
         selectedSource = nil
+        lastStreamIssue = nil
         logState = .idle
         lines = []
     }
@@ -304,8 +306,8 @@ public final class ProjectWindowModel {
             endStream()
         }
         guard let id = selectedVMID, let name else { return }
+        if selectedSource != name { logState = .loading }
         selectedSource = name
-        logState = .loading
         let generation = streamID
         logTask = Task { [weak self, api, retryInterval] in
             while !Task.isCancelled {
@@ -321,7 +323,7 @@ public final class ProjectWindowModel {
                     throw SupervisorProtocolError.streamClosed
                 } catch {
                     guard !Task.isCancelled, let model = self, model.streamID == generation else { return }
-                    model.failure(error, operation: .liveLogs, state: \.logState)
+                    model.streamFailure(error)
                     if !SupervisorClient.isTransient(error) {
                         // Discovery will recheck the selected publisher on the
                         // next detail refresh (it may be republishing after boot).
@@ -336,7 +338,18 @@ public final class ProjectWindowModel {
 
     private func disconnected(_ error: any Error, generation: UUID) {
         guard streamID == generation, !Task.isCancelled else { return }
-        failure(error, operation: .liveLogs, state: \.logState)
+        streamFailure(error)
+    }
+
+    private func streamFailure(_ error: any Error) {
+        let issue = DiagnosticIssue(error)
+        logState = SupervisorClient.isTransient(error) ? .offline(issue.reason) : .failed(issue.reason)
+        // Retrying a publisher may receive the same error after a fresh snapshot.
+        // Wait for a valid live event before reporting that error again.
+        if lastStreamIssue != issue {
+            lastStreamIssue = issue
+            reportFailure?(.liveLogs, issue)
+        }
     }
 
     private func failure(_ error: any Error, operation: DiagnosticOperation,
@@ -359,6 +372,7 @@ public final class ProjectWindowModel {
     private func receive(line: GuestLogLine, generation: UUID) throws {
         try Task.checkCancellation()
         guard streamID == generation else { throw CancellationError() }
+        lastStreamIssue = nil
         // The socket is already open during the snapshot. Its queued events
         // may even predate the first row of the latest 400-line snapshot.
         if let index = line.index,

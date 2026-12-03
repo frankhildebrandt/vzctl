@@ -25,6 +25,8 @@ public struct SupervisorAPIError: LocalizedError, Sendable {
 enum SupervisorProtocolError: String, LocalizedError {
     case unexpectedResponse = "Unexpected supervisor response."
     case invalidEvent = "Invalid supervisor event stream."
+    case invalidLogSnapshot = "Invalid guest log snapshot."
+    case invalidLogEvent = "Invalid guest log event."
     case streamClosed = "Supervisor event stream closed."
 
     var errorDescription: String? { rawValue }
