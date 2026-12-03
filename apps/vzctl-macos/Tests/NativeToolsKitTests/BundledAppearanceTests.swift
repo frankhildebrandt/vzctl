@@ -80,16 +80,10 @@ import WebKit
         defer { host.unmount(); window.close() }
         host.mount(session, theme: .light)
         let view = try webView(in: host)
+        try await waitFor("terminal ready") { session.ready }
         try await waitFor("document.documentElement.dataset.theme === 'light' && !!document.querySelector('.xterm-accessibility-tree')", in: view)
         let background = "getComputedStyle(document.querySelector('.xterm-scrollable-element')).backgroundColor"
         let before = try #require(try await view.evaluateJavaScript(background) as? String)
-        try await host.writeOutput(Data("before-theme".utf8))
-        let rows = "document.querySelector('.xterm-accessibility-tree').textContent"
-        try await waitFor("\(rows).includes('before-theme')", in: view)
-        host.mount(session, theme: .crt)
-        try await waitFor("document.documentElement.dataset.theme === 'crt'", in: view)
-        try #require(session.ready && !session.closed, "\(String(describing: session.error))")
-        try await host.writeOutput(Data("\r\nafter-theme".utf8))
         let copyBuffer = """
             (() => {
               const input = document.querySelector('.xterm-helper-textarea');
@@ -100,15 +94,27 @@ import WebKit
               return data.getData('text/plain');
             })()
             """
-        let copied = try #require(try await view.evaluateJavaScript(copyBuffer) as? String)
-        #expect(copied.contains("before-theme") && copied.contains("after-theme"), "xterm selection: \(copied)")
+        // Reading the selection works even when WebKit suspends painting in this unshown window.
+        func copiedOutput() async throws -> String {
+            let text = try #require(try await view.evaluateJavaScript(copyBuffer) as? String)
+            return text.trimmingCharacters(in: .newlines)
+        }
+        try await host.writeOutput(Data("before-theme".utf8))
+        #expect(try await copiedOutput() == "before-theme")
+        host.mount(session, theme: .crt)
+        try await waitFor("document.documentElement.dataset.theme === 'crt'", in: view)
+        try #require(session.ready && !session.closed, "\(String(describing: session.error))")
+        #expect(try await copiedOutput() == "before-theme")
+        try await host.writeOutput(Data("\r\nafter-theme".utf8))
+        let expected = "before-theme\nafter-theme"
+        #expect(try await copiedOutput() == expected)
         let after = try #require(try await view.evaluateJavaScript(background) as? String)
         #expect(before != after)
         #expect(host.subviews.first === view && session.ready && !session.closed)
         session.close()
         host.mount(session, theme: .businessGray)
         try await waitFor("document.documentElement.dataset.theme === 'business-gray' && document.querySelector('#detach').disabled", in: view)
-        #expect(try await view.evaluateJavaScript(copyBuffer) as? String == copied)
+        #expect(try await copiedOutput() == expected)
     }
 
     @Test func graphKeepsItsNodePosition() async throws {
