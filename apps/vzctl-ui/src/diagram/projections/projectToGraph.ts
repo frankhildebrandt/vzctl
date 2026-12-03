@@ -1,3 +1,4 @@
+import { diagramColors } from "@/diagram/graph/colors";
 import { gatewayAbove } from "./layout";
 import type { Graph, Node } from "@antv/x6";
 import type { Environment } from "@/domain/hypernetwork/schema";
@@ -82,7 +83,7 @@ function ensurePort(
   node.addPort({
     id,
     group,
-    attrs: label ? { text: { text: label, fontSize: 9, fill: "#5b564c" } } : {},
+    attrs: label ? { text: { text: label, fontSize: 9, fill: diagramColors.muted } } : {},
   });
 }
 
@@ -216,8 +217,8 @@ const ATTACH_EDGE_TOOLS = [
     args: {
       attrs: {
         d: "M -4 -4 4 0 -4 4 Z",
-        fill: "#0f6a5a",
-        stroke: "#0f6a5a",
+        fill: diagramColors.accent,
+        stroke: diagramColors.accent,
       },
     },
   },
@@ -226,8 +227,8 @@ const ATTACH_EDGE_TOOLS = [
     args: {
       attrs: {
         d: "M -4 -4 4 0 -4 4 Z",
-        fill: "#0f6a5a",
-        stroke: "#0f6a5a",
+        fill: diagramColors.accent,
+        stroke: diagramColors.accent,
       },
     },
   },
@@ -334,7 +335,7 @@ export function projectToGraph(
           target: { cell: id, port: networkUplinkPortId(name) },
           attrs: {
             line: {
-              stroke: "#8aa69c",
+              stroke: diagramColors.uplink,
               strokeDasharray: "4 4",
               targetMarker: null,
               sourceMarker: null,
@@ -398,8 +399,8 @@ export function projectToGraph(
       .join("\n");
     const attrs = {
       body: {
-        stroke: isRouter ? "#9b2c2c" : isDocker ? "#2a5a8a" : "#1c2b27",
-        fill: isRouter ? "#faf0f0" : isDocker ? "#eef4fa" : "#fffaf0",
+        stroke: isRouter ? diagramColors.route : isDocker ? diagramColors.dockerOutline : diagramColors.outline,
+        fill: isRouter ? diagramColors.router : isDocker ? diagramColors.docker : diagramColors.surface,
       },
       title: { text: title },
       subtitle: { text: subtitle },
@@ -489,7 +490,7 @@ export function projectToGraph(
             vertices,
             attrs: {
               line: {
-                stroke: "#0f6a5a",
+                stroke: diagramColors.accent,
                 strokeWidth: isPrimary ? 2 : 1.5,
                 strokeDasharray: isPrimary ? undefined : "5 3",
               },
@@ -538,7 +539,7 @@ export function projectToGraph(
       existing.setLabels([
         { attrs: { label: { text: `via ${route.via}`, fontSize: 10 } } },
       ]);
-      existing.attr("line/stroke", "#9b2c2c");
+      existing.attr("line/stroke", diagramColors.route);
       existing.attr("line/strokeWidth", 2);
     } else {
       graph.addEdge({
@@ -548,7 +549,7 @@ export function projectToGraph(
         target,
         vertices,
         attrs: {
-          line: { stroke: "#9b2c2c", strokeWidth: 2 },
+          line: { stroke: diagramColors.route, strokeWidth: 2 },
         },
         router: {
           name: "manhattan",

@@ -169,6 +169,46 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
     }
 }
 
+@MainActor private func openSettingsInSecondWindow(_ app: NSRunningApplication, root: AXUIElement,
+                                                   first: AXUIElement) throws -> (AXUIElement, AXUIElement) {
+    let second = try wait("second workspace with a settings sidebar") {
+        (attribute(root, kAXWindowsAttribute) as? [AXUIElement])?.first { window in
+            window != first && find(window) { attribute($0, kAXIdentifierAttribute) as? String == "nav.settings" } != nil
+        }
+    }
+    func hasFocus() -> Bool {
+        guard attribute(root, kAXFrontmostAttribute) as? Bool == true,
+              let focused = attribute(root, kAXFocusedWindowAttribute) else { return false }
+        return CFEqual(focused, second)
+    }
+    if !hasFocus() {
+        _ = app.activate()
+        let main = AXUIElementSetAttributeValue(second, kAXMainAttribute as CFString, kCFBooleanTrue)
+        let raise = AXUIElementPerformAction(second, kAXRaiseAction as CFString)
+        _ = try wait("second workspace to gain keyboard focus (AXMain \(main.rawValue), AXRaise \(raise.rawValue))") {
+            hasFocus() ? second : nil
+        }
+    }
+    let menu = try wait("application menu bar") { attribute(root, kAXMenuBarAttribute).map { $0 as! AXUIElement } }
+    _ = try wait("enabled Settings command in the focused second workspace") {
+        guard hasFocus() else { return nil }
+        return find(menu) { item in
+            attribute(item, kAXRoleAttribute) as? String == kAXMenuItemRole &&
+                attribute(item, kAXEnabledAttribute) as? Bool == true &&
+                (label(item, "Einstellungen …") || label(item, "Settings…"))
+        }
+    }
+    shortcut(app.processIdentifier, key: 43) // ⌘, once, in the second workspace
+    do {
+        let picker = try node(second, id: "settings.language")
+        _ = try node(first, id: "workspace.vm.fixture/vm")
+        return (second, picker)
+    } catch {
+        let firstOpenedSettings = find(first) { attribute($0, kAXIdentifierAttribute) as? String == "settings.language" } != nil
+        throw Failure("After ⌘, in workspace 2: \(error.localizedDescription); workspace 2 focused=\(hasFocus()), workspace 1 shows Settings=\(firstOpenedSettings)")
+    }
+}
+
 @main private struct Verify {
     @MainActor static func main() async {
         do { try await run() } catch {
@@ -178,15 +218,18 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
     }
 
     @MainActor static func run() async throws {
-        guard CommandLine.arguments.count == 3, AXIsProcessTrusted() else {
-            throw Failure("Supply the test bundle and allow Accessibility for the runner.")
+        let arguments = CommandLine.arguments
+        let settingsRestart = arguments.count == 4 && arguments[3] == "settings-restart"
+        guard arguments.count == 3 || settingsRestart else {
+            throw Failure("Usage: verify BUNDLE LAB [settings-restart]")
         }
-        let url = URL(fileURLWithPath: CommandLine.arguments[1])
+        guard AXIsProcessTrusted() else { throw Failure("Allow Accessibility for the runner.") }
+        let url = URL(fileURLWithPath: arguments[1])
         guard let id = Bundle(url: url)?.bundleIdentifier, id.hasPrefix("dev.vzctl.fixture.") else {
             throw Failure("Expected an isolated fixture bundle ID")
         }
         defer { UserDefaults.standard.removePersistentDomain(forName: id) }
-        let dir = URL(fileURLWithPath: CommandLine.arguments[2])
+        let dir = URL(fileURLWithPath: arguments[2])
         let folders = ["project-a","project-b"].map { dir.appendingPathComponent($0) }
         let configs = folders.map { $0.appendingPathComponent("hypernetwork.config.yaml") }
         let otherYAML = initialYAML.replacingOccurrences(of: "project: fixture", with: "project: other")
@@ -205,6 +248,12 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
                 fixture.close()
             }
         }
+        if settingsRestart {
+            try await verifySettingsRestarts(url, fixture: fixture)
+            fixture.close()
+            closed = true
+            return
+        }
         let launch = NSWorkspace.OpenConfiguration()
         launch.createsNewApplicationInstance = true
         launch.environment = fixture.environment
@@ -217,11 +266,7 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
         _ = try node(first, id: "workspace.vm.fixture/vm")
 
         shortcut(app.processIdentifier, key: 45) // Cmd-N
-        let second = try window(root, otherThan: first)
-        _ = try node(second, id: "nav.settings")
-        AXUIElementPerformAction(second, kAXRaiseAction as CFString)
-        shortcut(app.processIdentifier, key: 43) // Cmd-comma
-        let language = try node(second, id: "settings.language")
+        let (second, language) = try openSettingsInSecondWindow(app, root: root, first: first)
         try activate(named(language, "Deutsch"))
         _ = try named(first, "Virtuelle Maschinen")
         let menu = try wait("menu bar") { attribute(root, kAXMenuBarAttribute).map { $0 as! AXUIElement } }

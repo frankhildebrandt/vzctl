@@ -1,5 +1,6 @@
 import { Graph } from "@antv/x6";
 import { registerShapes, SHAPE_VM } from "../diagram/nodes/shapes";
+import { updateDiagramGrid } from "@/diagram/graph/colors";
 import { bind } from "./bridge";
 import "./graph.css";
 
@@ -24,6 +25,8 @@ const bridge = bind("graph", (type, payload) => {
   node.attr("title/text", de ? "Test-VM" : "Test VM");
   container.setAttribute("aria-label", de ? "Topologie. Test-VM ziehen oder mit den Pfeiltasten verschieben."
     : "Topology. Drag the test VM or move it with the arrow keys.");
+}, () => {
+  updateDiagramGrid(graph);
 });
 
 function reportPosition() {

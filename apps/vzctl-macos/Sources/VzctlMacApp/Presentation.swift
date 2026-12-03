@@ -27,6 +27,33 @@ extension NativeTheme {
     }
 }
 
+struct ConfirmationSheet: View {
+    let id: String
+    let title: String
+    let message: String
+    let action: String
+    let accept: () -> Void
+    @Environment(\.language) private var l
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(title).font(.headline)
+            Text(message).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button(l("Abbrechen", "Cancel")) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier(id + ".cancel")
+                Button(action, role: .destructive) { dismiss(); accept() }
+                    .accessibilityIdentifier(id + ".accept")
+            }
+        }
+        .padding(20)
+        .frame(width: 380)
+    }
+}
+
 struct IssueNotice: View {
     @Environment(\.language) private var l
     let issue: DiagnosticIssue

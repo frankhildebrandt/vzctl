@@ -25,6 +25,7 @@ public final class NativeToolSession {
     public private(set) var rows: Int?
 
     @ObservationIgnored var language: NativeLanguage = .system
+    @ObservationIgnored var theme: NativeTheme = .light
     @ObservationIgnored weak var host: NativeToolHost?
     @ObservationIgnored private var transport: TerminalTransport?
     @ObservationIgnored private var started = false
@@ -144,6 +145,7 @@ public final class NativeToolSession {
             guard !ready, payload.isEmpty else { return false }
             ready = true
             host?.send("ui.locale", ["locale": language("deDE", "enUS")])
+            host?.send("ui.theme", ["theme": theme.rawValue])
             if let nodePosition { moveNode(to: nodePosition) }
             return true
         }

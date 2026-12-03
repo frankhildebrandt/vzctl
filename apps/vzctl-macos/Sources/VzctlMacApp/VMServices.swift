@@ -71,8 +71,9 @@ struct VMServices: View {
             } catch { if !Task.isCancelled { self.error = NativeMessage(error) } }
         }
         .sheet(item: $pending) { item in
-            VMConfirmation(title: l("Dienst steuern?", "Control service?"), message: l("\(item.unit) auf \(id)", "\(item.unit) on \(id)"),
-                           action: item.action == .stop ? l("Stoppen", "Stop") : l("Neustarten", "Restart")) { control(item) }
+            ConfirmationSheet(id: "vm.confirm", title: l("Dienst steuern?", "Control service?"),
+                              message: l("\(item.unit) auf \(id)", "\(item.unit) on \(id)"),
+                              action: item.action == .stop ? l("Stoppen", "Stop") : l("Neustarten", "Restart")) { control(item) }
         }
         .sheet(item: $detail) { unit in
             VStack(alignment: .leading, spacing: 12) {

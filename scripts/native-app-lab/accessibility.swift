@@ -57,10 +57,12 @@ func press(_ node: AXUIElement, file: StaticString = #fileID, line: UInt = #line
     guard result == .success else { throw Failure(detail) }
 }
 
-func press<T>(_ node: AXUIElement, file: StaticString = #fileID, line: UInt = #line,
+func press<T>(_ node: AXUIElement, dismissesSheet: Bool = false, file: StaticString = #fileID, line: UInt = #line,
               verifyTransition: () throws -> T) throws -> T {
     let (result, detail) = try pressOnce(node, file: file, line: line)
-    guard [.success, .cannotComplete, .invalidUIElement].contains(result) else { throw Failure(detail) }
+    // macOS 26 can also reply -25205 after the sheet button has disappeared.
+    guard [.success, .cannotComplete, .invalidUIElement].contains(result) ||
+            (dismissesSheet && result == .attributeUnsupported) else { throw Failure(detail) }
     do {
         let value = try verifyTransition()
         if result != .success { print("\(detail); verified transition") }

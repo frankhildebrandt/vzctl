@@ -1,3 +1,4 @@
+import { diagramColors } from "@/diagram/graph/colors";
 import { Graph } from "@antv/x6";
 
 export const SHAPE_VM = "vzctl-vm";
@@ -23,8 +24,8 @@ export function registerShapes(): void {
       attrs: {
         body: {
           strokeWidth: 1.5,
-          stroke: "#1c2b27",
-          fill: "#fffaf0",
+          stroke: diagramColors.outline,
+          fill: diagramColors.surface,
           rx: 8,
           ry: 8,
         },
@@ -32,7 +33,7 @@ export function registerShapes(): void {
           text: "VM",
           refX: 12,
           refY: 18,
-          fill: "#1c1915",
+          fill: diagramColors.text,
           fontSize: 13,
           fontWeight: 600,
           textAnchor: "start",
@@ -42,7 +43,7 @@ export function registerShapes(): void {
           text: "",
           refX: 12,
           refY: 40,
-          fill: "#5b564c",
+          fill: diagramColors.muted,
           fontSize: 11,
           textAnchor: "start",
           textVerticalAnchor: "middle",
@@ -51,7 +52,7 @@ export function registerShapes(): void {
           text: "",
           refX: 12,
           refY: 62,
-          fill: "#0f6a5a",
+          fill: diagramColors.accent,
           fontSize: 11,
           textAnchor: "start",
           textVerticalAnchor: "top",
@@ -74,8 +75,8 @@ export function registerShapes(): void {
             attrs: {
               circle: {
                 ...portCircle,
-                stroke: "#0f6a5a",
-                fill: "#fffaf0",
+                stroke: diagramColors.accent,
+                fill: diagramColors.surface,
               },
             },
           },
@@ -96,8 +97,8 @@ export function registerShapes(): void {
       attrs: {
         body: {
           strokeWidth: 1.5,
-          stroke: "#0f6a5a",
-          fill: "#eef6f3",
+          stroke: diagramColors.accent,
+          fill: diagramColors.network,
           rx: 12,
           ry: 12,
         },
@@ -105,7 +106,7 @@ export function registerShapes(): void {
           refWidth: "100%",
           height: 40,
           strokeWidth: 0,
-          fill: "#d8ebe4",
+          fill: diagramColors.networkHeader,
           rx: 12,
           ry: 12,
         },
@@ -113,14 +114,14 @@ export function registerShapes(): void {
           refWidth: "100%",
           y: 20,
           height: 20,
-          fill: "#d8ebe4",
+          fill: diagramColors.networkHeader,
           strokeWidth: 0,
         },
         title: {
           text: "Network",
           refX: 14,
           refY: 14,
-          fill: "#1c1915",
+          fill: diagramColors.text,
           fontSize: 13,
           fontWeight: 600,
           textAnchor: "start",
@@ -130,7 +131,7 @@ export function registerShapes(): void {
           text: "",
           refX: 14,
           refY: 28,
-          fill: "#5b564c",
+          fill: diagramColors.muted,
           fontSize: 10,
           textAnchor: "start",
           textVerticalAnchor: "middle",
@@ -139,7 +140,7 @@ export function registerShapes(): void {
           text: "",
           refX: "98%",
           refY: 20,
-          fill: "#5b564c",
+          fill: diagramColors.muted,
           fontSize: 10,
           textAnchor: "end",
           textVerticalAnchor: "middle",
@@ -160,8 +161,8 @@ export function registerShapes(): void {
             attrs: {
               circle: {
                 ...portCircle,
-                stroke: "#5b564c",
-                fill: "#f3efe6",
+                stroke: diagramColors.muted,
+                fill: diagramColors.canvas,
               },
             },
           },
@@ -171,8 +172,8 @@ export function registerShapes(): void {
             attrs: {
               circle: {
                 ...portCircle,
-                stroke: "#0f6a5a",
-                fill: "#fffaf0",
+                stroke: diagramColors.accent,
+                fill: diagramColors.surface,
                 r: 6,
               },
             },
@@ -182,8 +183,8 @@ export function registerShapes(): void {
             attrs: {
               circle: {
                 ...portCircle,
-                stroke: "#9b2c2c",
-                fill: "#faf0f0",
+                stroke: diagramColors.route,
+                fill: diagramColors.router,
               },
             },
           },
@@ -192,8 +193,8 @@ export function registerShapes(): void {
             attrs: {
               circle: {
                 ...portCircle,
-                stroke: "#9b2c2c",
-                fill: "#faf0f0",
+                stroke: diagramColors.route,
+                fill: diagramColors.router,
               },
             },
           },
@@ -215,12 +216,12 @@ export function registerShapes(): void {
       attrs: {
         body: {
           strokeWidth: 1.5,
-          stroke: "#5b564c",
-          fill: "#e8f0f6",
+          stroke: diagramColors.muted,
+          fill: diagramColors.gateway,
         },
         label: {
           text: "Internet",
-          fill: "#3d4a52",
+          fill: diagramColors.gatewayText,
           fontSize: 11,
           fontWeight: 600,
           refX: "50%",
@@ -236,8 +237,8 @@ export function registerShapes(): void {
             attrs: {
               circle: {
                 ...portCircle,
-                stroke: "#5b564c",
-                fill: "#fffaf0",
+                stroke: diagramColors.muted,
+                fill: diagramColors.surface,
               },
             },
           },
@@ -254,7 +255,7 @@ export function registerShapes(): void {
       inherit: "edge",
       attrs: {
         line: {
-          stroke: "#5b564c",
+          stroke: diagramColors.muted,
           strokeWidth: 1.5,
           targetMarker: { name: "classic", size: 7 },
         },

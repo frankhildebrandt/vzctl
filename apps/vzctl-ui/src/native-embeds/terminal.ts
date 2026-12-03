@@ -9,7 +9,7 @@ const detach = document.getElementById("detach") as HTMLButtonElement;
 const status = document.getElementById("status")!;
 const terminal = new Terminal({
   fontFamily: 'Menlo, monospace', fontSize: 13, screenReaderMode: true,
-  theme: { background: "#14201c", foreground: "#d7e8e2", cursor: "#7dcaa8" },
+  minimumContrastRatio: 4.5,
 });
 const fit = new FitAddon();
 terminal.loadAddon(fit);
@@ -53,6 +53,16 @@ const bridge = bind("terminal", (type, payload) => {
   detach.textContent = de ? "Trennen" : "Detach";
   detach.title = de ? "Sitzung trennen (Ctrl-P Ctrl-Q)" : "Detach session (Ctrl-P Ctrl-Q)";
   if (closed) status.textContent = disconnected;
+}, () => {
+  // xterm paints its own cells and needs concrete colors after the stylesheet changes.
+  const style = getComputedStyle(document.documentElement);
+  const background = style.getPropertyValue("--bg").trim();
+  const foreground = style.getPropertyValue("--ink").trim();
+  const accent = style.getPropertyValue("--accent").trim();
+  terminal.options.theme = {
+    background, foreground, cursor: accent, cursorAccent: background,
+    selectionBackground: accent, selectionForeground: style.getPropertyValue("--button-fg").trim(),
+  };
 });
 
 function closeSession() {
