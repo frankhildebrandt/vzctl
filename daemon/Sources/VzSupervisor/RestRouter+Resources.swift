@@ -154,20 +154,38 @@ extension RestRouter {
             }
         }
 
-        if rest.count == 4, rest[2] == "oidc", rest[3] == "secret", method == "PUT" {
-            let content = try bodyText(request)
-            let secretURL = stateDirectory
-                .appendingPathComponent("projects", isDirectory: true)
-                .appendingPathComponent(project, isDirectory: true)
-                .appendingPathComponent("oidc", isDirectory: true)
-                .appendingPathComponent("uplink-secret")
-            try FileManager.default.createDirectory(
-                at: secretURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try content.write(to: secretURL, atomically: true, encoding: .utf8)
-            chmod(secretURL.path, 0o600)
-            return try RestHTTPResponse.jsonValue(200, .object(["ok": .bool(true)]))
+        if rest.dropFirst(2) == ["oidc", "secret", "capabilities"], method == "GET" {
+            return try RestHTTPResponse.jsonValue(200, .object(["staging": .number(1)]))
+        }
+        if rest.dropFirst(2) == ["oidc", "secret"] {
+            do {
+                if method == "POST" {
+                    guard let upload = try? JSONDecoder().decode(ProjectSecretUpload.self, from: request.body),
+                          !upload.content.isEmpty else { throw RestRouteError(400, .badRequest, "invalid secret upload") }
+                    let directory = try ScopedDirectory.projectSecrets(state: stateDirectory, project: project, create: false)
+                    try directory.fill(upload)
+                    return try RestHTTPResponse.jsonValue(200, .object(["slot": .string(upload.slot.uuidString)]))
+                }
+                if method == "PUT" {
+                    let content: String
+                    if request.headers["content-type"]?.lowercased().hasPrefix("text/plain") == true {
+                        guard let raw = String(data: request.body, encoding: .utf8) else {
+                            throw RestRouteError(400, .badRequest, "UTF-8 body required")
+                        }
+                        content = raw
+                    } else { content = try bodyText(request) }
+                    let directory = try ScopedDirectory.projectSecrets(state: stateDirectory, project: project, create: true)
+                    try directory.withLock(".uplink-secret.lock") {
+                        try directory.stage(content, as: "uplink-secret").commit()
+                    }
+                    return try RestHTTPResponse.jsonValue(200, .object(["ok": .bool(true)]))
+                }
+            } catch let error as RestRouteError { throw error }
+            catch SettingsError.busy { throw RestRouteError(409, .conflict, "secret file is busy") }
+            catch is SettingsError { throw RestRouteError(400, .badRequest, "invalid secret destination") }
+            catch let error as POSIXError where [.ENOENT, .ELOOP, .ENOTDIR].contains(error.code) {
+                throw RestRouteError(400, .badRequest, "invalid secret destination")
+            } catch { throw RestRouteError(500, .internalError, "cannot store project secret") }
         }
 
         throw RestRouteError(404, .notFound, "project sub-route")

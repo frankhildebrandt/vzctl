@@ -266,7 +266,7 @@ private struct ProjectWindow: View {
             }
         case .uplink:
             if let project = model.selectedProject {
-                Form { UplinkEditor(scope: .stack(URL(fileURLWithPath: project.path))) }
+                Form { UplinkEditor(scope: .stack(URL(fileURLWithPath: project.path)), client: client) }
                     .formStyle(.grouped).id(project.id)
             }
         }
