@@ -12,6 +12,7 @@ Im täglichen Betrieb braucht man zuerst den Projektnamen, den Zustand des Stack
 - **Projekt erkennen.** Der Name steht über den Werkzeugen in der Seitenleiste. Im Arbeitsbereich stehen Name und Ordnerpfad zusammen. Auf dem Dashboard öffnet die ganze Projektzeile das Projekt. Der sekundäre Knopf zum Vergessen hat eine eigene Bestätigung.
 - **Die passende Aktion wählen.** Plan und Diff stehen als lesende Befehle zusammen. Apply erhält den Akzent. Down und „Stack entfernen …“ erklären ihre jeweilige Wirkung vor dem Ausführen. Ein gestoppter Stack erhält ein Pausensymbol und die Beschriftung „Gestoppt“.
 - **Einen Auftrag verfolgen.** Schritt, Prozentwert und Log stehen zusammen, vor der VM-Liste und den Ingress-Adressen. Ein Fensterwechsel kann den laufenden Auftrag wieder anzeigen. Die Daten stammen aus dem bestehenden Supervisor. Bei 725 Punkten Fensterbreite rücken Aktionen in zwei Zeilen und Dashboard-Kacheln in zwei Spalten.
+- **Im Editor und Terminal weiterarbeiten.** Ein Wechsel unter „Darstellung“ färbt auch offene Topologien und Terminals um. Knoten, Verbindungen und Auswahl bleiben lesbar. Ein verschobener Knoten behält seine Position, der Editor seinen ungespeicherten Entwurf und das Terminal seine Ausgabe. Bei „System“ folgt jedes Werkzeug dem hellen oder dunklen Mac-Fenster.
 
 ## Die Ansichten nachstellen
 

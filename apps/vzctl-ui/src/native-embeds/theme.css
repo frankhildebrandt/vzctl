@@ -1,0 +1,41 @@
+/* Match the native WorkspacePalette. These tokens apply only to bundled tool pages. */
+:root[data-theme] {
+  color-scheme: light;
+  --bg: #f3f3f8;
+  --panel: #ffffff;
+  --raised: #eaeaf2;
+  --ink: #262836;
+  --muted: #595e72;
+  --line: #cfd1df;
+  --accent: #6040b2;
+  --warning: #855400;
+  --danger: #ab3039;
+  --button-fg: #ffffff;
+  --input-bg: var(--raised);
+  --accent-hover: color-mix(in srgb, var(--accent) 88%, var(--ink));
+  --hover: color-mix(in srgb, var(--accent) 8%, transparent);
+  font-family: system-ui, sans-serif;
+}
+
+:root[data-theme="dark"], :root[data-theme="crt"], :root[data-theme="hot-pink"] {
+  color-scheme: dark;
+  --bg: #191b26;
+  --panel: #252835;
+  --raised: #303443;
+  --ink: #f0f0f6;
+  --muted: #b5b8c9;
+  --line: #484c60;
+  --accent: #bda2ff;
+  --warning: #f1c273;
+  --danger: #ffa4a4;
+  --button-fg: #191b26;
+}
+
+:root[data-theme="crt"] { --accent: #86df99; }
+:root[data-theme="hot-pink"] { --accent: #ff96c2; }
+:root[data-theme="business-gray"] { --accent: #435369; }
+
+@media (prefers-contrast: more) {
+  :root[data-theme] { --line: #73788a; }
+  :root[data-theme="dark"], :root[data-theme="crt"], :root[data-theme="hot-pink"] { --line: #8c90a2; }
+}
