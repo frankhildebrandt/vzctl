@@ -24,9 +24,10 @@ install -m 644 "$package/../vzctl-ui/src-tauri/icons/icon.icns" "$app/Contents/R
 mkdir -p "$app/Contents/Resources/Demo"
 install -m 644 "$package/../../examples/edge-dmz/hypernetwork.config.yaml" "$app/Contents/Resources/Demo/hypernetwork.config.yaml"
 install -m 644 "$package/../../examples/edge-dmz/.vzctl/diagram.json" "$app/Contents/Resources/Demo/diagram.json"
-npm --prefix "$package/../vzctl-ui" run build:native-embeds -- --outDir "$app/Contents/Resources/NativeEmbeds"
 install -m 644 "$package/.build/checkouts/Yams/LICENSE" "$app/Contents/Resources/Yams-LICENSE.txt"
 install -m 644 "$package/Licenses/LibYAML-LICENSE.txt" "$app/Contents/Resources/"
+install -m 644 "$package/.build/checkouts/SwiftTerm/LICENSE" "$app/Contents/Resources/SwiftTerm-LICENSE.txt"
+install -m 644 "$package/Licenses/Ghostty-LICENSE.txt" "$app/Contents/Resources/"
 if [[ "$product" == vzctl ]]; then
     version=$(node -p "require(process.argv[1]).version" "$package/../vzctl-ui/package.json")
     plist="$app/Contents/Info.plist"

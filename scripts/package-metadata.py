@@ -17,20 +17,23 @@ def run(argv):
 
 def check_native_notices(root, resources):
     notices = (resources / "THIRD_PARTY_LICENSES").read_text()
-    for component in ("Yams", "LibYAML", "Sparkle", "@antv/x6", "@xterm/xterm", "@xterm/addon-fit"):
+    for component in ("Yams", "LibYAML", "Sparkle", "SwiftTerm", "Ghostty"):
         if not re.search(rf"^{re.escape(component)} [^\r\n]+ — MIT — ", notices, re.MULTILINE):
             raise ValueError(f"missing {component} notice in {resources}")
-    filename = "LibYAML-LICENSE.txt"
-    original = (root / "apps/vzctl-macos/Licenses" / filename).read_bytes()
-    bundled = resources / filename
-    if bundled.is_symlink() or not bundled.is_file() or bundled.read_bytes() != original:
-        raise ValueError(f"missing or incorrect {filename} in {resources}")
-    license_text = original.decode("utf-8").strip()
-    if not license_text or license_text not in notices:
-        raise ValueError(f"missing LibYAML license text in {resources}/THIRD_PARTY_LICENSES")
-    sparkle_notice = (resources / "Sparkle-LICENSE.txt").read_text().strip()
-    if not sparkle_notice or sparkle_notice not in notices:
-        raise ValueError(f"missing Sparkle license text in {resources}/THIRD_PARTY_LICENSES")
+    for component in ("LibYAML", "Ghostty"):
+        filename = f"{component}-LICENSE.txt"
+        original = (root / "apps/vzctl-macos/Licenses" / filename).read_bytes()
+        bundled = resources / filename
+        if bundled.is_symlink() or not bundled.is_file() or bundled.read_bytes() != original:
+            raise ValueError(f"missing or incorrect {filename} in {resources}")
+        license_text = original.decode("utf-8").strip()
+        if not license_text or license_text not in notices:
+            raise ValueError(f"missing {component} license text in {resources}/THIRD_PARTY_LICENSES")
+    for component in ("Sparkle", "SwiftTerm"):
+        bundled = resources / f"{component}-LICENSE.txt"
+        notice = bundled.read_text().strip() if bundled.is_file() else ""
+        if not notice or notice not in notices:
+            raise ValueError(f"missing {component} license text in {resources}/THIRD_PARTY_LICENSES")
 
 
 def source_versions(root, tag):
@@ -92,10 +95,6 @@ def validate(root, tag, app, variant):
         check_native_notices(root, resources)
         if not (app / "Contents/Frameworks/Sparkle.framework/Sparkle").is_file():
             raise ValueError(f"{app.name}: missing Sparkle framework")
-        for tool in ("graph", "terminal", "topology"):
-            for extension in ("html", "js", "css"):
-                if (resources / f"NativeEmbeds/{tool}.{extension}").stat().st_size == 0:
-                    raise ValueError(f"empty native asset {tool}.{extension}")
     binaries = {
         "vzctl": ("target/release/vzctl", ["version", "--format", "human"]),
         "vzctl-mcp": ("target/release/vzctl-mcp", ["--version"]),

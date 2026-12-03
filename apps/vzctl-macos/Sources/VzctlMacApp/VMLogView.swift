@@ -6,6 +6,7 @@ struct VMLogView: View {
     let model: ProjectWindowModel
     let vm: ProjectVM?
     let l: (String, String) -> String
+    @Environment(\.workspacePalette) private var palette
 
     var body: some View {
         HStack(spacing: 12) {
@@ -15,7 +16,7 @@ struct VMLogView: View {
                     ForEach(model.sources) { source in
                         Button(source.name) { model.selectSource(source.name) }
                             .buttonStyle(.bordered)
-                            .tint(model.selectedSource == source.name ? .accentColor : nil)
+                            .tint(model.selectedSource == source.name ? palette.accent : palette.muted)
                             .accessibilityAddTraits(model.selectedSource == source.name ? .isSelected : [])
                             .accessibilityIdentifier("workspace.source." + source.name)
                     }

@@ -42,6 +42,8 @@ func labels(_ node: AXUIElement) -> [String] {
     [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute].compactMap { attr(node, $0) as? String }
 }
 
+func identifier(_ node: AXUIElement) -> String? { attr(node, kAXIdentifierAttribute) as? String }
+
 func wait<T>(_ name: String, _ match: () -> T?) throws -> T {
     let until = ProcessInfo.processInfo.systemUptime + 12
     repeat {
@@ -64,10 +66,12 @@ func frame(_ node: AXUIElement) -> CGRect? {
 enum Project: String, CaseIterable {
     case edge = "edge-dmz", loopback
 
-    var visibleLabels: [String] {
+    /// Map elements by accessibility identifier, with the text each label has to contain.
+    var visibleElements: [(id: String, text: String)] {
         switch self {
-        case .edge: ["10.80.1.0/24", "Host: web", "via router"]
-        case .loopback: ["10.90.0.0/24", "Host: web", "● lan 10.90.0.10"]
+        case .edge: [("topology.node.net:dmz", "10.80.1.0/24"), ("topology.node.vm:web", "dmz 10.80.1.10"),
+                     ("topology.node.route:dmz-to-lan", "via router")]
+        case .loopback: [("topology.node.net:lan", "10.90.0.0/24"), ("topology.node.vm:web", "lan 10.90.0.10")]
         }
     }
 
@@ -165,23 +169,20 @@ func check(_ bundle: URL, lab: URL, baseline: [Project: Project.Files]) throws {
             }
             try press("workspace.topology-nav")
             _ = try wait("visible topology for " + project.rawValue + " on pass " + String(pass)) {
-                guard let canvas = find(window, { !Set(labels($0)).isDisjoint(with: ["Topologie-Canvas", "Topology canvas"]) }),
-                      let viewport = frame(canvas) else { return nil as Bool? }
-                func contains(_ node: AXUIElement, _ text: String) -> Bool {
-                    labels(node).contains { $0.replacingOccurrences(of: "\u{a0}", with: " ") == text }
-                }
-                // The two fixtures share 'Host: web' and the LAN prefix. Reject
-                // the previous project's DMZ even if it is outside the viewport.
-                if project == .loopback, find(canvas, { contains($0, "10.80.1.0/24") }) != nil { return nil }
-                for text in project.visibleLabels {
-                    guard find(canvas, { node in
-                        contains(node, text) && frame(node).map { viewport.intersects($0) } == true
-                    }) != nil else { return nil }
+                guard let map = find(window, { identifier($0) == "topology.map" }),
+                      let viewport = frame(map) else { return nil as Bool? }
+                // Both fixtures have the VM 'web' and the LAN prefix. Reject the
+                // previous project's DMZ even if it is outside the viewport.
+                if project == .loopback, find(map, { identifier($0) == "topology.node.net:dmz" }) != nil { return nil }
+                for (id, text) in project.visibleElements {
+                    guard let element = find(map, { identifier($0) == id }),
+                          labels(element).contains(where: { $0.contains(text) }),
+                          frame(element).map({ viewport.intersects($0) }) == true else { return nil }
                 }
                 return true
             }
         }
-        print(project.rawValue + ": Debug → Topologie twice; visible " + project.visibleLabels.joined(separator: ", "))
+        print(project.rawValue + ": Debug → Topologie twice; visible " + project.visibleElements.map(\.text).joined(separator: ", "))
     }
     guard try projectFiles(lab) == baseline else { throw Failure("Debug navigation changed project files") }
 
@@ -229,11 +230,25 @@ func check(_ bundle: URL, lab: URL, baseline: [Project: Project.Files]) throws {
         try press("workspace.topology-nav")
     }
 
+    func ruleDraft() throws {
+        _ = try wait("rule draft lan → dmz") {
+            find(window) { identifier($0).map { $0.hasPrefix("topology.rule.") && $0.hasSuffix(".delete") } == true }
+        }
+        _ = try saveButton(in: window)
+    }
+
     func addRuleDraft() throws {
-        try activate(named(kAXStaticTextRole, ["10.80.1.0/24"], in: window), "DMZ")
-        _ = try named(kAXStaticTextRole, ["#2"], in: window)
-        try activate(named(kAXButtonRole, ["Rule +", "Regel +"], in: window), "add draft rule")
-        _ = try named(kAXStaticTextRole, ["#3"], in: window)
+        try activate(named(kAXRadioButtonRole, ["Access", "Zugriff"], in: window), "access matrix")
+        try press("topology.cell.lan.dmz")
+        try press("topology.rule.add")
+        try ruleDraft()
+    }
+
+    /// The save button is only enabled while the window holds a draft.
+    func saveButton(in surface: AXUIElement) throws -> AXUIElement {
+        try wait("topology draft") {
+            find(surface) { identifier($0) == "topology.save" && attr($0, kAXEnabledAttribute) as? Bool == true }
+        }
     }
 
     func quitWithBothDrafts() throws -> AXUIElement {
@@ -264,17 +279,20 @@ func check(_ bundle: URL, lab: URL, baseline: [Project: Project.Files]) throws {
     }
 
     func checkLoopbackDraft() throws {
-        let canvas = try wait("loopback topology canvas") {
-            find(first) { !Set(labels($0)).isDisjoint(with: ["Topologie-Canvas", "Topology canvas"]) }
+        _ = try wait("loopback draft network") {
+            find(first, { identifier($0) == "topology.map" }).flatMap { map in
+                find(map) { identifier($0) == "topology.node.net:net" }
+            }
         }
-        _ = try named(kAXStaticTextRole, ["net"], in: canvas)
-        _ = try named(kAXButtonRole, ["Save*", "Speichern*"], in: first)
+        _ = try saveButton(in: first)
     }
 
     // Save and close edge-dmz while the original loopback workspace stays open.
     try openEdgeWorkspace()
-    try activate(named(kAXButtonRole, ["Network", "Netzwerk"], in: window), "add network")
-    try activate(named(kAXButtonRole, ["Save*", "Speichern*"], in: window), "save topology")
+    try press("topology.add.net")
+    try activate(saveButton(in: window), "save topology")
+    let confirm = try wait("topology save review") { find(window) { identifier($0) == "topology.save.confirm" } }
+    try activate(confirm, "confirm save", mayDismiss: true)
     _ = try wait("saved network validated") {
         find(window) { node in
             labels(node).contains { $0.contains("Saved and validated.") || $0.contains("Gespeichert und validiert.") }
@@ -282,21 +300,21 @@ func check(_ bundle: URL, lab: URL, baseline: [Project: Project.Files]) throws {
     }
     let saved = try projectFiles(lab)
     guard let edge = saved[.edge], edge.yaml != baseline[.edge]?.yaml,
-          let layout = edge.diagram, layout != baseline[.edge]?.diagram,
+          edge.diagram == baseline[.edge]?.diagram, // a new network has no stored position
           saved[.loopback] == baseline[.loopback] else { throw Failure("Unexpected saved project files") }
     try requestClose()
     try waitForClose()
     guard try projectFiles(lab) == saved else { throw Failure("Closing the saved topology changed project files") }
 
     window = first
-    try activate(named(kAXButtonRole, ["Network", "Netzwerk"], in: first), "add loopback draft network")
+    try press("topology.add.net")
     try checkLoopbackDraft()
     try openEdgeWorkspace()
     try addRuleDraft()
     try requestClose()
     try answerClose(["Cancel", "Abbrechen"])
     _ = try wait("close confirmation dismissed") { sheet() == nil ? true : nil }
-    _ = try named(kAXStaticTextRole, ["#3"], in: window)
+    try ruleDraft()
 
     let cancelDialog = try quitWithBothDrafts()
     try activate(named(kAXButtonRole, ["Abbrechen", "Cancel"], in: cancelDialog), "cancel Quit", mayDismiss: true)
@@ -306,7 +324,7 @@ func check(_ bundle: URL, lab: URL, baseline: [Project: Project.Files]) throws {
         return true
     }
     try checkLoopbackDraft()
-    _ = try named(kAXStaticTextRole, ["#3"], in: window)
+    try ruleDraft()
     guard try projectFiles(lab) == saved else { throw Failure("Cancelling Quit changed project files") }
 
     try requestClose()

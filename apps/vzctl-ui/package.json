@@ -8,7 +8,6 @@
     "dev": "vite",
     "dev:demo": "vite --open /demo",
     "build": "tsc --noEmit && vite build",
-    "build:native-embeds": "node src/native-embeds/build.mjs",
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",

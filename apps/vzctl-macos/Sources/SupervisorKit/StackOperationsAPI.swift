@@ -127,6 +127,11 @@ public protocol StackOperationsAPI: Sendable {
     func stackPlan(_ id: String) async throws -> StackPlan
     func startStackOperation(_ operation: StackOperation, projectID: String, force: Bool) async throws -> String
     func job(_ id: String) async throws -> SupervisorJob
+    func cancelJob(_ id: String) async throws
+}
+
+extension StackOperationsAPI {
+    public func cancelJob(_ id: String) async throws { throw SupervisorProtocolError.unexpectedResponse }
 }
 
 extension SupervisorClient: StackOperationsAPI {
@@ -146,5 +151,9 @@ extension SupervisorClient: StackOperationsAPI {
                                          body: JSONEncoder().encode(parameters))
         guard case let .accepted(jobID) = response else { throw SupervisorProtocolError.unexpectedResponse }
         return jobID
+    }
+
+    public func cancelJob(_ id: String) async throws {
+        _ = try await request(.post, path: "/v1/jobs/\(Self.segment(id))/cancel")
     }
 }

@@ -184,7 +184,8 @@ class PackagingTests(unittest.TestCase):
                      "packaging/macos/preinstall", "packaging/macos/postinstall",
                      "packaging/macos/installer-common.sh", "daemon/scripts/stop-vz-helpers.sh",
                      "scripts/sign-macos.sh", "scripts/package-release-macos.sh",
-                     "packaging/macos/vzctl.entitlements", "apps/vzctl-macos/Licenses/LibYAML-LICENSE.txt"]:
+                     "packaging/macos/vzctl.entitlements", "apps/vzctl-macos/Licenses/LibYAML-LICENSE.txt",
+                     "apps/vzctl-macos/Licenses/Ghostty-LICENSE.txt"]:
             target = self.project / path
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path, target)
@@ -230,18 +231,18 @@ class PackagingTests(unittest.TestCase):
             resources.mkdir(exist_ok=True)
             body = "fixture third-party notices\n"
             if executable == "vzctl-macos":
-                for component in ("Yams", "Sparkle", "@antv/x6", "@xterm/xterm", "@xterm/addon-fit"):
+                for component in ("Yams", "Sparkle", "SwiftTerm", "Ghostty"):
                     body += f"{component} 1.0 — MIT — fixture\n"
-                (resources / "Sparkle-LICENSE.txt").write_text("fixture Sparkle license\n")
-                body += "fixture Sparkle license\n"
+                for component in ("Sparkle", "SwiftTerm"):
+                    (resources / f"{component}-LICENSE.txt").write_text(f"fixture {component} license\n")
+                    body += f"fixture {component} license\n"
                 self.executable(app / "Frameworks/Sparkle.framework/Sparkle", "#!/bin/sh\nexit 0\n")
                 libyaml = self.project / "apps/vzctl-macos/Licenses/LibYAML-LICENSE.txt"
                 shutil.copyfile(libyaml, resources / libyaml.name)
                 body += LIBYAML_NOTICE + "\n" + libyaml.read_text()
-                (resources / "NativeEmbeds").mkdir(exist_ok=True)
-                for tool in ("graph", "terminal", "topology"):
-                    for extension in ("html", "js", "css"):
-                        (resources / f"NativeEmbeds/{tool}.{extension}").write_text("asset")
+                ghostty = libyaml.with_name("Ghostty-LICENSE.txt")
+                shutil.copyfile(ghostty, resources / ghostty.name)
+                body += ghostty.read_text()
             (resources / "THIRD_PARTY_LICENSES").write_text(body)
             (self.project / notices).mkdir(parents=True, exist_ok=True)
             (self.project / notices / "THIRD_PARTY_LICENSES").write_text(body)
@@ -699,6 +700,19 @@ exec /bin/mv "$@"
                          "https://github.com/example/vzctl/releases/download/v0.3.0-alpha6/appcast.xml")
         self.assertEqual(latest_feed(releases, repository, stable_only=True),
                          "https://github.com/example/vzctl/releases/download/v0.2.0/appcast.xml")
+
+    def test_native_requires_swiftterm_license_in_bundle_and_notices(self):
+        resources = self.project / "apps/vzctl-macos/.build/vzctl.app/Contents/Resources"
+        for filename, message in [("SwiftTerm-LICENSE.txt", "missing SwiftTerm license text"),
+                                  ("Ghostty-LICENSE.txt", "missing or incorrect Ghostty-LICENSE.txt")]:
+            with self.subTest(filename=filename):
+                bundled = resources / filename
+                original = bundled.read_bytes()
+                bundled.unlink()
+                result = self.package(PACKAGE_UI="native")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                bundled.write_bytes(original)
 
     def test_native_requires_libyaml_notice_and_original_license(self):
         resources = self.project / "apps/vzctl-macos/.build/vzctl.app/Contents/Resources"

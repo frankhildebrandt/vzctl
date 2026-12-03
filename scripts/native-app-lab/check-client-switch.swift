@@ -23,6 +23,7 @@ private func bounds(_ node: AXUIElement) -> CGRect? {
 private struct Window {
     let root: AXUIElement
     let lab: URL
+    let native: Bool
 
     func control(_ id: String) throws {
         let button = try wait(id) {
@@ -48,12 +49,18 @@ private struct Window {
     }
 
     func graph(_ cidr: String) throws {
-        let canvas = try wait("topology canvas") {
-            find(root) { labels($0).contains { ["Topology canvas", "Topologie-Canvas"].contains($0) } }
+        let canvas = try wait("topology") {
+            find(root) { item in
+                native ? attribute(item, kAXIdentifierAttribute) as? String == "topology.map"
+                    : labels(item).contains { ["Topology canvas", "Topologie-Canvas"].contains($0) }
+            }
         }
+        // The native map names a network and its CIDR in one label, X6 draws the CIDR as text.
         _ = try wait("visible network " + cidr) {
             guard let viewport = bounds(canvas) else { return nil }
-            return find(canvas) { labels($0).contains(cidr) && bounds($0)?.intersects(viewport) == true }
+            return find(canvas) { item in
+                labels(item).contains { native ? $0.contains(cidr) : $0 == cidr } && bounds(item)?.intersects(viewport) == true
+            }
         }
     }
 
@@ -79,12 +86,21 @@ private struct Window {
     }
 
     func addNetwork(_ cidr: String) throws {
-        try button(["Network", "Netzwerk"])
-        try button(["Save*", "Speichern*"])
-        _ = try wait("saved " + cidr) {
-            let config = lab.appendingPathComponent("project/edge-dmz/hypernetwork.config.yaml")
-            guard (try? String(contentsOf: config, encoding: .utf8))?.contains(cidr) == true else { return nil }
-            return root
+        func saved() throws {
+            _ = try wait("saved " + cidr) {
+                let config = lab.appendingPathComponent("project/edge-dmz/hypernetwork.config.yaml")
+                guard (try? String(contentsOf: config, encoding: .utf8))?.contains(cidr) == true else { return nil }
+                return root
+            }
+        }
+        if native {
+            try control("topology.add.net")
+            try control("topology.save")
+            try press(node(root, id: "topology.save.confirm"), dismissesSheet: true, verifyTransition: saved)
+        } else {
+            try button(["Network", "Netzwerk"])
+            try button(["Save*", "Speichern*"])
+            try saved()
         }
         try graph(cidr)
     }
@@ -115,7 +131,7 @@ private final class FixtureApp {
         let root = AXUIElementCreateApplication(proc.processIdentifier)
         AXUIElementSetAttributeValue(root, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
         do {
-            ui = Window(root: try window(root), lab: lab)
+            ui = Window(root: try window(root), lab: lab, native: native)
         } catch { try owned.close(); throw error }
     }
 

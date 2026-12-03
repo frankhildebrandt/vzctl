@@ -2,25 +2,41 @@
 
 Die SwiftUI-App läuft ab macOS 26. Das Dashboard zeigt registrierte Projekte mit Stack- und Dienstzustand. **Projekt anlegen** schreibt eine `hypernetwork.config.yaml` in einen neuen Unterordner und registriert diesen beim Supervisor. **Ablage → Projektordner öffnen** öffnet vorhandene Stacks.
 
-Ein Projekt in der Seitenleiste öffnet den Betrieb. **Plan** zeigt die geplanten Aktionen, **Diff** zusätzlich deren Gründe. Beide lesen den Maßnahmenplan über den REST-Endpunkt `/diff`. **Up**, **Apply** und **Down** zeigen vor dem Start den betroffenen Stack. **Stack entfernen** führt nach Bestätigung `down --purge` aus.
+Ein Projekt in der Seitenleiste öffnet den Betrieb. Die Karte unter dem Stackzustand nennt den nächsten sinnvollen Schritt: **Up** bei einem gestoppten Stack, **Fortsetzen** nach einer Unterbrechung, **Plan ansehen** bei einem laufenden Stack. **Plan** zeigt die geplanten Aktionen, **Diff** zusätzlich deren Gründe. Beide lesen den Maßnahmenplan über den REST-Endpunkt `/diff`. **Up**, **Apply** und **Down** zeigen vor dem Start den betroffenen Stack. **Stack entfernen** führt nach Bestätigung `down --purge` aus.
 
-Die Job-ID, der letzte Fortschritt und das Log bleiben beim Wechsel zwischen Projekten, VM-Ansicht und Fenstern erhalten. Nach Verbindungsverlust fragt die App denselben Job erneut ab. Bei verlorenem Startbeleg oder entferntem Job zeigt sie den unklaren Ausgang. Das Apply-Journal kommt aus dem Supervisor und ist auch nach einem App-Neustart verfügbar. Eine aktive oder unlesbare Lease sperrt die Recovery. Fortsetzen und Abbrechen haben eigene Bestätigungen.
+Die Job-ID, der letzte Fortschritt und das Log bleiben beim Wechsel zwischen Projekten, VM-Ansicht und Fenstern erhalten. Nach Verbindungsverlust fragt die App denselben Job erneut ab. Bei verlorenem Startbeleg oder entferntem Job zeigt sie den unklaren Ausgang. Das Apply-Journal kommt aus dem Supervisor und ist auch nach einem App-Neustart verfügbar. **Auftrag abbrechen** hält einen laufenden Job nach Bestätigung an. Erledigte Schritte bleiben bestehen. Eine aktive oder unlesbare Lease sperrt die Recovery. Fortsetzen und Abbrechen haben eigene Bestätigungen.
 
 **Alle VMs** öffnet das Host-Inventar, **Virtuelle Maschinen** unter einem Projekt dessen VM-Liste. Jedes Fenster verwaltet seine VM und Logquelle. **⌘N** öffnet ein weiteres Fenster.
 
 In den **Live-Logs** hält **Ansicht anhalten** die Zeilen zum Lesen fest. Auch das Scrollen zu älteren Zeilen unterbricht das automatische Mitlaufen. Der Zähler zeigt, wie viele neue Zeilen währenddessen eingetroffen sind. **Zurück zu Live** springt zu den neuesten Zeilen. Das gilt für iwatch und Journald in jedem Fenster einzeln.
 
-In der Detailansicht einer laufenden VM öffnet **Konsole öffnen** die serielle Konsole. **Shell öffnen** startet jeweils eine eigene interaktive `/bin/sh` über den Gast-Agenten mit `exec_tty`. Die Tabs behalten ihre Ausgabe beim Wechsel zwischen VMs und Live-Logs. **Ctrl-P Ctrl-Q** trennt die aktive Sitzung. Beim Schließen eines Projektfensters werden seine Sitzungen freigegeben.
+In der Detailansicht einer laufenden VM öffnet **Konsole öffnen** die serielle Konsole. **Shell öffnen** startet jeweils eine eigene interaktive `/bin/sh` über den Gast-Agenten mit `exec_tty`. Die Tabs behalten ihre Ausgabe beim Wechsel zwischen VMs und Live-Logs. **Trennen** oder **Ctrl-P Ctrl-Q** beendet die Verbindung der aktiven Sitzung, ihre Ausgabe bleibt lesbar. **⌘C** kopiert die Auswahl, **⌘V** fügt ein, **⌘+**, **⌘−** und **⌘0** ändern die Schriftgröße im fokussierten Terminal. Mit gedrückter **⌘**-Taste öffnet ein Klick `http`- und `https`-Links. Der Gast kann weder die Zwischenablage lesen oder schreiben noch Mitteilungen, Bilder oder Dateien des Hosts verwenden. Beim Schließen eines Projektfensters werden seine Sitzungen freigegeben.
 
-Im Projektfenster öffnet **Topologie** den X6-Editor. Palette und Inspector bearbeiten Netze, VMs und Firewall-Regeln. **Speichern** schreibt die Projektdatei `hypernetwork.config.yaml` und das Layout in `.vzctl/diagram.json` über den Supervisor. Anschließend prüft `vzctl validate` die gespeicherte Konfiguration.
+Im Projektfenster öffnet **Topologie** den nativen Editor mit drei Ansichten. **Karte** zeigt jedes Netz als Bahn mit seinen VMs, Routern, Routen und Ingress-Einträgen. **Zugriff** zeigt als Matrix, welches Netz welches andere erreicht. **Liste** zeigt alle Elemente als Tabelle. Der Inspektor rechts bearbeitet Netze, VMs, Routen und Firewall-Regeln. **Speichern** zeigt zuerst die Änderungen, schreibt dann `hypernetwork.config.yaml` über den Supervisor und prüft sie mit `vzctl validate`. Kommentare und unbekannte Felder bleiben erhalten. Die Positionen in `.vzctl/diagram.json` ändert der Editor nicht. Er zieht dort nur Umbenennungen und Löschungen nach.
 
-Mit **Tab** erreichst du das Auswahlfeld **Element** im Inspektor. Wähle mit **↑** oder **↓** eine VM oder ein Netz. Drücke **Eingabe**, um ins Namensfeld zu wechseln, und nach dem Umbenennen noch einmal **Eingabe**, um den Namen zu übernehmen. Mit **Speichern** schreibst du die Änderung ins Projekt.
+Im Auswahlfeld **Element** des Inspektors oder mit den Pfeiltasten in der Karte wählst du ein Element. **Eingabe** wechselt ins Namensfeld, noch einmal **Eingabe** übernimmt den Namen. **⌫** löscht nach Rückfrage, **Esc** hebt die Auswahl auf. **⌘A** wählt alles, **⌘Z** und **⇧⌘Z** nehmen Schritte zurück oder wiederholen sie, **⌘S** speichert.
+
+## Menüs, Kürzel und Menüleiste
+
+**⌘K** öffnet den Schnellzugriff auf Projekte, VMs, Seiten und Aktionen. **⌘/** zeigt alle Kürzel.
+
+| Bereich | Kürzel |
+| --- | --- |
+| Navigation | **⌘0** Dashboard, **⌘1**–**⌘7** Seiten des Projekts, **⌃1**–**⌃9** Projekt wechseln, **⌥⌘1**–**⌥⌘5** VMs, Netze, Images, Doctor, Fehler, **⌘[** und **⌘]** zurück und vorwärts |
+| Projekt | **⇧⌘P** Plan, **⇧⌘D** Diff, **⌥⌘↑** Up, **⌥⌘↩** Apply, **⌥⌘↓** Down, **⇧⌘E** Konfiguration bearbeiten, **⇧⌘N** anlegen, **⌘O** öffnen |
+| VM | **⌃⌘U** starten, **⌃⌘X** stoppen, **⌃⌘R** neu starten, **⌘T** Shell, **⇧⌘T** Konsole, **⌘L** Live-Logs, **⇧⌘C** IP kopieren |
+
+Up, Apply, Down und jedes Anhalten fragen auch per Kürzel nach. Die Bestätigung erscheint immer im Projektfenster.
+
+Das Symbol in der Menüleiste zeigt den Zustand aller Projekte und bleibt ohne offenes Fenster bedienbar. Es startet und stoppt Stacks und VMs und öffnet Ingress-Adressen. Unter **Einstellungen → Bedienung** lassen sich Symbol, Mitteilungen über fertige Aufträge und der Start beim Anmelden schalten. Mitteilungen sind zunächst aus.
+
+Ist der Supervisor nicht erreichbar, nennt ein Streifen am oberen Fensterrand den Startbefehl `vzctl services start`.
 
 Der Beta-Client hat die eigene Bundle-ID `dev.vzctl.ui.native-beta` und kann neben Tauri geöffnet werden.
 
 Unter **Netze** stehen das Standardnetz und die zugeordneten VMs. Ein ausgewähltes Projekt begrenzt die Netzliste und öffnet **Container** für seinen Docker-Kontext. **Host → Images** zeigt den gemeinsamen Katalog, lokale Tags und das Log des zuletzt gestarteten Image-Jobs. Ein laufender Auftrag bleibt beim Seiten- oder Fensterwechsel unter derselben Job-ID sichtbar.
 
-**VM erstellen** legt im Projekt eine Deklaration an. Der nächste Stack-Apply erstellt ihr Bundle. Unter **Alle VMs** lässt sich eine eigenständige VM aus einem versiegelten Image erstellen. **VM verwalten** bietet Lifecycle, Ressourcen, Mounts, Dienste, serielles Log und Inspect. Beim Ersetzen einer vorhandenen VM wird das alte Bundle nach Bestätigung gelöscht. Bei einer deklarierten VM übernimmt der nächste Stack-Apply die Neuanlage.
+**VM erstellen** legt im Projekt eine Deklaration an. Der nächste Stack-Apply erstellt ihr Bundle. Unter **Alle VMs** lässt sich eine eigenständige VM aus einem versiegelten Image erstellen. Die VM-Seite hat dafür die Bereiche **Logs & Terminal**, **Übersicht**, **Mounts**, **Dienste**, **Serielles Log** und **Inspect**. **Starten**, **Stoppen** und **Neustarten** stehen im Kopf der Seite, in der VM-Liste, im Menü **VM** und im Kontextmenü. Beim Ersetzen einer vorhandenen VM wird das alte Bundle nach Bestätigung gelöscht. Bei einer deklarierten VM übernimmt der nächste Stack-Apply die Neuanlage.
 
 Ressourcen und Mounts einer deklarierten VM werden zuerst in der Projektdatei gespeichert und dann auf ihr vorhandenes Bundle angewendet. Gleichzeitige Änderungen derselben Deklaration erkennt der Editor an ihrer Revision. Live-Logs verwenden die vom Gast veröffentlichten Quellen und die im Projekt deklarierten Journald-Units. VM-Verwaltung benötigt App, Supervisor und CLI aus demselben Stand.
 
@@ -30,14 +46,11 @@ Ab Repository-Stamm mit der Swift-6.2-Toolchain oder neuer ausführen.
 
 ```sh
 swift test --package-path apps/vzctl-macos -Xswiftc -warnings-as-errors
-npm ci --prefix apps/vzctl-ui
 apps/vzctl-macos/build-app.sh
 open 'apps/vzctl-macos/.build/vzctl Native Beta.app'
 ```
 
-Das Skript baut ein lokal signiertes Release-Bundle. SwiftPM lädt das gepinnte Yams beim ersten Build. Der Transport verwendet die libcurl des macOS-SDK. Node baut die lokalen Web-Werkzeuge aus dem eingecheckten npm-Lockfile. Für den Standardstart muss der Supervisor seinen Unix-Socket unter `~/Library/Application Support/vzctl/api.sock` anbieten.
-
-**Werkzeuge → Web-Werkzeuge öffnen** (⌘⌥T) öffnet ein Testfenster mit X6 und xterm.js. Der Graph enthält einen verschiebbaren Knoten. Das Terminal gibt Eingaben lokal zurück. Jedes Werkzeugfenster hat eigene Sitzungen. Beide Werkzeuge funktionieren auch ohne Supervisor.
+Das Skript baut ein lokal signiertes Release-Bundle. SwiftPM lädt die gepinnten Pakete (Yams, Sparkle, SwiftTerm) beim ersten Build. Der Transport verwendet die libcurl des macOS-SDK. Für den Standardstart muss der Supervisor seinen Unix-Socket unter `~/Library/Application Support/vzctl/api.sock` anbieten.
 
 ## Im Labor verwenden
 

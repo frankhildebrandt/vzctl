@@ -22,6 +22,7 @@ struct HostSettingsView: View {
                 }
                 .accessibilityIdentifier("settings.theme")
             }
+            ShellSettings()
             Section(l("Tauri-Profil", "Tauri profile")) {
                 ProfileImportButton()
             }

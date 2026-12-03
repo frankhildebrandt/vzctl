@@ -72,12 +72,18 @@ struct RecentProjectsView: View {
     let open: (RecentProject) -> Void
 
     var body: some View {
-        VStack(alignment: .leading) {
-            ProfileImportButton().padding()
+        VStack(alignment: .leading, spacing: 0) {
+            PageHeader(title: l("Zuletzt geöffnet", "Recent projects"), symbol: "clock",
+                       detail: l("Auch Projekte, die der Supervisor gerade nicht kennt.", "Including projects the supervisor does not currently know.")) {
+                ProfileImportButton()
+            }
             if recent.projects.isEmpty {
-                ContentUnavailableView(l("Keine zuletzt geöffneten Projekte", "No recent projects"), systemImage: "folder")
+                ContentUnavailableView(l("Keine zuletzt geöffneten Projekte", "No recent projects"), systemImage: "folder",
+                                       description: Text(l("Öffne einen Ordner mit hypernetwork.config.yaml (⌘O).", "Open a folder with hypernetwork.config.yaml (⌘O).")))
+                    .frame(maxHeight: .infinity)
             } else {
                 List(recent.projects) { project in RecentProjectRow(project: project, open: open) }
+                    .scrollContentBackground(.hidden)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

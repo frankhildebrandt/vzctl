@@ -48,7 +48,9 @@ struct ProjectIngressView: View {
         } label: {
             Label(endpoint.host, systemImage: "arrow.up.right.square")
         }
-        .buttonStyle(.link)
+        .buttonStyle(.plain)
+        .foregroundStyle(palette.accent)
+        .pointerStyle(.link)
         .help(endpoint.url ?? endpoint.host)
         .accessibilityIdentifier("stack.ingress." + endpoint.host)
     }

@@ -109,15 +109,9 @@ jobs:
       - name: UI lint
         run: npm --prefix apps/vzctl-ui run lint
 
-      - name: Build signed native beta with local WebKit assets
+      - name: Build signed native beta
         timeout-minutes: 5
         run: apps/vzctl-macos/build-app.sh
-
-      - name: Switch appearance in the bundled editor and terminal
-        timeout-minutes: 3
-        env:
-          VZCTL_NATIVE_TEST_RESOURCES: ${{ github.workspace }}/apps/vzctl-macos/.build/vzctl Native Beta.app/Contents/Resources
-        run: swift test --package-path apps/vzctl-macos --filter BundledAppearanceTests -Xswiftc -warnings-as-errors
 
       - name: Tauri clippy and tests
         timeout-minutes: 15

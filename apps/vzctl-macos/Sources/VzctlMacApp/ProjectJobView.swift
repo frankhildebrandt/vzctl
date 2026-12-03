@@ -6,12 +6,13 @@ struct ProjectJobView: View {
     @Environment(\.language) private var l
     let operation: String
     let model: ProjectOperations
+    @State private var confirmsCancel = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             ViewThatFits(in: .horizontal) {
-                HStack { heading; Spacer(minLength: 10); status }
-                VStack(alignment: .leading, spacing: 6) { heading; status }
+                HStack { heading; Spacer(minLength: 10); cancel; status }
+                VStack(alignment: .leading, spacing: 6) { heading; HStack { status; cancel } }
             }
             if let id = model.jobID {
                 Text(l("Job-ID · ", "Job ID · ") + id)
@@ -28,8 +29,15 @@ struct ProjectJobView: View {
                     .progressViewStyle(JobProgressStyle(accent: palette.accent, track: palette.line))
                 }
                 if !job.log.isEmpty {
-                    Label(l("Fortschrittslog", "Progress log"), systemImage: "text.alignleft")
-                        .font(.subheadline.weight(.semibold))
+                    HStack {
+                        Label(l("Fortschrittslog", "Progress log"), systemImage: "text.alignleft")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Button(l("Log kopieren", "Copy log"), systemImage: "doc.on.doc") {
+                            ProjectFolder.copy(job.log.joined(separator: "\n"))
+                        }
+                        .labelStyle(.iconOnly).buttonStyle(.borderless).help(l("Log kopieren", "Copy log"))
+                    }
                     ScrollView {
                         Text(verbatim: job.log.joined(separator: "\n"))
                             .font(.system(.callout, design: .monospaced)).textSelection(.enabled)
@@ -53,6 +61,21 @@ struct ProjectJobView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .workspacePanel()
+        .sheet(isPresented: $confirmsCancel) {
+            ConfirmationSheet(id: "stack.cancel-job", title: l("Auftrag abbrechen?", "Cancel job?"),
+                              message: l("Bereits ausgeführte Schritte bleiben bestehen. Der Vorgang lässt sich danach über das Journal fortsetzen oder verwerfen.",
+                                         "Completed steps are kept. You can resume or discard the operation from the journal afterwards."),
+                              action: l("Auftrag abbrechen", "Cancel job")) { model.cancelJob() }
+        }
+    }
+
+    @ViewBuilder private var cancel: some View {
+        if model.busy, model.jobID != nil {
+            Button(model.cancelling ? l("Wird abgebrochen …", "Cancelling…") : l("Auftrag abbrechen …", "Cancel job…")) { confirmsCancel = true }
+                .controlSize(.small)
+                .disabled(model.cancelling)
+                .accessibilityIdentifier("stack.job-cancel")
+        }
     }
 
     private var heading: some View {

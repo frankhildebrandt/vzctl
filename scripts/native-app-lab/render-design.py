@@ -49,6 +49,15 @@ def payload(path, query=''):
                            for i, name in enumerate(PROJECTS)]}
     if path == '/v1/vms':
         return {'vms': [vm for idx in range(len(PROJECTS)) for vm in machines(idx)]}
+    if path == '/v1/vms/edge-dmz%2Fhost':
+        return dict(vm=dict(id='edge-dmz/host', state='running', resources=dict(cpus=3, memory_mib=768), roles=['docker']),
+                    agent=dict(state='ready', capabilities=['exec', 'exec_tty', 'stats', 'systemd']),
+                    networks=[dict(ip='10.80.2.10')], logs={'journald': ['vzctl-agent.service', 'docker.service']})
+    if path == '/v1/vms/edge-dmz%2Fhost/stats':
+        return dict(cpu=dict(percent=12.5), memory=dict(used_mib=137, total_mib=768), disk=dict(read_iops=3.5, write_iops=4.5))
+    if path == '/v1/stacks/edge-dmz/vm-config':
+        return {'project': 'edge-dmz', 'images': ['ubuntu'], 'networks': ['dmz', 'lan', 'containers'], 'volumes': {},
+                'vms': {'host': {'revision': '1', 'from': 'ubuntu', 'disk': '10G', 'cpus': 3, 'memory': '768M', 'mounts': []}}}
     if path == '/v1/vms/edge-dmz%2Fhost/systemd':
         return {'available': True}
     if path == '/v1/vms/edge-dmz%2Fhost/systemd/units' and parse_qs(query).get('type') == ['service']:
@@ -127,6 +136,8 @@ def main():
                 for theme in ('light', 'dark') for suffix in ('', '-narrow')]
     expected += ['dashboard-light-1100.png', 'operations-dark-1100.png', 'dashboard-light-en.png',
                  'services-light-de.png', 'services-dark-en.png']
+    expected += [f'{page}-{theme}.png' for page in ('vms', 'vm-live', 'vm-overview', 'operations-stopped', 'quick-open',
+                                                    'shortcuts', 'networks') for theme in ('light', 'dark')]
     with tempfile.TemporaryDirectory(prefix='vz-preview-', dir='/private/tmp') as state:
         with Server(str(Path(state) / 'api.sock'), Handler) as server:
             server.stopped = threading.Event()

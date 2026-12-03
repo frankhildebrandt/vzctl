@@ -7,7 +7,8 @@ import SwiftUI
 struct NetworkResourcesView: View {
     let project: SupervisorProject?
     let client: SupervisorClient
-    var body: some View { NetworkPage(project: project, client: client).id(project) }
+    var navigate: ((WorkspacePage) -> Void)?
+    var body: some View { NetworkPage(project: project, client: client, navigate: navigate).id(project) }
 }
 
 struct ContainerResourcesView: View {
@@ -15,9 +16,10 @@ struct ContainerResourcesView: View {
     let project: SupervisorProject?
     let client: SupervisorClient
     let terminals: TerminalDock
+    var navigate: ((WorkspacePage) -> Void)?
     var body: some View {
         if let project {
-            ContainerPage(project: project, client: client, terminals: terminals).id(project)
+            ContainerPage(project: project, client: client, terminals: terminals, navigate: navigate).id(project)
         } else {
             ContentUnavailableView(l("Projekt auswählen", "Select a project"), systemImage: "shippingbox")
         }
@@ -78,20 +80,29 @@ private struct NetworkPage: View {
     @Environment(\.language) private var l
     let project: SupervisorProject?
     let client: SupervisorClient
+    let navigate: ((WorkspacePage) -> Void)?
     @State private var feed = ResourceFeed<NetworkResources>()
     @State private var pending: NetworkResource?
     @State private var confirming = false
     private func read() async throws -> NetworkResources { try await client.networkResources(project: project) }
 
     var body: some View {
-        VStack(alignment: .leading) {
+        VStack(alignment: .leading, spacing: 0) {
+            PageHeader(title: project == nil ? l("Alle Netze", "All networks") : l("Netze", "Networks"), symbol: "network",
+                       detail: l("Neue Netze entstehen in der Topologie eines Projekts.", "New networks are added in a project's topology.")) {
+                if project != nil, let navigate {
+                    Button(l("Topologie öffnen", "Open topology"), systemImage: "point.3.connected.trianglepath.dotted") { navigate(.topology) }
+                }
+            }
             if let value = feed.value {
                 if let name = value.defaultName {
                     LabeledContent(l("Default-Netz", "Default network"), value: [name, value.defaultCIDR].compactMap { $0 }.joined(separator: " · "))
-                        .padding(.horizontal)
+                        .padding(.horizontal, 20).padding(.bottom, 8)
                 }
                 if value.networks.isEmpty {
-                    ContentUnavailableView(l("Keine Netze", "No networks"), systemImage: "network")
+                    ContentUnavailableView(l("Keine Netze", "No networks"), systemImage: "network",
+                        description: Text(l("VMs ohne eigenes Netz nutzen das Default-Netz des Hosts.", "VMs without a network use the host's default network.")))
+                        .frame(maxHeight: .infinity)
                 } else {
                     List(value.networks) { row in
                         HStack(alignment: .center) {
@@ -115,12 +126,17 @@ private struct NetworkPage: View {
                         }
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("resources.net." + row.id)
+                        .contextMenu {
+                            Button(l("Name kopieren", "Copy name")) { ProjectFolder.copy(row.id) }
+                            if let cidr = row.cidr { Button(l("CIDR kopieren", "Copy CIDR")) { ProjectFolder.copy(cidr) } }
+                        }
                     }
+                    .scrollContentBackground(.hidden)
                 }
             } else if feed.readError == nil { ProgressView(l("Netze laden …", "Loading networks…")).padding() }
             ResourceMessage(error: feed.actionError ?? feed.readError)
         }
-        .navigationTitle(l("Netze", "Networks"))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityIdentifier("resources.networks")
         .task { await feed.poll(read) }
         .alert(l("Netz löschen?", "Delete network?"), isPresented: $confirming, presenting: pending) { row in
@@ -142,6 +158,7 @@ private struct ContainerPage: View {
     let project: SupervisorProject
     let client: SupervisorClient
     let terminals: TerminalDock
+    let navigate: ((WorkspacePage) -> Void)?
     @State private var feed = ResourceFeed<ContainerResources>()
     @State private var selectedID: String?
     @State private var inspect = ""
@@ -153,13 +170,33 @@ private struct ContainerPage: View {
     private func read() async throws -> ContainerResources { try await client.containerResources(project: project) }
 
     var body: some View {
-        VStack(alignment: .leading) {
+        VStack(alignment: .leading, spacing: 0) {
+            PageHeader(title: l("Container", "Containers"), symbol: "shippingbox", detail: containerSummary) {
+                if selectedID == nil, case .running = feed.value?.host {
+                    Button(l("Container erstellen", "Create container"), systemImage: "plus") { showRun = true }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(feed.busy || feed.readError != nil)
+                        .accessibilityIdentifier("resources.container.run")
+                }
+            }
             if let value = feed.value {
                 switch value.host {
-                case .missing: ContentUnavailableView(l("Keine Docker-VM", "No Docker VM"), systemImage: "shippingbox")
+                case .missing:
+                    ContentUnavailableView {
+                        Label(l("Keine Docker-VM", "No Docker VM"), systemImage: "shippingbox")
+                    } description: {
+                        Text(l("Gib einer VM die Rolle „docker“. Danach laufen hier ihre Container.",
+                               "Give a VM the “docker” role. Its containers then appear here."))
+                    } actions: {
+                        if let navigate { Button(l("Topologie öffnen", "Open topology")) { navigate(.topology) } }
+                    }.frame(maxHeight: .infinity)
                 case .inactive(let state):
                     if state == "stopped" {
-                        ContentUnavailableView(l("Docker-VM ist gestoppt", "Docker VM is stopped"), systemImage: "pause.circle")
+                        ContentUnavailableView {
+                            Label(l("Docker-VM ist gestoppt", "Docker VM is stopped"), systemImage: "pause.circle")
+                        } actions: {
+                            if let navigate { Button(l("Zum Betrieb", "Go to operations")) { navigate(.project(project.id)) } }
+                        }.frame(maxHeight: .infinity)
                     } else {
                         ContentUnavailableView(l("Docker-VM: \(state)", "Docker VM: \(state)"), systemImage: "desktopcomputer")
                     }
@@ -168,7 +205,7 @@ private struct ContainerPage: View {
             } else if feed.readError == nil { ProgressView(l("Container laden …", "Loading containers…")).padding() }
             ResourceMessage(error: feed.actionError ?? feed.readError)
         }
-        .navigationTitle(l("Container", "Containers"))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .task { await feed.poll(read) }
         .sheet(isPresented: $showRun) {
             ContainerRunForm { input in
@@ -192,7 +229,7 @@ private struct ContainerPage: View {
     @ViewBuilder private func inventory(_ value: ContainerResources, vmID: String) -> some View {
         if let id = selectedID {
             Button(l("Zur Containerliste", "Back to containers"), systemImage: "chevron.left") { selectedID = nil }
-                .accessibilityIdentifier("resources.container.back").padding(.horizontal)
+                .buttonStyle(.borderless).accessibilityIdentifier("resources.container.back").padding(.horizontal, 20)
             if let row = value.container(matching: id) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(row.names ?? row.id).font(.title2)
@@ -219,7 +256,7 @@ private struct ContainerPage: View {
                         }
                     }
                 }
-                .padding()
+                .padding(.horizontal, 20).padding(.vertical, 8)
                 .task(id: "\(row.id)/\(inspectRevision)") {
                     inspect = ""
                     inspectError = nil
@@ -230,20 +267,17 @@ private struct ContainerPage: View {
                 }
             } else { ContentUnavailableView(l("Container fehlt", "Container missing"), systemImage: "shippingbox") }
         } else {
-            Button(l("Container erstellen", "Create container"), systemImage: "plus") { showRun = true }
-                .disabled(feed.busy || feed.readError != nil)
-                .accessibilityIdentifier("resources.container.run").padding(.horizontal)
             if value.containers.isEmpty {
-                ContentUnavailableView(l("Keine Container", "No containers"), systemImage: "shippingbox")
+                ContentUnavailableView(l("Keine Container", "No containers"), systemImage: "shippingbox").frame(maxHeight: .infinity)
             } else {
                 List(value.containers) { row in
                     HStack {
                         Button { selectedID = row.id } label: {
                             VStack(alignment: .leading) {
-                                Text(row.names ?? row.id).font(.headline)
+                                Label(row.names ?? row.id, systemImage: row.running ? "circle.fill" : "circle").font(.headline)
                                 Text([row.image, row.status ?? row.state, row.ip, row.ports].compactMap { $0 }
                                     .filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(.secondary)
-                            }
+                            }.contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("resources.container." + row.id)
@@ -258,12 +292,18 @@ private struct ContainerPage: View {
     @ViewBuilder private func actions(_ row: ProjectContainer) -> some View {
         HStack {
             if row.running {
-                Button(l("Stoppen", "Stop")) { confirm(.stop, row) }.accessibilityIdentifier("resources.container.stop." + row.id)
-                Button(l("Neu starten", "Restart")) { confirm(.restart, row) }.accessibilityIdentifier("resources.container.restart." + row.id)
+                Button(l("Stoppen …", "Stop…")) { confirm(.stop, row) }.accessibilityIdentifier("resources.container.stop." + row.id)
+                Button(l("Neu starten …", "Restart…")) { confirm(.restart, row) }.accessibilityIdentifier("resources.container.restart." + row.id)
             } else {
                 Button(l("Starten", "Start")) { run(.start, on: row) }.accessibilityIdentifier("resources.container.start." + row.id)
             }
         }.disabled(feed.busy || feed.readError != nil)
+    }
+
+    private var containerSummary: String? {
+        guard let value = feed.value, case .running(let vm) = value.host else { return nil }
+        let running = value.containers.count(where: \.running)
+        return vm + " · " + l("\(running) von \(value.containers.count) laufen", "\(running) of \(value.containers.count) running")
     }
 
     private func confirm(_ action: ContainerAction, _ container: ProjectContainer) {

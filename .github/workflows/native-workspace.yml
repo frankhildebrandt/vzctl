@@ -5,7 +5,6 @@ on:
     paths:
       - '.github/workflows/native-workspace.yml'
       - 'apps/vzctl-macos/**'
-      - 'apps/vzctl-ui/src/native-embeds/**'
       - 'daemon/Sources/VzSupervisor/**'
       - 'crates/vzctl/src/reconciler.rs'
       - 'crates/vzctl/src/reconciler/**'
@@ -40,12 +39,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: apps/vzctl-ui/package-lock.json
-
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
 
       - name: Build the CLI, supervisor and signed native window
@@ -55,7 +48,6 @@ jobs:
         run: |
           cargo build --locked -p vzctl --bin vzctl
           swift build --package-path daemon --product vz-supervisor -Xswiftc -warnings-as-errors
-          npm --prefix apps/vzctl-ui ci
           apps/vzctl-macos/build-app.sh
 
       - name: Restore language and theme after Quit and follow the new system language

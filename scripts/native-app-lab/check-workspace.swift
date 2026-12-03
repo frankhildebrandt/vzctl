@@ -104,7 +104,9 @@ private struct UI {
     func sheet(containing id: String, above parent: AXUIElement) throws -> AXUIElement {
         do {
             return try wait("active sheet containing " + id) {
-                guard let sheet = activeLabSurface, sheet != win, sheet != parent,
+                guard let sheet = activeLabSurface else { return nil }
+                // VM management is part of the workspace window.
+                guard id == "vm.manage.close" ? sheet == win : sheet != win && sheet != parent,
                       find(sheet, matching: { attribute($0, kAXIdentifierAttribute) as? String == id }) != nil else { return nil }
                 return sheet
             }
@@ -455,7 +457,7 @@ private func createSolo(_ ui: UI, _ lab: Lab) throws {
     print("Global create: real bundle, 2 NICs visible, project-1/solo still exists")
 }
 
-// From the open management sheet, return to the global list and reopen the same row.
+// From the open management pane, return to the global list and reopen the same row.
 private func reopenSolo(_ ui: UI, state: String) throws {
     try press(ui.enabled("vm.manage.close")) { _ = try ui.activeControl("workspace.back", in: ui.win) }
     let row = try press(ui.activeControl("workspace.back", in: ui.win)) {

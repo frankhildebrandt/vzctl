@@ -52,26 +52,36 @@ func frame(_ node: AXUIElement) throws -> CGRect {
 func checkWindow(_ process: Process, projects: [String], folders: [URL]) throws {
     let root = AXUIElementCreateApplication(process.processIdentifier)
     let win = try wait("project window") { (attr(root, kAXWindowsAttribute) as? [AXUIElement])?.first }
+    func id(_ node: AXUIElement) -> String? { attr(node, kAXIdentifierAttribute) as? String }
     func element(_ key: String, _ role: String? = nil) throws -> AXUIElement {
         try wait(key) {
             tree(win) { node in
                 (role == nil || attr(node, kAXRoleAttribute) as? String == role) &&
-                    (attr(node, kAXIdentifierAttribute) as? String == key || strings(node).contains(key))
+                    (id(node) == key || strings(node).contains(key)) &&
+                    attr(node, kAXEnabledAttribute) as? Bool != false
             }
         }
     }
-    func press(_ key: String, _ role: String = "AXButton") throws {
+    func press(_ key: String, _ role: String? = nil, mayDismiss: Bool = false) throws {
         print("AX", key)
-        let target = try element(key, role)
-        guard AXUIElementPerformAction(target, kAXPressAction as CFString) == .success else {
-            throw CheckFailure("Could not press " + key)
-        }
+        let result = AXUIElementPerformAction(try element(key, role), kAXPressAction as CFString)
+        // AppKit sometimes detaches a pressed sheet button before replying.
+        if mayDismiss, [.attributeUnsupported, .cannotComplete, .invalidUIElement].contains(result) { return }
+        guard result == .success else { throw CheckFailure("Could not press \(key) (\(result.rawValue))") }
     }
-    func visible(_ text: String) throws {
-        _ = try wait("visible " + text) {
-            guard let canvas = try? element("Topologie-Canvas", "AXGroup"),
-                  let item = tree(canvas, { strings($0).contains(text) }),
-                  let box = try? frame(item), let viewport = try? frame(canvas),
+    func gone(_ key: String) throws {
+        _ = try wait("dismissed " + key) { tree(win) { id($0) == key || strings($0).contains(key) } == nil ? true : nil }
+    }
+    /// Alerts and sheets
+    func answer(_ key: String) throws {
+        try press(key, kAXButtonRole, mayDismiss: true)
+        try gone(key)
+    }
+    func visible(_ key: String, _ text: String) throws {
+        _ = try wait("visible \(key) \(text)") {
+            guard let map = tree(win, { id($0) == "topology.map" }),
+                  let item = tree(map, { id($0) == key }), strings(item).contains(where: { $0.contains(text) }),
+                  let box = try? frame(item), let viewport = try? frame(map),
                   viewport.intersects(box), box.width > 1, box.height > 1 else { return nil as Bool? }
             return true
         }
@@ -79,10 +89,21 @@ func checkWindow(_ process: Process, projects: [String], folders: [URL]) throws 
     func status(_ text: String) throws {
         _ = try wait(text) { tree(win) { node in strings(node).contains { $0.contains(text) } } }
     }
-    func tab(_ name: String) throws { try press(name, "AXRadioButton") }
+    func rules(_ policy: String) -> Int {
+        (0..<20).prefix { index in tree(win) { id($0) == "topology.rule.\(policy).\(index).delete" } != nil }.count
+    }
+    func rules(_ policy: String, _ count: Int) throws {
+        _ = try wait("\(count) rules in \(policy)") { rules(policy) == count ? true : nil }
+    }
+    func editor() throws { try press("workspace.topology-nav") }
+    func leave() throws { try press("workspace.project-vms") }
     func open(_ index: Int) throws {
         try press("workspace.project." + projects[index])
-        try tab("Topologie")
+        try editor()
+    }
+    func save() throws {
+        try press("topology.save")
+        try answer("topology.save.confirm")
     }
     let fm = FileManager.default
     let yaml = folders[0].appendingPathComponent("hypernetwork.config.yaml")
@@ -95,11 +116,11 @@ func checkWindow(_ process: Process, projects: [String], folders: [URL]) throws 
 
     try open(0)
     for _ in 0..<2 {
-        try visible("10.80.1.0/24")
-        try visible("Host: web")
-        try visible("via router")
-        try tab("Virtuelle Maschinen")
-        try tab("Topologie")
+        try visible("topology.node.net:dmz", "10.80.1.0/24")
+        try visible("topology.node.vm:web", "10.80.1.10")
+        try visible("topology.node.route:dmz-to-lan", "via router")
+        try leave()
+        try editor()
     }
     for minimized in [true, false] {
         let flag = NSNumber(value: minimized)
@@ -108,19 +129,40 @@ func checkWindow(_ process: Process, projects: [String], folders: [URL]) throws 
         }
         _ = try wait("window visibility") { (attr(win, kAXMinimizedAttribute) as? Bool) == minimized ? true : nil }
     }
-    try visible("Router: router")
-    try press("10.80.1.0/24", "AXStaticText")
-    try press("Löschen") // first firewall rule
-    try press("Abbrechen")
-    _ = try element("5432", "AXTextField")
-    try press("Regel +")
+    try visible("topology.node.vm:router", "10.80.1.2")
+
+    // Access matrix: cancel a rule deletion, add a rule, keep the draft when the switch is cancelled.
+    try press("Zugriff", kAXRadioButtonRole)
+    try press("topology.cell.dmz.lan")
+    try rules("dmz-default", 1)
+    try press("topology.rule.dmz-default.0.delete")
+    try answer("topology.confirm-delete.cancel")
+    try rules("dmz-default", 1)
+    try press("topology.cell.containers.lan")
+    try rules("containers-default", 1)
+    try press("topology.rule.add")
+    try rules("containers-default", 2)
     try press("workspace.project." + projects[1])
-    try press("Abbrechen")
-    try press("Regeln übernehmen")
-    try press("Netzwerk")
-    _ = try element("Speichern*", "AXButton")
+    try answer("Abbrechen")
+    try rules("containers-default", 2)
+
+    // A new network and a deleted VM change the YAML; the deletion also drops its stored position.
+    try press("Karte", kAXRadioButtonRole)
+    try press("topology.add.net")
+    try visible("topology.node.net:net", "10.110.0.0/24")
+    try press("topology.node.vm:host")
+    try press("topology.delete")
+    try answer("topology.confirm-delete.accept")
+    try gone("topology.node.vm:host")
+    try press("topology.undo")
+    _ = try element("topology.node.vm:host")
+    try press("topology.redo")
+    try gone("topology.node.vm:host")
+    try press("topology.save")
+    try status("VM host entfernt")
+    try answer("topology.save.cancel")
     try press("workspace.project." + projects[1])
-    try press("Abbrechen")
+    try answer("Abbrechen")
 
     // Fail the real atomic renames, first for YAML, then for the sidecar only.
     func lock(_ folder: URL, check: () throws -> Void) throws {
@@ -130,59 +172,66 @@ func checkWindow(_ process: Process, projects: [String], folders: [URL]) throws 
         try check()
     }
     try lock(folders[0]) {
-        try press("Speichern*")
+        try save()
         try status("hypernetwork.config.yaml konnte nicht gespeichert werden")
         guard try Data(contentsOf: yaml) == originalYAML, try Data(contentsOf: layout) == originalLayout
         else { throw CheckFailure("Failed config PUT changed files") }
     }
     try lock(layoutDirectory) {
-        try press("Speichern*")
+        try save()
         try status("YAML gespeichert. Das Layout konnte nicht gespeichert werden.")
         guard try Data(contentsOf: yaml) != originalYAML, try Data(contentsOf: layout) == originalLayout
         else { throw CheckFailure("Partial save did not match reported state") }
     }
-    try press("Speichern*")
+    try save()
     try status("Gespeichert und validiert.")
     let savedYAML = try String(contentsOf: yaml, encoding: .utf8)
     let savedLayout = try Data(contentsOf: layout)
     guard savedYAML.contains("# hand-edited topology"), savedYAML.contains("onRotate: reinject # preserve CA"),
-          savedYAML.contains("10.110.0.0/24"), savedLayout != originalLayout,
+          savedYAML.contains("10.110.0.0/24"), !savedYAML.contains("10.90.0.11"),
+          try nodes(savedLayout) == nodes(originalLayout).filter({ $0.key != "vm:host" }),
           try Data(contentsOf: secondYAML) == otherBefore else { throw CheckFailure("Wrong saved project") }
-    try tab("Virtuelle Maschinen")
-    try tab("Topologie")
-    try visible("10.110.0.0/24")
-    try press("10.80.1.0/24", "AXStaticText")
-    _ = try element("#3", "AXStaticText")
-    try press("Speichern")
-    try status("Gespeichert und validiert.")
-    guard try Data(contentsOf: layout) == savedLayout else { throw CheckFailure("Layout changed after reopening") }
+    try leave()
+    try editor()
+    try visible("topology.node.net:net", "10.110.0.0/24")
+    try press("Zugriff", kAXRadioButtonRole)
+    try press("topology.cell.containers.lan")
+    try rules("containers-default", 2)
+    try press("Karte", kAXRadioButtonRole)
 
     try open(1)
-    try visible("Host: web")
-    try press("Host")
-    try press("Speichern*")
+    try visible("topology.node.vm:web", "10.90.0.10")
+    guard tree(win, { id($0) == "topology.node.net:dmz" }) == nil else { throw CheckFailure("First project is still visible") }
+    try press("topology.add.net")
+    try save()
     try status("CLI-Validate meldet Fehler")
     let secondSaved = try String(contentsOf: secondYAML, encoding: .utf8)
     guard secondSaved.contains("x-future-setting: unchanged # preserve me"), Data(secondSaved.utf8) != otherBefore
     else { throw CheckFailure("Unknown YAML field was lost") }
-    try press("Host")
+    try press("topology.add.vm")
     try press("workspace.project." + projects[0])
-    try press("Verwerfen")
-    try tab("Topologie")
-    try visible("10.110.0.0/24")
+    try answer("Verwerfen")
+    try editor()
+    try visible("topology.node.net:net", "10.110.0.0/24")
     guard try Data(contentsOf: secondYAML) == Data(secondSaved.utf8) else { throw CheckFailure("Discard wrote files") }
 
     let secondLayout = folders[1].appendingPathComponent(".vzctl/diagram.json")
-    let valid = try Data(contentsOf: secondLayout)
+    try fm.createDirectory(at: secondLayout.deletingLastPathComponent(), withIntermediateDirectories: true)
     let damaged = Data(#"{"schemaVersion": 99}"#.utf8)
     try damaged.write(to: secondLayout)
     try open(1)
     try status(".vzctl/diagram.json ist beschädigt")
     guard try Data(contentsOf: secondLayout) == damaged else { throw CheckFailure("Damaged layout overwritten") }
-    try valid.write(to: secondLayout)
-    try press("Erneut laden")
-    try visible("Host: web")
-    print("Two scoped projects, visible graphs and edges, policy, palette, discard/cancel, partial PUTs, retry, layout, validation: OK")
+    try fm.removeItem(at: secondLayout)
+    try press("topology.reload")
+    try visible("topology.node.vm:web", "10.90.0.10")
+    print("Two scoped projects, map, access matrix, undo, deletion, discard/cancel, partial PUTs, retry, layout, validation: OK")
+}
+
+func nodes(_ diagram: Data) throws -> [String: NSDictionary] {
+    guard let object = try JSONSerialization.jsonObject(with: diagram) as? [String: Any],
+          let nodes = object["nodes"] as? [String: NSDictionary] else { throw CheckFailure("Unexpected diagram") }
+    return nodes
 }
 
 func run() throws {
