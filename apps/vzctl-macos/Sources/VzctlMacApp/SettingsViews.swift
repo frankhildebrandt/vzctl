@@ -49,6 +49,15 @@ struct UplinkEditor: View {
     private var usesHostSecret: Bool { draft.clientSecretFile == nil || draft.clientSecretFile == "host" }
     private var operation: DiagnosticOperation { isHost ? .hostUplink : .stackUplink }
 
+    private var loadedScopes: String {
+        let defaults = (snapshot?.uplink?.type ?? .oidc).defaultScopes
+        return (snapshot?.uplink?.scopes ?? (isHost ? defaults : [])).joined(separator: ", ")
+    }
+
+    private var showsSaved: Bool {
+        saved && draft == (snapshot?.uplink ?? Uplink()) && scopeInput == loadedScopes && secret.isEmpty
+    }
+
     private func field(_ path: WritableKeyPath<Uplink, String?>) -> Binding<String> {
         Binding(get: { draft[keyPath: path] ?? "" }, set: { draft[keyPath: path] = $0.isEmpty ? nil : $0 })
     }
@@ -93,16 +102,20 @@ struct UplinkEditor: View {
                 }
                 if isHost || !usesHostSecret {
                     SecureField(l("Neues Client-Secret", "New client secret"), text: $secret)
-                    if snapshot?.secretPresent == true {
-                        Text(l("Secret vorhanden. Leer lassen, um es zu behalten.",
-                               "Secret configured. Leave empty to keep it.")).foregroundStyle(.secondary)
-                    }
                 }
                 HStack {
                     Button(l("Speichern", "Save")) { Task { await save(remove: false) } }
+                    if showsSaved {
+                        Label(savedMessage, systemImage: "checkmark")
+                            .accessibilityIdentifier("uplink.feedback")
+                    }
                     if !isHost && snapshot?.uplink != nil {
                         Button(l("Overrides entfernen …", "Remove overrides…"), role: .destructive) { confirmRemoval = true }
                     }
+                }
+                if (isHost || !usesHostSecret) && snapshot?.secretPresent == true {
+                    Text(l("Secret vorhanden. Leer lassen, um es zu behalten.",
+                           "Secret configured. Leave empty to keep it.")).foregroundStyle(.secondary)
                 }
             }
             if busy { ProgressView().controlSize(.small) }
@@ -110,7 +123,6 @@ struct UplinkEditor: View {
                 IssueNotice(issue: issue)
                 Button(l("Neu laden", "Reload")) { Task { await load() } }
             }
-            if saved { Label(l("Gespeichert", "Saved"), systemImage: "checkmark") }
         }
         .disabled(busy)
         .task(id: scope) { await load() }
@@ -118,6 +130,12 @@ struct UplinkEditor: View {
             Button(l("Entfernen", "Remove"), role: .destructive) { Task { await save(remove: true) } }
             Button(l("Abbrechen", "Cancel"), role: .cancel) {}
         }
+    }
+
+    private var savedMessage: String {
+        if isHost { return l("Host-Vorgaben gespeichert", "Host defaults saved") }
+        if snapshot?.uplink == nil { return l("Projekt-Overrides entfernt", "Project overrides removed") }
+        return l("Projekt-Overrides gespeichert", "Project overrides saved")
     }
 
     private var providerLink: String? {
@@ -146,7 +164,7 @@ struct UplinkEditor: View {
     private func populate(_ result: UplinkSnapshot) {
         snapshot = result
         draft = result.uplink ?? Uplink()
-        scopeInput = (draft.scopes ?? (isHost ? provider.defaultScopes : [])).joined(separator: ", ")
+        scopeInput = loadedScopes
         secret = ""
     }
 

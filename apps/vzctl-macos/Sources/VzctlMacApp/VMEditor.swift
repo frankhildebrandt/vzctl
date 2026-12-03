@@ -91,7 +91,7 @@ struct VMEditor: View {
                         TextField("Tag (optional)", text: $tag)
                     }
                     TextField(l("Ziel im Gast", "Guest mount point"), text: $target, prompt: Text(l("/mnt/daten", "/mnt/data"))).accessibilityIdentifier("vm.editor.target")
-                    Toggle(l("Schreibgeschützt", "Read-only"), isOn: $readOnly)
+                    MountReadOnlyCheckbox(isOn: $readOnly)
                 } else {
                     if mode != .resources {
                         if declared {
@@ -107,6 +107,7 @@ struct VMEditor: View {
                     }
                     TextField("vCPUs", text: $cpus).accessibilityIdentifier("vm.editor.cpus")
                     TextField(l("Arbeitsspeicher (MiB oder Größe)", "Memory (MiB or size)"), text: $memory)
+                        .accessibilityIdentifier("vm.editor.memory")
                     if mode == .create || (mode == .replace && !declared) {
                         if declared {
                             Picker(l("Netzwerk", "Network"), selection: $network) {
@@ -187,5 +188,16 @@ struct VMEditor: View {
             do { try await submit(id, values); dismiss() }
             catch { self.error = NativeMessage(error) }
         }
+    }
+}
+
+struct MountReadOnlyCheckbox: View {
+    @Environment(\.language) private var l
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Toggle(l("Schreibgeschützt", "Read-only"), isOn: $isOn)
+            .toggleStyle(.checkbox)
+            .accessibilityIdentifier("vm.editor.read-only")
     }
 }
