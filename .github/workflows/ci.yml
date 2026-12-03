@@ -136,6 +136,24 @@ jobs:
           VZCTL_LAB_CLI_BIN: ${{ github.workspace }}/target/debug/vzctl
         run: scripts/native-app-lab/measure-native.sh "$GITHUB_WORKSPACE/apps/vzctl-macos/.build/vzctl Native Beta.app" units
 
+      - name: Verify the two topology example projects (private supervisor)
+        if: github.event_name == 'pull_request' && github.head_ref == 'native-app/topologie-fensterabnahme' && github.event.pull_request.head.repo.full_name == github.repository
+        timeout-minutes: 4
+        env:
+          VZCTL_LAB_SUPERVISOR_BIN: ${{ github.workspace }}/daemon/.build/debug/vz-supervisor
+          VZCTL_LAB_CLI_BIN: ${{ github.workspace }}/target/debug/vzctl
+        run: |
+          swiftc -warnings-as-errors scripts/native-app-lab/owned-app.swift scripts/native-app-lab/check-debug-topology.swift -o "$RUNNER_TEMP/check-debug-topology"
+          "$RUNNER_TEMP/check-debug-topology" --probe
+
+      - name: Switch from Debug to Topology twice in each native project
+        if: github.event_name == 'pull_request' && github.head_ref == 'native-app/topologie-fensterabnahme' && github.event.pull_request.head.repo.full_name == github.repository
+        timeout-minutes: 5
+        env:
+          VZCTL_LAB_SUPERVISOR_BIN: ${{ github.workspace }}/daemon/.build/debug/vz-supervisor
+          VZCTL_LAB_CLI_BIN: ${{ github.workspace }}/target/debug/vzctl
+        run: '"$RUNNER_TEMP/check-debug-topology" "$GITHUB_WORKSPACE/apps/vzctl-macos/.build/vzctl Native Beta.app"'
+
       - name: Tauri clippy and tests
         timeout-minutes: 15
         env:

@@ -119,3 +119,9 @@ Das private Einzel-VM-Labor erzeugte eine echte APFS-Kopie mit NoCloud-ISO aus e
 Die zehn grafischen Labortreiber prüfen das Ende jeder von ihnen gestarteten App. Der Regressionstest verwendete eigene Prozesse ohne Fenster. Er bestätigte den normalen Abschluss, den Abbau nach einem Testfehler und den gezielten zweiten Beendigungsversuch per SIGTERM. Ein bereits laufender Prozess desselben Binärpfads blieb aktiv. [Lebenszyklusprüfung](../../scripts/native-app-lab/check-owned-app.swift)
 
 Der Standardwechsel ist offen. Die noch ausstehenden Bedientests laufen auf einem separaten macOS-26-Runner. [Funktionsmatrix](native-app-funktionsmatrix.md)
+
+### Topologie in beiden Beispielprojekten
+
+Auf macOS 26 zeigte die signierte integrierte Beta nach zwei Wechseln von Debug zur Topologie in `edge-dmz` das Netz `10.80.1.0/24`, den Host `web` und die Verbindung `via router`. In `loopback` waren nach beiden Wechseln `10.90.0.0/24`, `web` und die LAN-Adresse `10.90.0.10` sichtbar. Die YAML-Dateien blieben bytegleich. Das vorhandene Layout blieb erhalten, beim zweiten Projekt wurde keine Layoutdatei angelegt. Der Fenstertreiber in diesem PR und im ausgeführten Build ist bytegleich. [Fensternachweis](https://github.com/frankhildebrandt/vzctl/actions/runs/46995846697/job/143874914130)
+
+Auf dem Topologie-Branch bestanden ergänzend alle 20 Browser-Regressionstests mit Chromium und WebKit, darunter die zwei Konflikttests gegen den privaten Supervisor.
