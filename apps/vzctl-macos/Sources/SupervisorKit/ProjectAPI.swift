@@ -52,6 +52,7 @@ public struct ProjectVM: Decodable, Hashable, Identifiable, Sendable {
 
 public struct VMInspection: Equatable, Sendable {
     public let vm: ProjectVM
+    public let instanceID: String?
     public let cpus: Int?
     public let memoryMiB: Int?
     public let agentState: String?
@@ -71,7 +72,8 @@ public struct VMInspection: Equatable, Sendable {
 
     public init(vm: ProjectVM, cpus: Int? = nil, memoryMiB: Int? = nil, agentState: String? = nil,
                 ips: [String] = [], roles: [String] = [], agentError: String? = nil, warnings: [String] = [],
-                capabilities: Set<String>? = nil, journalUnits: [String] = [], inspectJSON: String = "") {
+                capabilities: Set<String>? = nil, journalUnits: [String] = [], inspectJSON: String = "", instanceID: String? = nil) {
+        self.instanceID = instanceID
         self.capabilities = capabilities
         self.journalUnits = journalUnits
         self.inspectJSON = inspectJSON
@@ -265,7 +267,7 @@ extension SupervisorClient: ProjectAPI {
                             agentState: response.agent?.state, ips: response.networks?.compactMap(\.ip) ?? [],
                             roles: vm.roles ?? [], agentError: response.agent?.error, warnings: response.warnings ?? [],
                             capabilities: response.agent?.capabilities, journalUnits: response.logs?.journald ?? [],
-                            inspectJSON: String(decoding: pretty, as: UTF8.self))
+                            inspectJSON: String(decoding: pretty, as: UTF8.self), instanceID: response.identity?.instance_id)
     }
 
     public func logSources(vmID: String) async throws -> [GuestLogSource] {
@@ -336,6 +338,8 @@ private struct StackBundle: Decodable {
 }
 
 private struct InspectEnvelope: Decodable {
+    struct Identity: Decodable { let instance_id: String? }
+    let identity: Identity?
     struct VM: Decodable {
         struct Resources: Decodable { let cpus: Int?; let memory_mib: Int? }
         let id: String

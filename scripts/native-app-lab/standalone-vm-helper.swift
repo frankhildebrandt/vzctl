@@ -41,6 +41,17 @@ private struct FixtureError: Error, CustomStringConvertible {
         term.activate()
         defer { term.cancel() }
 
+        // The headless race test pauses the actual start RPC before helper lock/hello.
+        let barrier = lab.appending(path: "start-barrier.sock")
+        if FileManager.default.fileExists(atPath: barrier.path) {
+            let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+            guard fd >= 0 else { throw FixtureError("cannot open start barrier") }
+            defer { close(fd) }
+            SocketIO.setReceiveTimeout(fd, seconds: 4)
+            var reply: UInt8 = 0
+            guard SocketIO.withUnixAddress(path: barrier.path, { connect(fd, $0, $1) }) == 0,
+                  read(fd, &reply, 1) == 1, reply == 49 else { throw FixtureError("start barrier failed") }
+        }
         let pid = Data("\(getpid())\n".utf8)
         let lock = state.appending(path: "helpers/" + StateFileName.component("solo") + ".lock")
         let fd = open(lock.path, O_RDWR | O_CREAT | O_NOFOLLOW, 0o600)
@@ -50,11 +61,14 @@ private struct FixtureError: Error, CustomStringConvertible {
             throw FixtureError("cannot claim solo helper lock")
         }
         // A second launch in the same test is an error, even with the same ID.
+        let token = URL(fileURLWithPath: args[4]).appending(path: "agent.token")
+        let originalToken = try Data(contentsOf: token)
         try pid.write(to: lab.appending(path: "solo.started"), options: .withoutOverwriting)
         try announce(bundle: args[4], socketPath: args[6])
         while stopped.wait(timeout: .now() + 1) == .timedOut {
             guard getppid() == supervisor, supervisor > 1 else { throw FixtureError("lab supervisor exited") }
         }
+        guard try Data(contentsOf: token) == originalToken else { throw FixtureError("bundle changed before SIGTERM") }
         try pid.write(to: lab.appending(path: "solo.sigterm"), options: .withoutOverwriting)
     }
 

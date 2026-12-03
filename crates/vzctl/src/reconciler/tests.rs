@@ -53,6 +53,67 @@ fn scoped_network_environment() -> Environment {
 }
 
 #[test]
+fn apply_delete_and_forced_recreate_respect_bundle_mutation_lock() {
+    let _env = crate::test_env::lock();
+    let state = std::env::temp_dir().join(format!(
+        "vz-apply-lock-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let previous = std::env::var_os("VZCTL_STATE_DIR");
+    std::env::set_var("VZCTL_STATE_DIR", &state);
+    let mut environment = scoped_network_environment();
+    environment.spec.vms.retain(|name, _| name == "kube-server");
+    let id = "kube-lab/kube-server";
+    let bundle = state.join("vms").join(id);
+    fs::create_dir_all(&bundle).unwrap();
+    let manifest = bundle.join("vm.json");
+    let original = br#"{"managed-by":"vzctl","identity":{"instance_id":"original"}}"#;
+    fs::write(&manifest, original).unwrap();
+    let held = crate::vm::lock_bundle(id).unwrap();
+    for action in ["delete", "update"] {
+        let plan = Plan {
+            actions: vec![PlanAction {
+                action,
+                kind: "vm".into(),
+                name: id.into(),
+                breaking: true,
+                reason: "fixture".into(),
+            }],
+            desired: vec![],
+        };
+        let (result, calls) = network_rpc_requests(json!({}), |socket| {
+            ensure_vms(
+                &environment,
+                true,
+                &plan,
+                &state,
+                socket,
+                &mut ProgressReporter::new(ProgressMode::Off, None, &[]),
+            )
+        });
+        assert!(result
+            .unwrap_err()
+            .message
+            .contains("cannot lock VM bundle"));
+        assert!(
+            calls.is_empty(),
+            "Apply must not stop another operation's VM"
+        );
+        assert_eq!(fs::read(&manifest).unwrap(), original);
+    }
+    drop(held);
+    match previous {
+        Some(path) => std::env::set_var("VZCTL_STATE_DIR", path),
+        None => std::env::remove_var("VZCTL_STATE_DIR"),
+    }
+    fs::remove_dir_all(state).unwrap();
+}
+
+#[test]
 fn stack_route_apply_always_transmits_its_project_scope() {
     let mut environment = scoped_network_environment();
     environment.spec.policies = serde_json::from_value(json!([{

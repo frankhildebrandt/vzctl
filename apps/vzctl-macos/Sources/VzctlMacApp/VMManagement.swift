@@ -207,7 +207,8 @@ private struct VMManagement: View {
             VMEditor(mode: editing.mode, vmID: id, stack: editing.stack, inspection: editing.inspection) { _, fields in
                 do {
                     message = try await client.editVM(editing.mode.action, id: id, stack: editing.stack, fields: fields,
-                                                      present: editing.inspection?.vm.present == true)
+                                                      present: editing.inspection?.vm.present == true,
+                                                      expectedInstanceID: editing.inspection?.instanceID)
                     if editing.mode == .mount { section = .overview }
                     refresh()
                 } catch {
