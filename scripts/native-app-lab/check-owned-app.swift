@@ -48,25 +48,30 @@ import Darwin
         defer { if second.isRunning { second.terminate() }; second.waitUntilExit() }
         try mustReject(wrongPath, second.processIdentifier)
         var requests = 0
-        let owned = try launch.capture(second.processIdentifier) { requests += 1 }
+        let owned = try launch.capture(second.processIdentifier) { requests += 1; return true }
         // A modal window ignores this normal quit request.
+        do {
+            try owned.close(grace: 0.1, requireNormalQuit: true)
+            throw CocoaError(.fileReadUnknown)
+        } catch is LabAppError {}
+        guard second.isRunning else { throw LabAppError("Strict quit signalled the process") }
         try owned.close(grace: 0.1)
         try owned.close(grace: 0.1)
         second.waitUntilExit()
-        guard requests == 1, second.terminationReason == .uncaughtSignal, second.terminationStatus == SIGTERM,
+        guard requests == 2, second.terminationReason == .uncaughtSignal, second.terminationStatus == SIGTERM,
               existing.isRunning else { throw LabAppError("SIGTERM fallback or isolation failed") }
 
         let normalLaunch = try LabLaunch(executable: binary)
         let normal = try child("10")
-        let closeInput = try normalLaunch.capture(normal.processIdentifier) { normal.interrupt() }
-        try closeInput.close()
+        let closeInput = try normalLaunch.capture(normal.processIdentifier) { normal.interrupt(); return true }
+        try closeInput.close(requireNormalQuit: true)
         normal.waitUntilExit()
         guard normal.terminationStatus == SIGINT, existing.isRunning else { throw LabAppError("Normal quit changed") }
 
         let failureLaunch = try LabLaunch(executable: binary)
         let failure = try child("8")
         do {
-            let onError = try failureLaunch.capture(failure.processIdentifier) { failure.interrupt() }
+            let onError = try failureLaunch.capture(failure.processIdentifier) { failure.interrupt(); return true }
             defer { onError.closeAfterError() }
             throw CocoaError(.userCancelled)
         } catch is CocoaError {}
@@ -82,7 +87,7 @@ import Darwin
         ignoring.standardOutput = pipe
         try ignoring.run()
         _ = pipe.fileHandleForReading.availableData
-        let stalled = try ignoringLaunch.capture(ignoring.processIdentifier) {}
+        let stalled = try ignoringLaunch.capture(ignoring.processIdentifier) { false }
         do {
             try stalled.close(grace: 0.05, signalWait: 0.1)
             throw CocoaError(.fileReadUnknown)
