@@ -173,12 +173,14 @@ Unter **Einstellungen → Updates** lässt sich die automatische Prüfung aussch
 Sparkle installiert nach Bestätigung das reguläre native PKG mit den bestehenden
 Installerhooks. Automatische Downloads und Installationen sind deaktiviert.
 
-Einmalig ein eigenes Sparkle-EdDSA-Schlüsselpaar mit dem Sparkle-Werkzeug
-`bin/generate_keys` erzeugen. Den öffentlichen Schlüssel als GitHub-Actions-Variable
-`SPARKLE_PUBLIC_KEY` hinterlegen. Den mit `generate_keys -x DATEI` exportierten
-privaten Schlüssel als GitHub-Actions-Secret `SPARKLE_PRIVATE_KEY` hinterlegen
-und sicher aufbewahren. Für Folge-Updates denselben Schlüssel verwenden. Releases mit diesem Profil benötigen außerdem die unten beschriebene
-Developer-ID-Signierung und Notarisierung für App und Installer.
+Einmalig das EdDSA-Schlüsselpaar mit
+`bin/generate_keys --account dev.vzctl.ui` erzeugen. Sparkle speichert den
+privaten Schlüssel unter diesem Account im macOS-Schlüsselbund. Den öffentlichen
+Schlüssel als GitHub-Actions-Variable `SPARKLE_PUBLIC_KEY` hinterlegen. Den
+privaten Schlüssel mit `bin/generate_keys --account dev.vzctl.ui -x DATEI`
+exportieren und als GitHub-Actions-Secret `SPARKLE_PRIVATE_KEY` hinterlegen.
+Für Folge-Updates denselben Schlüssel verwenden. Releases mit diesem Profil
+benötigen Developer-ID-Signierung und Notarisierung für App und Installer.
 
 Die Release-CI signiert nach der Gatekeeper-Prüfung das fertige native PKG
 und den Appcast. Die Doku-CI veröffentlicht den höchsten signierten Stand

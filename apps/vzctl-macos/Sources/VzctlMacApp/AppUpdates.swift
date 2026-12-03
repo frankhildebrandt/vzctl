@@ -5,11 +5,19 @@ import Sparkle
 @MainActor
 final class AppUpdates: ObservableObject {
     private let controller: SPUStandardUpdaterController?
-    private var availability: AnyCancellable?
     @Published private(set) var canCheck = false
     @Published private(set) var automaticChecks = false
 
     var isConfigured: Bool { controller != nil }
+
+    var automaticallyChecksForUpdates: Bool {
+        get { automaticChecks }
+        set {
+            guard let updater = controller?.updater else { return }
+            updater.automaticallyChecksForUpdates = newValue
+            automaticChecks = updater.automaticallyChecksForUpdates
+        }
+    }
 
     init(bundle: Bundle = .main) {
         guard bundle.bundleIdentifier == "dev.vzctl.ui",
@@ -27,19 +35,13 @@ final class AppUpdates: ObservableObject {
         self.controller = controller
         let updater = controller.updater
         automaticChecks = updater.automaticallyChecksForUpdates
-        availability = updater.publisher(for: \.canCheckForUpdates)
+        updater.publisher(for: \.canCheckForUpdates)
             .receive(on: RunLoop.main)
-            .sink { [weak self] value in self?.canCheck = value }
+            .assign(to: &$canCheck)
     }
 
     func check() {
         guard canCheck else { return }
         controller?.checkForUpdates(nil)
-    }
-
-    func setAutomaticChecks(_ enabled: Bool) {
-        guard let updater = controller?.updater else { return }
-        updater.automaticallyChecksForUpdates = enabled
-        automaticChecks = updater.automaticallyChecksForUpdates
     }
 }

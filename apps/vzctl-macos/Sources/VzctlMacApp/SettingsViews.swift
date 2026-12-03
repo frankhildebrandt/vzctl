@@ -28,7 +28,7 @@ struct HostSettingsView: View {
             if updates.isConfigured {
                 Section(l("Updates", "Updates")) {
                     Toggle(l("Automatisch nach Updates suchen", "Automatically check for updates"),
-                           isOn: Binding(get: { updates.automaticChecks }, set: updates.setAutomaticChecks))
+                           isOn: $updates.automaticallyChecksForUpdates)
                 }
             }
             UplinkEditor(scope: .host)
