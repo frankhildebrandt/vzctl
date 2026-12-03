@@ -266,7 +266,10 @@ jobs:
           fi
           notes="Built by the Release workflow from ${RELEASE_TAG} (${BUILT_COMMIT}). App signing: ${APP_SIGNING}. Installer signing: ${INSTALLER_SIGNING}. Notarized apps: ${APPS_NOTARIZED}. Notarized PKG/DMG: ${PACKAGES_NOTARIZED}. Gatekeeper: ${GATEKEEPER}. The corresponding source of the bundled GPL/LGPL components is the *-corresponding-source.tar.gz asset."
           if [ "${PACKAGE_UI}" = native ]; then
-            notes="${notes} Install the -native.pkg for the native app. To switch back, quit vzctl and install the -tauri-compat.pkg from this release."
+            guide="https://github.com/${GH_REPO}/blob/${BUILT_COMMIT}/apps/docs/src/content/docs/docs/guides/install.md#wechsel-zwischen-tauri-und-nativer-app"
+            notes+=" Before installing either package, let jobs finish, shut down running guests and quit vzctl."
+            notes+=" To keep your profile from alpha3 or alpha4, install this release's -tauri-compat.pkg first and export the profile from Settings."
+            notes+=" Install the -native.pkg for the native app, or install the -tauri-compat.pkg to switch back. [Profile import and rollback](${guide})."
           fi
           if [ "${APP_SIGNING}" = adhoc ]; then
             notes="> [!WARNING]
