@@ -22,6 +22,8 @@ import json, os, pathlib, shutil, socket, sys
 tool = pathlib.Path(sys.argv[0]).name
 args = sys.argv[1:]
 root = pathlib.Path(os.environ["PACKAGE_TEST_ROOT"])
+capture = root / os.environ["PACKAGE_UI"] if os.environ.get("CAPTURE_VARIANTS") else root
+capture.mkdir(exist_ok=True)
 log = root / "calls"
 def record():
     with log.open("a") as stream:
@@ -92,8 +94,8 @@ elif tool == "pkgbuild":
         (root/"pkg-sign").write_text(args[args.index("--sign")+1])
     source=pathlib.Path(args[args.index("--root")+1])
     scripts=pathlib.Path(args[args.index("--scripts")+1])
-    shutil.copytree(source,root/"captured-payload")
-    shutil.copytree(scripts,root/"captured-scripts")
+    shutil.copytree(source,capture/"captured-payload")
+    shutil.copytree(scripts,capture/"captured-scripts")
     (root/"pkg-version").write_text(args[args.index("--version")+1])
     shutil.copy2(args[args.index("--component-plist")+1], root/"components.plist")
     pathlib.Path(args[-1]).write_bytes(b"TEST-PKG")
@@ -112,7 +114,7 @@ elif tool == "hdiutil":
         assert all(flag in args for flag in ("-readonly", "-nobrowse", "-noautoopen"))
         mount = pathlib.Path(args[args.index("-mountpoint") + 1])
         assert not any(mount.iterdir())
-        shutil.copytree(root / "image-contents", mount, dirs_exist_ok=True, symlinks=True)
+        shutil.copytree(capture / "image-contents", mount, dirs_exist_ok=True, symlinks=True)
         record()
     elif args[0] == "detach":
         mount = pathlib.Path(args[1])
@@ -121,22 +123,36 @@ elif tool == "hdiutil":
         record()
     elif args[0] != "verify":
         if args[0] == "create" and os.environ.get("CAPTURE_IMAGE"):
-            shutil.copytree(args[args.index("-srcfolder") + 1], root / "image-contents", symlinks=True)
+            shutil.copytree(args[args.index("-srcfolder") + 1], capture / "image-contents", symlinks=True)
         output = args[args.index("-o")+1] if "-o" in args else args[-1]
         pathlib.Path(output).write_bytes(b"TEST-DMG")
 elif tool == "pkgutil":
+    if args[0] == "--check-signature":
+        print("    1. " + os.environ.get("INSTALLER_CERTIFICATE", "Developer ID Installer: Fixture"))
+        sys.exit(0)
     operation, package, output = args
     directory = pathlib.Path(output)
     directory.mkdir()
     if operation == "--expand-full":
-        shutil.copytree(root / "captured-payload", directory / "Payload")
-        shutil.copytree(root / "captured-scripts", directory / "Scripts")
+        shutil.copytree(capture / "captured-payload", directory / "Payload")
+        shutil.copytree(capture / "captured-scripts", directory / "Scripts")
         (directory / "PackageInfo").write_text('<pkg-info identifier="dev.vzctl.installer" version="0.0.1" install-location="/"/>')
     elif operation == "--expand":
         # A simulated ticket changes only the envelope, not the installer contents.
         (directory / "Payload").write_bytes(pathlib.Path(package).read_bytes().removesuffix(b":ticket"))
     else:
         raise ValueError(operation)
+elif tool in ("syspolicy_check", "spctl"):
+    if tool == "spctl" and args == ["--status"]:
+        record()
+        print(os.environ.get("GATEKEEPER_STATUS", "assessments enabled"))
+        sys.exit(0)
+    assert pathlib.Path(args[-1]).exists()
+    variant = os.environ["PACKAGE_UI"]
+    args.insert(0, variant)
+    record()
+    if variant == os.environ.get("REJECT_VARIANT") and args[-1].endswith(os.environ["REJECT_PATH"]):
+        sys.exit(3)
 else:
     raise RuntimeError("unexpected fake tool "+tool)
 '''
@@ -152,9 +168,11 @@ class PackagingTests(unittest.TestCase):
         self.tools.mkdir()
         (self.root / "home with spaces").mkdir()
         for name in ["stat", "dscl", "id", "sudo", "chown", "sleep", "pgrep", "helper-stop",
-                     "launchctl", "ditto", "otool", "pkgbuild", "hdiutil", "codesign"]:
+                     "launchctl", "ditto", "otool", "pkgbuild", "hdiutil", "codesign",
+                     "pkgutil", "syspolicy_check", "spctl"]:
             self.executable(self.tools / name, f"#!{sys.executable}\n{FAKE_TOOL}")
         self.env = dict(os.environ, PACKAGE_TEST_ROOT=str(self.root), PACKAGE_UI="tauri",
+                        APPLE_SIGNING_IDENTITY="", APPLE_INSTALLER_SIGNING_IDENTITY="",
                         PATH=f"{self.tools}:{os.environ['PATH']}", RELEASE_TAG="dev")
         for path in ["scripts/package-macos.sh", "scripts/package-metadata.py",
                      "packaging/macos/preinstall", "packaging/macos/postinstall",
@@ -267,7 +285,6 @@ class PackagingTests(unittest.TestCase):
     def test_dmg_checker_rejects_swapped_app_and_pkg_and_detaches(self):
         checker = self.project / "scripts/check-package-macos.sh"
         shutil.copy2(ROOT / "scripts/check-package-macos.sh", checker)
-        self.executable(self.tools / "pkgutil", f"#!{sys.executable}\n{FAKE_TOOL}")
         self.executable(self.tools / "git", '#!/bin/sh\ncase "$*" in *"rev-parse HEAD") echo 0123456;; esac\n')
         result = self.package(CAPTURE_IMAGE="1", PACKAGE_UI="native")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -366,6 +383,84 @@ class PackagingTests(unittest.TestCase):
 
     def test_native_release_builds_and_checks_both_variants(self):
         self.check_release_packages("native", ["native", "tauri-compat"])
+
+    def build_assessment_fixtures(self, **profile):
+        checker = self.project / "scripts/check-package-macos.sh"
+        shutil.copy2(ROOT / "scripts/check-package-macos.sh", checker)
+        self.executable(self.tools / "git", '#!/bin/sh\ncase "$*" in *"rev-parse HEAD") echo 0123456;; esac\n')
+        (self.root / "scratch").mkdir()
+        self.env.update(TMPDIR=str(self.root / "scratch"), CAPTURE_IMAGE="1", CAPTURE_VARIANTS="1",
+                        GITHUB_OUTPUT=str(self.root / "outputs"), **profile)
+        result = self.release_stage("build-packages")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def release_stage(self, *args, **env):
+        return subprocess.run([self.project / "scripts/package-release-macos.sh", *args],
+                              env=dict(self.env, **env), text=True, capture_output=True, timeout=30)
+
+    def test_gatekeeper_checks_final_artifacts_and_propagates_each_denial(self):
+        self.build_assessment_fixtures(PACKAGE_UI="native", APPLE_SIGNING_IDENTITY="Fixture App",
+                                       APPLE_INSTALLER_SIGNING_IDENTITY="Fixture Installer")
+        result = self.release_stage("assess", "true", "true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        outputs = self.root / "outputs"
+        self.assertEqual(outputs.read_text().splitlines(), [
+            "app_signing=developer-id", "installer_signing=developer-id", "gatekeeper=accepted"])
+        self.assertIn(["spctl", "--status"], self.calls())
+        assessments = [c for c in self.calls() if c[0] in ("spctl", "syspolicy_check") and c[1] != "--status"]
+        self.assertEqual([c[1] for c in assessments], ["native"] * 5 + ["tauri-compat"] * 5)
+        for variant in ["native", "tauri-compat"]:
+            pkg = next((self.project / "dist").glob(f"*-{variant}.pkg"))
+            expected = [
+                (["spctl", "--assess", "--type", "install", "-vvv"], f"/dist/{pkg.name}"),
+                (["spctl", "--assess", "--type", "open", "--context", "context:primary-signature", "-vvv"],
+                 f"/dist/{pkg.stem}.dmg"),
+                (["syspolicy_check", "distribution"], "/pkg/Payload/Applications/vzctl.app"),
+                (["syspolicy_check", "distribution"], "/image/vzctl.app"),
+                (["spctl", "--assess", "--type", "install", "-vvv"], "/image/Install vzctl.pkg"),
+            ]
+            for call, (command, path) in zip([c for c in assessments if c[1] == variant], expected):
+                self.assertEqual([call[0], *call[2:-1]], command)
+                self.assertTrue(call[-1].endswith(path), call)
+
+        outputs.unlink()
+        result = self.release_stage("assess", "true", "true", GATEKEEPER_STATUS="assessments disabled")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(outputs.exists())
+        for path in ["-tauri-compat.pkg", "-tauri-compat.dmg", "/pkg/Payload/Applications/vzctl.app",
+                     "/image/vzctl.app", "/image/Install vzctl.pkg"]:
+            with self.subTest(path=path):
+                result = self.release_stage("assess", "true", "true", REJECT_VARIANT="tauri-compat", REJECT_PATH=path)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(outputs.exists())
+                self.assertEqual(list((self.root / "scratch").iterdir()), [])
+
+    def check_unsigned_installer(self, app_identity, app_ticket, expected):
+        self.build_assessment_fixtures(APPLE_SIGNING_IDENTITY=app_identity)
+        self.assertFalse((self.root / "pkg-sign").exists())
+        result = self.release_stage("assess", app_ticket, "false")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "outputs").read_text().splitlines(), [
+            f"app_signing={expected}", "installer_signing=unsigned", "gatekeeper=not assessed"])
+        self.assertFalse(any(c[0] in ("spctl", "syspolicy_check") for c in self.calls()))
+
+    def test_adhoc_release_reports_gatekeeper_not_assessed(self):
+        self.check_unsigned_installer("", "false", "adhoc")
+
+    def test_app_only_signature_reports_unsigned_installer(self):
+        self.check_unsigned_installer("Fixture App", "true", "developer-id")
+
+    def test_signed_release_without_tickets_checks_installer_signature(self):
+        self.build_assessment_fixtures(APPLE_SIGNING_IDENTITY="Fixture App",
+                                       APPLE_INSTALLER_SIGNING_IDENTITY="Fixture Installer")
+        result = self.release_stage("assess", "false", "false")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("gatekeeper=not assessed", (self.root / "outputs").read_text())
+        self.assertFalse(any(c[0] in ("spctl", "syspolicy_check") for c in self.calls()))
+        result = self.release_stage("assess", "false", "false", INSTALLER_CERTIFICATE="Other: Fixture")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("lacks a Developer ID Installer signature", result.stderr)
+        self.assertNotEqual(self.release_stage("assess", "", "").returncode, 0)
 
     def test_invalid_package_selection_fails(self):
         self.assertIn("invalid PACKAGE_UI", self.package(PACKAGE_UI="typo").stderr)

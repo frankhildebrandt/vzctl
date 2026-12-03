@@ -136,29 +136,41 @@ Zertifikate in einen temporären Schlüsselbund. Er baut und signiert CLI,
 Daemons und Vendor-Binaries einmal (`QEMU_IMG_BUILD=source`).
 Für jede UI baut er die App mit ihren eigenen
 Lizenzhinweisen, prüft den von `--app-path` gemeldeten Bundle-Pfad und
-notarisiert die Apps gemäß Releaseprofil vor dem Verpacken. Die Paketprüfung
-protokolliert je Variante den Inhalt und die Metadaten. Bei gesetzter
-Signieridentität prüft sie auch die Signatur des jeweiligen PKG oder DMG.
-Nach dem Stapling aller PKGs und DMGs aktualisiert er deren SHA-256-Dateien.
-Ein gemeinsames
+notarisiert die Apps gemäß Releaseprofil vor dem Verpacken. Nach dem Stapling
+der PKGs und DMGs aktualisiert er deren SHA-256-Dateien. Ein gemeinsames
 Quellarchiv deckt die gebündelten GPL-/LGPL-Komponenten ab. `SHA256SUMS`
 und die Provenienz-Attestierung umfassen alle Pakete und das Quellarchiv.
-Die schlüssellosen Pakettests und der macOS-Smoke decken Auswahl, Paketinhalte
-und Rückwechsel ab. Developer ID, Notartickets und Gatekeeper erfordern die
-Abnahme mit dem Releaseprofil aus #108.
+Unmittelbar vor dem Upload prüft der macOS-26-Runner für jede gebaute Variante
+Paketinhalt, Metadaten und Signaturen. Mit Developer ID für App und Installer
+und bestätigten Notartickets für alle Apps, PKGs und DMGs verwendet er die
+folgenden Gatekeeper-Prüfungen.
+
+- `syspolicy_check distribution` für die App im entpackten PKG und im schreibgeschützt eingehängten DMG.
+- `spctl --assess --type install` für das separate PKG und den Installer im DMG.
+- `spctl --assess --type open --context context:primary-signature` für das auszuliefernde DMG.
+
+Ein deaktivierter Gatekeeper auf dem Runner oder eine Ablehnung blockiert
+bei diesem Profil den Upload und die Veröffentlichung. Fehlt das vollständige
+Releaseprofil, weist der Release-Text Gatekeeper als `not assessed` aus.
+Die Abnahme mit echten Release-Zugangsdaten ist unter #108 offen.
+[Prüfbefehle von Apple DTS](https://developer.apple.com/forums/thread/130560)
 
 Der Publish-Job hat als einziger `contents: write`. Ein fehlendes Release wird als Draft
 angelegt (`--verify-tag`), Assets werden mit `--clobber` hochgeladen, danach
-veröffentlicht. Ein erneuter Lauf für denselben Tag ersetzt nur die Assets.
+veröffentlicht. Ein erneuter Lauf für denselben Tag ersetzt die Assets und
+aktualisiert die Angaben zu Signaturen, Notartickets und Gatekeeper im Release-Text.
 Attestierungen brauchen ein öffentliches Repository oder GitHub Enterprise
 Cloud; in privaten Repositories ist der Schritt nicht blockierend.
 
 ## Signierung und Notarisierung
 
-`scripts/sign-macos.sh` kapselt Signatur, Prüfung und Notarisierung. Developer
-ID ist aktiv, sobald die Secrets gesetzt sind; sonst wird ad hoc signiert, der
-Workflow warnt sichtbar („UNSIGNED (ad-hoc)“) und der Release-Text trägt eine
-Warnung. Repository-Secrets:
+`scripts/sign-macos.sh` kapselt Signatur, Prüfung und Notarisierung. Der
+Release-Text nennt App- und Installer-Signatur einzeln. Mit App-Zertifikat und
+App-Identität signiert der Workflow Apps und DMGs mit Developer ID. Fehlt die
+Installer-Identität, bleibt das PKG unsigniert und die Notarisierung von PKG
+und DMG entfällt. Ohne App-Zertifikat oder App-Identität baut der Workflow
+weiterhin ad hoc signierte Apps und unsignierte PKGs und DMGs. Der Release-Text
+kennzeichnet diesen Fall mit einer Warnung.
 
 | Secret | Inhalt |
 |---|---|
