@@ -75,16 +75,13 @@ struct ProjectDashboard: View {
                 do { try await Task.sleep(for: .seconds(15)) } catch { return }
             }
         }
-        .alert(l("Projekt vergessen?", "Forget project?"), isPresented: Binding(
-            get: { pending != nil }, set: { if !$0 { pending = nil } }
-        ), presenting: pending) { project in
-            Button(l("Abbrechen", "Cancel"), role: .cancel) {}
-                .accessibilityIdentifier("dashboard.confirm-forget.cancel")
-            Button(l("Vergessen", "Forget"), role: .destructive) { forget(project) }
-                .accessibilityIdentifier("dashboard.confirm-forget.accept")
-        } message: { project in
-            Text(l("„\(project.name)“ aus der Registrierung und den zuletzt geöffneten Projekten entfernen? Der Ordner \(project.path) bleibt erhalten.",
-                   "Remove “\(project.name)” from the registry and recent projects? The folder at \(project.path) will be kept."))
+        .sheet(item: $pending) { project in
+            ConfirmationSheet(
+                id: "dashboard.confirm-forget", title: l("Projekt vergessen?", "Forget project?"),
+                message: l("„\(project.name)“ aus der Registrierung und den zuletzt geöffneten Projekten entfernen? Der Ordner \(project.path) bleibt erhalten.",
+                           "Remove “\(project.name)” from the registry and recent projects? The folder at \(project.path) will be kept."),
+                action: l("Vergessen", "Forget")
+            ) { forget(project) }
         }
     }
 
@@ -284,7 +281,7 @@ private struct DashboardButtonStyle: ButtonStyle {
     }
 }
 
-private struct DashboardProjectRow: View {
+struct DashboardProjectRow: View {
     let project: SupervisorProject
     let operations: ProjectOperations
     let refreshID: Int
@@ -357,15 +354,12 @@ private struct DashboardProjectRow: View {
             Label(error.text(l), systemImage: "exclamationmark.triangle").font(.caption)
                 .foregroundStyle(palette.warning)
         } else if let status = operations.status {
-            switch status.health?.summary.health {
-            case "ok": EmptyView()
-            case "critical":
-                Label(l("Kritischer Dienstzustand", "Critical service health"), systemImage: "exclamationmark.octagon")
-                    .font(.caption).foregroundStyle(palette.danger)
-            case "degraded":
-                Label(l("Dienstzustand eingeschränkt", "Degraded service health"), systemImage: "exclamationmark.triangle")
-                    .font(.caption).foregroundStyle(palette.warning)
-            default:
+            if let health = status.health, let warning = health.dashboardWarning(l) {
+                let critical = health.summary.health == "critical"
+                Label(warning, systemImage: critical ? "exclamationmark.octagon" : "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(critical ? palette.danger : palette.warning)
+                    .lineLimit(2).help(warning)
+            } else if status.health?.summary.health != "ok" {
                 Label(l("Dienstzustand unbekannt", "Unknown service health"), systemImage: "questionmark.circle")
                     .font(.caption).foregroundStyle(palette.muted)
             }

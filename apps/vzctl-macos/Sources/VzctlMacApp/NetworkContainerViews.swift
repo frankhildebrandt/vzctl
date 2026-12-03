@@ -292,9 +292,13 @@ private struct ContainerRunForm: View {
     var body: some View {
         Form {
             TextField("Image", text: $image, prompt: Text("alpine:latest"))
+                .accessibilityIdentifier("resources.run.image")
             TextField("Name", text: $name)
+                .accessibilityIdentifier("resources.run.name")
             TextField(l("Umgebung (KEY=VALUE je Zeile)", "Environment (KEY=VALUE per line)"), text: $env, axis: .vertical)
+                .accessibilityIdentifier("resources.run.env")
             TextField(l("Ports (Host:Gast je Zeile)", "Ports (host:guest per line)"), text: $ports, axis: .vertical)
+                .accessibilityIdentifier("resources.run.ports")
             TextField(l("Befehl und Argumente (je eine Zeile)", "Command and arguments (one per line)"), text: $cmd, axis: .vertical)
             HStack {
                 Spacer()
@@ -304,6 +308,7 @@ private struct ContainerRunForm: View {
                                                name: name.isEmpty ? nil : name, env: lines(env),
                                                ports: lines(ports), cmd: lines(cmd)))
                 }.keyboardShortcut(.defaultAction).disabled(image.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("resources.run.submit")
             }
         }
         .formStyle(.grouped).padding().frame(width: 520)

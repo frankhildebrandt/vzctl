@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
-[[ $# == 1 ]] || { echo "usage: $0 'vzctl Native Beta.app' | --probe" >&2; exit 2; }
+[[ $# == 1 || $# == 2 ]] || { echo "usage: $0 APP|--probe [images|containers|all]" >&2; exit 2; }
+case ${2:-all} in images|containers|all) ;; *) exit 2 ;; esac
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 m0=${VZCTL_M0_LAB_DIR:-$here}
@@ -12,8 +13,9 @@ export VZCTL_LAB_CLI_BIN="$lab/resource-worker"
 swiftc -warnings-as-errors -module-cache-path "$lab/modules" "$here/check-resources-worker.swift" -o "$VZCTL_LAB_CLI_BIN"
 if [[ $1 != --probe ]]; then
     codesign --verify --deep --strict "$1"
-    swiftc -warnings-as-errors -module-cache-path "$lab/modules" "$here/owned-app.swift" "$here/check-resources.swift" -o "$lab/check"
 fi
+swiftc -warnings-as-errors -module-cache-path "$lab/modules" "$here/owned-app.swift" \
+    "$here/check-resource-sequences.swift" "$here/check-resources.swift" -o "$lab/check"
 mkdir "$lab/project/edge-alt"
 for project in edge-dmz edge-alt; do
     cat > "$lab/project/$project/hypernetwork.config.yaml" <<YAML
@@ -48,8 +50,4 @@ for project in edge-dmz edge-alt; do
     rest "projects/$project/containers" | python3 -c 'import json,sys; assert json.load(sys.stdin)["summary"]["containers"][0]["names"] == sys.argv[1] + "-app"' "$project"
 done
 rest images | python3 -c 'import json,sys; assert json.load(sys.stdin)["images"][0]["tags"][0]["sealed"] is True'
-if [[ $1 == --probe ]]; then
-    echo 'REST setup verified: 2 projects, 2 network IDs, 2 distinct Docker fixtures, 1 sealed fixture.'
-else
-    "$lab/check" "$1" "$lab"
-fi
+"$lab/check" "$1" "$lab" "${2:-all}"

@@ -36,14 +36,16 @@ Der Treiber legt einen frischen State an und entfernt ihn nach dem Lauf. Für di
 
 Am 3. Dezember 2026 schlossen am privaten Supervisor auf macOS 27.2.1 vier REST-Jobs erfolgreich ab. Die Prüfung verwendete die Beta-Basis `bf0942b` und einen validierten Stack mit einer deklarierten VM. Beide Up-Aufträge registrierten einen eigenen `sleep`-Prozess per `helper.hello`. Down und Purge liefen durch die Rust-CLI und den Supervisor. Das Labor prüfte die tatsächlichen Signale an den beiden Prozessen. Ein Gastbetriebssystem wurde dafür nicht gebootet.
 
-| Auftrag | Supervisor-Job-ID | Beobachtung im Socketlauf |
-|---|---|---|
-| Up | `3166f601-ddba-41a8-8b88-627ef1d4774d` | `cycle/web` wechselte im Inventar von `stopped` auf `running`. |
-| Down | `424e0a5c-75be-48b2-a187-39eadf8dedeb` | Der erste Laborprozess endete durch SIGTERM. Manifest und Testdisk waren bytegleich, die VM stand im Inventar auf `stopped`. |
-| Up | `a6ffa402-2d4f-44c9-bbdb-ea4a19251c9c` | Das erhaltene Bundle erschien mit dem zweiten Laborprozess wieder als `running`. |
-| Purge | `883ba7d2-d0f2-421d-9726-76d85f9f8227` | Der zweite Laborprozess endete durch SIGKILL. `cycle/web` verschwand aus dem Inventar und sein Bundle aus dem Dateisystem. |
+Der Fensterschritt auf macOS 26 wiederholte den Ablauf am PR-Stand `8c374f0`. Das signierte Fenster zeigte für jede Bestätigung eine neue Job-ID, „Abgeschlossen“, die Stackphase und den passenden VM-Zähler. Vor jeder Bestätigung war die Liste der Workeraufrufe unverändert. Ein separater Fensterschritt brach Down und Purge jeweils ab und bestätigte, dass der Worker dafür keinen Auftrag erhielt. [Runner-Protokoll](https://github.com/frankhildebrandt/vzctl/actions/runs/47000866308/job/143892819195) · [Prüftreiber](../../scripts/native-app-lab/measure-lifecycle.swift)
 
-Nach jedem Job prüfte der Treiber Job-ID, Jobart, Ergebnis, Stackphase und die vollständige Argumentliste. Auf `up` bzw. `down` folgten `-C <registrierter Projektpfad> --format json --progress plain`. Nur der vierte Aufruf enthielt zusätzlich `--purge`. Beide registrierten Projekte, alle ihre Quelldateien, das gleichnamige Bundle `edge-dmz/web` und das unverwaltete Bundle `cycle/unmanaged` blieben erhalten. Der Stackstatus führt die weiterhin deklarierte VM auch nach Purge als gestoppt. Das separate VM-Inventar und der Dateivergleich belegen ihre Entfernung.
+| Auftrag | Job-ID im lokalen Socketlauf | Job-ID im macOS-26-Fensterlauf | Geprüftes Ergebnis |
+|---|---|---|---|
+| Up | `3166f601-ddba-41a8-8b88-627ef1d4774d` | `2624fcff-5fae-4220-b272-9a290199065a` | `cycle/web` wechselte im Inventar von `stopped` auf `running`. |
+| Down | `424e0a5c-75be-48b2-a187-39eadf8dedeb` | `f132d842-725c-4e26-b856-4054b1cf7e6e` | SIGTERM beendete den ersten Laborprozess. Manifest und Testdisk waren bytegleich, die VM stand im Inventar auf `stopped`. |
+| Up | `a6ffa402-2d4f-44c9-bbdb-ea4a19251c9c` | `99de5fc9-31dd-4ae8-ace0-39904f496b98` | Das erhaltene Bundle erschien mit dem zweiten Laborprozess wieder als `running`. |
+| Purge | `883ba7d2-d0f2-421d-9726-76d85f9f8227` | `8dbf0701-7c2d-499a-81ce-4d5b060e38b5` | SIGKILL beendete den zweiten Laborprozess. Nur `cycle/web` verschwand aus dem Inventar und sein Bundle aus dem Dateisystem. |
+
+Nach jedem Job prüfte der Treiber Job-ID, Jobart, Ergebnis, Stackphase und die vollständige Argumentliste. Auf `up` bzw. `down` folgten `-C <registrierter Projektpfad> --format json --progress plain`. Nur der vierte Aufruf enthielt zusätzlich `--purge`. Die Registrierung und die Quelldateien beider Projekte blieben erhalten. Die Kontroll-VMs `edge-dmz/web` und `cycle/unmanaged` blieben gestoppt und ihre Bundles bytegleich. Der Stackstatus führt die weiterhin deklarierte VM auch nach Purge als gestoppt. Das separate VM-Inventar und der Dateivergleich belegen ihre Entfernung.
 
 Der fensterlose Lauf lässt sich mit den gebauten Debug-Binärdateien wiederholen.
 
@@ -55,4 +57,4 @@ VZCTL_LAB_CLI_BIN="$PWD/target/debug/vzctl" \
 
 Im ersten integrierten Fensterlauf auf `bf0942b` erreichte der Journaltest die Ingress-Controls und lief bei „Gestoppt“ in einen Timeout. Sein Treiber erwartete deutschen Text und startete die App in der Systemsprache. Lokal lieferte das Journal-Labor `phase=down`, `fixture/stopped` und `checks=skipped`. Bei englischer Systemsprache ergab die Sprachprobe mit den echten App-Einstellungen „Stack · Stopped“, mit der prozesslokalen Vorgabe `deDE` dagegen „Stack · Gestoppt“. Der Treiber setzt die Sprache beim Start, prüft den REST-Ausgangszustand und liest den vollständigen Text am Phasenfeld. Das ursprüngliche Protokoll enthält den vom Runner angezeigten Text nicht. [Betroffener Actions-Job](https://github.com/frankhildebrandt/vzctl/actions/runs/46995846697/job/143874914130)
 
-Der interne macOS-26-Workflow führt dieselbe Prüfung zusätzlich über die vier SwiftUI-Bestätigungen aus. Dort liest der Treiber die neue Job-ID, den Abschluss und die Stackphase im Fenster. Als Fensterbeleg zählt ein erfolgreicher Schritt „Confirm Up, Down, Up and Purge across two isolated projects“. Das Ergebnis für diesen Stand ist offen. [Workflow](../../.github/workflows/native-workspace.yml) · [Prüftreiber](../../scripts/native-app-lab/measure-lifecycle.swift)
+Im Dashboard scheiterte der macOS-26-Lauf von `8c374f0` beim Abbruch von „Projekt vergessen“ mit AX-Fehler `-25205`. Die vorangehende Ordnerwahl und die Anzeige des registrierten Projekts unter „Zuletzt geöffnet“ waren erfolgreich. [Runner-Protokoll](https://github.com/frankhildebrandt/vzctl/actions/runs/47000866308/job/143892819195) · [Dashboard-Treiber](../../scripts/native-app-lab/check-workspace.swift)

@@ -1,5 +1,24 @@
 import Foundation
 
+extension StackStatus.Health {
+    public func dashboardWarning(_ l: NativeLanguage) -> String? {
+        guard let health = summary.health, health == "critical" || health == "degraded" else { return nil }
+        let critical = health == "critical"
+        let warnings = warnings ?? []
+        // A single legacy warning can be attributed to the summary even without a severity.
+        let cause = warnings.first {
+            ($0.severity == health || (warnings.count == 1 && $0.severity == nil)) &&
+                !$0.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard let cause else {
+            return critical ? l("Kritischer Dienstzustand", "Critical service health")
+                            : l("Dienstzustand eingeschränkt", "Degraded service health")
+        }
+        let severity = critical ? l("Kritisch", "Critical") : l("Eingeschränkt", "Degraded")
+        return severity + " · " + cause.displayMessage(l)
+    }
+}
+
 public struct DashboardCounts: Sendable {
     public struct Machines: Sendable {
         public let total, active: Int

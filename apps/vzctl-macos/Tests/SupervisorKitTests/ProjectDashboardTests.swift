@@ -2,6 +2,43 @@ import Foundation
 import Testing
 @testable import SupervisorKit
 
+@Test func dashboardShowsCriticalHostCauseAfterFourIngressWarningsInBothLanguages() async throws {
+    let url = try #require(Bundle.module.url(forResource: "picker-project-health", withExtension: "json", subdirectory: "Fixtures"))
+    let health = try String(contentsOf: url, encoding: .utf8)
+    let fixture = try WireFixture { request, _ in
+        guard request.path == "/v1/stacks/picker-project/status" else { return .http(404, "{}") }
+        return .http(200, #"{"sections":{"health":{"ok":false,"data":\#(health)}}}"#)
+    }
+    defer { fixture.close() }
+    let client = SupervisorClient(endpoint: try .resolve(environment: fixture.environment))
+    let status = try await client.stackStatus("picker-project")
+    let report = try #require(status.health)
+    #expect(report.dashboardWarning(.deDE) == "Kritisch · Host-DNS-Prüfung fehlgeschlagen")
+    #expect(report.dashboardWarning(.enUS) == "Critical · Host DNS check failed")
+    #expect(report.warnings?.last?.displayMessage(.deDE) == "Host-DNS-Prüfung fehlgeschlagen")
+}
+
+@Test(arguments: [
+    ("degraded", #"[{"severity":"degraded","code":"DNS_HOST_PROBE_FAIL","message":"probe checkout-http failed"}]"#,
+     "Eingeschränkt · probe checkout-http failed", "Degraded · probe checkout-http failed"),
+    ("critical", #"[{"severity":"critical","code":"NEW_CODE","message":"picker-project/web agent unavailable"}]"#,
+     "Kritisch · picker-project/web agent unavailable", "Critical · picker-project/web agent unavailable"),
+    ("critical", #"[{"message":"router unavailable"}]"#, "Kritisch · router unavailable", "Critical · router unavailable"),
+    ("critical", #"[{"severity":"degraded","message":"lower priority"}]"#, "Kritischer Dienstzustand", "Critical service health"),
+    ("critical", #"[{"message":"one"},{"message":"another"}]"#, "Kritischer Dienstzustand", "Critical service health"),
+    ("degraded", "null", "Dienstzustand eingeschränkt", "Degraded service health"),
+    ("ok", "[]", nil, nil),
+])
+func dashboardPreservesProbeAndVMNamesAndHandlesLegacyAndStoppedStacks(
+    health: String, warnings: String, german: String?, english: String?
+) throws {
+    let checks = health == "ok" ? "skipped" : "evaluated"
+    let json = #"{"summary":{"health":"\#(health)","checks":"\#(checks)"},"warnings":\#(warnings)}"#
+    let report = try JSONDecoder().decode(StackStatus.Health.self, from: Data(json.utf8))
+    #expect(report.dashboardWarning(.deDE) == german)
+    #expect(report.dashboardWarning(.enUS) == english)
+}
+
 @Test(arguments: [
     #"{"networks":[{"project":"a","name":"lan"},{"project":"b","name":"lan"}]}"#,
     #"[{"project":"a","name":"lan"},{"project":"b","name":"lan"}]"#

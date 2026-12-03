@@ -1,32 +1,6 @@
 import SupervisorKit
 import SwiftUI
 
-struct VMConfirmation: View {
-    @Environment(\.language) private var l
-    let title: String
-    let message: String
-    let action: String
-    let accept: () -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(title).font(.headline)
-            Text(message).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Spacer()
-                Button(l("Abbrechen", "Cancel")) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                    .accessibilityIdentifier("vm.confirm.cancel")
-                Button(action, role: .destructive) { dismiss(); accept() }
-                    .accessibilityIdentifier("vm.confirm.accept")
-            }
-        }
-        .padding(20)
-        .frame(width: 380)
-    }
-}
-
 enum VMEditorMode: String, Identifiable {
     case create, resources, replace, mount
 
@@ -117,7 +91,7 @@ struct VMEditor: View {
                         TextField("Tag (optional)", text: $tag)
                     }
                     TextField(l("Ziel im Gast", "Guest mount point"), text: $target, prompt: Text(l("/mnt/daten", "/mnt/data"))).accessibilityIdentifier("vm.editor.target")
-                    Toggle(l("Schreibgeschützt", "Read-only"), isOn: $readOnly)
+                    MountReadOnlyCheckbox(isOn: $readOnly)
                 } else {
                     if mode != .resources {
                         if declared {
@@ -126,8 +100,10 @@ struct VMEditor: View {
                             }
                         } else {
                             TextField(l("Versiegeltes Image", "Sealed image"), text: $image, prompt: Text(l("Alias oder Dateipfad", "Alias or file path")))
+                                .accessibilityIdentifier("vm.editor.image")
                         }
                         TextField(declared ? l("Disk-Größe (z. B. 8G)", "Disk size (e.g. 8G)") : l("Disk-Größe (GiB)", "Disk size (GiB)"), text: $disk)
+                            .accessibilityIdentifier("vm.editor.disk")
                     }
                     TextField("vCPUs", text: $cpus).accessibilityIdentifier("vm.editor.cpus")
                     TextField(l("Arbeitsspeicher (MiB oder Größe)", "Memory (MiB or size)"), text: $memory)
@@ -172,7 +148,7 @@ struct VMEditor: View {
             roles = inspection?.roles.joined(separator: ", ") ?? ""
         }
         .sheet(isPresented: $confirming) {
-            VMConfirmation(title: l("VM ersetzen?", "Replace VM?"), message: l("\(id) erhält eine neue Definition. ", "\(id) will receive a new definition. ") +
+            ConfirmationSheet(id: "vm.confirm", title: l("VM ersetzen?", "Replace VM?"), message: l("\(id) erhält eine neue Definition. ", "\(id) will receive a new definition. ") +
                 (inspection?.vm.present == true ? l("Das bisherige Bundle und seine Daten werden gelöscht. ", "The existing bundle and its data will be deleted. ") : "") +
                 (declared ? l("Der nächste Stack-Apply legt die VM an.", "The next stack apply will create the VM.") : l("Die neue VM wird aus dem angegebenen Image erstellt.", "The VM will be created from the specified image.")),
                 action: l("Ersetzen", "Replace"), accept: save)
@@ -211,5 +187,16 @@ struct VMEditor: View {
             do { try await submit(id, values); dismiss() }
             catch { self.error = NativeMessage(error) }
         }
+    }
+}
+
+struct MountReadOnlyCheckbox: View {
+    @Environment(\.language) private var l
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Toggle(l("Schreibgeschützt", "Read-only"), isOn: $isOn)
+            .toggleStyle(.checkbox)
+            .accessibilityIdentifier("vm.editor.read-only")
     }
 }

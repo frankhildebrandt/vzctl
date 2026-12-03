@@ -1,5 +1,6 @@
 import { detectSystemLocale, localeToHtmlLang } from "@/lib/i18n/detect";
 import type { LocaleId } from "@/lib/i18n/types";
+import { applyTheme, isThemeId, type ThemeId } from "@/lib/settings";
 
 export type Tool = "graph" | "terminal" | "topology";
 
@@ -13,6 +14,7 @@ interface Context {
 
 interface HostPage extends Window {
   vzctlLocale?: LocaleId;
+  vzctlTheme?: ThemeId;
   vzctlEmbed?: Readonly<Context>;
   vzctlReceive?: (message: unknown) => unknown;
   webkit?: { messageHandlers?: { vzctlEmbed?: { postMessage: (message: unknown) => void } } };
@@ -26,6 +28,7 @@ export function bind(
   tool: Tool,
   receive: (type: string, payload: Record<string, unknown>) => unknown,
   onLocale: (locale: LocaleId) => void,
+  onTheme: (theme: ThemeId) => void,
 ) {
   const page = window as HostPage;
   function setLocale(locale: LocaleId) {
@@ -41,6 +44,15 @@ export function bind(
     throw new Error(initial === "deDE" ? "Die lokale Verbindung zum App-Fenster fehlt." : "Missing local connection to the app window.");
   }
   const { windowID, scopeID, sessionID } = context;
+  let currentTheme: ThemeId | undefined;
+  function setTheme(theme: ThemeId) {
+    if (theme === currentTheme) return;
+    currentTheme = theme;
+    applyTheme(theme);
+    onTheme(theme);
+  }
+  setTheme(isThemeId(page.vzctlTheme) ? page.vzctlTheme :
+    (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
   page.vzctlReceive = (message) => {
     if (!record(message) || message.v !== 1 || message.tool !== tool || message.windowID !== windowID ||
         message.scopeID !== scopeID || message.sessionID !== sessionID ||
@@ -48,6 +60,10 @@ export function bind(
     if (message.type === "ui.locale") {
       const { locale } = message.payload;
       if (locale === "deDE" || locale === "enUS") setLocale(locale);
+      return;
+    }
+    if (message.type === "ui.theme") {
+      if (isThemeId(message.payload.theme)) setTheme(message.payload.theme);
       return;
     }
     return receive(message.type, message.payload);
