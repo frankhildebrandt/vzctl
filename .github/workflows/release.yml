@@ -63,6 +63,9 @@ jobs:
           ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
 
+      - name: Check release tag against component versions
+        run: python3 scripts/package-metadata.py --check-source-versions . "${RELEASE_TAG}"
+
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
