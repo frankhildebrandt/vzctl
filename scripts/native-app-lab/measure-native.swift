@@ -260,23 +260,37 @@ struct WindowUI {
         return rows
     }
 
-    func logNumber(after threshold: Int, prefix: String = "native-app-log ", seconds: Double = 20) throws -> Int {
-        let logs = try control("workspace.log")
-        var matched = 0
-        _ = try waitFor(prefix + String(threshold), seconds: seconds) {
-            find(in: logs) { node in
-                for attribute in [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute] {
-                    guard let text = read(node, attribute) as? String,
-                          let range = text.range(of: prefix, options: .backwards),
-                          let index = Int(text[range.upperBound...].prefix(while: { $0.isNumber })),
-                          index > threshold else { continue }
-                    matched = index
-                    return true
+    func logNumber(after threshold: Int, prefix: String = "native-app-log ",
+                   phase: String = "live log", seconds: Double = 20) throws -> Int {
+        var newest: Int?
+        do {
+            _ = try waitFor(phase, seconds: seconds) {
+                guard let logs = find(in: root, where: { read($0, kAXIdentifierAttribute) as? String == "workspace.log" }),
+                      let viewport = logFrame(logs) else { return nil }
+                // SwiftUI can replace the accessibility subtree between samples.
+                // Start at the live end and bound each scan so the app can render.
+                var pending = [logs]
+                var seen = Set<AXUIElement>()
+                while let node = pending.popLast(), seen.count < 64 {
+                    guard seen.insert(node).inserted else { continue }
+                    if read(node, kAXRoleAttribute) as? String == kAXButtonRole {
+                        guard let index = logIndex(of: node, prefix: prefix),
+                              let frame = logFrame(node), viewport.intersects(frame) else { continue }
+                        newest = max(newest ?? index, index)
+                        if index > threshold { return node }
+                    } else {
+                        let visible = read(node, kAXVisibleChildrenAttribute) as? [AXUIElement] ?? []
+                        let children = visible.isEmpty ? (read(node, kAXChildrenAttribute) as? [AXUIElement] ?? []) : visible
+                        pending.append(contentsOf: children)
+                    }
                 }
-                return false
+                return nil
             }
+        } catch {
+            throw Failure("\(phase): expected visible \(prefix)after \(threshold), newest observed: \(newest.map(String.init) ?? "none")")
         }
-        return matched
+        guard let newest else { throw Failure("\(phase): matched a log button without an index") }
+        return newest
     }
 }
 
@@ -925,8 +939,10 @@ func pageUpInLogs(_ app: AXUIElement, ui: WindowUI, prefix: String) throws {
 func checkLogPause(_ app: AXUIElement, ui: WindowUI, lab: URL, language: String) throws {
     try ui.chooseProject("edge-dmz")
     try ui.openLogs("edge-dmz", source: "native-app-lab")
-    _ = try ui.logNumber(after: latestServerIndex(lab: lab))
     try activeStreams("primary", lab: lab, expected: 1)
+    let startWatermark = try latestServerIndex(lab: lab)
+    let initial = try ui.logNumber(after: startWatermark, phase: "\(language) before pausing")
+    print("logs,language=\(language),initial-live=\(startWatermark)->\(initial)")
     let opens = lab.appendingPathComponent("primary.stream-opens")
     let originalSubscription = try Data(contentsOf: opens)
     let pause = try ui.control("logs.pause")
@@ -971,7 +987,7 @@ func checkLogPause(_ app: AXUIElement, ui: WindowUI, lab: URL, language: String)
     guard AXUIElementPerformAction(live, kAXPressAction as CFString) == .success else {
         throw Failure("Could not resume the live log")
     }
-    let resumed = try ui.logNumber(after: watermark)
+    let resumed = try ui.logNumber(after: watermark, phase: "\(language) after returning to live")
     _ = try ui.control("logs.pause")
     guard find(in: ui.root, where: { read($0, kAXIdentifierAttribute) as? String == "logs.pending" }) == nil,
           try Data(contentsOf: opens) == originalSubscription else {
