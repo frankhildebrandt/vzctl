@@ -22,7 +22,7 @@ extension SupervisorClient {
                 let stream = try transport.bytes(path: path)
                 do {
                     try await withTaskCancellationHandler {
-                        try await consume(stream.chunks, onSnapshot: onSnapshot, onEvent: onEvent)
+                        try await consume(stream, onSnapshot: onSnapshot, onEvent: onEvent)
                     } onCancel: { stream.cancel() }
                 } catch {
                     await stream.close()
@@ -41,13 +41,14 @@ extension SupervisorClient {
     }
 
     private func consume(
-        _ chunks: AsyncThrowingStream<Data, any Error>,
+        _ stream: HTTPByteStream,
         onSnapshot: @Sendable () async throws -> Void,
         onEvent: @Sendable (SupervisorEvent) async throws -> Void
     ) async throws {
         var parser = EventParser()
         var opened = false
-        for try await chunk in chunks {
+        for try await chunk in stream.chunks {
+            defer { stream.chunkConsumed() }
             try Task.checkCancellation()
             if !opened {
                 // Successful headers arrive as an empty chunk, even for an idle stream.

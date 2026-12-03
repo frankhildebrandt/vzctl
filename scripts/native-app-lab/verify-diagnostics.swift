@@ -281,10 +281,13 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
     }
     shortcut(app.processIdentifier, key: 45) // ⌘N must open and focus the new workspace itself.
     let second = try await focusedWorkspace("New dashboard after ⌘N", matching: isNewDashboard)
-    let menu = try wait("application menu bar") { attribute(root, kAXMenuBarAttribute).map { $0 as! AXUIElement } }
+    // ⌘N already selected the second window. The application still needs an
+    // active menu bar so AppKit can validate the Settings command.
+    requestLabAppFocus(app, root: root)
     _ = try await focusedWorkspace("Enabled Settings command before ⌘,") { window in
-        guard CFEqual(window, second) else { return false }
-        return find(menu) { item in
+        guard CFEqual(window, second), let menu = attribute(root, kAXMenuBarAttribute),
+              CFGetTypeID(menu) == AXUIElementGetTypeID() else { return false }
+        return find(menu as! AXUIElement) { item in
             attribute(item, kAXRoleAttribute) as? String == kAXMenuItemRole &&
                 attribute(item, kAXEnabledAttribute) as? Bool == true &&
                 (label(item, "Einstellungen …") || label(item, "Settings…"))
