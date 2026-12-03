@@ -1,7 +1,7 @@
 {
   "name": "vzctl-ui",
   "private": true,
-  "version": "0.3.0-alpha4",
+  "version": "0.3.0-alpha5",
   "license": "SEE LICENSE IN ../../LICENSE",
   "type": "module",
   "scripts": {

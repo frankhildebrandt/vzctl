@@ -1,6 +1,6 @@
 [package]
 name = "vzctl-oidc-simple"
-version = "0.3.0-alpha4"
+version = "0.3.0-alpha5"
 edition = "2021"
 rust-version = "1.96"
 description = "Dev-only OIDC IdP with click-to-login user picker"

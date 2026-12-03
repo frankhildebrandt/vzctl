@@ -4,7 +4,7 @@ import Foundation
 
 public enum VzDaemonKit {
     public static let minMacOSMajor = 26
-    public static let version = "0.3.0-alpha4"
+    public static let version = "0.3.0-alpha5"
 }
 
 public struct StackID: Hashable, Sendable, Codable {
