@@ -6,6 +6,7 @@ import SupervisorKit
 @MainActor @Observable
 public final class TopologyBridge {
     public private(set) var saving = false
+    public private(set) var hasChanges = false
     private let files: any TopologyFiles
     private var source: String?
     private var layout: String?
@@ -16,10 +17,11 @@ public final class TopologyBridge {
     func close() { request?.cancel() }
 
     func receive(_ type: String, _ payload: [String: Any], in session: NativeToolSession) -> Bool {
-        if type == "topology.saving" {
+        if type == "topology.saving" || type == "topology.changes" {
             guard payload.count == 1, let flag = payload["value"] as? NSNumber,
                   CFGetTypeID(flag) == CFBooleanGetTypeID() else { return false }
-            saving = flag.boolValue
+            if type == "topology.saving" { saving = flag.boolValue }
+            else { hasChanges = flag.boolValue }
             return true
         }
         guard request == nil, let id = NativeToolSession.integer(payload["id"], in: 1...Int(Int32.max)) else {

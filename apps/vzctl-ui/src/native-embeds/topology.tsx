@@ -17,10 +17,26 @@ type Request =
 let serial = 0;
 let pending: { id: number; resolve: (value: Reply) => void; reject: (error: Error) => void } | undefined;
 let hasDraft = false;
-function onDraftChange(dirty: boolean) { hasDraft = dirty; }
+let lastReportedChanges = false;
+
+function hasChanges() {
+  return hasDraft || useEditorStore.getState().ui.dirty;
+}
+
+function reportChanges() {
+  const value = hasChanges();
+  if (value === lastReportedChanges) return;
+  lastReportedChanges = value;
+  bridge.send("topology.changes", { value });
+}
+
+function onDraftChange(dirty: boolean) {
+  hasDraft = dirty;
+  reportChanges();
+}
 
 const bridge = bind("topology", (type, payload) => {
-  if (type === "topology.hasChanges") return hasDraft || useEditorStore.getState().ui.dirty;
+  if (type === "topology.hasChanges") return hasChanges();
   if (type === "topology.fit") {
     window.dispatchEvent(new Event("vzctl-topology-fit"));
   } else if (type === "topology.reply" && pending && payload.id === pending.id) {
@@ -37,6 +53,8 @@ const bridge = bind("topology", (type, payload) => {
 }, (theme) => {
   useSettingsStore.setState({ theme });
 });
+
+useEditorStore.subscribe(reportChanges);
 
 function request(operation: Request): Promise<Reply> {
   const { type, ...fields } = operation;
