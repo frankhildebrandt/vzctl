@@ -124,7 +124,7 @@ func latestServerIndex(lab: URL) throws -> Int {
     return index
 }
 
-typealias RenderedLogRow = (index: Int, element: AXUIElement)
+typealias RenderedLogRow = (index: Int, element: AXUIElement, frame: CGRect)
 
 func logFrame(_ node: AXUIElement) -> CGRect? {
     var origin = CGPoint.zero
@@ -236,18 +236,19 @@ struct WindowUI {
         }
     }
 
-    private func sampleLogRows(in logs: AXUIElement, prefix: String) -> [RenderedLogRow] {
+    func sampleLogRows(in logs: AXUIElement, prefix: String, newestFirst: Bool = false) -> [RenderedLogRow] {
         guard let viewport = logFrame(logs) else { return [] }
         var pending = [logs]
         var visited = Set<AXUIElement>()
-        var rows: [(index: Int, element: AXUIElement)] = []
-        while let node = pending.popLast() {
+        var rows: [RenderedLogRow] = []
+        let limit = newestFirst ? 64 : Int.max
+        while let node = pending.popLast(), visited.count < limit {
             guard visited.insert(node).inserted else { continue }
             if read(node, kAXRoleAttribute) as? String == kAXButtonRole {
                 // VMLogView exposes each row as a button. Its child text can repeat the label.
                 if let index = logIndex(of: node, prefix: prefix),
                    let bounds = logFrame(node), viewport.intersects(bounds) {
-                    rows.append((index, node))
+                    rows.append((index, node, bounds))
                 }
                 continue
             }
@@ -255,7 +256,11 @@ struct WindowUI {
             // AXChildren has on-screen buttons. The frame check above clips both paths.
             let visible = read(node, kAXVisibleChildrenAttribute) as? [AXUIElement] ?? []
             let children = visible.isEmpty ? (read(node, kAXChildrenAttribute) as? [AXUIElement] ?? []) : visible
-            pending.append(contentsOf: children.reversed())
+            if newestFirst {
+                pending.append(contentsOf: children)
+            } else {
+                pending.append(contentsOf: children.reversed())
+            }
         }
         return rows
     }
@@ -836,52 +841,50 @@ func pageUpInLogs(_ app: AXUIElement, ui: WindowUI, prefix: String) throws {
     guard let viewport = logFrame(logs), let window = logFrame(ui.root),
           !viewport.intersection(window).isEmpty else { throw Failure("No visible log viewport") }
     let bounds = viewport.intersection(window)
-    let points = [0.16, 0.31, 0.48, 0.67, 0.83].map { fraction in
-        CGPoint(x: bounds.minX + bounds.width * 0.30, y: bounds.minY + bounds.height * fraction)
+    let heights = [0.16, 0.31, 0.48, 0.67, 0.83].map { fraction in
+        bounds.minY + bounds.height * fraction
     }
 
-    // Follow AXParent from the hit or first responder. Walking all AXChildren can
-    // outlive the on-screen row while the 400-line window advances at 20 Hz.
-    func pathInLog(_ start: AXUIElement) -> [AXUIElement] {
+    // Check focus through AXParent so the last check before posting the key
+    // does not traverse the changing list of log rows.
+    func belongsToLog(_ start: AXUIElement) -> Bool {
         var owner: pid_t = -1
-        guard AXUIElementGetPid(start, &owner) == .success, owner == pid else { return [] }
-        var path: [AXUIElement] = []
+        guard AXUIElementGetPid(start, &owner) == .success, owner == pid else { return false }
+        var seen = Set<AXUIElement>()
         var node: AXUIElement? = start
         var foundLog = false
-        while let current = node, !path.contains(current) {
-            path.append(current)
+        while let current = node, seen.insert(current).inserted {
             if CFEqual(current, logs) || read(current, kAXIdentifierAttribute) as? String == "workspace.log" {
                 if let ownerWindow = element(current, kAXWindowAttribute) {
-                    return CFEqual(ownerWindow, ui.root) ? path : []
+                    return CFEqual(ownerWindow, ui.root)
                 }
                 // The initial container was obtained from this exact window.
-                if CFEqual(current, logs) { return path }
+                if CFEqual(current, logs) { return true }
                 foundLog = true
             }
-            if CFEqual(current, ui.root) { return foundLog ? path : [] }
+            if CFEqual(current, ui.root) { return foundLog }
             node = element(current, kAXParentAttribute)
         }
-        return []
+        return false
     }
-    func focusedLogControl() -> AXUIElement? {
+    func focusedLogControl(expected: AXUIElement? = nil) -> AXUIElement? {
         guard targetWindowIsFocused(), let focus = element(app, kAXFocusedUIElementAttribute),
-              !pathInLog(focus).isEmpty else { return nil }
+              expected.map({ CFEqual(focus, $0) }) == true || belongsToLog(focus) else { return nil }
         return focus
-    }
-    func row(at point: CGPoint) -> RenderedLogRow? {
-        var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success,
-              let hit, let button = pathInLog(hit).first(where: { read($0, kAXRoleAttribute) as? String == kAXButtonRole }),
-              let index = logIndex(of: button, prefix: prefix), logFrame(button)?.contains(point) == true
-        else { return nil }
-        return (index, button)
     }
     func markers(_ phase: String, before: [RenderedLogRow?]? = nil) throws -> [RenderedLogRow?] {
         var sample: [RenderedLogRow?] = []
+        var rowCount = 0
         do {
             _ = try waitFor(phase, seconds: 10) {
-                guard targetWindowIsFocused() else { return nil }
-                sample = points.map(row(at:))
+                guard targetWindowIsFocused(),
+                      let currentLog = find(in: ui.root, where: { read($0, kAXIdentifierAttribute) as? String == "workspace.log" })
+                else { return nil }
+                // Row frames come from the target window's log subtree. The
+                // platform's point hit test can return a container or no row.
+                let rows = ui.sampleLogRows(in: currentLog, prefix: prefix, newestFirst: true)
+                rowCount = rows.count
+                sample = heights.map { y in rows.first { $0.frame.minY <= y && y < $0.frame.maxY } }
                 if let before {
                     let earlier = zip(before, sample).enumerated().compactMap { offset, pair -> (point: Int, old: Int, new: Int)? in
                         let (old, new) = pair
@@ -895,41 +898,29 @@ func pageUpInLogs(_ app: AXUIElement, ui: WindowUI, prefix: String) throws {
                 return ui.root
             }
         } catch {
-            throw Failure("\(phase): log indices at fixed points \(sample.map { $0?.index }); previous \(before?.map { $0?.index } ?? [])")
+            throw Failure("\(phase): \(rowCount) visible log buttons, indices at fixed heights \(sample.map { $0?.index }); previous \(before?.map { $0?.index } ?? [])")
         }
         return sample
     }
-    var areaResult: AXError?
     var rowResult: AXError?
     func focusDiagnostic() -> String {
         let focus = element(app, kAXFocusedUIElementAttribute)
         let role = focus.flatMap { read($0, kAXRoleAttribute) as? String } ?? "unavailable"
         let id = focus.flatMap { read($0, kAXIdentifierAttribute) as? String } ?? "unavailable"
-        let area = areaResult.map { String($0.rawValue) } ?? "unattempted"
         let row = rowResult.map { String($0.rawValue) } ?? "unattempted"
-        return "role=\(role), id=\(id), target window=\(targetWindowIsFocused()), area AX=\(area), row AX=\(row)"
-    }
-    func requestFocus(_ control: AXUIElement, result: inout AXError?) -> AXUIElement? {
-        guard targetWindowIsFocused() else { return nil }
-        result = AXUIElementSetAttributeValue(control, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-        return try? waitFor("keyboard focus in the log view", seconds: 2, focusedLogControl)
-    }
-    let confirmedFocus: AXUIElement
-    if let focus = requestFocus(logs, result: &areaResult) {
-        confirmedFocus = focus
-    } else {
-        do {
-            let visible = try markers("before focusing a row").compactMap { $0 }
-            guard let target = visible.last, let focus = requestFocus(target.element, result: &rowResult) else {
-                throw Failure("Neither the log area nor a visible row received keyboard focus")
-            }
-            confirmedFocus = focus
-        } catch { throw Failure("\(error): \(focusDiagnostic())") }
+        return "role=\(role), id=\(id), target window=\(targetWindowIsFocused()), row AX=\(row)"
     }
     let before = try markers("before Page Up")
-    guard targetWindowIsFocused(), let focus = element(app, kAXFocusedUIElementAttribute),
-          CFEqual(focus, confirmedFocus) || !pathInLog(focus).isEmpty else {
-        throw Failure("Log focus lost after sampling: \(focusDiagnostic())")
+    if focusedLogControl() == nil {
+        guard targetWindowIsFocused(), let row = before.compactMap({ $0 }).last else {
+            throw Failure("Log window lost focus before selecting a row: \(focusDiagnostic())")
+        }
+        rowResult = AXUIElementSetAttributeValue(row.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        guard (try? waitFor("keyboard focus in the log view", seconds: 2, {
+            focusedLogControl(expected: row.element)
+        })) != nil else {
+            throw Failure("Visible log row did not receive keyboard focus: \(focusDiagnostic())")
+        }
     }
     down.postToPid(pid)
     up.postToPid(pid)
