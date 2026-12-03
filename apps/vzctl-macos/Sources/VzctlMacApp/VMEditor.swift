@@ -100,8 +100,10 @@ struct VMEditor: View {
                             }
                         } else {
                             TextField(l("Versiegeltes Image", "Sealed image"), text: $image, prompt: Text(l("Alias oder Dateipfad", "Alias or file path")))
+                                .accessibilityIdentifier("vm.editor.image")
                         }
                         TextField(declared ? l("Disk-Größe (z. B. 8G)", "Disk size (e.g. 8G)") : l("Disk-Größe (GiB)", "Disk size (GiB)"), text: $disk)
+                            .accessibilityIdentifier("vm.editor.disk")
                     }
                     TextField("vCPUs", text: $cpus).accessibilityIdentifier("vm.editor.cpus")
                     TextField(l("Arbeitsspeicher (MiB oder Größe)", "Memory (MiB or size)"), text: $memory)

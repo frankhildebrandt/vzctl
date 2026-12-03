@@ -134,6 +134,8 @@ struct ImageResourceView: View {
                             .font(.caption)
                         }
                     }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("images.local." + image.alias)
                     Divider()
                 }
                 if let path = inventory.summary?.images_dir {
@@ -167,11 +169,13 @@ struct ImageResourceView: View {
                         Text(l("Der Supervisor hält 500 Logzeilen vor. Ein älterer Abschnitt kann fehlen.", "The supervisor retains 500 log lines. Earlier output may be missing."))
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    if !model.log.isEmpty {
+                    // A new job clears model.log while SwiftUI can still evaluate rows of its predecessor.
+                    let lines = model.log
+                    if !lines.isEmpty {
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 2) {
-                                ForEach(model.log.indices, id: \.self) { index in
-                                    Text(verbatim: model.log[index]).font(.caption.monospaced()).textSelection(.enabled)
+                                ForEach(lines.indices, id: \.self) { index in
+                                    Text(verbatim: lines[index]).font(.caption.monospaced()).textSelection(.enabled)
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)

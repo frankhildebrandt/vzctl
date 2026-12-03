@@ -1,3 +1,4 @@
+import { diagramColors, updateDiagramGrid } from "@/diagram/graph/colors";
 import { useEffect, useMemo, useRef } from "react";
 import type { Dnd, Graph } from "@antv/x6";
 import { createTopologyGraph } from "@/diagram/graph/createGraph";
@@ -57,6 +58,7 @@ export function TopologyCanvas({
 }: Props) {
   const t = useT();
   const locale = useSettingsStore((s) => s.locale);
+  const theme = useSettingsStore((s) => s.theme);
   const containerRef = useRef<HTMLDivElement>(null);
   const minimapRef = useRef<HTMLDivElement>(null);
   const graphRef = useRef<Graph | null>(null);
@@ -356,7 +358,7 @@ export function TopologyCanvas({
         if (cell.shape === "vzctl-vm" || cell.shape === "vzctl-network") {
           cell.attr("body/strokeWidth", hasError ? 2.5 : 1.5);
           if (hasError) {
-            cell.attr("body/stroke", "#9b2c2c");
+            cell.attr("body/stroke", diagramColors.danger);
           }
         }
       }
@@ -364,6 +366,10 @@ export function TopologyCanvas({
       requestAnimationFrame(() => setProjecting(false));
     }
   }, [env, diagram, errorNodeIds, setProjecting, locale]);
+
+  useEffect(() => {
+    if (graphRef.current) updateDiagramGrid(graphRef.current);
+  }, [theme]);
 
   void projecting;
 

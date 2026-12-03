@@ -27,7 +27,8 @@ def fnv1a(data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('lab', type=Path)
-    parser.add_argument('action', choices=['dataplane', 'empty', 'populate', 'probe', 'running', 'stopped'])
+    parser.add_argument('action', choices=['dataplane', 'empty', 'populate', 'probe', 'verify-solo'])
+    parser.add_argument('phase', nargs='?', choices=['created', 'running', 'stopped', 'deleted'])
     args = parser.parse_args()
     lab = args.lab.resolve()
     marker = lab / '.vzctl-native-app-lab'
@@ -36,6 +37,8 @@ def main():
             or marker.is_symlink() or Path(marker.read_text().strip()).resolve() != lab):
         parser.error('expected a private lab created by lab.sh')
     state = lab / 'state'
+    if (args.action == 'verify-solo') != (args.phase is not None):
+        parser.error('verify-solo needs an expected lifecycle phase')
 
     if args.action == 'dataplane':
         # The real supervisor persists desired network and edge state. Only the
@@ -93,7 +96,8 @@ def main():
     def report(vm_id, value):
         # Never hand the supervisor a real user process. This PID belongs exclusively
         # to a harmless sleep started by this runner and reaped during lab teardown.
-        pid = int((lab / ('solo.pid' if vm_id == 'solo' else 'stand-in.pid')).read_text())
+        assert vm_id in (PROJECT_VM, 'standby')
+        pid = int((lab / 'stand-in.pid').read_text())
         params = dict(vm_id=vm_id, bundle=str(state / 'vms' / vm_id), pid=pid, state=value)
         with socket.socket(socket.AF_UNIX) as rpc:
             rpc.settimeout(4)
@@ -103,6 +107,74 @@ def main():
             if not response.get('result', {}).get('ok'):
                 raise RuntimeError(response)
 
+    def inventory():
+        return json.loads(rest('GET', 'vms'))['vms']
+
+    def protected_files():
+        return {key: hashlib.sha256((state / 'vms' / key / 'vm.json').read_bytes()).hexdigest()
+                for key in (PROJECT_VM, 'standby')}
+
+    baseline = lab / 'protected-vms.json'
+
+    def verify_events(phase):
+        deadline = time.monotonic() + 5
+        while True:
+            frames = (lab / 'vm-state.sse').read_bytes().split(b'\n\n')[:-1]
+            events = [json.loads(f[6:])['data'] for f in frames if f.startswith(b'data: ')]
+            foreign = [(e['vm_id'], e['state']) for e in events if e['vm_id'] != 'solo']
+            assert foreign == [(PROJECT_VM, 'running'), ('standby', 'stopped')], ('unexpected foreign events', foreign)
+            solo = [e for e in events if e['vm_id'] == 'solo']
+            if phase == 'created':
+                assert not solo, ('unexpected lifecycle before Start', solo)
+                return
+            pid = int((lab / 'solo.started').read_text())
+            assert all(e['pid'] == pid and Path(e['bundle']).resolve() == state / 'vms/solo' for e in solo), solo
+            states = [e['state'] for e in solo]
+            assert all(s in ('starting', 'running', 'stopped') for s in states), states
+            if phase == 'running':
+                assert 'stopped' not in states, ('premature stop', states)
+                if 'running' in states:
+                    return
+            elif 'running' in states and states[-1] == 'stopped' and states.count('stopped') == 1:
+                return
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f'missing vm.state for solo after {phase}: {states}')
+            time.sleep(0.05)
+
+    def verify_solo(phase):
+        protected = json.loads(baseline.read_text())
+        expected = 'stopped' if phase == 'created' else phase
+        deadline = time.monotonic() + 8
+        while True:
+            rows = inventory()
+            assert [v for v in rows if v['id'] != 'solo'] == protected['rows'], ('other VM changed', rows)
+            assert protected_files() == protected['files'], 'foreign manifest changed'
+            os.kill(int((lab / 'stand-in.pid').read_text()), 0)
+            solo = [v for v in rows if v['id'] == 'solo']
+            if expected == 'deleted':
+                assert not solo and not (state / 'vms/solo').exists(), 'solo still present'
+                verify_events(phase)
+                return
+            if len(solo) == 1 and solo[0]['state'] == expected:
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f'expected solo {expected}, got {solo}')
+            time.sleep(0.1)
+        vm = json.loads(rest('GET', 'vms/solo'))['vm']
+        assert vm['id'] == 'solo' and vm['state'] == expected and vm['pid'] == solo[0]['pid'], vm
+        assert Path(vm['bundle']).resolve() == state / 'vms/solo'
+        started = lab / 'solo.started'
+        terminated = lab / 'solo.sigterm'
+        if phase == 'created':
+            assert vm['pid'] is None and not started.exists() and not terminated.exists()
+        elif phase == 'running':
+            pid = int(started.read_text())
+            assert vm['pid'] == pid and not terminated.exists(), 'wrong helper or premature stop'
+            os.kill(pid, 0)
+        else:
+            assert vm['pid'] is None and terminated.read_bytes() == started.read_bytes(), 'missing SIGTERM for solo'
+        verify_events(phase)
+
     source = lab / 'project/edge-dmz/hypernetwork.config.yaml'
     if args.action == 'empty':
         rest('DELETE', 'stacks/edge-dmz')
@@ -110,8 +182,8 @@ def main():
         project.mkdir()
         (project / source.name).write_bytes(source.read_bytes().replace(b'edge-dmz', b'picker-project'))
         return
-    if args.action in ('running', 'stopped'):
-        report('solo', args.action)
+    if args.action == 'verify-solo':
+        verify_solo(args.phase)
         return
     if args.action == 'probe':
         # This path is suitable for a machine without an interactive desktop.
@@ -146,6 +218,7 @@ def main():
         base = (lab / 'one.path').read_text()
         fields = {'id': 'solo', 'from': base, 'diskGib': 1, 'cpus': 2, 'memory': '1024'}
         rest('POST', 'vms', fields)
+        verify_solo('created')
         metadata = json.loads((vm / 'vm.json').read_text())
         assert metadata['base']['path'] == base and metadata['disks']['root']['clone'] == 'linked'
         assert (vm / 'cidata.iso').stat().st_size > 0
@@ -158,9 +231,12 @@ def main():
         assert mounted['read_only'] and mounted['source'] == share and mounted['target'] == '/mnt/src'
         rest('DELETE', 'vms/solo/mounts/src')
         assert not json.loads(rest('GET', 'vms/solo/mounts'))['mounts']
-        report('solo', 'running')
+        rest('POST', 'vms/solo/start')
+        verify_solo('running')
         assert json.loads(rest('PATCH', 'vms/solo', {'memory': '1536'}))['restart_required']
-        report('solo', 'stopped')
+        rest('POST', 'vms/solo/stop')
+        verify_solo('stopped')
+        print('Standalone VM solo: real REST/CLI start, lab helper PID and lock; graceful stop delivered SIGTERM to the same PID')
         assert json.loads(rest('GET', 'vms/solo'))['vm']['resources']['memory_mib'] == 1536
         replacement = dict(fields, **{'from': (lab / 'two.path').read_text(), 'cpus': 3})
         assert json.loads(rest('POST', 'vms/solo/check-replacement', replacement))['vm_id'] == 'solo'
@@ -171,6 +247,7 @@ def main():
         assert json.loads(rest('GET', 'vms/solo'))['vm']['resources']['cpus'] == 3
         rest('DELETE', 'vms/solo')
         assert not vm.exists() and protected.read_bytes() == foreign
+        verify_solo('deleted')
         print('Private REST/CLI: registry + retained YAML, 6/2/1/2 inventory, both addresses, linked clone + ISO, RO mount, 1536 MiB + restart_required, preflight + fresh replacement + delete; sibling unchanged')
         return
     rest('PUT', 'nets/default', dict(name='fixture-default', cidr='10.230.0.0/24'))
@@ -216,6 +293,9 @@ def main():
             metadata['resources'] = {'cpus': 3, 'memory_mib': 768}
         (bundle / 'vm.json').write_text(json.dumps(metadata))
         report(vm_id, vm_state)
+    rows = inventory()
+    assert {v['id']: v['state'] for v in rows} == {PROJECT_VM: 'running', 'standby': 'stopped'}
+    baseline.write_text(json.dumps({'rows': rows, 'files': protected_files()}))
 
 
 if __name__ == '__main__':

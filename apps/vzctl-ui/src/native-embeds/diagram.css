@@ -1,0 +1,28 @@
+:root {
+  --diagram-outline: var(--muted);
+  --diagram-surface: var(--panel);
+  --diagram-text: var(--ink);
+  --diagram-muted: var(--muted);
+  --diagram-accent: var(--accent);
+  --diagram-network: color-mix(in srgb, var(--accent) 6%, var(--panel));
+  --diagram-network-header: color-mix(in srgb, var(--accent) 16%, var(--panel));
+  --diagram-gateway: var(--panel);
+  --diagram-gateway-text: var(--ink);
+  --diagram-uplink: var(--muted);
+  --diagram-canvas: var(--bg);
+  --diagram-danger: var(--danger);
+  --diagram-route: var(--muted);
+  --diagram-router: color-mix(in srgb, var(--muted) 9%, var(--panel));
+  --diagram-docker-outline: var(--accent);
+  --diagram-docker: color-mix(in srgb, var(--accent) 9%, var(--panel));
+  --diagram-grid: var(--line);
+}
+
+.x6-edge-label text { fill: var(--ink); }
+.x6-edge-label rect { fill: var(--panel); }
+:root .x6-widget-selection-box, :root .x6-widget-selection-inner { border-color: var(--accent); box-shadow: none; }
+:root .x6-widget-selection-rubberband { background-color: var(--accent); border-color: var(--accent); }
+:root .x6-widget-snapline-vertical, :root .x6-widget-snapline-horizontal { stroke: var(--accent); }
+:root .x6-widget-minimap-viewport, :root .x6-widget-minimap-viewport-zoom { border-color: var(--accent); }
+:root .x6-widget-minimap-viewport-zoom { background-color: var(--panel); }
+:root .topology-canvas-wrap, :root .topology-minimap, :root .x6-widget-minimap { background: var(--bg); }

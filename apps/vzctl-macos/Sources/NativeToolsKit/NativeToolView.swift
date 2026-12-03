@@ -2,7 +2,13 @@ import SupervisorKit
 import SwiftUI
 import WebKit
 
+extension EnvironmentValues {
+    @Entry public var nativeToolTheme: NativeTheme = .system
+}
+
 public struct NativeToolView: NSViewRepresentable {
+    @Environment(\.nativeToolTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
     public let session: NativeToolSession
     public let language: NativeLanguage
     public let active: Bool
@@ -15,13 +21,13 @@ public struct NativeToolView: NSViewRepresentable {
     public func makeNSView(context: Context) -> NSView {
         let host = NativeToolHost(directory: Bundle.main.resourceURL?.appendingPathComponent("NativeEmbeds"))
         host.isHidden = !active
-        host.mount(session, language: language)
+        host.mount(session, language: language, theme: theme, colorScheme: colorScheme)
         return host
     }
 
     public func updateNSView(_ nsView: NSView, context: Context) {
         nsView.isHidden = !active
-        (nsView as? NativeToolHost)?.mount(session, language: language)
+        (nsView as? NativeToolHost)?.mount(session, language: language, theme: theme, colorScheme: colorScheme)
     }
 
     public static func dismantleNSView(_ nsView: NSView, coordinator: Void) {
@@ -46,24 +52,31 @@ final class NativeToolHost: NSView, WKNavigationDelegate, WKUIDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    func mount(_ new: NativeToolSession, language: NativeLanguage = .system) {
-        let changed = new.language != language
-        new.language = language
-        guard session !== new else {
-            if changed && (new.ready || new.closed) {
+    func mount(_ new: NativeToolSession, language: NativeLanguage = .system,
+               theme: NativeTheme = .system, colorScheme: ColorScheme = .light) {
+        let resolvedTheme: NativeTheme = switch theme {
+        case .system: colorScheme == .dark ? .dark : .light
+        default: theme
+        }
+        if session === new {
+            let languageChanged = new.language != language
+            let themeChanged = new.theme != resolvedTheme
+            new.language = language
+            new.theme = resolvedTheme
+            guard new.ready || new.closed else { return }
+            if languageChanged {
                 send("ui.locale", ["locale": language("deDE", "enUS")])
             }
+            if themeChanged { send("ui.theme", ["theme": resolvedTheme.rawValue]) }
             return
         }
         unmount()
+        // A live session belongs to exactly one web view.
+        guard new.host == nil, !new.closed, new.error == nil else { return }
         session = new
-        guard !new.closed, new.error == nil else { return }
-        guard new.host == nil else {
-            // A live session belongs to exactly one web view.
-            session = nil
-            return
-        }
         new.host = self
+        new.language = language
+        new.theme = resolvedTheme
         guard let directory else {
             new.fail(NativeMessage("Die lokalen Werkzeugdateien fehlen.", "Local tool files are missing."))
             return
@@ -80,6 +93,7 @@ final class NativeToolHost: NSView, WKNavigationDelegate, WKUIDelegate {
             let json = try JSONSerialization.data(withJSONObject: new.contextFields, options: [.sortedKeys])
             let source = """
             Object.defineProperty(window, 'vzctlLocale', { value: '\(language("deDE", "enUS"))' });
+            Object.defineProperty(window, 'vzctlTheme', { value: '\(resolvedTheme.rawValue)' });
             Object.defineProperty(window, 'vzctlEmbed', {
               value: Object.freeze(\(String(decoding: json, as: UTF8.self))), writable: false, configurable: false
             });
