@@ -381,16 +381,40 @@ exec /bin/mv "$@"
         self.assertEqual(components[0]["RootRelativeBundlePath"], "Applications/vzctl.app")
         self.assertIs(components[0]["BundleIsRelocatable"], False)
 
+    def test_make_package_builds_native_by_default(self):
+        env = self.env.copy()
+        for key in ("PACKAGE_UI", "MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS"):
+            env.pop(key, None)
+        shutil.copy2(ROOT / "Makefile", self.project)
+        make = ["make", "-o", "release", "-o", "vendor", "package"]
+        for selection, native in (([], True), (["PACKAGE_UI="], True), (["PACKAGE_UI=tauri-compat"], False)):
+            with self.subTest(selection=selection):
+                result = subprocess.run([*make, "-n", *selection], cwd=self.project, env=env,
+                                        text=True, capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual("build-app.sh --production" in result.stdout, native, result.stdout)
+                self.assertEqual("run tauri:build" in result.stdout, not native, result.stdout)
+
+        # The fixture already contains both apps. Run the package recipe and inspect its selection.
+        self.executable(self.project / "scripts/sign-macos.sh", f"#!{sys.executable}\n{FAKE_TOOL}")
+        result = subprocess.run([*make, "-o", "package-ui"], cwd=self.project, env=env,
+                                text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        metadata = self.root / "captured-payload/usr/local/share/vzctl/VERSION.json"
+        self.assertEqual(json.loads(metadata.read_text())["package_ui"], "native")
+
     def test_dmg_checker_rejects_swapped_app_and_pkg_and_detaches(self):
         checker = self.project / "scripts/check-package-macos.sh"
         shutil.copy2(ROOT / "scripts/check-package-macos.sh", checker)
         self.executable(self.tools / "git", '#!/bin/sh\ncase "$*" in *"rev-parse HEAD") echo 0123456;; esac\n')
-        result = self.package(CAPTURE_IMAGE="1", PACKAGE_UI="native")
+        self.env.pop("PACKAGE_UI")
+        result = self.package(CAPTURE_IMAGE="1")
         self.assertEqual(result.returncode, 0, result.stderr)
-        pkg = next((self.project / "dist").glob("*.pkg"))
+        pkg, = (self.project / "dist").glob("*.pkg")
+        self.assertTrue(pkg.name.endswith("-native.pkg"), pkg)
         scratch = self.root / "scratch"
         scratch.mkdir()
-        env = dict(self.env, PACKAGE_UI="native", TMPDIR=str(scratch), APPLE_SIGNING_IDENTITY="",
+        env = dict(self.env, TMPDIR=str(scratch), APPLE_SIGNING_IDENTITY="",
                    APPLE_INSTALLER_SIGNING_IDENTITY="")
 
         def verify(passes):
@@ -451,8 +475,11 @@ exec /bin/mv "$@"
         for tool in [self.tools / "make", project / "scripts/sign-macos.sh",
                      project / "scripts/check-package-macos.sh"]:
             self.executable(tool, f"#!{sys.executable}\n{FAKE_TOOL}")
-        env = dict(self.env, PACKAGE_UI=primary, RELEASE_TAG="v0.0.1",
-                   APPLE_SIGNING_IDENTITY="", APPLE_INSTALLER_SIGNING_IDENTITY="")
+        env = dict(self.env, RELEASE_TAG="v0.0.1", APPLE_SIGNING_IDENTITY="", APPLE_INSTALLER_SIGNING_IDENTITY="")
+        if primary is None:
+            del env["PACKAGE_UI"]
+        else:
+            env["PACKAGE_UI"] = primary
         for stage in ["build-apps", "notarize-apps", "package"]:
             result = subprocess.run([project / "scripts/package-release-macos.sh", stage],
                                     env=env, text=True, capture_output=True, timeout=30)
@@ -489,7 +516,10 @@ exec /bin/mv "$@"
                 expected_assets.update([asset, asset + ".sha256"])
         self.assertEqual({p.name for p in dist.iterdir() if p.suffix in {".gz", ".pkg", ".dmg", ".sha256"}},
                          expected_assets)
-        self.assertEqual(self.calls(), builds + [["sign-macos.sh", primary, "notarize", *apps]] + checks)
+        self.assertEqual(self.calls(), builds + [["sign-macos.sh", variants[0], "notarize", *apps]] + checks)
+
+    def test_default_release_builds_native_and_compatibility_assets(self):
+        self.check_release_packages(None, ["native", "tauri-compat"])
 
     def test_tauri_release_keeps_original_assets(self):
         self.check_release_packages("tauri", ["tauri"])

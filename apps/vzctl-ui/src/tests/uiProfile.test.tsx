@@ -4,8 +4,9 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { SettingsPage } from "@/components/SettingsPage";
+import { api } from "@/lib/api";
 import * as oidc from "@/lib/oidcUplink";
-import { PROJECTS_STORAGE_KEY } from "@/lib/projects";
+import { forgetProject, listProjects, PROJECTS_STORAGE_KEY } from "@/lib/projects";
 import { SETTINGS_STORAGE_KEY } from "@/lib/settings";
 import { exportUIProfile } from "@/lib/uiProfile";
 import { useSettingsStore } from "@/store/settingsStore";
@@ -23,6 +24,48 @@ afterEach(() => vi.restoreAllMocks());
 it("exports an empty offline profile without materializing defaults", async () => {
   await expect(exportUIProfile()).resolves.toBe(true);
   expect(invoke).toHaveBeenCalledExactlyOnceWith("export_ui_profile", { profile: empty });
+});
+
+it("keeps projects remembered offline in the legacy profile when the dashboard refreshes", async () => {
+  const offline = { path: "/offline", name: "Offline", openedAt: 3000 };
+  const shared = { path: "/registered", name: "Registered", openedAt: 1000 };
+  localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify([
+    { path: "/removed", name: "Removed", openedAt: 5000, id: "removed-id" },
+    { ...shared, name: "Old name", openedAt: 4000 },
+    offline,
+  ]));
+  const get = vi.spyOn(api, "get").mockResolvedValue({
+    stacks: [{ ...shared, id: "registered-id", openedAt: new Date(shared.openedAt).toISOString() }],
+  });
+
+  await expect(listProjects()).resolves.toEqual([offline, { ...shared, id: "registered-id" }]);
+  await exportUIProfile();
+  expect(vi.mocked(invoke).mock.calls).toEqual([
+    ["export_ui_profile", { profile: { ...empty, projects: [offline, shared] } }],
+  ]);
+  expect(get).toHaveBeenCalledExactlyOnceWith("/v1/stacks");
+
+  await forgetProject(offline.path);
+  await listProjects();
+  await exportUIProfile();
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(invoke).toHaveBeenLastCalledWith("export_ui_profile", { profile: { ...empty, projects: [shared] } });
+});
+
+it("preserves another window's offline addition while forgetting a registered project", async () => {
+  const removed = { path: "/removed", name: "Removed", openedAt: 1000, id: "registry-id" };
+  const offline = { path: "/offline", name: "Offline", openedAt: 2000 };
+  localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify([removed]));
+  vi.spyOn(api, "get").mockResolvedValue({ stacks: [] });
+  const remove = vi.spyOn(api, "delete").mockResolvedValue(undefined);
+
+  const result = forgetProject(removed.path);
+  expect(remove).toHaveBeenCalledExactlyOnceWith("/v1/stacks/registry-id");
+  localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify([offline, removed]));
+
+  await expect(result).resolves.toEqual([offline]);
+  await exportUIProfile();
+  expect(invoke).toHaveBeenCalledExactlyOnceWith("export_ui_profile", { profile: { ...empty, projects: [offline] } });
 });
 
 it("reads exactly the two v1 keys and forwards only the portable fields in MRU order", async () => {

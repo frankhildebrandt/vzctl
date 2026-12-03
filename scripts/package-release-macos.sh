@@ -3,7 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-case "${PACKAGE_UI:-tauri}" in
+export PACKAGE_UI=${PACKAGE_UI:-native}
+case "$PACKAGE_UI" in
     tauri) variants=(tauri) ;;
     native) variants=(native tauri-compat) ;;
     *) echo "Unsupported primary release UI: $PACKAGE_UI" >&2; exit 1 ;;

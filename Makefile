@@ -17,7 +17,10 @@ APPLICATIONS_DIR ?= $(HOME)/Applications
 ACTIVATE ?= 1
 
 TAURI_APP := apps/vzctl-ui/src-tauri/target/release/bundle/macos/vzctl.app
-export PACKAGE_UI ?= tauri
+ifeq ($(PACKAGE_UI),)
+override PACKAGE_UI := native
+endif
+export PACKAGE_UI
 
 CADDY_VENDOR := daemon/Vendor/caddy/caddy
 DEX_VENDOR := daemon/Vendor/dex/dex

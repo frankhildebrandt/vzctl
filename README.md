@@ -88,7 +88,7 @@ fehlendem OpenSSL nicht übersprungen.
 | `daemon/` | Swift `vz-net`, `vz-edge`, `vz-supervisor` und `vz-helper` (ADR 0002) |
 | `daemon/Vendor/` | Gepinnte Caddy/Dex/qemu-img-Binaries (`make vendor`) |
 | `apps/vzctl-ui/` | Tauri 2 UI mit Supervisor-REST über lokale Unix-Sockets |
-| `apps/vzctl-macos/` | Optionale SwiftUI-App für macOS 26 und neuer |
+| `apps/vzctl-macos/` | Native SwiftUI-App für macOS 26 und neuer, Standard für `make package` |
 | `guest-agent/` | vsock Guest-Agent |
 | `docs/adr/` | Accepted ADRs (macOS 26, process ownership, apply) |
 | `docs/spikes/g0-network.md` | G0 network/DNS/crash spike |

@@ -5,6 +5,7 @@ if [[ $# != 1 && ! ( $# == 2 && ${2:-} == --gatekeeper ) ]]; then
     echo "usage: PACKAGE_UI=... $0 dist/<name>.pkg [--gatekeeper]" >&2
     exit 2
 fi
+export PACKAGE_UI=${PACKAGE_UI:-native}
 root=$(cd "$(dirname "$0")/.." && pwd)
 pkg=$1
 stem=${pkg%.pkg}
@@ -51,7 +52,7 @@ done
 cmp "$share/VERSION.json" "$tar_payload/VERSION.json"
 cmp "$share/THIRD_PARTY_LICENSES" "$tar_payload/THIRD_PARTY_LICENSES"
 cmp "$share/THIRD_PARTY_LICENSES" "$payload/Applications/vzctl.app/Contents/Resources/THIRD_PARTY_LICENSES"
-if [[ ${PACKAGE_UI:-tauri} == native ]]; then
+if [[ $PACKAGE_UI == native ]]; then
     python3 "$root/scripts/package-metadata.py" --check-native-notices "$root" "$payload/Applications/vzctl.app/Contents/Resources"
 fi
 diff -qr "$app" "$payload/Applications/vzctl.app"
@@ -107,7 +108,7 @@ for hook in preinstall postinstall installer-common.sh; do
 done
 cmp "$root/daemon/scripts/stop-vz-helpers.sh" "$work/pkg/Scripts/stop-vz-helpers.sh"
 for hook in preinstall postinstall installer-common.sh stop-vz-helpers.sh; do test -x "$work/pkg/Scripts/$hook"; done
-python3 - "$share/VERSION.json" "$work/pkg/PackageInfo" "${PACKAGE_UI:-tauri}" "$(git -C "$root" rev-parse HEAD)" <<'PY'
+python3 - "$share/VERSION.json" "$work/pkg/PackageInfo" "$PACKAGE_UI" "$(git -C "$root" rev-parse HEAD)" <<'PY'
 import json, sys, xml.etree.ElementTree as ET
 metadata = json.load(open(sys.argv[1]))
 receipt = ET.parse(sys.argv[2]).getroot()

@@ -1,6 +1,6 @@
 # macOS-Pakete v1
 
-`make package` baut Release-Binaries, Tauri-App und Vendor-Abhängigkeiten.
+`make package` baut Release-Binaries, native Produktions-App und Vendor-Abhängigkeiten.
 `scripts/package-macos.sh` erzeugt TAR, PKG und DMG samt SHA-256-Dateien unter
 `dist/`. Der Paketbau führt keine Installation aus.
 
@@ -8,11 +8,11 @@
 
 | Auswahl für `make package` | App in PKG und DMG | Dateiende vor `.pkg`, `.dmg` und `.tar.gz` |
 |---|---|---|
-| Standard (`PACKAGE_UI=tauri`) | Tauri, Executable `vzctl-ui` | wie bisher, z. B. `-darwin-arm64` |
-| `PACKAGE_UI=native` | Swift/AppKit, Executable `vzctl-macos` | `-darwin-arm64-native` |
+| Standard (`PACKAGE_UI=native`) | Swift/AppKit, Executable `vzctl-macos` | `-darwin-arm64-native` |
+| `PACKAGE_UI=tauri` | Tauri, Executable `vzctl-ui` | `-darwin-arm64` |
 | `PACKAGE_UI=tauri-compat` | Tauri-Rückfallversion, Executable `vzctl-ui` | `-darwin-arm64-tauri-compat` |
 
-Alle drei Pakete verwenden `/Applications/vzctl.app`, die App-ID
+Alle drei Varianten verwenden `/Applications/vzctl.app`, die App-ID
 `dev.vzctl.ui` und den Installer-Beleg `dev.vzctl.installer`.
 `VERSION.json` nennt die Variante, die App-ID und das Executable. Beide
 App-Versionsfelder entsprechen der vollständigen Produktversion.
@@ -23,7 +23,7 @@ Lokaler Bau und Inhaltsprüfung auf einem Mac mit den Release-Buildwerkzeugen:
 
 ```sh
 export RELEASE_TAG=dev
-export PACKAGE_UI=native
+unset PACKAGE_UI
 make package
 scripts/check-package-macos.sh dist/vzctl-dev-darwin-arm64-native.pkg
 export PACKAGE_UI=tauri-compat
@@ -67,8 +67,7 @@ vom veröffentlichten alpha4 zum aktuellen Build derselben Version unterscheidba
 Für den Rückwechsel die App beenden und das `-tauri-compat.pkg` derselben
 Version installieren. Beide Varianten verwenden die regulären Installerhooks.
 Developer ID, Gatekeeper und Notarisierung brauchen das Releaseprofil (#108).
-Die integrierte Bedienabnahme und das Beta-GO bleiben in #128, die Umstellung
-des Standards folgt in #129.
+Die Freigabe zur Übernahme des nativen Paketstandards wird in #128 und #129 dokumentiert.
 
 ## Paketinhalt
 
@@ -124,11 +123,10 @@ Live-Update-Abnahme erfolgt separat; diese Tests installieren nichts.
 
 Veröffentlicht wird ausschließlich durch `.github/workflows/release.yml`
 (Push eines `v*`-Tags oder `workflow_dispatch` mit vorhandenem Tag; der Workflow
-erzeugt keine Tags). Der Workflow verwendet heute `PACKAGE_UI: tauri` und
-liefert die drei bisherigen Paketnamen ohne UI-Suffix. Für den Wechsel in #129
-wird nach dem Beta-GO aus #128 dieser Wert auf `native` gesetzt. Dann enthält
-derselbe Release je ein TAR, PKG und DMG mit `-native` und `-tauri-compat`. Der Tag
-bestimmt für beide dieselbe Version.
+erzeugt keine Tags). Der Release-Workflow verwendet `PACKAGE_UI: native`. Für die
+Übergangsversion veröffentlicht er je ein TAR, PKG und DMG mit `-native` und
+`-tauri-compat`. Der Tag bestimmt für beide dieselbe Version. Ein expliziter
+lokaler Build mit `PACKAGE_UI=tauri` erzeugt die historischen Namen ohne UI-Suffix.
 
 Der Build-Job hat `contents: read`, `id-token: write` und `attestations: write`.
 Nach `make ci lint` wählt er den Signiermodus und importiert vorhandene

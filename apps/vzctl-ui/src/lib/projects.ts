@@ -58,14 +58,16 @@ export async function listProjects(): Promise<Project[]> {
     const data = await api.get<{
       stacks: Array<{ id: string; path: string; name: string; openedAt: string }>;
     }>("/v1/stacks");
-    const projects = (data.stacks ?? [])
-      .map((row) => ({
-        id: row.id,
-        path: row.path,
-        name: row.name || basename(row.path),
-        openedAt: openedAtMs(row.openedAt),
-      }))
-      .sort((a, b) => b.openedAt - a.openedAt);
+    const registered = (data.stacks ?? []).map((row) => ({
+      id: row.id,
+      path: row.path,
+      name: row.name || basename(row.path),
+      openedAt: openedAtMs(row.openedAt),
+    }));
+    const registeredPaths = new Set(registered.map((project) => project.path));
+    // Projects remembered offline have no registry ID until the supervisor sees them.
+    const offline = readLocal().filter((project) => !project.id && !registeredPaths.has(project.path));
+    const projects = [...registered, ...offline].sort((a, b) => b.openedAt - a.openedAt);
     writeLocal(projects);
     return projects;
   } catch {
@@ -88,8 +90,7 @@ export async function rememberProject(path: string, name?: string): Promise<Proj
 
 export async function forgetProject(path: string): Promise<Project[]> {
   invalidateStackId(path);
-  const local = readLocal();
-  const match = local.find((p) => p.path === path);
+  const match = readLocal().find((p) => p.path === path);
   if (match?.id) {
     try {
       await api.delete(`/v1/stacks/${encodeId(match.id)}`);
@@ -105,7 +106,7 @@ export async function forgetProject(path: string): Promise<Project[]> {
       // ignore
     }
   }
-  writeLocal(local.filter((project) => project.path !== path));
+  writeLocal(readLocal().filter((project) => project.path !== path));
   return listProjects();
 }
 
