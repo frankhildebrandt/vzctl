@@ -3,6 +3,23 @@
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+variant=${PACKAGE_UI:-tauri}
+notices="$root/dist/THIRD_PARTY_LICENSES"
+case "$variant" in
+  tauri|tauri-compat)
+    app="$root/apps/vzctl-ui/src-tauri/target/release/bundle/macos/vzctl.app"
+    suffix=""
+    [ "$variant" = tauri ] || suffix="-tauri-compat"
+    ;;
+  native)
+    app="$root/apps/vzctl-macos/.build/vzctl.app"
+    notices="$root/dist/native/THIRD_PARTY_LICENSES"
+    suffix="-native"
+    ;;
+  *) echo "package-macos: invalid PACKAGE_UI: $variant" >&2; exit 1 ;;
+esac
+if [ "$#" -eq 1 ] && [ "$1" = --app-path ]; then echo "$app"; exit 0; fi
+[ "$#" -eq 0 ] || { echo "usage: $0 [--app-path]" >&2; exit 2; }
 tag=${RELEASE_TAG:-}
 if [ -z "$tag" ]; then
   if command -v git >/dev/null 2>&1 && git -C "$root" describe --tags --exact-match >/dev/null 2>&1; then
@@ -23,7 +40,7 @@ case "$arch" in
 esac
 
 dist="$root/dist"
-name="vzctl-${tag}-darwin-${arch_label}"
+name="vzctl-${tag}-darwin-${arch_label}${suffix}"
 tar_dir="$dist/${name}"
 pkg_root="$dist/pkgroot-${name}"
 dmg_stage="$dist/dmg-${name}"
@@ -37,12 +54,11 @@ net="$root/daemon/.build/release/vz-net"
 edge="$root/daemon/.build/release/vz-edge"
 dns_bind="$root/daemon/.build/release/vz-dns-bind"
 oidc_simple="$root/target/release/vzctl-oidc-simple"
-tauri_app="$root/apps/vzctl-ui/src-tauri/target/release/bundle/macos/vzctl.app"
 postinstall_src="$root/packaging/macos/postinstall"
 preinstall_src="$root/packaging/macos/preinstall"
 common_src="$root/packaging/macos/installer-common.sh"
 stop_helpers_src="$root/daemon/scripts/stop-vz-helpers.sh"
-third_party=${THIRD_PARTY_LICENSES:-"$root/dist/THIRD_PARTY_LICENSES"}
+third_party=${THIRD_PARTY_LICENSES:-"$notices"}
 installer_identity=${APPLE_INSTALLER_SIGNING_IDENTITY:-}
 app_identity=${APPLE_SIGNING_IDENTITY:-}
 
@@ -56,7 +72,11 @@ need_file() {
 }
 
 need_dir() {
-  [ -d "$1" ] || die "missing $1 (run make ui-build first)"
+  [ -d "$1" ] || die "missing $1 (run make package-ui PACKAGE_UI=$variant first)"
+}
+
+checksum() {
+  (cd "$dist" && shasum -a 256 "$1" >"$1.sha256")
 }
 
 need_file "$cli"
@@ -67,7 +87,7 @@ need_file "$supervisor"
 need_file "$net"
 need_file "$edge"
 need_file "$dns_bind"
-need_dir "$tauri_app"
+need_dir "$app"
 [ -f "$postinstall_src" ] || die "missing $postinstall_src"
 [ -f "$preinstall_src" ] || die "missing $preinstall_src"
 [ -f "$common_src" ] || die "missing $common_src"
@@ -83,8 +103,8 @@ for vendor in caddy dex qemu-img; do
 done
 need_file "$root/LICENSE"
 [ -f "$third_party" ] || die "missing $third_party (run make third-party-licenses)"
-[ -f "$tauri_app/Contents/Resources/THIRD_PARTY_LICENSES" ] \
-  || die "vzctl.app lacks Contents/Resources/THIRD_PARTY_LICENSES (run make third-party-licenses ui-build)"
+cmp -s "$third_party" "$app/Contents/Resources/THIRD_PARTY_LICENSES" \
+  || die "vzctl.app THIRD_PARTY_LICENSES missing or stale (run make package-ui PACKAGE_UI=$variant)"
 qemu_bundle="$root/daemon/Vendor/qemu-img"
 if [ "$tag" != dev ]; then
   # Release packages must ship the pinned qemu-img source build with full
@@ -96,7 +116,7 @@ if [ "$tag" != dev ]; then
 fi
 metadata=$(mktemp "${TMPDIR:-/tmp}/vzctl-package-metadata.XXXXXX")
 trap 'rm -f "$metadata"' EXIT INT TERM
-python3 "$root/scripts/package-metadata.py" "$root" "$tag" > "$metadata"
+python3 "$root/scripts/package-metadata.py" "$root" "$tag" "$app" "$variant" > "$metadata"
 version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pkg_version"])' "$metadata")
 
 rm -rf "$tar_dir" "$pkg_root" "$dmg_stage" "$scripts_dir"
@@ -112,10 +132,10 @@ done
 cp "$root/README.md" "$tar_dir/"
 cp "$root/LICENSE" "$tar_dir/LICENSE"
 cp "$third_party" "$tar_dir/THIRD_PARTY_LICENSES"
-cp "$metadata" "$tar_dir/VERSION.json"
+install -m 0644 "$metadata" "$tar_dir/VERSION.json"
 tar -C "$dist" -czf "$dist/${name}.tar.gz" "$name"
 rm -rf "$tar_dir"
-shasum -a 256 "$dist/${name}.tar.gz" >"$dist/${name}.tar.gz.sha256"
+checksum "${name}.tar.gz"
 
 # --- .pkg (app + binaries + LaunchAgents via postinstall) -------------------
 install -m 0755 "$cli" "$pkg_root/usr/local/bin/vzctl"
@@ -131,8 +151,8 @@ for vendor in caddy dex qemu-img; do
 done
 cp "$root/LICENSE" "$pkg_root/usr/local/share/vzctl/LICENSE"
 cp "$third_party" "$pkg_root/usr/local/share/vzctl/THIRD_PARTY_LICENSES"
-cp "$metadata" "$pkg_root/usr/local/share/vzctl/VERSION.json"
-ditto "$tauri_app" "$pkg_root/Applications/vzctl.app"
+install -m 0644 "$metadata" "$pkg_root/usr/local/share/vzctl/VERSION.json"
+ditto "$app" "$pkg_root/Applications/vzctl.app"
 
 install -m 0755 "$postinstall_src" "$scripts_dir/postinstall"
 install -m 0755 "$preinstall_src" "$scripts_dir/preinstall"
@@ -169,18 +189,18 @@ pkgbuild "$@" \
   --install-location / \
   "$dist/${name}.pkg"
 
-shasum -a 256 "$dist/${name}.pkg" >"$dist/${name}.pkg.sha256"
+checksum "${name}.pkg"
 rm -rf "$pkg_root" "$scripts_dir"
 rm -f "$components"
 
 # --- .dmg (app + Applications link + pkg) -----------------------------------
-ditto "$tauri_app" "$dmg_stage/vzctl.app"
+ditto "$app" "$dmg_stage/vzctl.app"
 ln -s /Applications "$dmg_stage/Applications"
 cp "$dist/${name}.pkg" "$dmg_stage/Install vzctl.pkg"
 cp "$root/LICENSE" "$dmg_stage/LICENSE.txt"
 cp "$third_party" "$dmg_stage/THIRD_PARTY_LICENSES.txt"
 cat >"$dmg_stage/README.txt" <<EOF
-vzctl ${tag}
+vzctl ${tag} ($variant)
 
 Recommended: double-click "Install vzctl.pkg"
   → installs /Applications/vzctl.app, CLI under /usr/local/bin,
@@ -203,7 +223,7 @@ rm -rf "$dmg_stage"
 if [ -n "$app_identity" ]; then
   codesign --force --timestamp --sign "$app_identity" "$dist/${name}.dmg"
 fi
-shasum -a 256 "$dist/${name}.dmg" >"$dist/${name}.dmg.sha256"
+checksum "${name}.dmg"
 
 echo "package-macos: wrote"
 ls -1 "$dist/${name}.tar.gz" "$dist/${name}.pkg" "$dist/${name}.dmg" \

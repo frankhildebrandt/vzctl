@@ -1,0 +1,55 @@
+#!/bin/bash
+# Non-installing inspection of the three artefacts from this checkout.
+set -euo pipefail
+[[ $# == 1 ]] || { echo "usage: PACKAGE_UI=... $0 dist/<name>.pkg" >&2; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+pkg=$1
+stem=${pkg%.pkg}
+name=$(basename "$stem")
+app=$("$root/scripts/package-macos.sh" --app-path)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+(umask 022 && pkgutil --expand-full "$pkg" "$work/pkg")
+payload="$work/pkg/Payload"
+(cd "$(dirname "$pkg")" && shasum -a 256 -c "$name.pkg.sha256" "$name.dmg.sha256" "$name.tar.gz.sha256")
+hdiutil verify "$stem.dmg" >/dev/null
+tar -xpzf "$stem.tar.gz" -C "$work"
+tar_payload="$work/$name"
+share="$payload/usr/local/share/vzctl"
+for metadata in "$share/VERSION.json" "$tar_payload/VERSION.json"; do
+    mode=$(stat -f '%Lp' "$metadata")
+    [[ $mode == 644 ]] || { echo "$metadata: expected mode 644, found $mode" >&2; exit 1; }
+done
+cmp "$share/VERSION.json" "$tar_payload/VERSION.json"
+cmp "$share/THIRD_PARTY_LICENSES" "$tar_payload/THIRD_PARTY_LICENSES"
+cmp "$share/THIRD_PARTY_LICENSES" "$payload/Applications/vzctl.app/Contents/Resources/THIRD_PARTY_LICENSES"
+diff -qr "$app" "$payload/Applications/vzctl.app"
+codesign --verify --deep --strict "$payload/Applications/vzctl.app"
+for binary in vzctl vzctl-mcp vzctl-oidc-simple vz-net vz-edge vz-supervisor vz-helper vz-dns-bind; do
+    file="$payload/usr/local/bin/$binary"
+    test -x "$file"
+    cmp "$file" "$tar_payload/$binary"
+    codesign --verify --strict "$file"
+done
+for vendor in caddy dex qemu-img; do
+    dir="$payload/usr/local/libexec/vzctl/$vendor"
+    test -x "$dir/$vendor"
+    test -s "$dir/LICENSE"
+    test -s "$dir/VERSION"
+    diff -qr "$dir" "$tar_payload/libexec/$vendor"
+done
+for hook in preinstall postinstall installer-common.sh; do
+    cmp "$root/packaging/macos/$hook" "$work/pkg/Scripts/$hook"
+done
+cmp "$root/daemon/scripts/stop-vz-helpers.sh" "$work/pkg/Scripts/stop-vz-helpers.sh"
+for hook in preinstall postinstall installer-common.sh stop-vz-helpers.sh; do test -x "$work/pkg/Scripts/$hook"; done
+python3 - "$share/VERSION.json" "$work/pkg/PackageInfo" "${PACKAGE_UI:-tauri}" "$(git -C "$root" rev-parse HEAD)" <<'PY'
+import json, sys, xml.etree.ElementTree as ET
+metadata = json.load(open(sys.argv[1]))
+receipt = ET.parse(sys.argv[2]).getroot()
+assert receipt.get("identifier") == "dev.vzctl.installer"
+assert receipt.get("version") == metadata["pkg_version"]
+assert receipt.get("install-location") == "/"
+assert metadata["package_ui"] == sys.argv[3] and metadata["git_commit"] == sys.argv[4]
+print(json.dumps(metadata, indent=2))
+PY

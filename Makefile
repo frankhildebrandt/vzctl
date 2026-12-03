@@ -17,6 +17,7 @@ APPLICATIONS_DIR ?= $(HOME)/Applications
 ACTIVATE ?= 1
 
 TAURI_APP := apps/vzctl-ui/src-tauri/target/release/bundle/macos/vzctl.app
+export PACKAGE_UI ?= tauri
 
 CADDY_VENDOR := daemon/Vendor/caddy/caddy
 DEX_VENDOR := daemon/Vendor/dex/dex
@@ -31,7 +32,7 @@ QEMU_IMG_LIBEXEC := $(STATE_DIR)/libexec/qemu-img
 	vendor vendor-caddy vendor-dex vendor-qemu-img install-vendor install-qemu-img \
 	validate validate-edge-dmz validate-k3s \
 	smoke-split-dns \
-	ui-install ui-dev ui-build ui-check package \
+	ui-install ui-dev ui-build ui-bundle ui-check package package-ui \
 	third-party-licenses check-third-party-licenses corresponding-source \
 	lint clippy clippy-tauri vet-agent test-tauri audit \
 	install clean
@@ -226,14 +227,31 @@ ui-dev: ui-install ## Tauri-UI im Dev-Modus starten (braucht vzctl auf PATH)
 	cd apps/vzctl-ui && $(NPM) run tauri:dev
 
 ui-build: ui-install ## Tauri-UI als Release-App bauen (bündelt dist/THIRD_PARTY_LICENSES, falls erzeugt)
-	cd apps/vzctl-ui && $(NPM) run tauri:build -- --bundles app
+	$(MAKE) ui-bundle
+
+ui-bundle:
+	cd apps/vzctl-ui && APPLE_SIGNING_IDENTITY="$${APPLE_SIGNING_IDENTITY:--}" $(NPM) run tauri:build -- --bundles app
 	@if [ -f dist/THIRD_PARTY_LICENSES ]; then \
 		install -m 644 dist/THIRD_PARTY_LICENSES "$(TAURI_APP)/Contents/Resources/THIRD_PARTY_LICENSES"; \
 	fi
 	scripts/sign-macos.sh app "$(TAURI_APP)"
 
-package: release third-party-licenses ui-build vendor ## tar.gz + .pkg + .dmg unter dist/ erzeugen
+package-ui: ## Ausgewählte Paket-App mit Lizenzen aus den Lockfiles bauen
+	@./scripts/package-macos.sh --app-path >/dev/null
+	$(NPM) --prefix apps/vzctl-ui ci
+ifeq ($(PACKAGE_UI),native)
+	$(SWIFT) package --package-path apps/vzctl-macos resolve --force-resolved-versions
+	mkdir -p dist/native
+	python3 scripts/third-party-licenses.py --native --output dist/native/THIRD_PARTY_LICENSES
+	apps/vzctl-macos/build-app.sh --production
+else
+	$(MAKE) third-party-licenses
+	$(MAKE) ui-bundle
+endif
+
+package: release package-ui vendor ## tar.gz + .pkg + .dmg bauen (PACKAGE_UI=tauri|native|tauri-compat)
 	scripts/sign-macos.sh vendor
+	scripts/sign-macos.sh verify "$$(./scripts/package-macos.sh --app-path)"
 	RELEASE_TAG="$(RELEASE_TAG)" ./scripts/package-macos.sh
 
 clean: ## Rust- und Swift-Build-Artefakte entfernen
