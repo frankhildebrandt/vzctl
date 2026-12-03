@@ -525,30 +525,43 @@ private func changeSoloMemory(_ ui: UI, _ lab: Lab) throws {
     _ = try named(management, "2 vCPU · 1.536 MiB")
 }
 
-private func replaceSolo(_ ui: UI, _ lab: Lab) throws {
-    try ui.click("vm.manage")
-    let initialToken = try Data(contentsOf: lab.manifest.deletingLastPathComponent().appending(path: "agent.token"))
-    let beforeReplace = try Data(contentsOf: lab.manifest)
-    try ui.click("vm.replace")
-    try ui.change("vm.editor.image", to: lab.image("two"))
-    try ui.change("vm.editor.disk", to: "1")
-    try ui.change("vm.editor.cpus", to: "3")
-    try ui.click("vm.editor.save")
-    try ui.click("vm.confirm.cancel")
-    guard try Data(contentsOf: lab.manifest) == beforeReplace else { throw Failure("Cancelled replacement changed bundle") }
-    try ui.click("vm.editor.save")
-    try ui.click("vm.confirm.accept")
+private func replaceSolo(_ ui: UI, _ lab: Lab, running: Bool) throws {
+    let management = try ui.sheet(containing: "vm.manage.close", above: ui.win)
     let token = lab.manifest.deletingLastPathComponent().appending(path: "agent.token")
+    let initialToken = try Data(contentsOf: token)
+    let beforeReplace = try Data(contentsOf: lab.manifest)
+    let editor = try press(ui.activeControl("vm.replace", in: management)) {
+        try ui.sheet(containing: "vm.editor.image", above: management)
+    }
+    try ui.change("vm.editor.image", to: lab.image("two"), in: editor)
+    try ui.change("vm.editor.disk", to: "1", in: editor)
+    try ui.change("vm.editor.cpus", to: "3", in: editor)
+    func confirmation() throws -> AXUIElement {
+        try press(ui.activeControl("vm.editor.save", in: editor)) {
+            let sheet = try ui.sheet(containing: "vm.confirm.cancel", above: editor)
+            _ = try named(sheet, "VM ersetzen?")
+            return sheet
+        }
+    }
+    let dialog = try confirmation()
+    try press(ui.activeControl("vm.confirm.cancel", in: dialog), dismissesSheet: true) {
+        _ = try ui.activeControl("vm.editor.save", in: editor)
+    }
+    try lab.verifySolo(running ? "running" : "stopped")
+    guard try Data(contentsOf: lab.manifest) == beforeReplace, try Data(contentsOf: token) == initialToken
+    else { throw Failure("Cancelled replacement changed bundle") }
+    try press(ui.activeControl("vm.confirm.accept", in: confirmation()), dismissesSheet: true) {
+        _ = try ui.activeControl("vm.manage.close", in: management)
+    }
     try ensure("Replacement kept previous identity") { (try? Data(contentsOf: token)).map { $0 != initialToken } == true }
-    _ = try ui.text("3 vCPU")
-    try ui.click("vm.manage.close")
-    try ui.click("workspace.back")
-    try ui.click("workspace.vm.solo")
-    _ = try ui.text("3 vCPU")
+    try lab.verifySolo("stopped")
+    try reopenSolo(ui, state: "Gestoppt")
+    _ = try ui.text("3 vCPU", under: ui.win)
     let replacement = try Data(contentsOf: lab.manifest)
     let replaced = try JSONSerialization.jsonObject(with: replacement) as? JSON
     guard let base = replaced?["base"] as? JSON, base["path"] as? String == (try lab.image("two"))
     else { throw Failure("Replacement did not use the requested image") }
+    print("AX solo replacement from \(running ? "running" : "stopped"): cancel retained the bundle and state; confirmed replacement reopened with a new identity, image two and 3 vCPU.")
 }
 
 private func deleteSolo(_ ui: UI, _ lab: Lab) throws {
@@ -590,7 +603,10 @@ private func management(_ ui: UI, _ lab: Lab, lifecycleOnly: Bool) throws {
         try step("read memory after reopening stopped solo") {
             _ = try named(ui.win, "1.536 MiB")
         }
-        try step("replace stopped solo") { try replaceSolo(ui, lab) }
+        try step("replace stopped solo") {
+            try ui.click("vm.manage")
+            try replaceSolo(ui, lab, running: false)
+        }
     }
     try deleteSolo(ui, lab)
 }
@@ -599,6 +615,7 @@ private enum WorkspaceSuite: String {
     case all, dashboard
     case vmManagement = "vm-management"
     case standaloneVM = "standalone-vm"
+    case runningReplacement = "running-replacement"
 }
 
 @main private struct CheckWorkspace {
@@ -644,7 +661,14 @@ private enum WorkspaceSuite: String {
             if suite == .all || suite == .vmManagement {
                 try step("compare project and global VM details") { try compareVMRoutes(ui, lab) }
             }
-            if suite != .dashboard {
+            if suite == .runningReplacement {
+                try step("replace running solo") {
+                    try createSolo(ui, lab)
+                    try ui.click("vm.manage")
+                    try startSolo(ui, lab)
+                    try replaceSolo(ui, lab, running: true)
+                }
+            } else if suite != .dashboard {
                 try step("manage standalone VM") { try management(ui, lab, lifecycleOnly: suite == .standaloneVM) }
             }
         } catch {

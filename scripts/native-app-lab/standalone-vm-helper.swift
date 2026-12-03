@@ -50,11 +50,14 @@ private struct FixtureError: Error, CustomStringConvertible {
             throw FixtureError("cannot claim solo helper lock")
         }
         // A second launch in the same test is an error, even with the same ID.
+        let token = URL(fileURLWithPath: args[4]).appending(path: "agent.token")
+        let originalToken = try Data(contentsOf: token)
         try pid.write(to: lab.appending(path: "solo.started"), options: .withoutOverwriting)
         try announce(bundle: args[4], socketPath: args[6])
         while stopped.wait(timeout: .now() + 1) == .timedOut {
             guard getppid() == supervisor, supervisor > 1 else { throw FixtureError("lab supervisor exited") }
         }
+        guard try Data(contentsOf: token) == originalToken else { throw FixtureError("bundle changed before SIGTERM") }
         try pid.write(to: lab.appending(path: "solo.sigterm"), options: .withoutOverwriting)
     }
 

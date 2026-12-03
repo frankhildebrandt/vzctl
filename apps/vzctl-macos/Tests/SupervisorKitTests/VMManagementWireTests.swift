@@ -6,13 +6,27 @@ private func client(_ fixture: WireFixture) throws -> SupervisorClient {
     SupervisorClient(endpoint: try .resolve(environment: fixture.environment))
 }
 
-private func config(_ project: String, declared: Bool = true) -> String {
+private func config(_ project: String, declared: Bool = true, command: String = "stack.vm.config") -> String {
     let vms = declared ? #"{"host":{"revision":"r1","disk":"8G","from":"base","mounts":[]}}"# : "{}"
-    return #"{"project":""# + project + #"","images":["base"],"networks":["lan"],"volumes":{"share":"./share"},"vms":"# + vms + "}"
+    return """
+        {"command":"\(command)","status":"ok","exit_code":0,"project":"\(project)","images":["base"],"networks":["lan"],"volumes":{"share":"./share"},"vms":\(vms)}
+        """
+}
+
+private func preflight(_ id: String) -> WireReply {
+    .http(200, #"{"command":"vm.check-create","status":"ok","exit_code":0,"vm_id":"\#(id)"}"#)
 }
 
 private func body(_ request: WireRequest) throws -> [String: Any] {
     try #require(JSONSerialization.jsonObject(with: request.body) as? [String: Any])
+}
+
+private func vmReply(_ command: String, _ id: String, _ fields: [String: Any] = [:],
+                     status: String = "ok", warnings: [String] = [], instance: String = "old") -> WireReply {
+    let vm = fields.merging(["id": id]) { _, id in id }
+    let reply: [String: Any] = ["command": command, "status": status, "exit_code": 0, "vm": vm,
+                                "warnings": warnings, "identity": ["instance_id": instance]]
+    return .http(200, String(decoding: try! JSONSerialization.data(withJSONObject: reply), as: UTF8.self))
 }
 
 @Test(arguments: ["east", "west"])
@@ -30,9 +44,12 @@ func runtimeVMActionsKeepOneEncodedProjectID(project: String) async throws {
         case ("GET", path + "/systemd/units?type=service&all=1"): .http(200, #"{"units":["# + row + "]}")
         case ("GET", unitPath): .http(200, #"{"unit":"# + row + "}")
         case ("GET", path + "/stats"): .http(200, #"{"cpu":{"percent":1},"memory":{"used_mib":10,"total_mib":1024}}"#)
-        case ("POST", path + "/check-replacement"): .http(200, #"{"vm_id":""# + id + #""}"#)
-        case ("POST", "/v1/vms"), ("POST", path + "/start"), ("POST", path + "/stop"), ("POST", path + "/restart"),
-             ("POST", path + "/mounts"), ("DELETE", path + "/mounts/log%20tag"), ("DELETE", path), ("PATCH", path),
+        case ("POST", path + "/check-replacement"): preflight(id)
+        case ("GET", path): vmReply("vm.inspect", id, ["state": "stopped", "pid": NSNull()])
+        case ("DELETE", path): vmReply("vm.delete", id, ["deleted": true])
+        case ("POST", "/v1/vms"): vmReply("vm.create", id)
+        case ("POST", path + "/start"), ("POST", path + "/stop"), ("POST", path + "/restart"),
+             ("POST", path + "/mounts"), ("DELETE", path + "/mounts/log%20tag"), ("PATCH", path),
              ("POST", unitPath + "/start"), ("POST", unitPath + "/stop"), ("POST", unitPath + "/restart"): .http(200, "{}")
         default: .http(404, "{}")
         }
@@ -71,7 +88,8 @@ func declarationWritesUseTheRegistryKeyAndExactVMRevision(project: String) async
     let route = "/v1/stacks/registry%2F" + project + "/vm-config"
     let fixture = try WireFixture { req, _ in
         switch (req.method, req.path) {
-        case ("GET", route), ("PATCH", route + "/" + project + "%2Fhost"): .http(200, config(project))
+        case ("GET", route): .http(200, config(project))
+        case ("PATCH", route + "/" + project + "%2Fhost"): .http(200, config(project, command: "stack.vm.edit"))
         default: .http(404, "{}")
         }
     }
@@ -101,6 +119,171 @@ func declarationWritesUseTheRegistryKeyAndExactVMRevision(project: String) async
         _ = try await api.editVM(.replace, id: "private/host", stack: nil, fields: VMEditFields(), present: true)
     }
     #expect(fixture.requests.map(\.method) == ["GET","POST"])
+}
+
+@Test(arguments: [false, true], [false, true])
+func replacementChecksCurrentStateAfterPreflight(declared: Bool, running: Bool) async throws {
+    let id = declared ? "east/host" : "host"
+    let path = "/v1/vms/" + SupervisorClient.segment(id)
+    let configRoute = "/v1/stacks/registry%2Feast/vm-config"
+    let fixture = try WireFixture { req, occurrence in
+        switch (req.method, req.path) {
+        case ("GET", configRoute): .http(200, config("east"))
+        case ("PATCH", configRoute + "/east%2Fhost"): .http(200, config("east", command: "stack.vm.edit"))
+        case ("POST", path + "/check-replacement"): preflight(id)
+        case ("GET", path) where running && occurrence == 1:
+            // Guest-agent warnings are common on a running VM with a known helper.
+            vmReply("vm.inspect", id, ["state": "running", "pid": Int32.max], status: "warn", warnings: ["agent unavailable"])
+        case ("GET", path): vmReply("vm.inspect", id, ["state": "stopped", "pid": NSNull()])
+        case ("POST", path + "/stop"): vmReply("vm.stop", id, ["state": "stopped"])
+        case ("DELETE", path): vmReply("vm.delete", id, ["deleted": true])
+        case ("POST", "/v1/vms"): vmReply("vm.create", id)
+        default: .http(404, "{}")
+        }
+    }
+    defer { fixture.close() }
+    let api = try client(fixture)
+    let registry = SupervisorProject(id: "registry/east", path: "/lab/east", name: "east")
+    let stack = declared ? try await api.vmConfiguration(registry) : nil
+    var fields = VMEditFields()
+    fields.from = "base"; fields.memory = "1GiB"; fields.cpus = 3
+    if declared { fields.disk = "8G" } else { fields.diskGib = 8 }
+    _ = try await api.editVM(.replace, id: id, stack: stack, fields: fields, present: true, expectedInstanceID: "old")
+
+    var expected = declared ? ["GET " + configRoute, "PATCH " + configRoute + "/east%2Fhost"] : ["POST " + path + "/check-replacement"]
+    expected += ["GET " + path]
+    if running { expected += ["POST " + path + "/stop", "GET " + path] }
+    expected += ["DELETE " + path]
+    if !declared { expected += ["POST /v1/vms"] }
+    #expect(fixture.requests.map { $0.method + " " + $0.path } == expected)
+    let input = try body(fixture.requests[declared ? 1 : 0])
+    #expect(input["from"] as? String == "base" && input["cpus"] as? Int == 3 && input["memory"] as? String == "1GiB")
+    if declared { #expect(input["revision"] as? String == "r1") }
+}
+
+@Test(arguments: ["conflict", "foreign", "absent", "unconfirmed"])
+func replacementRequiresMatchingDeclarationWrite(failure: String) async throws {
+    let fixture = try WireFixture { req, _ in
+        if req.method == "GET" { return .http(200, config("east")) }
+        if failure == "conflict" { return .http(409, "{}") }
+        return .http(200, config(failure == "foreign" ? "west" : "east", declared: failure != "absent",
+                                 command: failure == "unconfirmed" ? "stack.vm.config" : "stack.vm.edit"))
+    }
+    defer { fixture.close() }
+    let api = try client(fixture)
+    let stack = try await api.vmConfiguration(SupervisorProject(id: "registry", path: "/lab/east", name: "east"))
+    await #expect(throws: (any Error).self) {
+        _ = try await api.editVM(.replace, id: "east/host", stack: stack, fields: VMEditFields(), present: true)
+    }
+    #expect(fixture.requests.map(\.path) == ["/v1/stacks/registry/vm-config", "/v1/stacks/registry/vm-config/east%2Fhost"])
+}
+
+@Test func declaredReplacementReportsSavedYAMLIfStopFails() async throws {
+    let route = "/v1/stacks/registry/vm-config"
+    let vm = "/v1/vms/east%2Fhost"
+    let fixture = try WireFixture { req, _ in
+        switch (req.method, req.path) {
+        case ("GET", route): .http(200, config("east"))
+        case ("PATCH", route + "/east%2Fhost"): .http(200, config("east", command: "stack.vm.edit"))
+        case ("GET", vm): vmReply("vm.inspect", "east/host", ["state": "running", "pid": Int32.max])
+        case ("POST", vm + "/stop"): .http(504, "{}")
+        default: .http(404, "{}")
+        }
+    }
+    defer { fixture.close() }
+    let api = try client(fixture)
+    let stack = try await api.vmConfiguration(SupervisorProject(id: "registry", path: "/lab/east", name: "east"))
+    do {
+        _ = try await api.editVM(.replace, id: "east/host", stack: stack, fields: VMEditFields(), present: true)
+        Issue.record("Expected the stop timeout to end replacement")
+    } catch let error as NativeMessage {
+        #expect(error.text(.deDE).contains("hypernetwork.config.yaml wurde gespeichert"))
+    }
+    #expect(fixture.requests.map(\.method) == ["GET", "PATCH", "GET", "POST"])
+    #expect(fixture.requests.last?.path == vm + "/stop")
+}
+
+private struct FailedReplacementStep: Sendable, CustomTestStringConvertible {
+    let index: Int
+    let testDescription: String
+    let reply: WireReply
+    init(_ index: Int, _ reason: String, _ reply: WireReply) { self.index = index; testDescription = reason; self.reply = reply }
+}
+
+@Test(arguments: [
+    FailedReplacementStep(0, "wrong preflight ID", preflight("other/host")),
+    FailedReplacementStep(0, "unconfirmed preflight", .http(200, #"{"vm_id":"host"}"#)),
+    FailedReplacementStep(1, "stale editor", vmReply("vm.inspect", "host", ["state": "running", "pid": 42], instance: "new")),
+    FailedReplacementStep(1, "starting helper", vmReply("vm.inspect", "host", ["state": "starting", "pid": 42])),
+    FailedReplacementStep(1, "missing PID field", vmReply("vm.inspect", "host", ["state": "stopped"])),
+    FailedReplacementStep(1, "worker fallback", vmReply("vm.inspect", "host", ["state": "stopped", "pid": NSNull()],
+                                                         status: "warn", warnings: ["supervisor unavailable"])),
+    FailedReplacementStep(2, "stop connection lost", .close),
+    FailedReplacementStep(2, "stop timeout", .http(200, #"{"status":"fail","exit_code":1,"message":"stop timed out"}"#)),
+    FailedReplacementStep(2, "empty success", .http(204, "")),
+    FailedReplacementStep(2, "queued stop", .http(202, #"{"jobId":"job"}"#)),
+    FailedReplacementStep(2, "unrelated stop", vmReply("vm.stop", "other/host", ["state": "stopped"])),
+    FailedReplacementStep(2, "incomplete stop", vmReply("vm.stop", "host", ["state": "stopping"])),
+    FailedReplacementStep(3, "lost verification", .close),
+    FailedReplacementStep(3, "helper restarted", vmReply("vm.inspect", "host", ["state": "running", "pid": 77])),
+    FailedReplacementStep(3, "helper still present", vmReply("vm.inspect", "host", ["state": "stopped", "pid": 42])),
+    FailedReplacementStep(3, "bundle replaced", vmReply("vm.inspect", "host", ["state": "stopped", "pid": NSNull()], instance: "new")),
+    FailedReplacementStep(4, "ambiguous delete", .http(200, "{}")),
+])
+private func replacementEndsAtFirstUnconfirmedStep(_ failure: FailedReplacementStep) async throws {
+    let path = "/v1/vms/host"
+    let steps: [(String, String, WireReply)] = [
+        ("POST", path + "/check-replacement", preflight("host")),
+        ("GET", path, vmReply("vm.inspect", "host", ["state": "running", "pid": Int32.max])),
+        ("POST", path + "/stop", vmReply("vm.stop", "host", ["state": "stopped"])),
+        ("GET", path, vmReply("vm.inspect", "host", ["state": "stopped", "pid": NSNull()])),
+        ("DELETE", path, vmReply("vm.delete", "host", ["deleted": true])),
+    ]
+    let fixture = try WireFixture { req, occurrence in
+        let index = req.method == "GET" && occurrence == 2 ? 3 : steps.firstIndex { $0.0 == req.method && $0.1 == req.path }
+        guard let index else { return .http(404, "{}") }
+        return index == failure.index ? failure.reply : steps[index].2
+    }
+    defer { fixture.close() }
+    let api = try client(fixture)
+    await #expect(throws: (any Error).self) {
+        _ = try await api.editVM(.replace, id: "host", stack: nil, fields: VMEditFields(), present: true, expectedInstanceID: "old")
+    }
+    #expect(fixture.requests.map { $0.method + " " + $0.path } == steps.prefix(failure.index + 1).map { $0.0 + " " + $0.1 })
+}
+
+@Test func replacementWaitsForAnUntrackedHelperToExit() async throws {
+    let helper = Process()
+    helper.executableURL = URL(fileURLWithPath: "/bin/sleep")
+    helper.arguments = ["10"]
+    try helper.run()
+    defer { if helper.isRunning { helper.terminate() }; helper.waitUntilExit() }
+    let fixture = try WireFixture { req, occurrence in
+        switch (req.method, req.path) {
+        case ("POST", "/v1/vms/host/check-replacement"): preflight("host")
+        case ("GET", "/v1/vms/host") where occurrence == 1: vmReply("vm.inspect", "host", ["state": "running", "pid": helper.processIdentifier])
+        case ("POST", "/v1/vms/host/stop"): vmReply("vm.stop", "host", ["state": "stopped"])
+        case ("GET", "/v1/vms/host"): vmReply("vm.inspect", "host", ["state": "stopped", "pid": NSNull()])
+        case ("DELETE", "/v1/vms/host"): vmReply("vm.delete", "host", ["deleted": true])
+        case ("POST", "/v1/vms"): vmReply("vm.create", "host")
+        default: .http(404, "{}")
+        }
+    }
+    defer { fixture.close() }
+    let api = try client(fixture)
+    async let replacement = api.editVM(.replace, id: "host", stack: nil, fields: VMEditFields(), present: true)
+    let deadline = ContinuousClock.now + .seconds(3)
+    while !fixture.requests.contains(where: { $0.path.hasSuffix("/stop") }) {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    // The supervisor can already say "stopped" after signalling a helper it did not launch.
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(helper.isRunning)
+    #expect(!fixture.requests.contains { $0.method == "DELETE" })
+    helper.terminate()
+    _ = try await replacement
+    #expect(fixture.requests.contains { $0.method == "DELETE" })
 }
 
 @MainActor @Test(arguments: [

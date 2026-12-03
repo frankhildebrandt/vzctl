@@ -234,15 +234,14 @@ def main():
         rest('POST', 'vms/solo/start')
         verify_solo('running')
         assert json.loads(rest('PATCH', 'vms/solo', {'memory': '1536'}))['restart_required']
-        rest('POST', 'vms/solo/stop')
-        verify_solo('stopped')
-        print('Standalone VM solo: real REST/CLI start, lab helper PID and lock; graceful stop delivered SIGTERM to the same PID')
         assert json.loads(rest('GET', 'vms/solo'))['vm']['resources']['memory_mib'] == 1536
-        replacement = dict(fields, **{'from': (lab / 'two.path').read_text(), 'cpus': 3})
-        assert json.loads(rest('POST', 'vms/solo/check-replacement', replacement))['vm_id'] == 'solo'
-        rest('DELETE', 'vms/solo')
-        rest('POST', 'vms', replacement)
-        assert json.loads((vm / 'vm.json').read_text())['base']['path'] == replacement['from']
+        package = Path(__file__).resolve().parents[2] / 'apps/vzctl-macos'
+        subprocess.run(['swift', 'test', '--package-path', str(package), '-Xswiftc', '-warnings-as-errors',
+                        '--filter', 'replaceRunningStandaloneInLab'], check=True,
+                       env={**os.environ, 'VZCTL_NATIVE_REPLACEMENT_LAB': str(lab)})
+        verify_solo('stopped')
+        print('Native Replace: the running helper received SIGTERM while its original bundle was intact')
+        assert json.loads((vm / 'vm.json').read_text())['base']['path'] == (lab / 'two.path').read_text()
         assert (vm / 'agent.token').read_bytes() != token
         assert json.loads(rest('GET', 'vms/solo'))['vm']['resources']['cpus'] == 3
         rest('DELETE', 'vms/solo')

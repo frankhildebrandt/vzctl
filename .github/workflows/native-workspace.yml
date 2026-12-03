@@ -93,6 +93,11 @@ jobs:
         timeout-minutes: 5
         run: scripts/native-app-lab/check-workspace.sh "$APP" standalone-vm
 
+      - name: Cancel and confirm replacement of a running VM and verify graceful shutdown
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: scripts/native-app-lab/check-workspace.sh "$APP" running-replacement
+
       - name: Stack actions and confirmation dialogs
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 5

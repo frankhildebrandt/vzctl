@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct DeclaredMount: Decodable, Sendable {
@@ -132,7 +133,7 @@ extension SupervisorClient {
     }
 
     public func editVM(_ action: VMEditAction, id: String, stack: VMStack?, fields: VMEditFields,
-                       present: Bool) async throws -> NativeMessage {
+                       present: Bool, expectedInstanceID: String? = nil) async throws -> NativeMessage {
         let parts = id.components(separatedBy: "/")
         guard (1...2).contains(parts.count), parts.allSatisfy(Self.validVMName), let key = parts.last else {
             throw NativeMessage("Ungültiger VM- oder Projektname.", "Invalid VM or project name.")
@@ -154,6 +155,10 @@ extension SupervisorClient {
                 throw SupervisorProtocolError.unexpectedResponse
             }
             let updated = try JSONDecoder().decode(VMConfiguration.self, from: data)
+            if action == .replace {
+                try Self.checkReplacementCommand(data, command: "stack.vm.edit")
+                guard updated.project == namespace, updated.vms[key] != nil else { throw SupervisorProtocolError.unexpectedResponse }
+            }
             saved = true
             if !present || action == .create {
                 return NativeMessage("In hypernetwork.config.yaml gespeichert. Änderungen über den Stack anwenden.", "Saved in hypernetwork.config.yaml. Apply the stack to activate the changes.")
@@ -184,13 +189,19 @@ extension SupervisorClient {
                     if !saved {
                         try await checkCreation(id: id, namespace: namespace, fields: payload)
                     }
-                    _ = try await request(.delete, path: path)
+                    try await stopForReplacement(id: id, expectedInstanceID: expectedInstanceID)
+                    let deletion = try await request(.delete, path: path)
+                    guard try Self.replacementReply(deletion, command: "vm.delete", id: id).vm.deleted == true else {
+                        throw SupervisorProtocolError.unexpectedResponse
+                    }
                     if saved { return NativeMessage("Deklaration gespeichert und altes Bundle entfernt. Der nächste Stack-Apply erstellt die VM neu.", "Declaration saved and old bundle removed. The next stack apply will recreate the VM.") }
                 }
                 do {
-                    try await createRuntime(id: id, namespace: namespace, fields: payload)
+                    let reply = try await createRuntime(id: id, namespace: namespace, fields: payload)
+                    if action == .replace { _ = try Self.replacementReply(reply, command: "vm.create", id: id) }
                 } catch where action == .replace {
-                    throw NativeMessage("Das alte Bundle wurde entfernt. Neu anlegen ist fehlgeschlagen.", "The old bundle was removed. Recreation failed.").appending(NativeMessage(error))
+                    throw NativeMessage("Das alte Bundle wurde entfernt. Bitte den Zustand der neuen VM prüfen.",
+                                        "The old bundle was removed. Check the state of the new VM.").appending(NativeMessage(error))
                 }
             case .delete:
                 _ = try await request(.delete, path: path)
@@ -224,11 +235,11 @@ extension SupervisorClient {
         name.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._-]{0,62}/) != nil
     }
 
-    private func createRuntime(id: String, namespace: String?, fields: [String: Any]) async throws {
+    private func createRuntime(id: String, namespace: String?, fields: [String: Any]) async throws -> SupervisorResponse {
         var body = fields
         body["id"] = id
         body["project"] = namespace
-        _ = try await request(.post, path: "/v1/vms", body: JSONSerialization.data(withJSONObject: body))
+        return try await request(.post, path: "/v1/vms", body: JSONSerialization.data(withJSONObject: body))
     }
 
     private func checkCreation(id: String, namespace: String?, fields: [String: Any]) async throws {
@@ -236,9 +247,95 @@ extension SupervisorClient {
         body["id"] = id
         body["project"] = namespace
         guard case let .json(data) = try await request(.post, path: Self.vmPath(id) + "/check-replacement",
-                                                       body: JSONSerialization.data(withJSONObject: body)),
-              (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["vm_id"] as? String == id else {
+                                                       body: JSONSerialization.data(withJSONObject: body)) else {
+            throw SupervisorProtocolError.unexpectedResponse
+        }
+        try Self.checkReplacementCommand(data, command: "vm.check-create")
+        guard (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["vm_id"] as? String == id else {
             throw NativeMessage("Die geprüfte Ersatz-VM hat eine andere ID.", "The validated replacement VM has a different ID.")
         }
+    }
+}
+
+private extension SupervisorClient {
+    static func checkReplacementCommand(_ data: Data, command: String) throws {
+        struct Receipt: Decodable { let command, status: String; let exit_code: Int }
+        let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+        guard receipt.command == command, receipt.exit_code == 0,
+              receipt.status == "ok" || (command == "vm.inspect" && receipt.status == "warn") else {
+            throw SupervisorProtocolError.unexpectedResponse
+        }
+    }
+
+    struct ReplacementReply: Decodable {
+        struct VM: Decodable {
+            let id: String
+            let state: String?
+            let deleted: Bool?
+            let pid: pid_t?
+            let explicitlyNoPID: Bool
+
+            private enum CodingKeys: CodingKey { case id, state, deleted, pid }
+            init(from decoder: any Decoder) throws {
+                let values = try decoder.container(keyedBy: CodingKeys.self)
+                id = try values.decode(String.self, forKey: .id)
+                state = try values.decodeIfPresent(String.self, forKey: .state)
+                deleted = try values.decodeIfPresent(Bool.self, forKey: .deleted)
+                pid = try values.decodeIfPresent(pid_t.self, forKey: .pid)
+                explicitlyNoPID = values.contains(.pid) && pid == nil
+            }
+        }
+        struct Identity: Decodable { let instance_id: String? }
+        let status: String
+        let vm: VM
+        let warnings: [String]?
+        let identity: Identity?
+
+        // Inspect falls back to "stopped" plus a warning when vm.list is unreachable.
+        func confirmsStopped(previousPID: pid_t? = nil) -> Bool {
+            guard status == "ok", warnings == [], vm.state == "stopped" else { return false }
+            if vm.explicitlyNoPID { return true }
+            // A reconnected helper can leave its final state and old PID in the registry.
+            guard let pid = vm.pid, pid > 0, previousPID == nil || previousPID == pid else { return false }
+            return Darwin.kill(pid, 0) < 0 && errno == ESRCH
+        }
+    }
+
+    static func replacementReply(_ response: SupervisorResponse, command: String, id: String) throws -> ReplacementReply {
+        guard case let .json(bytes) = response else { throw SupervisorProtocolError.unexpectedResponse }
+        try checkReplacementCommand(bytes, command: command)
+        let reply = try JSONDecoder().decode(ReplacementReply.self, from: bytes)
+        guard reply.vm.id == id else { throw SupervisorProtocolError.unexpectedResponse }
+        return reply
+    }
+
+    func stopForReplacement(id: String, expectedInstanceID: String?) async throws {
+        let path = Self.vmPath(id)
+        func inspect() async throws -> ReplacementReply {
+            try Self.replacementReply(await requestOnce(.get, path: path), command: "vm.inspect", id: id)
+        }
+        let initial = try await inspect()
+        if let expectedInstanceID, initial.identity?.instance_id != expectedInstanceID {
+            throw NativeMessage("Das VM-Bundle wurde inzwischen ersetzt. Bitte den Editor erneut öffnen.",
+                                "The VM bundle has changed. Reopen the editor.")
+        }
+        if initial.confirmsStopped() { return }
+        let unconfirmed = NativeMessage("Der Stillstand von \(id) ist nicht bestätigt. Das Bundle bleibt erhalten.",
+                                        "Could not confirm that \(id) is stopped. The bundle was kept.")
+        guard initial.vm.state == "running", let pid = initial.vm.pid, pid > 0 else { throw unconfirmed }
+        // The regular stop waits for the helper. A disconnect or timeout must end the operation.
+        let stop = try await request(.post, path: path + "/stop")
+        guard try Self.replacementReply(stop, command: "vm.stop", id: id).vm.state == "stopped" else { throw unconfirmed }
+        // After a supervisor restart the helper is no longer its child. vm.stop can drop
+        // that record immediately after SIGTERM. All native endpoints are local; signal 0
+        // only checks whether the original PID has exited. EPERM is inconclusive.
+        let deadline = ContinuousClock.now + .seconds(30)
+        while Darwin.kill(pid, 0) == 0 {
+            guard ContinuousClock.now < deadline else { throw unconfirmed }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        guard errno == ESRCH else { throw unconfirmed }
+        let final = try await inspect()
+        guard final.confirmsStopped(previousPID: pid), final.identity?.instance_id == initial.identity?.instance_id else { throw unconfirmed }
     }
 }

@@ -75,19 +75,24 @@ public struct SupervisorClient: Sendable {
     ) async throws -> SupervisorResponse {
         var retries = 0
         while true {
-            try Task.checkCancellation()
             do {
-                let response = try await transport.send(
-                    method: method.rawValue, path: path, body: body,
-                    contentType: contentType ?? (body == nil ? nil : "application/json")
-                )
-                try Task.checkCancellation()
-                return try Self.interpret(response, doctorReport: method == .get && path == "/v1/doctor")
+                return try await requestOnce(method, path: path, body: body, contentType: contentType)
             } catch {
                 guard method == .get else { throw error }
                 try await Self.waitToRetry(error, after: &retries)
             }
         }
+    }
+
+    func requestOnce(_ method: SupervisorMethod, path: String, body: Data? = nil,
+                     contentType: String? = nil) async throws -> SupervisorResponse {
+        try Task.checkCancellation()
+        let response = try await transport.send(
+            method: method.rawValue, path: path, body: body,
+            contentType: contentType ?? (body == nil ? nil : "application/json")
+        )
+        try Task.checkCancellation()
+        return try Self.interpret(response, doctorReport: method == .get && path == "/v1/doctor")
     }
 
     public func get<T: Decodable & Sendable>(_ path: String, as type: T.Type) async throws -> T {

@@ -4,7 +4,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 app=${1:-"$repo/apps/vzctl-macos/.build/vzctl Native Beta.app"}
 suite=${2:-all}
-case "$suite" in all|dashboard|vm-management|standalone-vm) ;; *) echo "Unknown workspace suite: $suite" >&2; exit 2 ;; esac
+case "$suite" in all|dashboard|vm-management|standalone-vm|running-replacement) ;; *) echo "Unknown workspace suite: $suite" >&2; exit 2 ;; esac
 if [[ $app != --probe ]]; then
     [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == macOS &&
        $(sw_vers -productVersion) == 26.* ]] || { echo 'Workspace window acceptance requires GitHub-hosted macOS 26. Use --probe locally.' >&2; exit 2; }
