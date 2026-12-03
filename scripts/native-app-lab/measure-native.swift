@@ -568,6 +568,52 @@ func management(_ ui: WindowUI, lab: URL, unitsOnly: Bool = false) throws {
             } != nil
         }
 
+        func searchField() throws -> AXUIElement {
+            try waitFor("unit search field") {
+                find(in: modalRoot()) { node in
+                    guard read(node, kAXRoleAttribute) as? String == kAXTextFieldRole else { return false }
+                    return read(node, kAXIdentifierAttribute) as? String == "vm.services.search"
+                        || [kAXPlaceholderValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute].contains {
+                            read(node, $0) as? String == "Name oder Beschreibung suchen"
+                        }
+                }
+            }
+        }
+
+        func expectUnits(_ names: Set<String>, total: Int, running: Int) throws {
+            let counts: Set<String> = ["Alle (\(total))", "Aktiv (\(running))", "Inaktiv (\(total - running))"]
+            let prefix = "vm.services.unit."
+            var visible = Set<String>(), titles = Set<String>(), noMatches = false
+            do {
+                try waitUntil("unit filters") {
+                    visible.removeAll()
+                    titles.removeAll()
+                    noMatches = false
+                    _ = find(in: modalRoot()) { node in
+                        let id = read(node, kAXIdentifierAttribute) as? String ?? ""
+                        if id.hasPrefix(prefix) { visible.insert(String(id.dropFirst(prefix.count))) }
+                        let role = read(node, kAXRoleAttribute) as? String ?? ""
+                        let labels = [kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute].compactMap { read(node, $0) as? String }
+                        if labels.contains("Keine Units passen zu den Filtern.") { noMatches = true }
+                        if role == kAXButtonRole || role == kAXStaticTextRole {
+                            for label in labels {
+                                guard let first = label.split(whereSeparator: { $0 == "," || $0.isWhitespace }).first,
+                                      [".service", ".timer", ".socket"].contains(where: first.hasSuffix) else { continue }
+                                visible.insert(String(first))
+                            }
+                        }
+                        if [kAXButtonRole, kAXRadioButtonRole, kAXCheckBoxRole].contains(role) {
+                            titles.formUnion(counts.intersection(labels))
+                        }
+                        return false
+                    }
+                    return visible == names && titles == counts && noMatches == names.isEmpty
+                }
+            } catch {
+                throw Failure("Expected units \(names.sorted()) and \(counts.sorted()); saw \(visible.sorted()), \(titles.sorted()), empty state \(noMatches)")
+            }
+        }
+
         func answer(_ id: String) throws {
             let target = try waitFor("exact unit confirmation") {
                 hasText("lab.service auf " + project + "/host")
@@ -580,17 +626,10 @@ func management(_ ui: WindowUI, lab: URL, unitsOnly: Bool = false) throws {
         }
 
         try pressTitle("Dienste")
-        try waitUntil("both fixture units") { hasText("lab.service") && hasText("other.service") }
-        let search = try waitFor("unit search") {
-            find(in: modalRoot()) { item in
-                read(item, kAXRoleAttribute) as? String == kAXTextFieldRole
-                    && [kAXPlaceholderValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute].contains {
-                        read(item, $0) as? String == "Name oder Beschreibung suchen"
-                    }
-            }
-        }
-        try setField("unit search", "mEsSpRoBe", element: search)
-        try waitUntil("filter by description") { hasText("lab.service") && !hasText("other.service") }
+        let services: Set<String> = ["lab.service", "other.service", "completed.service"]
+        try expectUnits(services, total: 3, running: 2)
+        try setField("unit search", "mEsSpRoBe", element: searchField())
+        try expectUnits(["lab.service"], total: 3, running: 2)
         guard try actions().isEmpty else { throw Failure("Expected a fresh private unit fixture") }
         try pressTitle("Neustarten")
         try answer("vm.confirm.accept")
@@ -606,11 +645,29 @@ func management(_ ui: WindowUI, lab: URL, unitsOnly: Bool = false) throws {
         try waitUntil("visible stopped unit") { hasText("inactive/dead") && hasText("Starten") }
         guard try actions() == restarted + "stop lab.service\n", try state(of: "lab.service") == "inactive",
               try state(of: "other.service") == "active" else { throw Failure("Unexpected unit controls in " + project) }
-        try setField("unit search", "", element: search)
-        try waitUntil("clear unit filter") { hasText("lab.service") && hasText("other.service") }
+        try expectUnits(["lab.service"], total: 3, running: 1)
+        try pressTitle("Aktiv (1)")
+        try expectUnits([], total: 3, running: 1)
+        try setField("unit search", "", element: searchField())
+        try expectUnits(["other.service"], total: 3, running: 1)
+        try pressTitle("Alle (3)")
+        try expectUnits(services, total: 3, running: 1)
+        try pressTitle("Inaktiv (2)")
+        try expectUnits(["lab.service", "completed.service"], total: 3, running: 1)
+        try setField("unit search", "mEsSpRoBe", element: searchField())
+        try expectUnits(["lab.service"], total: 3, running: 1)
         try pressTitle("Timer")
-        try waitUntil("show only timer units") { hasText("interval.timer") && !hasText("lab.service") && !hasText("other.service") }
-        print("units,project=\(project),description-filter=passed,clear=passed,type=timer,stop-cancel=active,stop-confirm=inactive,other=active,actions=restart+stop")
+        try expectUnits(["interval.timer", "paused.timer"], total: 2, running: 1)
+        guard try read(searchField(), kAXValueAttribute) as? String == "" else { throw Failure("Type switch retained the unit query") }
+        try pressTitle("Aktiv (1)")
+        try setField("unit search", "Labortimer", element: searchField())
+        try expectUnits(["interval.timer"], total: 2, running: 1)
+        try pressTitle("Filter zurücksetzen")
+        try expectUnits(["interval.timer", "paused.timer"], total: 2, running: 1)
+        try pressTitle("Sockets")
+        try expectUnits(["listen.socket"], total: 1, running: 1)
+        guard try actions() == restarted + "stop lab.service\n" else { throw Failure("Filtering dispatched a unit control action") }
+        print("units,project=\(project),description-and-state=passed,counts=passed,no-matches=passed,type-reset=passed,timer=waiting,socket=listening,stop-cancel=active,stop-confirm=inactive,actions=restart+stop")
     }
 
     if unitsOnly {

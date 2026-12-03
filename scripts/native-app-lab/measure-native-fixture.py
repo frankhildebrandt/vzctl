@@ -22,7 +22,10 @@ class FixtureUnits:
         self.rows = {
             "lab.service": {"active": "active", "sub": "running", "description": "Labordienst Messprobe"},
             "other.service": {"active": "active", "sub": "running", "description": "Hintergrunddienst"},
+            "completed.service": {"active": "active", "sub": "exited", "description": "Abgeschlossener Einmaldienst"},
             "interval.timer": {"active": "active", "sub": "waiting", "description": "Labortimer"},
+            "paused.timer": {"active": "inactive", "sub": "dead", "description": "Angehaltener Timer"},
+            "listen.socket": {"active": "active", "sub": "listening", "description": "Laborsocket"},
         }
 
     def reply(self, method, params):
@@ -43,7 +46,9 @@ class FixtureUnits:
         if action == "stop":
             row.update(active="inactive", sub="dead")
         else:
-            row.update(active="active", sub="waiting" if name.endswith(".timer") else "running")
+            kind = name.rsplit(".", 1)[1]
+            sub = {"socket": "listening", "timer": "waiting", "service": "running"}[kind]
+            row.update(active="active", sub="exited" if name == "completed.service" else sub)
         with self.audit.open("a") as out:
             out.write(f"{action} {name}\n")
         return {"ok": True}
