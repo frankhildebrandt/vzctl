@@ -29,7 +29,7 @@ const bridge = bind("terminal", (type, payload) => {
     case "terminal.output": {
       const { bytes } = payload;
       if (Array.isArray(bytes) && bytes.length <= limit && bytes.every((byte) => integer(byte, 0, 255))) {
-        terminal.write(Uint8Array.from(bytes));
+        return new Promise<void>((done) => terminal.write(Uint8Array.from(bytes), done));
       }
       break;
     }
@@ -79,7 +79,12 @@ terminal.onData((text) => {
   sendBytes(Uint8Array.from(output));
 });
 terminal.onBinary((raw) => {
-  if (!closed && !closing) sendBytes(Uint8Array.from(raw, (byte) => byte.charCodeAt(0)));
+  if (closed || closing) return;
+  if (pendingControlP) {
+    sendBytes(Uint8Array.of(0x10));
+    pendingControlP = false;
+  }
+  sendBytes(Uint8Array.from(raw, (byte) => byte.charCodeAt(0)));
 });
 detach.addEventListener("click", closeSession);
 
