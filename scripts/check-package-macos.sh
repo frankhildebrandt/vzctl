@@ -8,7 +8,21 @@ stem=${pkg%.pkg}
 name=$(basename "$stem")
 app=$("$root/scripts/package-macos.sh" --app-path)
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+mountpoint="$work/image"
+cleanup() {
+    local status=$?
+    # An empty, unused mountpoint can be removed after a failed attach. A
+    # mounted filesystem cannot be rmdir'd, even if it is empty.
+    if [[ -d "$mountpoint" ]] && ! rmdir "$mountpoint" 2>/dev/null; then
+        hdiutil detach "$mountpoint" >/dev/null || { echo "Could not detach $mountpoint" >&2; exit 1; }
+        [[ ! -d "$mountpoint" ]] || rmdir "$mountpoint" || exit 1
+    fi
+    rm -rf "$work"
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 (umask 022 && pkgutil --expand-full "$pkg" "$work/pkg")
 payload="$work/pkg/Payload"
 (cd "$(dirname "$pkg")" && shasum -a 256 -c "$name.pkg.sha256" "$name.dmg.sha256" "$name.tar.gz.sha256")
@@ -31,6 +45,29 @@ cmp "$share/THIRD_PARTY_LICENSES" "$tar_payload/THIRD_PARTY_LICENSES"
 cmp "$share/THIRD_PARTY_LICENSES" "$payload/Applications/vzctl.app/Contents/Resources/THIRD_PARTY_LICENSES"
 diff -qr "$app" "$payload/Applications/vzctl.app"
 codesign --verify --deep --strict "$payload/Applications/vzctl.app"
+
+mkdir "$mountpoint"
+hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mountpoint" "$stem.dmg" >/dev/null
+for entry in vzctl.app "Install vzctl.pkg" LICENSE.txt THIRD_PARTY_LICENSES.txt; do
+    [[ -e "$mountpoint/$entry" && ! -L "$mountpoint/$entry" ]] || { echo "Invalid DMG entry: $entry" >&2; exit 1; }
+done
+[[ -L "$mountpoint/Applications" && $(readlink "$mountpoint/Applications") == /Applications ]]
+diff -qr "$app" "$mountpoint/vzctl.app"
+codesign --verify --deep --strict "$mountpoint/vzctl.app"
+cmp "$root/LICENSE" "$mountpoint/LICENSE.txt"
+cmp "$share/THIRD_PARTY_LICENSES" "$mountpoint/THIRD_PARTY_LICENSES.txt"
+embedded="$mountpoint/Install vzctl.pkg"
+if ! cmp -s "$pkg" "$embedded"; then
+    # Stapling the external PKG can change its envelope after the DMG is built.
+    # Compare every archived install component, including the BOM and scripts.
+    if [[ -n ${APPLE_INSTALLER_SIGNING_IDENTITY:-} ]]; then
+        pkgutil --check-signature "$embedded"
+    fi
+    pkgutil --expand "$pkg" "$work/external"
+    pkgutil --expand "$embedded" "$work/embedded"
+    diff -qr "$work/external" "$work/embedded"
+fi
+
 for binary in vzctl vzctl-mcp vzctl-oidc-simple vz-net vz-edge vz-supervisor vz-helper vz-dns-bind; do
     file="$payload/usr/local/bin/$binary"
     test -x "$file"

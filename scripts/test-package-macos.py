@@ -27,7 +27,10 @@ def record():
     with log.open("a") as stream:
         stream.write(json.dumps([tool, *args]) + "\n")
 if tool == "stat":
-    print(os.environ.get("CONSOLE_USER", "installer-test"))
+    if args[:2] == ["-f", "%Lp"]:
+        print(format(pathlib.Path(args[2]).stat().st_mode & 0o7777, "o"))
+    else:
+        print(os.environ.get("CONSOLE_USER", "installer-test"))
 elif tool == "dscl":
     print("NFSHomeDirectory: " + str(root / "home with spaces"))
 elif tool == "id":
@@ -105,8 +108,35 @@ elif tool == "codesign":
     else:
         record()
 elif tool == "hdiutil":
-    output = args[args.index("-o")+1] if "-o" in args else args[-1]
-    pathlib.Path(output).write_bytes(b"TEST-DMG")
+    if args[0] == "attach":
+        assert all(flag in args for flag in ("-readonly", "-nobrowse", "-noautoopen"))
+        mount = pathlib.Path(args[args.index("-mountpoint") + 1])
+        assert not any(mount.iterdir())
+        shutil.copytree(root / "image-contents", mount, dirs_exist_ok=True, symlinks=True)
+        record()
+    elif args[0] == "detach":
+        mount = pathlib.Path(args[1])
+        assert mount.parent.parent.resolve() == (root / "scratch").resolve()
+        shutil.rmtree(mount)
+        record()
+    elif args[0] != "verify":
+        if args[0] == "create" and os.environ.get("CAPTURE_IMAGE"):
+            shutil.copytree(args[args.index("-srcfolder") + 1], root / "image-contents", symlinks=True)
+        output = args[args.index("-o")+1] if "-o" in args else args[-1]
+        pathlib.Path(output).write_bytes(b"TEST-DMG")
+elif tool == "pkgutil":
+    operation, package, output = args
+    directory = pathlib.Path(output)
+    directory.mkdir()
+    if operation == "--expand-full":
+        shutil.copytree(root / "captured-payload", directory / "Payload")
+        shutil.copytree(root / "captured-scripts", directory / "Scripts")
+        (directory / "PackageInfo").write_text('<pkg-info identifier="dev.vzctl.installer" version="0.0.1" install-location="/"/>')
+    elif operation == "--expand":
+        # A simulated ticket changes only the envelope, not the installer contents.
+        (directory / "Payload").write_bytes(pathlib.Path(package).read_bytes().removesuffix(b":ticket"))
+    else:
+        raise ValueError(operation)
 else:
     raise RuntimeError("unexpected fake tool "+tool)
 '''
@@ -233,6 +263,39 @@ class PackagingTests(unittest.TestCase):
         components = plistlib.loads((self.root / "components.plist").read_bytes())
         self.assertEqual(components[0]["RootRelativeBundlePath"], "Applications/vzctl.app")
         self.assertIs(components[0]["BundleIsRelocatable"], False)
+
+    def test_dmg_checker_rejects_swapped_app_and_pkg_and_detaches(self):
+        checker = self.project / "scripts/check-package-macos.sh"
+        shutil.copy2(ROOT / "scripts/check-package-macos.sh", checker)
+        self.executable(self.tools / "pkgutil", f"#!{sys.executable}\n{FAKE_TOOL}")
+        self.executable(self.tools / "git", '#!/bin/sh\ncase "$*" in *"rev-parse HEAD") echo 0123456;; esac\n')
+        result = self.package(CAPTURE_IMAGE="1", PACKAGE_UI="native")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pkg = next((self.project / "dist").glob("*.pkg"))
+        scratch = self.root / "scratch"
+        scratch.mkdir()
+        env = dict(self.env, PACKAGE_UI="native", TMPDIR=str(scratch), APPLE_SIGNING_IDENTITY="",
+                   APPLE_INSTALLER_SIGNING_IDENTITY="")
+
+        def verify(passes):
+            result = subprocess.run([checker, pkg], env=env, text=True, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode == 0, passes, result.stdout + result.stderr)
+            self.assertEqual(list(scratch.iterdir()), [])
+            self.assertEqual(self.calls()[-1][:2], ["hdiutil", "detach"])
+
+        verify(True)
+        image = self.root / "image-contents"
+        embedded = image / "Install vzctl.pkg"
+        # A different envelope with the same installation contents is valid.
+        embedded.write_bytes(pkg.read_bytes() + b":ticket")
+        verify(True)
+        embedded.write_bytes(b"other package")
+        verify(False)
+        embedded.write_bytes(pkg.read_bytes())
+        shutil.rmtree(image / "vzctl.app")
+        fallback = self.project / "apps/vzctl-ui/src-tauri/target/release/bundle/macos/vzctl.app"
+        shutil.copytree(fallback, image / "vzctl.app")
+        verify(False)
 
     def test_missing_dependency_and_mismatched_version_fail_before_packaging(self):
         binary = self.project / "target/release/vzctl-mcp"

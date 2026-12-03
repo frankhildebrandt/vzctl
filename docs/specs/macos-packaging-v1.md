@@ -36,8 +36,12 @@ scripts/check-package-macos.sh dist/vzctl-dev-darwin-arm64-tauri-compat.pkg
 Für einen schlüssellosen Bau die Apple-Signing-Variablen vorab entfernen.
 Bei Xcode 27 kann für den Tauri-Bau `CARGO_PROFILE_RELEASE_STRIP=none` nötig
 sein, wenn der Linker Cargo-Makros mit `mis-aligned LINKEDIT string pool`
-erzeugt. Die Prüfung entpackt das PKG temporär, vergleicht Installerhooks,
-App, TAR- und PKG-Payload und prüft Signatur, Metadaten, DMG und SHA-256.
+erzeugt. Die Prüfung entpackt das PKG und vergleicht Installerhooks, App,
+TAR- und PKG-Inhalt. Sie hängt das DMG schreibgeschützt ein und vergleicht
+die enthaltene App, das Installationspaket und die Lizenzdateien mit dem
+Build derselben Variante. Bei separat angeheftetem Notarticket vergleicht
+sie die archivierten PKG-Inhalte. Signaturen, Paketmetadaten und SHA-256
+werden ebenfalls geprüft.
 
 Der Workflow `macOS package acceptance` baut beide Varianten aus einem
 frischen Checkout auf einem GitHub-gehosteten macOS-26-Runner mit gepinntem
