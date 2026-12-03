@@ -54,9 +54,7 @@ jobs:
           for formula in meson ninja pkg-config glib; do
             brew list --versions "$formula" >/dev/null 2>&1 || brew install "$formula"
           done
-      - name: Build and inspect native and fallback release packages
-        env:
-          PACKAGE_UI: native
+      - name: Build and inspect the default and fallback release packages
         run: |
           make test-packaging release vendor
           scripts/sign-macos.sh vendor
