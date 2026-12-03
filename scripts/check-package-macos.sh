@@ -7,7 +7,7 @@ pkg=$1
 stem=${pkg%.pkg}
 name=$(basename "$stem")
 app=$("$root/scripts/package-macos.sh" --app-path)
-work=$(mktemp -d)
+work=$(mktemp -d "${TMPDIR:-/tmp}/vzctl-check-package.XXXXXXXX")
 mountpoint="$work/image"
 cleanup() {
     local status=$?
