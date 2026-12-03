@@ -111,6 +111,15 @@ cmd_app() {
   local app=${1:-$APP_DEFAULT}
   [ -d "$app" ] || die "missing app bundle $app"
   [ -n "$IDENTITY" ] || adhoc_warning
+  local sparkle="$app/Contents/Frameworks/Sparkle.framework" service
+  if [ -d "$sparkle" ]; then
+    for service in "$sparkle"/Versions/Current/XPCServices/*.xpc; do
+      sign "$service" --preserve-metadata=entitlements
+    done
+    sign "$sparkle/Versions/Current/Autoupdate" --preserve-metadata=entitlements
+    sign "$sparkle/Versions/Current/Updater.app" --preserve-metadata=entitlements
+    sign "$sparkle/Versions/Current"
+  fi
   sign "$app"
   codesign --verify --deep --strict "$app"
 }

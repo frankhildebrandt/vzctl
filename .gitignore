@@ -27,6 +27,7 @@ daemon/.build/
 node_modules/
 dist/
 artifacts/
+scripts/__pycache__/
 spikes/g0/assets/*.raw
 spikes/g0/assets/*.img
 

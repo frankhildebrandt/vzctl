@@ -148,6 +148,8 @@ jobs:
           scripts/sign-macos.sh vendor
 
       - name: Build and verify signed release apps with their third-party notices
+        env:
+          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
         run: scripts/package-release-macos.sh build-apps
 
       - name: Notarize release apps
@@ -222,6 +224,29 @@ jobs:
           PACKAGES_NOTARIZED: ${{ steps.tickets.outputs.notarized }}
         run: scripts/package-release-macos.sh assess "$APPS_NOTARIZED" "$PACKAGES_NOTARIZED"
 
+      - name: Sign the native Sparkle appcast
+        env:
+          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          GATEKEEPER: ${{ steps.assessment.outputs.gatekeeper }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # A manually dispatched build may target a release before Sparkle.
+          if [[ "$PACKAGE_UI" != native || ! -f scripts/sparkle_update.py ||
+                -z "${SPARKLE_PUBLIC_KEY}${SPARKLE_PRIVATE_KEY}" ]]; then
+            exit 0
+          fi
+          if [[ -z "$SPARKLE_PUBLIC_KEY" || -z "$SPARKLE_PRIVATE_KEY" || "$GATEKEEPER" != accepted ]]; then
+            echo "::error::Sparkle publication requires both EdDSA keys and a Gatekeeper-accepted installer."
+            exit 1
+          fi
+          python3 scripts/sparkle_update.py publish \
+            apps/vzctl-macos/.build/artifacts/sparkle/Sparkle/bin/sign_update \
+            apps/vzctl-macos/.build/vzctl.app/Contents/Info.plist \
+            "dist/vzctl-${RELEASE_TAG}-darwin-arm64-native.pkg" \
+            dist/appcast.xml "$GH_REPO" "$RELEASE_TAG"
+
       - name: Upload workflow artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -232,6 +257,7 @@ jobs:
             dist/*.dmg
             dist/*.sha256
             dist/SHA256SUMS
+            dist/appcast.xml
           if-no-files-found: error
 
   publish:
@@ -263,6 +289,7 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           assets=(dist/*.tar.gz dist/*.pkg dist/*.dmg dist/*.sha256 dist/SHA256SUMS)
+          if [[ -f dist/appcast.xml ]]; then assets+=(dist/appcast.xml); fi
           if [ "${#assets[@]}" -eq 0 ]; then
             echo "::error::no release assets"
             exit 1
@@ -286,7 +313,11 @@ jobs:
           fi
           previous="$RUNNER_TEMP/previous-release.json"
           updated="$RUNNER_TEMP/updated-notes.md"
-          if gh release view "${RELEASE_TAG}" --json body > "$previous"; then
+          if gh release view "${RELEASE_TAG}" --json body,assets > "$previous"; then
+            if [[ ! -f dist/appcast.xml ]] && jq -e 'any(.assets[]; .name == "appcast.xml")' "$previous" >/dev/null; then
+              echo "::error::Rebuilding a Sparkle release requires signing its replacement appcast."
+              exit 1
+            fi
             echo "release ${RELEASE_TAG} exists; re-uploading assets"
             # Replace our generated header; keep GitHub's changelog and editorial notes.
             RELEASE_HEADER="$notes" python3 - "$previous" "$updated" <<'PY'
