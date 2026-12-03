@@ -155,6 +155,15 @@ private struct BridgeTimedOut: Error {}
     stale["scopeID"] = "elsewhere"
     #expect(!session.receive(stale))
     #expect(session.topology?.saving == true)
+    let other = NativeToolSession(project: project, windowID: UUID(), client: client)
+    #expect(other.receive(message(other, "ready")))
+    let changed = message(session, "topology.changes", ["value": true])
+    #expect(session.receive(changed))
+    #expect(session.topology?.hasChanges == true)
+    #expect(!other.receive(changed))
+    #expect(other.topology?.hasChanges == false)
+    #expect(!session.receive(message(session, "topology.changes", ["value": 0])))
+    #expect(session.topology?.hasChanges == true)
     session.close()
     #expect(!session.receive(message(session, "topology.load", ["id": 1])))
 }

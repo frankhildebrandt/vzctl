@@ -57,8 +57,10 @@ import WebKit
         let view = try webView(in: host)
         try await waitFor("document.documentElement.dataset.theme === 'dark' && !!document.querySelector('.topology-palette-item')", in: view)
         let initialColor = try #require(try await view.evaluateJavaScript("getComputedStyle(document.body).backgroundColor") as? String)
+        #expect(editor.topology?.hasChanges == false)
         _ = try await view.evaluateJavaScript("document.querySelector('.topology-palette-item').click()")
         try #require(await hasChanges(editor), "The network edit must exist before switching appearance")
+        try await waitFor("window close protection after a network edit") { editor.topology?.hasChanges == true }
 
         host.mount(editor, theme: .system, colorScheme: .light)
         try await waitFor("document.documentElement.dataset.theme === 'light'", in: view)
@@ -68,6 +70,20 @@ import WebKit
         #expect(await hasChanges(editor))
         #expect(await files.reads == 2)
         #expect(await files.writes == 0)
+        _ = try await view.evaluateJavaScript("""
+            window.originalReceiver = window.vzctlReceive;
+            window.vzctlReceive = () => { throw new Error('injected read failure'); };
+            true
+            """)
+        #expect(await hasChanges(editor))
+        #expect(!editor.closed)
+        _ = try await view.evaluateJavaScript("window.vzctlReceive = window.originalReceiver; true")
+        _ = try await view.evaluateJavaScript("""
+            [...document.querySelectorAll('#toolbar button')].find(button => button.textContent.includes('*')).click()
+            """)
+        try await waitFor("window close protection clears after saving") { editor.topology?.hasChanges == false }
+        #expect(await files.writes > 0)
+        #expect(await hasChanges(editor) == false)
     }
 
     private func hasChanges(_ editor: NativeToolSession) async -> Bool {

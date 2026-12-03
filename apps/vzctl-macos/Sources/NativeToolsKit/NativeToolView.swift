@@ -171,7 +171,10 @@ final class NativeToolHost: NSView, WKNavigationDelegate, WKUIDelegate {
             switch result {
             case .success(let value): completion?(value)
             case .failure:
-                if session?.closed == false { session?.fail(NativeMessage("Das lokale Werkzeug konnte die Nachricht nicht verarbeiten.", "The local tool could not process the message.")) }
+                // A failed read must leave the draft available if the user cancels dismissal.
+                if type != "topology.hasChanges", session?.closed == false {
+                    session?.fail(NativeMessage("Das lokale Werkzeug konnte die Nachricht nicht verarbeiten.", "The local tool could not process the message."))
+                }
                 completion?(nil)
             }
         }

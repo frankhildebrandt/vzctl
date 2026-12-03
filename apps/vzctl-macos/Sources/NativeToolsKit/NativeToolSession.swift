@@ -75,7 +75,7 @@ public final class NativeToolSession {
     }
 
     public func checkTopologyChanges(_ answer: @escaping (Bool) -> Void) {
-        guard ready, !closed, tool == .topology, let host else { answer(false); return }
+        guard ready, !closed, tool == .topology, let host else { answer(topology?.hasChanges == true); return }
         // Query at navigation time so a just-committed field or rule draft is included.
         host.send("topology.hasChanges", [:]) { value in answer(value as? Bool ?? true) }
     }
