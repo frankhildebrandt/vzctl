@@ -38,8 +38,11 @@ jobs:
       id-token: write
       attestations: write
     outputs:
-      signing: ${{ steps.signing.outputs.mode }}
-      notarized: ${{ steps.app_ticket.outputs.notarized == 'true' && steps.tickets.outputs.notarized == 'true' }}
+      app_signing: ${{ steps.assessment.outputs.app_signing }}
+      installer_signing: ${{ steps.assessment.outputs.installer_signing }}
+      gatekeeper: ${{ steps.assessment.outputs.gatekeeper }}
+      apps_notarized: ${{ steps.app_ticket.outputs.notarized }}
+      packages_notarized: ${{ steps.tickets.outputs.notarized }}
       commit: ${{ steps.checkout.outputs.commit }}
 
     steps:
@@ -92,21 +95,7 @@ jobs:
           SWIFT_FLAGS: "-Xswiftc -warnings-as-errors"
         run: make ci lint
 
-      - name: Detect signing mode
-        id: signing
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-        run: |
-          if [ -n "${APPLE_CERTIFICATE}" ] && [ -n "${APPLE_SIGNING_IDENTITY}" ]; then
-            echo "mode=developer-id" >> "$GITHUB_OUTPUT"
-          else
-            echo "mode=adhoc" >> "$GITHUB_OUTPUT"
-            echo "::warning title=UNSIGNED (ad-hoc) release::Signing secrets are missing. This release is ad-hoc signed, has no hardened runtime and is not notarized. Gatekeeper blocks it on other Macs."
-          fi
-
       - name: Import signing certificates
-        if: steps.signing.outputs.mode == 'developer-id'
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -115,6 +104,10 @@ jobs:
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
         run: |
           set -euo pipefail
+          if [[ -z "$APPLE_CERTIFICATE" || -z "$APPLE_SIGNING_IDENTITY" ]]; then
+            echo "::warning title=Ad-hoc release::Apps will be signed ad hoc and installers will be unsigned."
+            exit 0
+          fi
           keychain="${RUNNER_TEMP}/vzctl-signing.keychain-db"
           keychain_password="$(openssl rand -hex 24)"
           security create-keychain -p "${keychain_password}" "${keychain}"
@@ -164,8 +157,8 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: scripts/package-release-macos.sh notarize-apps
 
-      - name: Build and inspect release TAR, PKG and DMG files
-        run: scripts/package-release-macos.sh package
+      - name: Build release TAR, PKG and DMG files
+        run: scripts/package-release-macos.sh build-packages
 
       - name: Notarize pkg and dmg
         id: tickets
@@ -176,6 +169,11 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          if [[ -z ${APPLE_INSTALLER_SIGNING_IDENTITY:-} ]]; then
+            echo "::warning title=Unsigned installer::PKG and DMG notarization skipped."
+            echo "notarized=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           shopt -s nullglob
           scripts/sign-macos.sh notarize dist/*.pkg dist/*.dmg
           # Stapling changed the files: refresh their checksums.
@@ -214,6 +212,13 @@ jobs:
             rm -f "${APPLE_API_KEY_PATH}"
           fi
 
+      - name: Inspect final release files and assess Gatekeeper on macOS 26
+        id: assessment
+        env:
+          APPS_NOTARIZED: ${{ steps.app_ticket.outputs.notarized }}
+          PACKAGES_NOTARIZED: ${{ steps.tickets.outputs.notarized }}
+        run: scripts/package-release-macos.sh assess "$APPS_NOTARIZED" "$PACKAGES_NOTARIZED"
+
       - name: Upload workflow artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -245,8 +250,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          SIGNING: ${{ needs.build.outputs.signing }}
-          NOTARIZED: ${{ needs.build.outputs.notarized }}
+          APP_SIGNING: ${{ needs.build.outputs.app_signing }}
+          INSTALLER_SIGNING: ${{ needs.build.outputs.installer_signing }}
+          GATEKEEPER: ${{ needs.build.outputs.gatekeeper }}
+          APPS_NOTARIZED: ${{ needs.build.outputs.apps_notarized }}
+          PACKAGES_NOTARIZED: ${{ needs.build.outputs.packages_notarized }}
           BUILT_COMMIT: ${{ needs.build.outputs.commit }}
         run: |
           set -euo pipefail
@@ -256,11 +264,11 @@ jobs:
             echo "::error::no release assets"
             exit 1
           fi
-          notes="Built by the Release workflow from ${RELEASE_TAG} (${BUILT_COMMIT}). Signing: ${SIGNING}; notarized: ${NOTARIZED}. The corresponding source of the bundled GPL/LGPL components is the *-corresponding-source.tar.gz asset."
+          notes="Built by the Release workflow from ${RELEASE_TAG} (${BUILT_COMMIT}). App signing: ${APP_SIGNING}. Installer signing: ${INSTALLER_SIGNING}. Notarized apps: ${APPS_NOTARIZED}. Notarized PKG/DMG: ${PACKAGES_NOTARIZED}. Gatekeeper: ${GATEKEEPER}. The corresponding source of the bundled GPL/LGPL components is the *-corresponding-source.tar.gz asset."
           if [ "${PACKAGE_UI}" = native ]; then
             notes="${notes} Install the -native.pkg for the native app. To switch back, quit vzctl and install the -tauri-compat.pkg from this release."
           fi
-          if [ "${SIGNING}" != "developer-id" ]; then
+          if [ "${APP_SIGNING}" = adhoc ]; then
             notes="> [!WARNING]
           > UNSIGNED (ad-hoc) build: no Developer ID signature, no hardened runtime, not notarized.
 
@@ -270,8 +278,19 @@ jobs:
           if [[ "${RELEASE_TAG#v}" == *-* ]]; then
             release_flags+=(--prerelease)
           fi
-          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+          previous="$RUNNER_TEMP/previous-release.json"
+          updated="$RUNNER_TEMP/updated-notes.md"
+          if gh release view "${RELEASE_TAG}" --json body > "$previous"; then
             echo "release ${RELEASE_TAG} exists; re-uploading assets"
+            # Replace our generated header; keep GitHub's changelog and editorial notes.
+            RELEASE_HEADER="$notes" python3 - "$previous" "$updated" <<'PY'
+          import json, os, pathlib, re, sys
+          body = json.loads(pathlib.Path(sys.argv[1]).read_text())["body"] or ""
+          body = body.replace("\r\n", "\n")
+          header = r"^(?:> \[!WARNING\]\n> UNSIGNED \(ad-hoc\) build:[^\n]*\n\n)?Built by the Release workflow from [^\n]*(?:\n+|$)"
+          body = re.sub(header, "", body, count=1)
+          pathlib.Path(sys.argv[2]).write_text(os.environ["RELEASE_HEADER"] + "\n\n" + body)
+          PY
           else
             gh release create "${RELEASE_TAG}" \
               --verify-tag \
@@ -282,6 +301,9 @@ jobs:
               "${release_flags[@]}"
           fi
           gh release upload "${RELEASE_TAG}" "${assets[@]}" --clobber
+          if [[ -f "$updated" ]]; then
+            gh release edit "${RELEASE_TAG}" --notes-file "$updated"
+          fi
           if [ "$(gh release view "${RELEASE_TAG}" --json isDraft --jq .isDraft)" = "true" ]; then
             gh release edit "${RELEASE_TAG}" --draft=false
           fi
