@@ -4,6 +4,8 @@ Die SwiftUI-App läuft ab macOS 26. Ihre Startansicht zeigt die VMs des Hosts. I
 
 Der Beta-Client hat die eigene Bundle-ID `dev.vzctl.ui.native-beta` und kann neben Tauri geöffnet werden.
 
+Unter **Netze** stehen das Standardnetz und die zugeordneten VMs. Ein ausgewähltes Projekt begrenzt die Netzliste und öffnet **Container** für seinen Docker-Kontext. **Host → Images** zeigt den gemeinsamen Katalog, lokale Tags und das Log des zuletzt gestarteten Image-Jobs. Ein laufender Auftrag bleibt beim Seiten- oder Fensterwechsel unter derselben Job-ID sichtbar.
+
 ## Bauen und starten
 
 Ab Repository-Stamm mit der Swift-6.2-Toolchain oder neuer ausführen.
