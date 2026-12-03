@@ -451,6 +451,32 @@ exec /bin/mv "$@"
         shutil.copytree(fallback, image / "vzctl.app")
         verify(False)
 
+    def test_source_versions_can_be_checked_before_building_either_app(self):
+        version = "1.2.3-beta.1+build.2"
+        self.populate(version)
+        shutil.rmtree(self.project / "target")
+        shutil.rmtree(self.project / "apps/vzctl-macos/.build")
+        shutil.rmtree(self.project / "apps/vzctl-ui/src-tauri/target")
+
+        def preflight(tag):
+            return subprocess.run([sys.executable, "scripts/package-metadata.py", "--check-source-versions", ".", tag],
+                                  cwd=self.project, env=self.env, text=True, capture_output=True, timeout=10)
+
+        for tag in [f"v{version}", "dev"]:
+            with self.subTest(tag=tag):
+                result = preflight(tag)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(version, result.stdout)
+        result = preflight("v1.2.3-beta.1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not match source version", result.stderr)
+
+        (self.project / "apps/vzctl-ui/src-tauri/tauri.conf.json").write_text('{"version":"1.0.0"}')
+        result = preflight(f"v{version}")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("source version mismatch", result.stderr)
+        self.assertIn("tauri", result.stderr)
+
     def test_missing_dependency_and_mismatched_version_fail_before_packaging(self):
         binary = self.project / "target/release/vzctl-mcp"
         binary.unlink()

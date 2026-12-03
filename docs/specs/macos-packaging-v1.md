@@ -129,6 +129,10 @@ erzeugt keine Tags). Der Release-Workflow verwendet `PACKAGE_UI: native`. Für d
 lokaler Build mit `PACKAGE_UI=tauri` erzeugt die historischen Namen ohne UI-Suffix.
 
 Der Build-Job hat `contents: read`, `id-token: write` und `attestations: write`.
+Unmittelbar nach dem Checkout vergleicht er den Tag mit den Versionsangaben
+der Cargo-, Swift-, UI- und Tauri-Quellen. Vor dem Taggen lässt sich dieselbe
+Prüfung lokal mit `python3 scripts/package-metadata.py --check-source-versions . "v$version"`
+ausführen, wobei `version` die geplante Produktversion enthält.
 Nach `make ci lint` wählt er den Signiermodus und importiert vorhandene
 Zertifikate in einen temporären Schlüsselbund. Er baut und signiert CLI,
 Daemons und Vendor-Binaries einmal (`QEMU_IMG_BUILD=source`).

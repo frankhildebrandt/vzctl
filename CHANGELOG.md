@@ -7,6 +7,16 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 
 ## [Unreleased]
 
+### Native macOS-App
+
+- Auf macOS 26 wird die SwiftUI-App zum Standard. Sie öffnet die vorhandenen
+  Projektdateien und verwaltet dieselben VMs über den Supervisor. Das Übergangsrelease
+  enthält die native App (`-native.pkg`) und den Tauri-Rückfall (`-tauri-compat.pkg`).
+- Wer den Verlauf, die Sprache und das Farbschema aus Alpha 3 oder Alpha 4
+  mitnehmen möchte, installiert zuerst das Tauri-Kompatibilitätspaket und
+  exportiert dort das Profil. Danach lässt es sich in der nativen App
+  importieren. [Anleitung für Upgrade und Rückwechsel](apps/docs/src/content/docs/docs/guides/install.md#wechsel-zwischen-tauri-und-nativer-app)
+
 ### Security
 
 - `rmcp` 3.12 (RUSTSEC-2026-0457/0461/0462), `url` 2.5.9, `cookie` 0.18.3,

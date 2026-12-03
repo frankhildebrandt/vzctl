@@ -28,7 +28,7 @@ def check_native_notices(root, resources):
         raise ValueError(f"missing LibYAML license text in {resources}/THIRD_PARTY_LICENSES")
 
 
-def validate(root, tag, app, variant):
+def source_versions(root, tag):
     def cargo(path):
         text = (root / path).read_text()
         match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', text)
@@ -52,6 +52,19 @@ def validate(root, tag, app, variant):
         versions[name] = json.loads((root / path).read_text())["version"]
     swift = (root / "daemon/Sources/VzDaemonKit/Types.swift").read_text()
     versions["swift"] = re.search(r'static let version = "([^"]+)"', swift).group(1)
+    version = versions["cli"]
+    if any(value != version for value in versions.values()):
+        raise ValueError(f"source version mismatch: {versions}")
+    if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[A-Za-z0-9][A-Za-z0-9.-]*)?(?:\+[A-Za-z0-9.-]+)?", version):
+        raise ValueError(f"unsupported source version {version!r}")
+    if tag != "dev" and tag.removeprefix("v") != version:
+        raise ValueError(f"release tag {tag!r} does not match source version {version!r}; choose the release version explicitly")
+    return versions
+
+
+def validate(root, tag, app, variant):
+    versions = source_versions(root, tag)
+    version = versions["cli"]
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     executable = "vzctl-macos" if variant == "native" else "vzctl-ui"
     expected = {"CFBundleName": "vzctl", "CFBundleIdentifier": "dev.vzctl.ui",
@@ -65,6 +78,9 @@ def validate(root, tag, app, variant):
         raise ValueError(f"missing executable in {app.name}: {executable}")
     versions["app_bundle"] = info["CFBundleShortVersionString"]
     versions["app_build"] = info["CFBundleVersion"]
+    if versions["app_bundle"] != version or versions["app_build"] != version:
+        raise ValueError(f"{app.name}: version mismatch; expected {version}, got "
+                         f"CFBundleShortVersionString={versions['app_bundle']}, CFBundleVersion={versions['app_build']}")
     if variant == "native":
         resources = app / "Contents/Resources"
         check_native_notices(root, resources)
@@ -72,13 +88,6 @@ def validate(root, tag, app, variant):
             for extension in ("html", "js", "css"):
                 if (resources / f"NativeEmbeds/{tool}.{extension}").stat().st_size == 0:
                     raise ValueError(f"empty native asset {tool}.{extension}")
-    version = versions["cli"]
-    if any(value != version for value in versions.values()):
-        raise ValueError(f"version mismatch; rebuild from consistent sources: {versions}")
-    if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[A-Za-z0-9][A-Za-z0-9.-]*)?(?:\+[A-Za-z0-9.-]+)?", version):
-        raise ValueError(f"unsupported source version {version!r}")
-    if tag != "dev" and tag.removeprefix("v") != version:
-        raise ValueError(f"release tag {tag!r} does not match source version {version!r}; choose the release version explicitly")
     binaries = {
         "vzctl": ("target/release/vzctl", ["version", "--format", "human"]),
         "vzctl-mcp": ("target/release/vzctl-mcp", ["--version"]),
@@ -130,6 +139,10 @@ if __name__ == "__main__":
         if sys.argv[1:2] == ["--check-native-notices"]:
             root, resources = map(pathlib.Path, sys.argv[2:])
             check_native_notices(root, resources)
+        elif sys.argv[1:2] == ["--check-source-versions"]:
+            root, tag = sys.argv[2:]
+            versions = source_versions(pathlib.Path(root), tag)
+            print(f"{tag}: all source versions are {versions['cli']}")
         else:
             root, tag, app, variant = sys.argv[1:]
             print(json.dumps(validate(pathlib.Path(root), tag, pathlib.Path(app), variant), indent=2))
