@@ -2775,7 +2775,7 @@ checksum = "5c3082ca00d5a5ef149bb8b555a72ae84c9c59f7250f013ac822ac2e49b19c64"
 
 [[package]]
 name = "vzctl"
-version = "0.3.0-alpha4"
+version = "0.3.0-alpha5"
 dependencies = [
  "base64 0.22.1",
  "crossterm",
@@ -2796,7 +2796,7 @@ dependencies = [
 
 [[package]]
 name = "vzctl-mcp"
-version = "0.3.0-alpha4"
+version = "0.3.0-alpha5"
 dependencies = [
  "anyhow",
  "libc",
@@ -2809,7 +2809,7 @@ dependencies = [
 
 [[package]]
 name = "vzctl-oidc-simple"
-version = "0.3.0-alpha4"
+version = "0.3.0-alpha5"
 dependencies = [
  "axum",
  "base64 0.22.1",
