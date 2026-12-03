@@ -1,6 +1,36 @@
 #!/bin/sh
-# Shared package hooks. Commands use PATH so isolated tests can provide fakes.
+# Shared installer routines. Commands use PATH so isolated tests can provide fakes.
 fail() { echo "vzctl installer: $*" >&2; exit 5; }
+
+replace_app_bundle() (
+  set -eu
+  source_app=$1
+  apps=$2
+  # postinstall supplies user_run for every write, including rollback and cleanup.
+  run=${3:-command}
+  stage=$("$run" mktemp -d "$apps/.vzctl-app.XXXXXX")
+  previous="$stage/previous/vzctl.app"
+  cleanup() {
+    status=$?
+    if [ "$status" -ne 0 ] && { [ -e "$previous" ] || [ -L "$previous" ]; }; then
+      if ! "$run" mv "$previous" "$apps/"; then
+        echo "vzctl installer: previous app retained at $previous" >&2
+        return
+      fi
+    fi
+    "$run" rm -rf "$stage"
+  }
+  trap cleanup EXIT
+  trap 'exit 1' HUP INT TERM
+
+  # ditto merges existing trees. Copy into a fresh sibling on the destination volume.
+  "$run" ditto "$source_app" "$stage/vzctl.app"
+  if [ -e "$apps/vzctl.app" ] || [ -L "$apps/vzctl.app" ]; then
+    "$run" mkdir "$stage/previous"
+    "$run" mv "$apps/vzctl.app" "$stage/previous/"
+  fi
+  "$run" mv "$stage/vzctl.app" "$apps/" || fail "cannot publish $apps/vzctl.app"
+)
 
 resolve_console_user() {
   console_user=$(stat -f%Su /dev/console)
