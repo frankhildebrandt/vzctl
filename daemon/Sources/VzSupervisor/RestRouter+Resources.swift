@@ -106,15 +106,30 @@ extension RestRouter {
                     ])
                 }
                 if method == "POST" {
-                    let obj = try bodyObject(request)
-                    var args = ["docker", "run", "--project", project, "--format", "json"]
-                    if case let .string(image)? = obj["image"] {
-                        args.append(image)
+                    struct Run: Decodable {
+                        let image: String
+                        let name: String?
+                        let env: [String]?
+                        let ports: [String]?
+                        let cmd: [String]?
                     }
-                    if case let .array(cmd)? = obj["cmd"] {
-                        for part in cmd {
-                            if case let .string(s) = part { args.append(s) }
-                        }
+                    guard let input = try? JSONDecoder().decode(Run.self, from: request.body) else {
+                        throw RestRouteError(400, .badRequest, "invalid container run fields")
+                    }
+                    let options = [input.image] + [input.name].compactMap { $0 } + (input.env ?? []) + (input.ports ?? [])
+                    guard options.allSatisfy({ !$0.isEmpty && !$0.hasPrefix("-") && !$0.utf8.contains(0) }),
+                          (input.cmd ?? []).allSatisfy({ !$0.utf8.contains(0) }) else {
+                        throw RestRouteError(400, .badRequest, "invalid container run argument")
+                    }
+                    var args = ["docker", "run", "--project", project, "--format", "json"]
+                    if let name = input.name { args += ["--name", name] }
+                    for entry in input.env ?? [] { args += ["--env", entry] }
+                    for port in input.ports ?? [] { args += ["-p", port] }
+                    args += ["--image", input.image]
+                    // Global CLI flags are parsed before this boundary. The guest
+                    // command must keep its own --project and --format arguments.
+                    if let cmd = input.cmd, !cmd.isEmpty {
+                        args += ["--"] + cmd
                     }
                     return try workerJSON(args)
                 }
@@ -139,20 +154,38 @@ extension RestRouter {
             }
         }
 
-        if rest.count == 4, rest[2] == "oidc", rest[3] == "secret", method == "PUT" {
-            let content = try bodyText(request)
-            let secretURL = stateDirectory
-                .appendingPathComponent("projects", isDirectory: true)
-                .appendingPathComponent(project, isDirectory: true)
-                .appendingPathComponent("oidc", isDirectory: true)
-                .appendingPathComponent("uplink-secret")
-            try FileManager.default.createDirectory(
-                at: secretURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try content.write(to: secretURL, atomically: true, encoding: .utf8)
-            chmod(secretURL.path, 0o600)
-            return try RestHTTPResponse.jsonValue(200, .object(["ok": .bool(true)]))
+        if rest.dropFirst(2) == ["oidc", "secret", "capabilities"], method == "GET" {
+            return try RestHTTPResponse.jsonValue(200, .object(["staging": .number(1)]))
+        }
+        if rest.dropFirst(2) == ["oidc", "secret"] {
+            do {
+                if method == "POST" {
+                    guard let upload = try? JSONDecoder().decode(ProjectSecretUpload.self, from: request.body),
+                          !upload.content.isEmpty else { throw RestRouteError(400, .badRequest, "invalid secret upload") }
+                    let directory = try ScopedDirectory.projectSecrets(state: stateDirectory, project: project, create: false)
+                    try directory.fill(upload)
+                    return try RestHTTPResponse.jsonValue(200, .object(["slot": .string(upload.slot.uuidString)]))
+                }
+                if method == "PUT" {
+                    let content: String
+                    if request.headers["content-type"]?.lowercased().hasPrefix("text/plain") == true {
+                        guard let raw = String(data: request.body, encoding: .utf8) else {
+                            throw RestRouteError(400, .badRequest, "UTF-8 body required")
+                        }
+                        content = raw
+                    } else { content = try bodyText(request) }
+                    let directory = try ScopedDirectory.projectSecrets(state: stateDirectory, project: project, create: true)
+                    try directory.withLock(".uplink-secret.lock") {
+                        try directory.stage(content, as: "uplink-secret").commit()
+                    }
+                    return try RestHTTPResponse.jsonValue(200, .object(["ok": .bool(true)]))
+                }
+            } catch let error as RestRouteError { throw error }
+            catch SettingsError.busy { throw RestRouteError(409, .conflict, "secret file is busy") }
+            catch is SettingsError { throw RestRouteError(400, .badRequest, "invalid secret destination") }
+            catch let error as POSIXError where [.ENOENT, .ELOOP, .ENOTDIR].contains(error.code) {
+                throw RestRouteError(400, .badRequest, "invalid secret destination")
+            } catch { throw RestRouteError(500, .internalError, "cannot store project secret") }
         }
 
         throw RestRouteError(404, .notFound, "project sub-route")

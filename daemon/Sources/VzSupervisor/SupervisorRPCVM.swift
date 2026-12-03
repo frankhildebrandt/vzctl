@@ -18,10 +18,8 @@ extension SupervisorServer {
                 let params = try objectParams(request.params, context: "vm.start")
                 let vmID = try requiredReconcileString("vm_id", from: params)
                 let bundle = try requiredReconcileString("bundle", from: params)
-                guard stateLock.withLock({ helperStartsInFlight.insert(vmID).inserted }) else {
-                    throw HelperStartupGate.StartupError("helper start already in progress for \(vmID)")
-                }
-                defer { _ = stateLock.withLock { helperStartsInFlight.remove(vmID) } }
+                let mutation = try lockVMBundle(vmID)
+                defer { withExtendedLifetime(mutation) {} }
                 let previous = stateLock.withLock { (helpers[vmID], helperProcesses[vmID]) }
                 let lockURL = HelperStartupGate.lockURL(vmID: vmID, stateDirectory: stateDirectory)
                 if let current = previous.0,
@@ -36,6 +34,7 @@ extension SupervisorServer {
                     guard let pid = previous.0?.pid else { return false }
                     return Darwin.kill(pid_t(pid), 0) == 0 || errno == EPERM
                 }, timeout: helperStartupTimeout)
+                try checkStartBundle(bundle, vmID: vmID)
                 let helperURL = URL(fileURLWithPath: CommandLine.arguments[0])
                     .deletingLastPathComponent()
                     .appendingPathComponent("vz-helper")
@@ -103,43 +102,20 @@ extension SupervisorServer {
                 let params = try objectParams(request.params, context: "vm.stop")
                 let vmID = try requiredReconcileString("vm_id", from: params)
                 let force = optionalBool("force", from: params) ?? false
-                let signal = force ? SIGKILL : SIGTERM
-                let record = stateLock.withLock { helpers[vmID] }
-                if let record, record.state == "starting" || record.state == "running" {
-                    _ = stateLock.withLock { expectedHelperStops.insert(vmID) }
-                    let killErrno = record.signalHelper(signal)
-                    if killErrno != 0, killErrno != ESRCH {
-                        _ = stateLock.withLock { expectedHelperStops.remove(vmID) }
-                        throw SupervisorError.system("stop helper \(vmID)", killErrno)
-                    }
-                    // Force / ESRCH / already-dead: drop bookkeeping immediately.
-                    if force || killErrno == ESRCH || !helperProcessIsRunning(vmID) {
-                        stateLock.withLock {
-                            helperProcesses.removeValue(forKey: vmID)
-                            helpers.removeValue(forKey: vmID)
+                try stateLock.withLock {
+                    if let record = helpers[vmID], record.state == "starting" || record.state == "running" {
+                        if try stopRecordedHelper(record, force: force) { return }
+                    } else if let process = helperProcesses[vmID], process.isRunning {
+                        expectedHelperStops.insert(vmID)
+                        if force {
+                            _ = Darwin.kill(process.processIdentifier, SIGKILL)
+                        } else {
+                            process.terminate()
+                            return
                         }
                     }
-                } else if let process = stateLock.withLock({ helperProcesses[vmID] }),
-                          process.isRunning
-                {
-                    _ = stateLock.withLock { expectedHelperStops.insert(vmID) }
-                    if force {
-                        _ = Darwin.kill(process.processIdentifier, SIGKILL)
-                    } else {
-                        process.terminate()
-                    }
-                    if force {
-                        stateLock.withLock {
-                            helperProcesses.removeValue(forKey: vmID)
-                            helpers.removeValue(forKey: vmID)
-                        }
-                    }
-                } else {
-                    // No live helper — clear any leftover bookkeeping so vm.list drops the id.
-                    stateLock.withLock {
-                        helperProcesses.removeValue(forKey: vmID)
-                        helpers.removeValue(forKey: vmID)
-                    }
+                    helperProcesses.removeValue(forKey: vmID)
+                    helpers.removeValue(forKey: vmID)
                 }
                 return JSONRPCResponse(
                     result: .object([
@@ -172,26 +148,10 @@ extension SupervisorServer {
                     helpers.removeValue(forKey: vmID)
                 }
 
-                let detached = try networkRegistry.detachAll(vmID: vmID, vmIsStopped: true)
-                let portsRemoved = try database.deletePortForwards(vmID: vmID)
-                try reconcileEdgeThrowing(reason: "vm.purge")
-                emit(
-                    type: "vm.purged",
-                    data: [
-                        "vm_id": .string(vmID),
-                        "detached_networks": .array(detached.map(JSONValue.string)),
-                        "ports_removed": .number(Double(portsRemoved)),
-                    ]
-                )
-                return JSONRPCResponse(
-                    result: .object([
-                        "vm_id": .string(vmID),
-                        "purged": .bool(true),
-                        "detached_networks": .array(detached.map(JSONValue.string)),
-                        "ports_removed": .number(Double(portsRemoved)),
-                    ]),
-                    id: request.id ?? .null
-                )
+                var cleanup = try cleanupPurgedVM(vmID)
+                emit(type: "vm.purged", data: cleanup)
+                cleanup["purged"] = .bool(true)
+                return JSONRPCResponse(result: .object(cleanup), id: request.id ?? .null)
             } catch {
                 return reconcileErrorResponse(error, request: request)
             }
@@ -362,6 +322,29 @@ extension SupervisorServer {
 }
 
 extension SupervisorServer {
+    /// Caller holds stateLock from record selection through signal and bookkeeping.
+    func stopRecordedHelper(_ record: HelperRecord, force: Bool) throws -> Bool {
+        let id = record.vmID
+        let result = record.signalHelper(force ? SIGKILL : SIGTERM)
+        guard result != ESRCH else { return false }
+        guard result == 0 else { throw SupervisorError.system("stop helper \(id)", result) }
+        expectedHelperStops.insert(id)
+        // A tracked child's termination handler clears its record and emits vm.state.
+        if force || helperProcesses[id] == nil {
+            helperProcesses.removeValue(forKey: id)
+            helpers.removeValue(forKey: id)
+        }
+        return true
+    }
+
+    func cleanupPurgedVM(_ vmID: String) throws -> [String: JSONValue] {
+        let detached = try networkRegistry.detachAll(vmID: vmID, vmIsStopped: true)
+        let portsRemoved = try database.deletePortForwards(vmID: vmID)
+        try reconcileEdgeThrowing(reason: "vm.purge")
+        return ["vm_id": .string(vmID), "detached_networks": .array(detached.map(JSONValue.string)),
+                "ports_removed": .number(Double(portsRemoved))]
+    }
+
     func confirmedHelperStartRecord(_ process: Process, vmID: String) throws -> HelperRecord {
         try stateLock.withLock {
             guard helperProcesses[vmID] === process, process.isRunning,
@@ -478,6 +461,7 @@ struct HelperRecord: Sendable {
             "vm_id": .string(vmID),
             "state": .string(state),
             "pid": .number(Double(pid)),
+            "helper_start_us": identity.map { .number(Double($0.startMicroseconds)) } ?? .null,
             "bundle": .string(bundle),
             "last_error": lastError.map(JSONValue.string) ?? .null,
             "updated_at": .string(updatedAt),

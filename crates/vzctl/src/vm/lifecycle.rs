@@ -1,4 +1,42 @@
 use super::*;
+use std::os::unix::fs::OpenOptionsExt;
+
+/// Keep the same persistent flock as the supervisor across bundle mutations.
+/// Nested VMs share their namespace lock and exclusively lock their own VM.
+pub(crate) fn lock_bundle(id: &str) -> Result<Vec<std::fs::File>, Failure> {
+    if !crate::vm_create::valid_vm_id(id) {
+        return Err(Failure::new(
+            EXIT_INVALID_INPUT,
+            format!("invalid VM ID: {id}"),
+        ));
+    }
+    let dir = crate::state_dir().join("vm-locks");
+    let acquire = |name: &str, shared: bool| -> std::io::Result<std::fs::File> {
+        fs::create_dir_all(&dir)?;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(dir.join(format!("{name}.lock")))?;
+        if shared {
+            file.try_lock_shared()?;
+        } else {
+            file.try_lock()?;
+        }
+        Ok(file)
+    };
+    let failure =
+        |error| Failure::new(EXIT_VM_DISK, format!("cannot lock VM bundle {id}: {error}"));
+    let mut locks = Vec::new();
+    if let Some((project, _)) = id.split_once('/') {
+        locks.push(acquire(project, true).map_err(failure)?);
+    }
+    locks.push(acquire(&id.replace('/', "%2F"), false).map_err(failure)?);
+    Ok(locks)
+}
 
 pub(super) fn start_vm(id: &str, socket_path: &Path) -> Result<Value, Failure> {
     let bundle = bundle_path(id);
@@ -71,6 +109,7 @@ pub(super) fn restart_vm(id: &str, socket_path: &Path) -> Result<Value, Failure>
 }
 
 pub(super) fn delete_vm(id: &str, force: bool, socket_path: &Path) -> Result<Value, Failure> {
+    let _mutation = lock_bundle(id)?;
     let bundle = bundle_path(id);
     let manifest = match read_manifest(&bundle) {
         Ok(manifest) => Some(manifest),
@@ -208,6 +247,7 @@ pub(super) fn modify_vm(
     memory_mib: Option<u64>,
     socket_path: &Path,
 ) -> Result<Value, Failure> {
+    let _mutation = lock_bundle(id)?;
     let bundle = bundle_path(id);
     let mut manifest = read_manifest(&bundle)?;
     let root = manifest

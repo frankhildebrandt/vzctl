@@ -1,6 +1,10 @@
 import Foundation
 import VzDaemonKit
 
+struct RestStackJobScope: Sendable {
+    let projectID, projectPath, operation: String
+}
+
 struct RestJob: Sendable {
     enum Status: String, Codable, Sendable {
         case queued
@@ -12,6 +16,7 @@ struct RestJob: Sendable {
     var id: String
     var kind: String
     var status: Status
+    var stack: RestStackJobScope?
     var createdAt: String
     var updatedAt: String
     var result: JSONValue?
@@ -51,18 +56,31 @@ final class RestJobRunner: @unchecked Sendable {
         lock.withLock { jobs[id] }
     }
 
+    func activeStackJob(projectID: String, path: String) -> JSONValue {
+        lock.withLock {
+            for job in jobs.values where job.status == .running || job.status == .queued {
+                guard let scope = job.stack, scope.projectID == projectID, scope.projectPath == path else { continue }
+                return .object(["jobId": .string(job.id), "projectId": .string(projectID), "projectPath": .string(path),
+                                "operation": .string(scope.operation), "status": .string(job.status.rawValue)])
+            }
+            return .null
+        }
+    }
+
     func logLines(_ id: String) -> [String] {
         lock.withLock { jobs[id]?.log ?? [] }
     }
 
     @discardableResult
-    func start(kind: String, arguments: [String], environment: [String: String] = [:]) throws -> String {
+    func start(kind: String, arguments: [String], environment: [String: String] = [:],
+               stack: RestStackJobScope? = nil) throws -> String {
         let id = UUID().uuidString.lowercased()
         let now = isoNow()
         let job = RestJob(
             id: id,
             kind: kind,
             status: .queued,
+            stack: stack,
             createdAt: now,
             updatedAt: now,
             result: nil,
@@ -75,8 +93,13 @@ final class RestJobRunner: @unchecked Sendable {
             guard !shuttingDown else {
                 throw RestRouteError(409, .failedPrecondition, "supervisor is shutting down")
             }
-            let active = jobs.values.filter { $0.status == .queued || $0.status == .running }.count
-            guard active < max(1, min(limits.activeJobs, limits.retainedJobs)) else {
+            let active = jobs.values.filter { $0.status == .queued || $0.status == .running }
+            if let stack, active.contains(where: {
+                $0.stack?.projectID == stack.projectID || $0.stack?.projectPath == stack.projectPath
+            }) {
+                throw RestRouteError(409, .conflict, "a lifecycle job is already active for this project")
+            }
+            guard active.count < max(1, min(limits.activeJobs, limits.retainedJobs)) else {
                 throw RestRouteError(429, .conflict, "too many active jobs; retry after a running job finishes")
             }
             jobs[id] = job

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useApplyProgress } from "@/components/ApplyProgress";
 import type { ResultModel } from "@/components/ResultPanel";
 import type { VmnetOrphanChoice } from "@/components/VmnetOrphanDialog";
@@ -13,6 +13,7 @@ import {
   requestHostReboot,
 } from "@/lib/vmnetOrphanRecovery";
 import { queryKeys, runVzctl } from "@/lib/vzctl";
+import { activeStackJob, useObservedStackJob } from "./useObservedStackJob";
 import type { StackRunRequest } from "./types";
 import { useVmnetOrphanState } from "./useVmnetOrphanState";
 
@@ -25,7 +26,7 @@ function isLifecycle(command: StackRunRequest["command"]): boolean {
  * `up`/`apply`/`down` with live progress, result panel state and vmnet-orphan
  * recovery. All state resets when `path` changes.
  */
-export function useStackOperations(path: string) {
+export function useStackOperations(path: string, projectId?: string) {
   const t = useT();
   const queryClient = useQueryClient();
   const [result, setResult] = useState<ResultModel>({ kind: "idle", raw: "" });
@@ -37,8 +38,6 @@ export function useStackOperations(path: string) {
     orphanState;
 
   useEffect(() => {
-    rememberProject(path);
-    void queryClient.invalidateQueries({ queryKey: projectKeys.all });
     setResult({ kind: "idle", raw: "" });
     setBusyLabel(t("stack.statusLoading"));
     setLogOpen(false);
@@ -53,6 +52,17 @@ export function useStackOperations(path: string) {
     enabled: Boolean(path),
     refetchInterval: progress.state.active ? 4000 : 8000,
   });
+
+  const observed = useObservedStackJob(path, projectId, statusQuery.data);
+  const recordedVisit = useRef<string | null>(null);
+  useEffect(() => {
+    if (!statusQuery.data || recordedVisit.current === path) return;
+    recordedVisit.current = path;
+    // Observing another client's running operation must not touch the registry or restart a job.
+    if (!activeStackJob(statusQuery.data, path)) {
+      void rememberProject(path).then(() => queryClient.invalidateQueries({ queryKey: projectKeys.all }));
+    }
+  }, [path, queryClient, statusQuery.data]);
 
   const inventory = useMemo(
     () => parseStackInventory(statusQuery.data ?? (result.kind === "status" ? result.raw : null)),
@@ -157,6 +167,7 @@ export function useStackOperations(path: string) {
   });
 
   const busy =
+    observed?.active === true ||
     mutation.isPending ||
     statusQuery.isFetching ||
     diffQuery.isFetching ||
@@ -237,6 +248,7 @@ export function useStackOperations(path: string) {
     busyLabel,
     busy,
     progress,
+    observed,
     logOpen,
     toggleLog: () => setLogOpen((open) => !open),
     closeProgress: () => {
@@ -247,7 +259,7 @@ export function useStackOperations(path: string) {
     inventory,
     ingress,
     stack,
-    run: (request: StackRunRequest) => mutation.mutate(request),
+    run: (request: StackRunRequest) => { if (!observed?.active) mutation.mutate(request); },
     runPending: mutation.isPending,
     runStatus,
     runDiff,

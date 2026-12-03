@@ -11,8 +11,8 @@ async function seedProject(page: Page) {
   await page.evaluate(async (path) => {
     const { useSettingsStore } = await import("/src/store/settingsStore.ts");
     useSettingsStore.getState().setLocale("enUS");
-    const { createProjectFlexible, saveProjectFlexible } = await import("/src/features/persistence/projectIo.ts");
-    const { env, diagram } = await createProjectFlexible(path, "topology");
+    const { createProjectFlexible } = await import("/src/features/persistence/projectIo.ts");
+    const { env, diagram, save } = await createProjectFlexible(path, "topology");
     env.spec.networks.external = { ...env.spec.networks.lan, cidr: "10.90.0.0/24" };
     const vm = { from: "ubuntu-base", clone: "linked" as const, disk: "12G", roles: [], dependsOn: [], requires: [], ports: [], mounts: [] };
     env.spec.vms = {
@@ -20,7 +20,7 @@ async function seedProject(page: Page) {
       home: { ...vm, networks: [{ name: "lan", ip: "10.80.0.10" }] },
       external: { ...vm, networks: [{ name: "external", ip: "10.90.0.10" }] },
     };
-    await saveProjectFlexible(path, env, diagram);
+    await save(env, diagram);
   }, projectPath);
 }
 
@@ -224,4 +224,142 @@ test("uplinks remain attached when gateway and network move and after save/reloa
   await page.reload();
   await expectRenderedTopology(page);
   await expectUplinkConnections(page);
+});
+
+test("confirms canvas deletion from the context menu and keyboard", async ({ page }) => {
+  await page.goto(topologyUrl);
+  const vm = page.locator('.topology-canvas [data-shape="vzctl-vm"][data-cell-id="vm:home"]');
+  await vm.click({ button: "right", position: { x: 8, y: 8 } });
+  await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+  const dialog = page.locator('[aria-modal="true"]');
+  await expect(dialog).toContainText("vm:home");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(vm).toHaveCount(1);
+
+  await page.keyboard.press("Delete");
+  await expect(dialog).toContainText("vm:home");
+  await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(vm).toHaveCount(0);
+});
+
+test("selects and edits a same-named VM and network by keyboard from a fresh editor", async ({ page }) => {
+  await page.goto(topologyUrl);
+  const picker = page.getByRole("combobox", { name: "Element", exact: true });
+  const name = page.getByRole("textbox", { name: "Name", exact: true });
+  await expect(picker).toHaveValue("");
+  await expect(picker.locator('optgroup[label="VMs"] option')).toHaveCount(3);
+  await expect(picker.locator('optgroup[label="Networks"] option')).toHaveCount(2);
+  for (let i = 0; i < 80 && !await picker.evaluate(el => el === document.activeElement); i++) {
+    await page.keyboard.press("Tab");
+  }
+  await expect(picker).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(picker).toHaveValue("vm:external");
+  await page.keyboard.press("Tab");
+  await expect(name).toBeFocused();
+  await expect(name).toHaveValue("external");
+  await page.keyboard.press("Tab");
+  const cpus = page.getByRole("spinbutton", { name: "CPUs", exact: true });
+  await expect(cpus).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(cpus).toHaveValue("3");
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Shift+Tab");
+  await expect(picker).toBeFocused();
+  for (let i = 0; i < 3; i++) await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(picker).toHaveValue("net:external");
+  await expect(name).toBeFocused();
+  await name.fill("uplink");
+  await page.keyboard.press("Enter");
+  await expect(picker).toHaveValue("net:uplink");
+  const canvas = page.locator(".topology-canvas");
+  await expect(canvas.locator('.x6-widget-selection-box[data-cell-id="net:uplink"]')).toBeVisible();
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(picker).toHaveValue("net:external");
+  await page.getByRole("button", { name: "Redo", exact: true }).click();
+  await expect(picker).toHaveValue("net:uplink");
+  await page.getByRole("button", { name: "Save*", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
+  await page.reload();
+  await expect(picker).toHaveValue("");
+  await expect(canvas.locator('[data-shape="vzctl-vm"][data-cell-id="vm:external"]')).toContainText("3 CPU");
+  await expect(canvas.locator('[data-shape="vzctl-vm"][data-cell-id="vm:home"]')).toContainText("2 CPU");
+  await expect(canvas.locator('[data-shape="vzctl-network"][data-cell-id="net:uplink"]')).toContainText("10.90.0.0/24");
+});
+
+test("keeps pointer, multiple selection and pending inspector edits in sync", async ({ page }) => {
+  await page.goto(topologyUrl);
+  const picker = page.getByRole("combobox", { name: "Element", exact: true });
+  const canvas = page.locator(".topology-canvas");
+  const vm = (id: string) => canvas.locator(`[data-shape="vzctl-vm"][data-cell-id="vm:${id}"] rect`).first();
+  const name = page.getByRole("textbox", { name: "Name", exact: true });
+  await vm("home").click();
+  await expect(picker).toHaveValue("vm:home");
+  await vm("router").click({ modifiers: ["ControlOrMeta"] });
+  await expect(picker.locator("option:checked")).toHaveText("Multiple elements selected");
+  await expect(name).toHaveCount(0);
+  await picker.selectOption("vm:external");
+  await expect(canvas.locator(".x6-widget-selection-box")).toHaveCount(1);
+
+  await name.fill("home");
+  await name.press("Shift+Tab");
+  await expect(picker).toBeFocused();
+  await expect(picker).toHaveValue("vm:external");
+  await picker.press("ArrowDown");
+  const dialog = page.getByRole("alertdialog", { name: "Discard changes?" });
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(picker).toBeFocused();
+  await expect(name).toHaveValue("home");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(picker).toHaveValue("vm:external");
+  await expect(name).toHaveValue("home");
+  await picker.press("Enter");
+  await expect(name).toBeFocused();
+  await name.press("Escape");
+  await expect(name).toHaveValue("external");
+  await expect(picker).toHaveValue("vm:external");
+
+  await picker.selectOption("net:lan");
+  await page.getByRole("button", { name: "Create policy" }).click();
+  await page.getByRole("button", { name: "Rule +" }).click();
+  await expect(page.getByRole("button", { name: "Undo", exact: true })).toBeDisabled();
+  await page.getByRole("checkbox", { name: "DHCP", exact: true }).check();
+  await expect(page.locator(".policy-rule")).toHaveCount(1);
+  await vm("router").click();
+  await expect(dialog).toBeVisible();
+  await expect(picker).toHaveValue("net:lan");
+  await expect(canvas.locator('.x6-widget-selection-box[data-cell-id="net:lan"]')).toBeVisible();
+  await dialog.getByRole("button", { name: "Discard", exact: true }).click();
+  await expect(picker).toHaveValue("vm:router");
+  await expect(name).toHaveValue("router");
+  await picker.selectOption("net:lan");
+  await expect(page.locator(".policy-rule")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Rule +" }).click();
+  const applyRules = page.getByRole("button", { name: "Apply rules" });
+  await applyRules.click();
+  const ports = page.getByRole("textbox", { name: "Ports", exact: true });
+  await ports.fill("80 ");
+  await applyRules.click();
+  await expect(ports).toHaveValue("80");
+  await picker.selectOption("vm:home");
+  await expect(name).toHaveValue("home");
+});
+
+test("starts each project's inspector with only its own elements", async ({ page }) => {
+  await page.goto(topologyUrl);
+  const picker = page.getByRole("combobox", { name: "Element", exact: true });
+  await picker.selectOption("vm:external");
+  await page.evaluate(async () => {
+    const { createProjectFlexible } = await import("/src/features/persistence/projectIo.ts");
+    const path = "/test/second";
+    await createProjectFlexible(path, "second");
+    await (window as any).__TSR_ROUTER__.navigate({ to: "/env", search: { path, tab: "topology" } });
+  });
+  await expect(picker.locator("option")).toHaveCount(2);
+  await expect(picker).toHaveValue("");
+  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveCount(0);
+  await picker.selectOption("net:lan");
+  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue("lan");
 });

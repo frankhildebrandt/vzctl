@@ -99,6 +99,16 @@ meldet Offline/Captive/Konflikt als WARN und nur `internal_ok=false` als FAIL.
 
 Jobs sind flüchtig und auf die letzten 32 Einträge begrenzt; aktive Jobs werden nie
 verdrängt. Höchstens vier Jobs laufen gleichzeitig, weitere Starts erhalten `429`.
+Beim Öffnen oder Wechseln eines Clients liefert `GET /v1/stacks/{id}/status` im Feld `activeJob` den angenommenen, noch laufenden REST-Auftrag dieses Registrierungseintrags. Beispiel:
+
+```json
+{"jobId":"a1","projectId":"team","projectPath":"/work/team","operation":"apply","status":"running"}
+```
+
+`activeJob` ist sonst `null`. Ältere Supervisor-Versionen lassen das Feld weg. Der Wert wird auch bei einem zwischengespeicherten Stackstatus bei jeder Abfrage neu bestimmt. Die Registrierung wird anhand von ID und Pfad zugeordnet. Die möglichen Operationen sind `up`, `apply`, `down`, `purge`, `resume` und `abort`. Ihr Jobstatus ist `queued` oder `running`. Der Client fragt ausschließlich die konkrete `jobId` per GET bis zum Endstatus ab. Ein zweiter Start für dieselbe Registry-ID oder denselben Projektpfad liefert atomar `409 conflict`. Andere Projekte und Image-Jobs laufen unabhängig weiter.
+
+Jobs bleiben an den gestarteten Supervisorprozess gebunden. Nach dessen Neustart zeigen Journal und Lease den Wiederherstellungszustand. Ein im CLI außerhalb der REST-API gestarteter Prozess hat keine REST-Job-ID. Tauri-Versionen vor Einführung der Jobbeobachtung können das neue Feld über „Status“ → „Debug“ einsehen. Die automatische Fortschrittsanzeige beim Rückwechsel setzt die aktualisierte Tauri-Version voraus.
+
 Synchron gestartete CLI-Aufrufe haben ein Zeitlimit von 60 Sekunden, Hintergrundjobs
 von zwei Stunden. Timeout und Abbruch enden mit `failed` und einer eindeutigen Meldung.
 Der CLI-Prozess wird beendet; bereits angewendete VM-/Netzwerk-Änderungen werden nicht
@@ -122,6 +132,9 @@ SSE. stdout bleibt das JSON-Ergebnis.
 | `DELETE` | `/v1/stacks/{id}` | Aus Registry entfernen (kein FS-Delete) |
 | `GET` | `/v1/stacks/{id}` | Meta + path |
 | `GET`/`PUT` | `/v1/stacks/{id}/config` | `hypernetwork.config.yaml` (text/plain oder JSON `{content}`) |
+| `PUT` | `/v1/stacks/{id}/{config,diagram}/if-current?revision=…` | Datei mit Konfliktprüfung speichern |
+| `GET` | `/v1/stacks/{id}/vm-config` | Editierbare VM-Felder, Revision je VM, Image- und Netzwerkschlüssel sowie Volumes des registrierten Stacks |
+| `PATCH` | `/v1/stacks/{id}/vm-config/{project%2Fvm}` | Validierte, atomare Änderung in `hypernetwork.config.yaml` über `stack vm edit` |
 | `GET`/`PUT` | `/v1/stacks/{id}/diagram` | `.vzctl/diagram.json` |
 | `POST` | `/v1/stacks/{id}/validate` | `vzctl validate` |
 | `GET` | `/v1/stacks/{id}/diff` | `vzctl diff` |
@@ -131,6 +144,14 @@ SSE. stdout bleibt das JSON-Ergebnis.
 | `POST` | `/v1/stacks/{id}/down` | Body `{purge?}` → Job |
 
 Stack-`id` ist ein stabiler Key (Default: Directory-Basename); Registry in SQLite.
+
+Die Topologie-Editoren laden YAML und Layout einzeln. Jeder erfolgreiche Datei-GET liefert die unveränderten UTF-8-Bytes und einen starken `ETag` (SHA-256 dieser Bytes, 64 kleine Hex-Zeichen in Anführungszeichen). Bei fehlendem Layout liefert GET 404 mit `not_found` für die konkrete Datei. Für diesen Zustand lautet die Revision `missing`.
+
+Zum Speichern sendet der Editor je Datei den neuen UTF-8-Inhalt als rohen Body an `PUT …/{config,diagram}/if-current?revision=…`. Die Revision stammt aus derselben geladenen Datei oder deren letzter eigener Bestätigung, ohne Anführungszeichen. Unter einem exklusiven `flock` prüft der Supervisor die aktuellen Bytes und ersetzt die Datei atomar. Bei abweichendem Stand liefert er `409 conflict`. Liegt der gesendete Inhalt bereits bytegenau vor, bestätigt er ihn erneut. Beide Erfolgsfälle liefern `{"ok":true,"revision":"<sha256>"}`. Eine fehlende oder ungültige Vorbedingung ergibt 400. YAML und Layout sind zwei Schreibvorgänge. Gelingt nur YAML, behält der Editor dessen neue Revision und meldet das ausstehende Layout.
+
+Die Sperre liegt neben dem aufgelösten Ziel (`.<Dateiname>.lock`). CLI-Konfigurationsmutationen einschließlich `stack vm edit` verwenden dieselbe Sperre. Externe Editoren ohne Sperre können zwischen Prüfung und Ersetzen schreiben. Das bisherige PUT ohne Unterpfad bleibt für ältere Clients verfügbar und kann auch einen neueren Stand überschreiben. Neue Editoren können Dateien von älteren Supervisoren lesen. Zum Speichern benötigen sie den neuen Unterpfad und melden andernfalls das nötige Supervisor-Update.
+
+Der Body von `PATCH …/vm-config/{project%2Fvm}` enthält `action`. Bei `create` heißen die Felder `from`, `disk`, `cpus`, `memory`, `roles` und optional `network`. Für bestehende VMs ist die zuletzt gelesene `revision` erforderlich. `resources` setzt `cpus` und `memory`, `replace` zusätzlich `from` und `disk`. `mount` erwartet den Volume-Schlüssel `source`, den Gastpfad `target` und `readOnly`. `unmount` erwartet `target`. `delete` entfernt die Deklaration. Der Worker prüft Projekt, Revision und das resultierende Dokument unter der Schreibsperre. Als Antwort liefert er die aktualisierte Projektion. Ein Stack-Apply ist eine gesonderte Aktion.
 
 ### VMs
 
@@ -142,6 +163,10 @@ Stack-`id` ist ein stabiler Key (Default: Directory-Basename); Registry in SQLit
 | `POST` | `/v1/vms/{id}/start` | Start |
 | `POST` | `/v1/vms/{id}/stop` | Stop |
 | `POST` | `/v1/vms/{id}/restart` | Restart (`stop --wait` + `start`) |
+| `POST` | `/v1/vms/{id}/check-replacement` | Prüft Create-Body, versiegeltes Image und Disk-Größe vor dem Löschen. Keine Runtime-Mutation. |
+| `POST` | `/v1/vms/{id}/stop-for-replacement` | Sendet SIGTERM an den bestätigten laufenden Helper. Body mit `instance_id`, `pid` und `helper_start_us` aus Inspect. |
+| `POST` | `/v1/vms/{id}/delete-for-replacement` | Entfernt die bestätigte, gestoppte Instanz. Body `{"instance_id":"…"}` aus Inspect. |
+| `GET` | `/v1/vms/{id}/logs/serial` | Bis zu 400 redigierte serielle Logzeilen aus dem Logverzeichnis des Supervisors |
 | `GET` | `/v1/vms/{id}/stats` | Guest-Agent CPU/RAM/IOPS (`vm.agent.stats`) |
 | `GET` | `/v1/vms/{id}/guest-services` | Named guest publishers (`vm.agent.services.list`) |
 | `*` | `/v1/vms/{id}/guest-services/{name}/api/...` | Proxy onto the published loopback API (`services.http`; SSE via `services.stream`). Includes iwatch `POST /api/restart`. |
@@ -154,6 +179,16 @@ Stack-`id` ist ein stabiler Key (Default: Directory-Basename); Registry in SQLit
 | `GET` | `/v1/vms/{id}/systemd/units?type=&all=` | List units (`vm.agent.systemd.list`) |
 | `GET` | `/v1/vms/{id}/systemd/units/{unit}` | Show unit (`vm.agent.systemd.show`) |
 | `POST` | `/v1/vms/{id}/systemd/units/{unit}/start\|stop\|restart` | Control unit |
+
+Bei der bestätigten Ersetzung sendet der Client die vollständige VM-ID als einzelnes Segment (z. B. `east%2Fhost`) und die Instanz-ID aus dem bestätigten VM-Detail. Für eine laufende VM liefert Inspect zusätzlich `vm.pid` und `vm.helper_start_us` (Prozessstartzeit in Mikrosekunden seit der Unix-Epoche). Fehlt eines dieser Felder, bricht der Client vor dem Stop ab.
+
+Für `stop-for-replacement` hält der Supervisor die Bundle-Sperre von der Manifestprüfung bis zum Signal. Unter der Sperre der Helper-Registry prüft er den laufenden Datensatz, seinen Bundle-Pfad, den Besitzer der Helper-Sperre und die Prozessidentität. Fehlende oder ungültige Bedingungen ergeben `400`, eine geänderte Instanz, ein anderer Helper oder eine belegte Bundle-Sperre `409`. Bei Erfolg bestätigt `200` den Signalversand mit `command: vm.stop-for-replacement`, `vm.state: stopping` und den drei geprüften Werten. Der Client wartet auf das Prozessende und prüft den Stillstand per Inspect. Bei einem Stopfehler oder einer unpassenden Quittung endet der Vorgang vor der Löschung. Ein älterer Supervisor ohne Unterroute liefert `404`.
+
+Beim Löschen hält der Supervisor die Bundle- und Helper-Sperren bis zum Entfernen. Er prüft den tatsächlichen Bundle-Pfad, `managed-by=vzctl`, die VM-ID, `identity.instance_id` und den Stillstand des Helpers. Bei älteren Manifesten ohne `vm_id` gilt der vollständige Name auf dem Datenträger. Eine fehlende Instanz-ID verhindert den Ersatz.
+
+`200` bestätigt `command: vm.delete-for-replacement`, `vm.id`, `vm.deleted: true` und `identity.instance_id`. Eine fehlende oder leere Bedingung ergibt `400`. Eine belegte Sperre, ein unklarer Zustand oder eine abweichende Identität ergibt `409` vor der Bereinigung. Bei einem Fehler im Edge-Abgleich bleibt das Bundle für einen erneuten Versuch erhalten. Bereits bereinigte Netz- und Portzuordnungen können dann fehlen. Alte Supervisoren antworten auf die Unterroute mit `404`. Der native Client bricht dann ab. Ein vorheriger regulärer Stop und eine bereits gespeicherte Stack-Deklaration bleiben wirksam. Für normales Löschen und `down --purge` gilt weiter der separate DELETE-Vertrag.
+
+Die Sperre umfasst REST- und CLI-Worker, die lokale Apply-Bundleänderung und den Start-RPC einschließlich Netzwerk-Recovery. Supervisor und schreibende CLI müssen das gleiche Sperrprotokoll verwenden. Direkte Dateisystemeingriffe und ältere lokale CLI-Binaries liegen außerhalb dieser Garantie. Das Anlegen der Ersatzinstanz ist ein eigener Vorgang. Ein zwischenzeitlich belegter Name führt dort zum Fehler.
 
 ### Networks / Ports
 
@@ -198,7 +233,7 @@ destruktive Aktionen gesperrt.
 | `GET` | `/v1/projects/{project}/containers` | `docker ps` |
 | `GET` | `/v1/projects/{project}/containers/{id}` | Inspect |
 | `POST` | `…/start\|stop\|restart` | Lifecycle |
-| `POST` | `/v1/projects/{project}/containers` | Run |
+| `POST` | `/v1/projects/{project}/containers` | Run with required `image`, optional `name`, and string arrays `env`, `ports`, `cmd`. Each command element is a separate guest argument. |
 
 ### Host / Doctor / Certs / DNS / OIDC
 
@@ -216,7 +251,17 @@ destruktive Aktionen gesperrt.
 | `GET`/`PUT` | `/v1/oidc/uplink` | Host OIDC uplink |
 | `GET` | `/v1/oidc/status` | OIDC status |
 | `PUT` | `/v1/projects/{project}/oidc/secret` | Project OIDC secret (`{project}`: `[A-Za-z0-9][A-Za-z0-9._-]{0,62}`, kein `..`; sonst `400`) |
+| `GET` | `/v1/projects/{project}/oidc/secret/capabilities` | Read-only. Antwort `{"staging":1}` für die gemeinsame Speicherung mit der Projekt-YAML. |
+| `POST` | `/v1/projects/{project}/oidc/secret` | Befüllt eine vom lokalen Editor reservierte Ersatzdatei. JSON-Body `{slot, content}`, Antwort `{slot}`. |
 | `POST` | `/v1/host/reboot` | Request host reboot (osascript) |
+
+### Projekt-Secret speichern
+
+Das einfache Tauri-`PUT` veröffentlicht den UTF-8-Body (`text/plain`) mit atomarem Rename als `projects/{project}/oidc/uplink-secret`. Die neue Datei hat ab dem Anlegen Modus `0600`. Secret-Inhalte werden ausschließlich im Request-Body übertragen.
+
+Der native Editor fragt vor dem ersten Schreibzugriff die Capability ab. Unter der CLI-Projektsperre vergleicht er die YAML mit dem beim Öffnen gelesenen Stand und bereitet die neue YAML vor. Er reserviert eine leere `0600`-Datei namens `.vzctl-oidc-{UUID}` im Secret-Verzeichnis von `spec.project`. Der `POST` öffnet diese Datei relativ zum Projektverzeichnis, prüft Eigentümer, Modus, Dateityp, Linkanzahl und leeren Inhalt und bestätigt die UUID nach dem Schreiben. Client und Supervisor benötigen dafür dasselbe State-Verzeichnis.
+
+Nach der Bestätigung prüft der Editor die YAML erneut und veröffentlicht Secret und YAML. Die Secret-Veröffentlichung teilt sich die Sperre mit dem einfachen `PUT`. Scheitert der YAML-Rename, stellt der Editor die frühere Secret-Datei wieder her oder entfernt die neu angelegte Datei. Bleibt die Bestätigung aus, verwirft er die Ersatzdateien. Ein leeres Secret-Feld und das Entfernen eines Overrides behalten das bestehende Secret.
 
 ## Compatibility
 

@@ -56,7 +56,6 @@ final class SupervisorServer: @unchecked Sendable {
     let edgeClient: VzEdgeClient
     var helpers: [String: HelperRecord] = [:]
     var helperProcesses: [String: Process] = [:]
-    var helperStartsInFlight: Set<String> = []
     var helperStartupTimeout: TimeInterval = 5
     var expectedHelperStops: Set<String> = []
     /// Event fan-out to `events.subscribe` clients and SSE listeners (F74).

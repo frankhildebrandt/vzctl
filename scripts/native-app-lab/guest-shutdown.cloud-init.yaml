@@ -1,0 +1,26 @@
+#cloud-config
+# Replace __RUN_ID__ with one fresh lowercase UUID (32 hex digits) per guest.
+package_update: false
+package_upgrade: false
+bootcmd:
+  # Stock cloud images lack the account used by vzctl's NoCloud seed.
+  - [sh, -c, "getent group vzctl-agent >/dev/null || groupadd --system vzctl-agent"]
+  - [sh, -c, "id vzctl-agent >/dev/null 2>&1 || useradd --system --no-create-home --gid vzctl-agent --shell /usr/sbin/nologin vzctl-agent"]
+write_files:
+  - path: /usr/lib/systemd/system-shutdown/vzlab-evidence
+    permissions: '0755'
+    content: |
+      #!/bin/sh
+      [ "$1" = poweroff ] || exit 0
+      read -r boot < /proc/sys/kernel/random/boot_id
+      printf 'VZLAB-OFF %s %s\n' '__RUN_ID__' "$boot" > /dev/hvc0
+  - path: /usr/local/sbin/vzlab-ready
+    permissions: '0755'
+    content: |
+      #!/bin/sh
+      set -eu
+      read -r boot < /proc/sys/kernel/random/boot_id
+      read -r init < /proc/1/comm
+      printf 'VZLAB-READY %s %s %s\n' '__RUN_ID__' "$boot" "$init" > /dev/hvc0
+runcmd:
+  - [/usr/local/sbin/vzlab-ready]

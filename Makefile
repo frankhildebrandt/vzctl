@@ -17,6 +17,10 @@ APPLICATIONS_DIR ?= $(HOME)/Applications
 ACTIVATE ?= 1
 
 TAURI_APP := apps/vzctl-ui/src-tauri/target/release/bundle/macos/vzctl.app
+ifeq ($(PACKAGE_UI),)
+override PACKAGE_UI := native
+endif
+export PACKAGE_UI
 
 CADDY_VENDOR := daemon/Vendor/caddy/caddy
 DEX_VENDOR := daemon/Vendor/dex/dex
@@ -26,12 +30,12 @@ QEMU_IMG_LIBEXEC := $(STATE_DIR)/libexec/qemu-img
 .DEFAULT_GOAL := help
 
 .PHONY: help build build-cli build-daemon build-agent ci release \
-	test test-cli test-daemon test-agent test-agent-linux test-packaging \
+	test test-cli test-daemon test-native test-agent test-agent-linux test-packaging \
 	fmt fmt-check doctor doctor-json sign-helper \
 	vendor vendor-caddy vendor-dex vendor-qemu-img install-vendor install-qemu-img \
 	validate validate-edge-dmz validate-k3s \
 	smoke-split-dns \
-	ui-install ui-dev ui-build ui-check package \
+	ui-install ui-dev ui-build ui-bundle ui-check package package-ui \
 	third-party-licenses check-third-party-licenses corresponding-source \
 	lint clippy clippy-tauri vet-agent test-tauri audit \
 	install clean
@@ -145,11 +149,11 @@ install: release ui-build ## CLI, Daemons und Tauri-App installieren/aktualisier
 	fi
 	@test -d "$(TAURI_APP)" || { echo "missing Tauri app: $(TAURI_APP)" >&2; exit 3; }
 	@mkdir -p "$(APPLICATIONS_DIR)"
-	@ditto "$(TAURI_APP)" "$(APPLICATIONS_DIR)/vzctl.app"
+	@. ./packaging/macos/installer-common.sh && replace_app_bundle "$(TAURI_APP)" "$(APPLICATIONS_DIR)"
 	@echo "installed: $(APPLICATIONS_DIR)/vzctl.app"
 	@echo "note: guest DNS :53 → sudo $(BINDIR)/vzctl dns install-bind-helper"
 
-test: test-cli test-daemon test-agent test-packaging ## Alle Tests ausführen
+test: test-cli test-daemon test-native test-agent test-packaging ## Alle Tests ausführen
 
 test-cli: ## Rust-Tests ausführen
 	$(CARGO) test --workspace
@@ -157,6 +161,9 @@ test-cli: ## Rust-Tests ausführen
 test-daemon: build-cli ## Swift- und Daemon-Script-Tests mit echtem CLI-Vertrag ausführen
 	VZCTL_TEST_CLI="$(VZCTL_TEST_CLI)" $(SWIFT) test $(SWIFT_FLAGS) --disable-xctest --enable-swift-testing --package-path daemon
 	daemon/scripts/test-stop-vz-helpers.sh
+
+test-native: ## SwiftUI-App und Supervisor-Client testen
+	$(SWIFT) test $(SWIFT_FLAGS) --package-path apps/vzctl-macos
 
 test-agent: ## Guest-Agent-Tests ausführen (GO_TEST_FLAGS=-race in CI)
 	$(GO) test -C guest-agent $(GO_TEST_FLAGS) ./...
@@ -226,14 +233,31 @@ ui-dev: ui-install ## Tauri-UI im Dev-Modus starten (braucht vzctl auf PATH)
 	cd apps/vzctl-ui && $(NPM) run tauri:dev
 
 ui-build: ui-install ## Tauri-UI als Release-App bauen (bündelt dist/THIRD_PARTY_LICENSES, falls erzeugt)
-	cd apps/vzctl-ui && $(NPM) run tauri:build -- --bundles app
+	$(MAKE) ui-bundle
+
+ui-bundle:
+	cd apps/vzctl-ui && APPLE_SIGNING_IDENTITY="$${APPLE_SIGNING_IDENTITY:--}" $(NPM) run tauri:build -- --bundles app
 	@if [ -f dist/THIRD_PARTY_LICENSES ]; then \
 		install -m 644 dist/THIRD_PARTY_LICENSES "$(TAURI_APP)/Contents/Resources/THIRD_PARTY_LICENSES"; \
 	fi
 	scripts/sign-macos.sh app "$(TAURI_APP)"
 
-package: release third-party-licenses ui-build vendor ## tar.gz + .pkg + .dmg unter dist/ erzeugen
+package-ui: ## Ausgewählte Paket-App mit Lizenzen aus den Lockfiles bauen
+	@./scripts/package-macos.sh --app-path >/dev/null
+	$(NPM) --prefix apps/vzctl-ui ci
+ifeq ($(PACKAGE_UI),native)
+	$(SWIFT) package --package-path apps/vzctl-macos resolve --force-resolved-versions
+	mkdir -p dist/native
+	python3 scripts/third-party-licenses.py --native --output dist/native/THIRD_PARTY_LICENSES
+	apps/vzctl-macos/build-app.sh --production
+else
+	$(MAKE) third-party-licenses
+	$(MAKE) ui-bundle
+endif
+
+package: release package-ui vendor ## tar.gz + .pkg + .dmg bauen (PACKAGE_UI=tauri|native|tauri-compat)
 	scripts/sign-macos.sh vendor
+	scripts/sign-macos.sh verify "$$(./scripts/package-macos.sh --app-path)"
 	RELEASE_TAG="$(RELEASE_TAG)" ./scripts/package-macos.sh
 
 clean: ## Rust- und Swift-Build-Artefakte entfernen

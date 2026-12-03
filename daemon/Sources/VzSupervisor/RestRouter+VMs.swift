@@ -44,6 +44,24 @@ extension RestRouter {
 
         if rest.count == 3 {
             switch (rest[2], method) {
+            case ("delete-for-replacement", "POST"), ("stop-for-replacement", "POST"):
+                guard let body = try? bodyObject(request), let instanceID = optionalString(body["instance_id"]),
+                      !instanceID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw RestRouteError(400, .badRequest, "instance_id required")
+                }
+                guard let server else { throw RestRouteError(503, .failedPrecondition, "supervisor unavailable") }
+                if rest[2] == "stop-for-replacement" {
+                    guard case let .number(rawPID)? = body["pid"], let pid = pid_t(exactly: rawPID), pid > 0,
+                          case let .number(rawStart)? = body["helper_start_us"],
+                          let start = UInt64(exactly: rawStart), start > 0 else {
+                        throw RestRouteError(400, .badRequest, "pid and helper_start_us required")
+                    }
+                    return try server.stopForReplacement(vmID: vmId, instanceID: instanceID,
+                                                         helper: ProcessIdentity(pid: pid, startMicroseconds: start))
+                }
+                return try server.deleteForReplacement(vmID: vmId, instanceID: instanceID)
+            case ("check-replacement", "POST"):
+                return try createVM(request, checking: vmId)
             case ("start", "POST"):
                 return try workerJSON(["vm", "start", vmId, "--format", "json"])
             case ("stop", "POST"):
@@ -67,6 +85,10 @@ extension RestRouter {
             default:
                 break
             }
+        }
+
+        if rest.count == 4, rest[2] == "logs", rest[3] == "serial", method == "GET" {
+            return try workerJSON(["vm", "logs", vmId, "--source", "serial", "--tail", "400", "--format", "json"])
         }
 
         if rest.count == 4, rest[2] == "mounts", method == "DELETE" {
@@ -122,7 +144,7 @@ extension RestRouter {
             return try rpcOK("vm.agent.systemd.list", params: .object(params))
         }
         guard rest.count >= 3 else { return nil }
-        let unit = decodePathSegment(rest[2])
+        let unit = rest[2]
         if rest.count == 3, method == "GET" {
             return try rpcOK(
                 "vm.agent.systemd.show",
@@ -149,7 +171,7 @@ extension RestRouter {
         value.removingPercentEncoding ?? value
     }
 
-    func createVM(_ request: RestHTTPRequest) throws -> RestHTTPResponse {
+    func createVM(_ request: RestHTTPRequest, checking: String? = nil) throws -> RestHTTPResponse {
         let obj = try bodyObject(request)
         guard case let .string(id)? = obj["id"], !id.isEmpty else {
             throw RestRouteError(400, .badRequest, "id required")
@@ -157,7 +179,8 @@ extension RestRouter {
         guard case let .string(from)? = obj["from"], !from.isEmpty else {
             throw RestRouteError(400, .badRequest, "from required")
         }
-        var args = ["vm", "create", id, "--from", from, "--format", "json"]
+        guard checking == nil || checking == id else { throw RestRouteError(400, .badRequest, "VM ID mismatch") }
+        var args = ["vm", checking == nil ? "create" : "check-create", id, "--from", from, "--format", "json"]
         var stdin: Data?
         if case let .number(disk)? = obj["diskGib"] ?? obj["dataDiskGib"] {
             args += ["--disk", String(Int(disk))]

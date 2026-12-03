@@ -12,6 +12,7 @@ mod terminal;
 use args::*;
 use guest::*;
 use inventory::*;
+pub(crate) use lifecycle::lock_bundle;
 use lifecycle::*;
 use logs::*;
 use mounts::*;

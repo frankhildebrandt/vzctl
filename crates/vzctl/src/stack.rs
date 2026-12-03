@@ -1,3 +1,5 @@
+mod vm_config;
+
 use crate::config::{
     add_mount, add_network, add_vm, add_volume, config_path, remove_mount, remove_network,
     remove_vm, remove_volume, scaffold_environment, update_environment_file,
@@ -219,6 +221,8 @@ fn parse_init(args: &[String]) -> Result<InitOptions, Failure> {
 fn vm_command(args: &[String], requested_format: Format) -> ExitCode {
     let action = args.first().map(String::as_str);
     match action {
+        Some("config") => vm_config::command(&args[1..], requested_format, false),
+        Some("edit") => vm_config::command(&args[1..], requested_format, true),
         Some("add") => vm_add(&args[1..], requested_format),
         Some("remove") => vm_remove(&args[1..], requested_format),
         Some(other) => {
@@ -1031,6 +1035,20 @@ struct NamedRemoveOptions {
 }
 
 fn parse_named_remove(args: &[String], usage_label: &str) -> Result<NamedRemoveOptions, Failure> {
+    let (common, name) = parse_common_name(args, usage_label)?;
+    let name =
+        name.ok_or_else(|| Failure::new(EXIT_USAGE, format!("{usage_label} requires a name")))?;
+    Ok(NamedRemoveOptions {
+        config: common.config,
+        format: common.format,
+        name,
+    })
+}
+
+fn parse_common_name(
+    args: &[String],
+    usage_label: &str,
+) -> Result<(CommonOptions, Option<String>), Failure> {
     let mut config = PathBuf::from(".");
     let mut name = None;
     let mut format = Format::Human;
@@ -1065,13 +1083,7 @@ fn parse_named_remove(args: &[String], usage_label: &str) -> Result<NamedRemoveO
             }
         }
     }
-    let name =
-        name.ok_or_else(|| Failure::new(EXIT_USAGE, format!("{usage_label} requires a name")))?;
-    Ok(NamedRemoveOptions {
-        config,
-        name,
-        format,
-    })
+    Ok((CommonOptions { config, format }, name))
 }
 
 fn next_value(args: &[String], index: usize, message: &str) -> Result<String, Failure> {

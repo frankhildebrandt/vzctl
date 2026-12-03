@@ -32,6 +32,7 @@ type InvokeApiResponse = {
   status: number;
   body: string;
   contentType?: string | null;
+  etag?: string | null;
 };
 
 export type ApiRequestOptions = {
@@ -141,30 +142,33 @@ export const api = {
   delete: <T = unknown>(path: string) => apiRequest<T>(path, { method: "DELETE" }),
   putText: <T = unknown>(path: string, text: string, contentType?: string) =>
     apiRequest<T>(path, { method: "PUT", rawBody: text, contentType }),
-  getText: async (path: string): Promise<string> => {
-    if (isDemoMode()) {
-      const { mockApiRequest } = await import("@/lib/demoFixtures");
-      return mockApiRequest<string>(path, { method: "GET" });
-    }
-    let response: InvokeApiResponse;
-    try {
-      response = await invoke<InvokeApiResponse>("api_request", {
-        args: { method: "GET", path, headers: [], body: null },
-      });
-    } catch (error) {
-      throw new ApiError(0, "unavailable", String(error), undefined, { method: "GET", path });
-    }
-    if (response.status < 200 || response.status >= 300) {
-      let errorBody: { error?: { code?: string; message?: string; details?: unknown } } | null = null;
-      try { errorBody = JSON.parse(response.body); } catch { /* Plain-text errors remain readable. */ }
-      throw new ApiError(
-        response.status,
-        errorBody?.error?.code ?? "internal",
-        errorBody?.error?.message ?? response.body ?? `HTTP ${response.status}`,
-        errorBody?.error?.details,
-        { method: "GET", path },
-      );
-    }
-    return response.body;
-  },
+  getText: async (path: string) => (await getTextFile(path)).body,
+  getTextFile,
 };
+
+async function getTextFile(path: string): Promise<InvokeApiResponse> {
+  if (isDemoMode()) {
+    const { mockApiRequest } = await import("@/lib/demoFixtures");
+    return { status: 200, body: await mockApiRequest<string>(path, { method: "GET" }) };
+  }
+  let response: InvokeApiResponse;
+  try {
+    response = await invoke<InvokeApiResponse>("api_request", {
+      args: { method: "GET", path, headers: [], body: null },
+    });
+  } catch (error) {
+    throw new ApiError(0, "unavailable", String(error), undefined, { method: "GET", path });
+  }
+  if (response.status < 200 || response.status >= 300) {
+    let errorBody: { error?: { code?: string; message?: string; details?: unknown } } | null = null;
+    try { errorBody = JSON.parse(response.body); } catch { /* Plain-text errors remain readable. */ }
+    throw new ApiError(
+      response.status,
+      errorBody?.error?.code ?? "internal",
+      errorBody?.error?.message ?? response.body ?? `HTTP ${response.status}`,
+      errorBody?.error?.details,
+      { method: "GET", path },
+    );
+  }
+  return response;
+}

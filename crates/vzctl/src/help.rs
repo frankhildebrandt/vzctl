@@ -167,6 +167,8 @@ vzctl stack — write hypernetwork.config.yaml (source of truth)
   vm add <name> [-C path] [--from image-key|pull-alias] [--network net] [--ip addr]
        [--disk SIZE] [--cpus N] [--memory SIZE] [--role router|docker] [--cloud-init path]
   vm remove <name> [-C path]
+  vm config [-C path] --format json
+  vm edit <project/vm> [-C path] --format json  (edit JSON on stdin)
   net add <name> --cidr CIDR [-C path] [--mode shared|host] [--backend vmnet|docker]
        [--nat-egress|--no-nat-egress]
   net remove <name> [-C path]

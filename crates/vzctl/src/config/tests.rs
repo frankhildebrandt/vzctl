@@ -22,6 +22,44 @@ fn http_probe_expect_accepts_legacy_spelling_and_emits_canonical() {
 }
 
 #[test]
+fn vm_disk_alias_matches_the_exported_schema_and_serializes_as_disk() {
+    let fixture: Value = serde_yaml::from_str(include_str!(
+        "../../tests/fixtures/validate/valid-full.yaml"
+    ))
+    .unwrap();
+    let validator = jsonschema::validator_for(&json_schema()).unwrap();
+
+    for (fields, valid) in [
+        (json!({"disk": "4G"}), true),
+        (json!({"dataDisk": "4G"}), true),
+        (json!({"disk": "4G", "dataDisk": "4G"}), false),
+        (json!({}), false),
+        (json!({"dataDisk": "0G"}), false),
+        (json!({"dataDisk": 4}), false),
+        (json!({"disk": "4G", "extraDisk": "1G"}), false),
+    ] {
+        let mut document = fixture.clone();
+        let vm = document["spec"]["vms"]["router"].as_object_mut().unwrap();
+        vm.remove("disk").unwrap();
+        vm.extend(fields.as_object().unwrap().clone());
+        assert_eq!(validator.is_valid(&document), valid, "{fields}");
+        let result = validate_source(&document.to_string());
+        assert_eq!(
+            result.is_ok(),
+            valid,
+            "{fields}: {:?}",
+            result.as_ref().err()
+        );
+        if valid {
+            let environment = result.unwrap();
+            let router = serde_json::to_value(&environment.spec.vms["router"]).unwrap();
+            assert_eq!(router["disk"], "4G");
+            assert!(router.get("dataDisk").is_none());
+        }
+    }
+}
+
+#[test]
 fn journald_units_validate_and_resolve() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/edge-dmz/hypernetwork.config.yaml");

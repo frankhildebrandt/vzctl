@@ -6,6 +6,7 @@ import os
 import pathlib
 import plistlib
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -13,6 +14,10 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+LIBYAML_NOTICE = (
+    "LibYAML (CYaml in Yams 6.2.2) — MIT — "
+    "https://github.com/jpsim/Yams/tree/a27b21e0c81c5bf42049b897a62aaf387e80f279/Sources/CYaml"
+)
 RUST_BINARIES = ["vzctl", "vzctl-mcp", "vzctl-oidc-simple"]
 SWIFT_BINARIES = ["vz-net", "vz-edge", "vz-supervisor", "vz-helper", "vz-dns-bind"]
 
@@ -21,12 +26,17 @@ import json, os, pathlib, shutil, socket, sys
 tool = pathlib.Path(sys.argv[0]).name
 args = sys.argv[1:]
 root = pathlib.Path(os.environ["PACKAGE_TEST_ROOT"])
+capture = root / os.environ["PACKAGE_UI"] if os.environ.get("CAPTURE_VARIANTS") else root
+capture.mkdir(exist_ok=True)
 log = root / "calls"
 def record():
     with log.open("a") as stream:
         stream.write(json.dumps([tool, *args]) + "\n")
 if tool == "stat":
-    print(os.environ.get("CONSOLE_USER", "installer-test"))
+    if args[:2] == ["-f", "%Lp"]:
+        print(format(pathlib.Path(args[2]).stat().st_mode & 0o7777, "o"))
+    else:
+        print(os.environ.get("CONSOLE_USER", "installer-test"))
 elif tool == "dscl":
     print("NFSHomeDirectory: " + str(root / "home with spaces"))
 elif tool == "id":
@@ -76,13 +86,20 @@ elif tool == "otool":
         print(args[-1]+" (architecture arm64):")
     if os.environ.get("BAD_QEMU"):
         print("\t/opt/homebrew/lib/unbundled.dylib (compatibility version 1.0.0)")
+elif tool in ("make", "sign-macos.sh", "check-package-macos.sh"):
+    variant = os.environ["PACKAGE_UI"]
+    args.insert(0, variant)
+    record()
+    if tool == "check-package-macos.sh":
+        for directory in ("captured-payload", "captured-scripts"):
+            (root / directory).rename(root / f"{variant}-{directory}")
 elif tool == "pkgbuild":
     if "--sign" in args:
         (root/"pkg-sign").write_text(args[args.index("--sign")+1])
     source=pathlib.Path(args[args.index("--root")+1])
     scripts=pathlib.Path(args[args.index("--scripts")+1])
-    shutil.copytree(source,root/"captured-payload")
-    shutil.copytree(scripts,root/"captured-scripts")
+    shutil.copytree(source,capture/"captured-payload")
+    shutil.copytree(scripts,capture/"captured-scripts")
     (root/"pkg-version").write_text(args[args.index("--version")+1])
     shutil.copy2(args[args.index("--component-plist")+1], root/"components.plist")
     pathlib.Path(args[-1]).write_bytes(b"TEST-PKG")
@@ -97,8 +114,49 @@ elif tool == "codesign":
     else:
         record()
 elif tool == "hdiutil":
-    output = args[args.index("-o")+1] if "-o" in args else args[-1]
-    pathlib.Path(output).write_bytes(b"TEST-DMG")
+    if args[0] == "attach":
+        assert all(flag in args for flag in ("-readonly", "-nobrowse", "-noautoopen"))
+        mount = pathlib.Path(args[args.index("-mountpoint") + 1])
+        assert not any(mount.iterdir())
+        shutil.copytree(capture / "image-contents", mount, dirs_exist_ok=True, symlinks=True)
+        record()
+    elif args[0] == "detach":
+        mount = pathlib.Path(args[1])
+        assert mount.parent.parent.resolve() == (root / "scratch").resolve()
+        shutil.rmtree(mount)
+        record()
+    elif args[0] != "verify":
+        if args[0] == "create" and os.environ.get("CAPTURE_IMAGE"):
+            shutil.copytree(args[args.index("-srcfolder") + 1], capture / "image-contents", symlinks=True)
+        output = args[args.index("-o")+1] if "-o" in args else args[-1]
+        pathlib.Path(output).write_bytes(b"TEST-DMG")
+elif tool == "pkgutil":
+    if args[0] == "--check-signature":
+        print("    1. " + os.environ.get("INSTALLER_CERTIFICATE", "Developer ID Installer: Fixture"))
+        sys.exit(0)
+    operation, package, output = args
+    directory = pathlib.Path(output)
+    directory.mkdir()
+    if operation == "--expand-full":
+        shutil.copytree(capture / "captured-payload", directory / "Payload")
+        shutil.copytree(capture / "captured-scripts", directory / "Scripts")
+        (directory / "PackageInfo").write_text('<pkg-info identifier="dev.vzctl.installer" version="0.0.1" install-location="/"/>')
+    elif operation == "--expand":
+        # A simulated ticket changes only the envelope, not the installer contents.
+        (directory / "Payload").write_bytes(pathlib.Path(package).read_bytes().removesuffix(b":ticket"))
+    else:
+        raise ValueError(operation)
+elif tool in ("syspolicy_check", "spctl"):
+    if tool == "spctl" and args == ["--status"]:
+        record()
+        print(os.environ.get("GATEKEEPER_STATUS", "assessments enabled"))
+        sys.exit(0)
+    assert pathlib.Path(args[-1]).exists()
+    variant = os.environ["PACKAGE_UI"]
+    args.insert(0, variant)
+    record()
+    if variant == os.environ.get("REJECT_VARIANT") and args[-1].endswith(os.environ["REJECT_PATH"]):
+        sys.exit(3)
 else:
     raise RuntimeError("unexpected fake tool "+tool)
 '''
@@ -114,14 +172,17 @@ class PackagingTests(unittest.TestCase):
         self.tools.mkdir()
         (self.root / "home with spaces").mkdir()
         for name in ["stat", "dscl", "id", "sudo", "chown", "sleep", "pgrep", "helper-stop",
-                     "launchctl", "ditto", "otool", "pkgbuild", "hdiutil", "codesign"]:
+                     "launchctl", "ditto", "otool", "pkgbuild", "hdiutil", "codesign",
+                     "pkgutil", "syspolicy_check", "spctl"]:
             self.executable(self.tools / name, f"#!{sys.executable}\n{FAKE_TOOL}")
-        self.env = dict(os.environ, PACKAGE_TEST_ROOT=str(self.root),
+        self.env = dict(os.environ, PACKAGE_TEST_ROOT=str(self.root), PACKAGE_UI="tauri",
+                        APPLE_SIGNING_IDENTITY="", APPLE_INSTALLER_SIGNING_IDENTITY="",
                         PATH=f"{self.tools}:{os.environ['PATH']}", RELEASE_TAG="dev")
         for path in ["scripts/package-macos.sh", "scripts/package-metadata.py",
                      "packaging/macos/preinstall", "packaging/macos/postinstall",
                      "packaging/macos/installer-common.sh", "daemon/scripts/stop-vz-helpers.sh",
-                     "scripts/sign-macos.sh", "packaging/macos/vzctl.entitlements"]:
+                     "scripts/sign-macos.sh", "scripts/package-release-macos.sh",
+                     "packaging/macos/vzctl.entitlements", "apps/vzctl-macos/Licenses/LibYAML-LICENSE.txt"]:
             target = self.project / path
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path, target)
@@ -152,13 +213,33 @@ class PackagingTests(unittest.TestCase):
         (ui / "src-tauri/Cargo.toml").write_text(f'[package]\nversion="{version}"\n')
         for path in [ui / "package.json", ui / "src-tauri/tauri.conf.json"]:
             path.write_text(json.dumps({"version": version}))
-        app = ui / "src-tauri/target/release/bundle/macos/vzctl.app/Contents"
-        app.mkdir(parents=True, exist_ok=True)
-        (app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": version}))
-        (app / "Resources").mkdir(exist_ok=True)
-        (app / "Resources/THIRD_PARTY_LICENSES").write_text("fixture third-party notices\n")
-        (self.project / "dist").mkdir(exist_ok=True)
-        (self.project / "dist/THIRD_PARTY_LICENSES").write_text("fixture third-party notices\n")
+        for path, executable, notices in [
+                (ui / "src-tauri/target/release/bundle/macos", "vzctl-ui", "dist"),
+                (self.project / "apps/vzctl-macos/.build", "vzctl-macos", "dist/native")]:
+            app = path / "vzctl.app/Contents"
+            self.executable(app / "MacOS" / executable, "#!/bin/sh\nexit 0\n")
+            (app / "Info.plist").write_bytes(plistlib.dumps({
+                "CFBundleName": "vzctl", "CFBundleShortVersionString": version,
+                "CFBundleVersion": version, "CFBundleIdentifier": "dev.vzctl.ui",
+                "CFBundleExecutable": executable, "LSMinimumSystemVersion": "26.0",
+                "CFBundlePackageType": "APPL",
+            }))
+            resources = app / "Resources"
+            resources.mkdir(exist_ok=True)
+            body = "fixture third-party notices\n"
+            if executable == "vzctl-macos":
+                for component in ("Yams", "@antv/x6", "@xterm/xterm", "@xterm/addon-fit"):
+                    body += f"{component} 1.0 — MIT — fixture\n"
+                libyaml = self.project / "apps/vzctl-macos/Licenses/LibYAML-LICENSE.txt"
+                shutil.copyfile(libyaml, resources / libyaml.name)
+                body += LIBYAML_NOTICE + "\n" + libyaml.read_text()
+                (resources / "NativeEmbeds").mkdir(exist_ok=True)
+                for tool in ("graph", "terminal", "topology"):
+                    for extension in ("html", "js", "css"):
+                        (resources / f"NativeEmbeds/{tool}.{extension}").write_text("asset")
+            (resources / "THIRD_PARTY_LICENSES").write_text(body)
+            (self.project / notices).mkdir(parents=True, exist_ok=True)
+            (self.project / notices / "THIRD_PARTY_LICENSES").write_text(body)
         for name in ["caddy", "dex", "qemu-img"]:
             directory = self.project / f"daemon/Vendor/{name}"
             self.executable(directory / name, "#!/bin/sh\nexit 0\n")
@@ -180,10 +261,103 @@ class PackagingTests(unittest.TestCase):
         path = self.root / "calls"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
+    def sign_app(self, app):
+        subprocess.run(["codesign", "--force", "--sign", "-", app], check=True, capture_output=True)
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+
+    def signed_install_fixtures(self):
+        # Exercise the install recipe with fake binaries and no agent management.
+        shutil.copy2(ROOT / "Makefile", self.project)
+        self.executable(self.project / "daemon/scripts/install.sh", "#!/bin/sh\nexit 0\n")
+        tauri = self.project / "apps/vzctl-ui/src-tauri/target/release/bundle/macos/vzctl.app"
+        native = self.project / "apps/vzctl-macos/.build/vzctl.app"
+        for app in (tauri, native):
+            executable, = (app / "Contents/MacOS").iterdir()
+            shutil.copyfile("/usr/bin/true", executable)
+            self.sign_app(app)
+        self.applications = self.root / "home with spaces/Applications"
+        self.applications.mkdir()
+        return tauri, native, self.applications / "vzctl.app"
+
+    def make_install(self, **env):
+        return subprocess.run([
+            "make", "-o", "release", "-o", "ui-build", "install", "PACKAGE_UI=native",
+            f"APPLICATIONS_DIR={self.applications}", f"PREFIX={self.root}/prefix",
+            f"STATE_DIR={self.root}/state", "ACTIVATE=0",
+        ], cwd=self.project, env=dict(os.environ, **env), capture_output=True, text=True, timeout=30)
+
+    def assert_installed_app(self, source, installed):
+        diff = subprocess.run(["diff", "-qr", source, installed], capture_output=True, text=True)
+        signature = subprocess.run(["codesign", "--verify", "--deep", "--strict", installed],
+                                   capture_output=True, text=True)
+        self.assertEqual((diff.returncode, signature.returncode), (0, 0), diff.stdout + signature.stderr)
+        self.assertEqual(list(self.applications.iterdir()), [installed])
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires ditto and codesign")
+    def test_make_install_replaces_signed_native_app_with_tauri(self):
+        tauri, native, installed = self.signed_install_fixtures()
+        subprocess.run(["ditto", native, installed], check=True)
+        result = self.make_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_installed_app(tauri, installed)
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires ditto and codesign")
+    def test_make_install_drops_obsolete_resource_on_tauri_update(self):
+        tauri, _, installed = self.signed_install_fixtures()
+        obsolete = tauri / "Contents/Resources/obsolete.css"
+        obsolete.write_text("old resource")
+        self.sign_app(tauri)
+        first = self.make_install()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assert_installed_app(tauri, installed)
+        obsolete.unlink()
+        self.sign_app(tauri)
+        update = self.make_install()
+        self.assertEqual(update.returncode, 0, update.stderr)
+        self.assert_installed_app(tauri, installed)
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires ditto and codesign")
+    def test_make_install_preserves_signed_app_on_partial_copy_failure(self):
+        _, native, installed = self.signed_install_fixtures()
+        subprocess.run(["ditto", native, installed], check=True)
+        failing_tools = self.root / "failing-tools"
+        self.executable(failing_tools / "ditto", """#!/bin/sh
+case "$1" in
+    *.app) mkdir -p "$2/Contents/Resources"
+           touch "$2/Contents/Resources/incomplete-copy"
+           echo 'simulated partial app copy' >&2
+           exit 42 ;;
+esac
+exec /usr/bin/ditto "$@"
+""")
+        result = self.make_install(PATH=f"{failing_tools}:{os.environ['PATH']}")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("simulated partial app copy", result.stderr)
+        self.assert_installed_app(native, installed)
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires ditto and codesign")
+    def test_make_install_restores_signed_app_on_publish_failure(self):
+        _, native, installed = self.signed_install_fixtures()
+        subprocess.run(["ditto", native, installed], check=True)
+        failing_tools = self.root / "failing-tools"
+        self.executable(failing_tools / "mv", """#!/bin/sh
+if [ "$2" = "$APPLICATIONS_DIR/" ] && [ ! -e "$APPLICATIONS_DIR/vzctl.app" ] && [ ! -e "$0.failed" ]; then
+    touch "$0.failed"
+    echo 'simulated publish failure' >&2
+    exit 42
+fi
+exec /bin/mv "$@"
+""")
+        result = self.make_install(PATH=f"{failing_tools}:{os.environ['PATH']}")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("simulated publish failure", result.stderr)
+        self.assert_installed_app(native, installed)
+
     def test_payload_contains_all_required_binaries_licenses_and_hooks(self):
         result = self.package()
         self.assertEqual(result.returncode, 0, result.stderr)
         payload = self.root / "captured-payload/usr/local"
+        self.assertEqual(stat.S_IMODE((payload / "share/vzctl/VERSION.json").stat().st_mode), 0o644)
         for name in RUST_BINARIES + SWIFT_BINARIES:
             self.assertTrue((payload / f"bin/{name}").is_file(), name)
         for name in ["caddy", "dex", "qemu-img"]:
@@ -196,14 +370,86 @@ class PackagingTests(unittest.TestCase):
             files = [member.name for member in tar]
             self.assertTrue(any(name.endswith("/vzctl-mcp") for name in files))
             self.assertTrue(any(name.endswith("/libexec/caddy/LICENSE") for name in files))
-            self.assertTrue(any(name.endswith("/VERSION.json") for name in files))
+            version_entry = tar.getmember(f"{archive.name.removesuffix('.tar.gz')}/VERSION.json")
+            self.assertEqual(version_entry.mode, 0o644)
         for checksum in (self.project / "dist").glob("*.sha256"):
             artifact = pathlib.Path(str(checksum).removesuffix(".sha256"))
             self.assertEqual(checksum.read_text().split()[0], hashlib.sha256(artifact.read_bytes()).hexdigest())
+            self.assertEqual(checksum.read_text().split()[1], artifact.name)
         self.assertEqual((self.root / "pkg-version").read_text(), "0.0.1")
         components = plistlib.loads((self.root / "components.plist").read_bytes())
         self.assertEqual(components[0]["RootRelativeBundlePath"], "Applications/vzctl.app")
         self.assertIs(components[0]["BundleIsRelocatable"], False)
+
+    def test_make_package_builds_native_by_default(self):
+        env = self.env.copy()
+        for key in ("PACKAGE_UI", "MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS"):
+            env.pop(key, None)
+        shutil.copy2(ROOT / "Makefile", self.project)
+        make = ["make", "-o", "release", "-o", "vendor", "package"]
+        for selection, native in (([], True), (["PACKAGE_UI="], True), (["PACKAGE_UI=tauri-compat"], False)):
+            with self.subTest(selection=selection):
+                result = subprocess.run([*make, "-n", *selection], cwd=self.project, env=env,
+                                        text=True, capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual("build-app.sh --production" in result.stdout, native, result.stdout)
+                self.assertEqual("run tauri:build" in result.stdout, not native, result.stdout)
+
+        # The fixture already contains both apps. Run the package recipe and inspect its selection.
+        self.executable(self.project / "scripts/sign-macos.sh", f"#!{sys.executable}\n{FAKE_TOOL}")
+        result = subprocess.run([*make, "-o", "package-ui"], cwd=self.project, env=env,
+                                text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        metadata = self.root / "captured-payload/usr/local/share/vzctl/VERSION.json"
+        self.assertEqual(json.loads(metadata.read_text())["package_ui"], "native")
+
+    def test_dmg_checker_rejects_swapped_app_and_pkg_and_detaches(self):
+        checker = self.project / "scripts/check-package-macos.sh"
+        shutil.copy2(ROOT / "scripts/check-package-macos.sh", checker)
+        self.executable(self.tools / "git", '#!/bin/sh\ncase "$*" in *"rev-parse HEAD") echo 0123456;; esac\n')
+        self.env.pop("PACKAGE_UI")
+        result = self.package(CAPTURE_IMAGE="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pkg, = (self.project / "dist").glob("*.pkg")
+        self.assertTrue(pkg.name.endswith("-native.pkg"), pkg)
+        scratch = self.root / "scratch"
+        scratch.mkdir()
+        env = dict(self.env, TMPDIR=str(scratch), APPLE_SIGNING_IDENTITY="",
+                   APPLE_INSTALLER_SIGNING_IDENTITY="")
+
+        def verify(passes):
+            result = subprocess.run([checker, pkg], env=env, text=True, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode == 0, passes, result.stdout + result.stderr)
+            self.assertEqual(list(scratch.iterdir()), [])
+            self.assertEqual(self.calls()[-1][:2], ["hdiutil", "detach"])
+
+        verify(True)
+        image = self.root / "image-contents"
+        # Matching bundle copies must still contain the original upstream notice.
+        bundle_copies = (self.project / "apps/vzctl-macos/.build/vzctl.app",
+                         self.root / "captured-payload/Applications/vzctl.app", image / "vzctl.app")
+        filename = pathlib.Path("Contents/Resources/LibYAML-LICENSE.txt")
+        original = (bundle_copies[0] / filename).read_bytes()
+        for bundle in bundle_copies:
+            (bundle / filename).write_text("Yams license only")
+        inspection = subprocess.run([checker, pkg], env=env, text=True, capture_output=True, timeout=30)
+        self.assertNotEqual(inspection.returncode, 0)
+        self.assertIn("missing or incorrect LibYAML-LICENSE.txt", inspection.stderr)
+        self.assertEqual(list(scratch.iterdir()), [])
+        for bundle in bundle_copies:
+            (bundle / filename).write_bytes(original)
+
+        embedded = image / "Install vzctl.pkg"
+        # A different envelope with the same installation contents is valid.
+        embedded.write_bytes(pkg.read_bytes() + b":ticket")
+        verify(True)
+        embedded.write_bytes(b"other package")
+        verify(False)
+        embedded.write_bytes(pkg.read_bytes())
+        shutil.rmtree(image / "vzctl.app")
+        fallback = self.project / "apps/vzctl-ui/src-tauri/target/release/bundle/macos/vzctl.app"
+        shutil.copytree(fallback, image / "vzctl.app")
+        verify(False)
 
     def test_missing_dependency_and_mismatched_version_fail_before_packaging(self):
         binary = self.project / "target/release/vzctl-mcp"
@@ -223,6 +469,188 @@ class PackagingTests(unittest.TestCase):
         self.assertIn("does not match source version", result.stderr)
         (self.project / "daemon/Sources/VzDaemonKit/Types.swift").write_text('static let version = "0.0.2"')
         self.assertIn("version mismatch", self.package().stderr)
+
+    def check_release_packages(self, primary, variants):
+        project = self.project.resolve()
+        for tool in [self.tools / "make", project / "scripts/sign-macos.sh",
+                     project / "scripts/check-package-macos.sh"]:
+            self.executable(tool, f"#!{sys.executable}\n{FAKE_TOOL}")
+        env = dict(self.env, RELEASE_TAG="v0.0.1", APPLE_SIGNING_IDENTITY="", APPLE_INSTALLER_SIGNING_IDENTITY="")
+        if primary is None:
+            del env["PACKAGE_UI"]
+        else:
+            env["PACKAGE_UI"] = primary
+        for stage in ["build-apps", "notarize-apps", "package"]:
+            result = subprocess.run([project / "scripts/package-release-macos.sh", stage],
+                                    env=env, text=True, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        builds, apps, checks = [], [], []
+        expected_assets = set()
+        dist = project / "dist"
+        machine = os.uname().machine
+        arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(machine, machine)
+        for variant in variants:
+            native = variant == "native"
+            executable = "vzctl-macos" if native else "vzctl-ui"
+            bundle = "apps/vzctl-macos/.build" if native else "apps/vzctl-ui/src-tauri/target/release/bundle/macos"
+            app = str(project / bundle / "vzctl.app")
+            builds.extend([["make", variant, "package-ui"], ["sign-macos.sh", variant, "verify", app]])
+            apps.append(app)
+            suffix = "" if variant == "tauri" else "-" + variant
+            name = f"vzctl-v0.0.1-darwin-{arch}{suffix}"
+            checks.append(["check-package-macos.sh", variant, str(dist / (name + ".pkg"))])
+            payload = self.root / f"{variant}-captured-payload"
+            metadata = json.loads((payload / "usr/local/share/vzctl/VERSION.json").read_text())
+            self.assertEqual(metadata["tag"], "v0.0.1")
+            self.assertEqual(metadata["package_ui"], variant)
+            self.assertEqual(metadata["app_identifier"], "dev.vzctl.ui")
+            self.assertEqual(metadata["app_executable"], executable)
+            self.assertTrue((payload / "Applications/vzctl.app/Contents/MacOS" / executable).is_file())
+            notices = (dist / "native" if native else dist) / "THIRD_PARTY_LICENSES"
+            self.assertEqual((payload / "usr/local/share/vzctl/THIRD_PARTY_LICENSES").read_bytes(),
+                             notices.read_bytes())
+            for ext in [".tar.gz", ".pkg", ".dmg"]:
+                asset = name + ext
+                digest = hashlib.sha256((dist / asset).read_bytes()).hexdigest()
+                self.assertEqual((dist / (asset + ".sha256")).read_text().split(), [digest, asset])
+                expected_assets.update([asset, asset + ".sha256"])
+        self.assertEqual({p.name for p in dist.iterdir() if p.suffix in {".gz", ".pkg", ".dmg", ".sha256"}},
+                         expected_assets)
+        self.assertEqual(self.calls(), builds + [["sign-macos.sh", variants[0], "notarize", *apps]] + checks)
+
+    def test_default_release_builds_native_and_compatibility_assets(self):
+        self.check_release_packages(None, ["native", "tauri-compat"])
+
+    def test_tauri_release_keeps_original_assets(self):
+        self.check_release_packages("tauri", ["tauri"])
+
+    def test_native_release_builds_and_checks_both_variants(self):
+        self.check_release_packages("native", ["native", "tauri-compat"])
+
+    def build_assessment_fixtures(self, **profile):
+        checker = self.project / "scripts/check-package-macos.sh"
+        shutil.copy2(ROOT / "scripts/check-package-macos.sh", checker)
+        self.executable(self.tools / "git", '#!/bin/sh\ncase "$*" in *"rev-parse HEAD") echo 0123456;; esac\n')
+        (self.root / "scratch").mkdir()
+        self.env.update(TMPDIR=str(self.root / "scratch"), CAPTURE_IMAGE="1", CAPTURE_VARIANTS="1",
+                        GITHUB_OUTPUT=str(self.root / "outputs"), **profile)
+        result = self.release_stage("build-packages")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def release_stage(self, *args, **env):
+        return subprocess.run([self.project / "scripts/package-release-macos.sh", *args],
+                              env=dict(self.env, **env), text=True, capture_output=True, timeout=30)
+
+    def test_gatekeeper_checks_final_artifacts_and_propagates_each_denial(self):
+        self.build_assessment_fixtures(PACKAGE_UI="native", APPLE_SIGNING_IDENTITY="Fixture App",
+                                       APPLE_INSTALLER_SIGNING_IDENTITY="Fixture Installer")
+        result = self.release_stage("assess", "true", "true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        outputs = self.root / "outputs"
+        self.assertEqual(outputs.read_text().splitlines(), [
+            "app_signing=developer-id", "installer_signing=developer-id", "gatekeeper=accepted"])
+        self.assertIn(["spctl", "--status"], self.calls())
+        assessments = [c for c in self.calls() if c[0] in ("spctl", "syspolicy_check") and c[1] != "--status"]
+        self.assertEqual([c[1] for c in assessments], ["native"] * 5 + ["tauri-compat"] * 5)
+        for variant in ["native", "tauri-compat"]:
+            pkg = next((self.project / "dist").glob(f"*-{variant}.pkg"))
+            expected = [
+                (["spctl", "--assess", "--type", "install", "-vvv"], f"/dist/{pkg.name}"),
+                (["spctl", "--assess", "--type", "open", "--context", "context:primary-signature", "-vvv"],
+                 f"/dist/{pkg.stem}.dmg"),
+                (["syspolicy_check", "distribution"], "/pkg/Payload/Applications/vzctl.app"),
+                (["syspolicy_check", "distribution"], "/image/vzctl.app"),
+                (["spctl", "--assess", "--type", "install", "-vvv"], "/image/Install vzctl.pkg"),
+            ]
+            for call, (command, path) in zip([c for c in assessments if c[1] == variant], expected):
+                self.assertEqual([call[0], *call[2:-1]], command)
+                self.assertTrue(call[-1].endswith(path), call)
+
+        outputs.unlink()
+        result = self.release_stage("assess", "true", "true", GATEKEEPER_STATUS="assessments disabled")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(outputs.exists())
+        for path in ["-tauri-compat.pkg", "-tauri-compat.dmg", "/pkg/Payload/Applications/vzctl.app",
+                     "/image/vzctl.app", "/image/Install vzctl.pkg"]:
+            with self.subTest(path=path):
+                result = self.release_stage("assess", "true", "true", REJECT_VARIANT="tauri-compat", REJECT_PATH=path)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(outputs.exists())
+                self.assertEqual(list((self.root / "scratch").iterdir()), [])
+
+    def check_unsigned_installer(self, app_identity, app_ticket, expected):
+        self.build_assessment_fixtures(APPLE_SIGNING_IDENTITY=app_identity)
+        self.assertFalse((self.root / "pkg-sign").exists())
+        result = self.release_stage("assess", app_ticket, "false")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "outputs").read_text().splitlines(), [
+            f"app_signing={expected}", "installer_signing=unsigned", "gatekeeper=not assessed"])
+        self.assertFalse(any(c[0] in ("spctl", "syspolicy_check") for c in self.calls()))
+
+    def test_adhoc_release_reports_gatekeeper_not_assessed(self):
+        self.check_unsigned_installer("", "false", "adhoc")
+
+    def test_app_only_signature_reports_unsigned_installer(self):
+        self.check_unsigned_installer("Fixture App", "true", "developer-id")
+
+    def test_signed_release_without_tickets_checks_installer_signature(self):
+        self.build_assessment_fixtures(APPLE_SIGNING_IDENTITY="Fixture App",
+                                       APPLE_INSTALLER_SIGNING_IDENTITY="Fixture Installer")
+        result = self.release_stage("assess", "false", "false")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("gatekeeper=not assessed", (self.root / "outputs").read_text())
+        self.assertFalse(any(c[0] in ("spctl", "syspolicy_check") for c in self.calls()))
+        result = self.release_stage("assess", "false", "false", INSTALLER_CERTIFICATE="Other: Fixture")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("lacks a Developer ID Installer signature", result.stderr)
+        self.assertNotEqual(self.release_stage("assess", "", "").returncode, 0)
+
+    def test_invalid_package_selection_fails(self):
+        self.assertIn("invalid PACKAGE_UI", self.package(PACKAGE_UI="typo").stderr)
+        result = subprocess.run([self.project / "scripts/package-release-macos.sh", "build-apps"],
+                                env=dict(self.env, PACKAGE_UI="tauri-compat"), text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Unsupported primary", result.stderr)
+
+    def test_native_rejects_beta_id_stale_build_and_missing_notices(self):
+        contents = self.project / "apps/vzctl-macos/.build/vzctl.app/Contents"
+        plist = contents / "Info.plist"
+        for key, wrong in [("CFBundleIdentifier", "dev.vzctl.ui.native-beta"),
+                           ("CFBundleVersion", "1"), ("CFBundleExecutable", "vzctl-ui")]:
+            info = plistlib.loads(plist.read_bytes())
+            plist.write_bytes(plistlib.dumps(dict(info, **{key: wrong})))
+            self.assertNotEqual(self.package(PACKAGE_UI="native").returncode, 0, key)
+            plist.write_bytes(plistlib.dumps(info))
+        for notice in [contents / "Resources/THIRD_PARTY_LICENSES", self.project / "dist/native/THIRD_PARTY_LICENSES"]:
+            notice.write_text("missing Yams\n")
+        self.assertIn("missing Yams", self.package(PACKAGE_UI="native").stderr)
+
+    def test_native_requires_libyaml_notice_and_original_license(self):
+        resources = self.project / "apps/vzctl-macos/.build/vzctl.app/Contents/Resources"
+        bundled = resources / "LibYAML-LICENSE.txt"
+        aggregate = resources / "THIRD_PARTY_LICENSES"
+        complete = aggregate.read_text()
+        license_text = bundled.read_text()
+        for missing, contents in [
+            ("missing LibYAML notice", complete.replace(LIBYAML_NOTICE, "")),
+            ("missing LibYAML license text", complete.replace(license_text, "")),
+        ]:
+            with self.subTest(missing=missing):
+                aggregate.write_text(contents)
+                (self.project / "dist/native/THIRD_PARTY_LICENSES").write_text(contents)
+                result = self.package(PACKAGE_UI="native")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(missing, result.stderr)
+        aggregate.write_text(complete)
+        (self.project / "dist/native/THIRD_PARTY_LICENSES").write_text(complete)
+        bundled.write_text("Yams license only")
+        for present in (True, False):
+            with self.subTest(bundled_license_present=present):
+                if not present:
+                    bundled.unlink()
+                result = self.package(PACKAGE_UI="native")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("missing or incorrect LibYAML-LICENSE.txt", result.stderr)
 
     def test_prerelease_tag_uses_numeric_pkg_version_and_qemu_must_be_relocatable(self):
         self.populate("0.1.2-alpha.3")
@@ -300,6 +728,8 @@ class PackagingTests(unittest.TestCase):
         for name in ["caddy", "dex", "qemu-img"]:
             self.executable(self.root / f"payload/libexec/{name}/{name}", "#!/bin/sh\nexit 0\n")
         (self.root / "payload/vzctl.app").mkdir()
+        old = self.root / "home with spaces/Applications/vzctl.app/Contents/MacOS"
+        self.executable(old / "previous-client", "#!/bin/sh\n")
         (self.root / "loaded.json").write_text(json.dumps(["com.vzctl.supervisor", "com.vzctl.edge", "com.vzctl.net"]))
         return directory
 
@@ -331,6 +761,7 @@ class PackagingTests(unittest.TestCase):
         plist = self.root / "home with spaces/Library/LaunchAgents/com.vzctl.net.plist"
         self.assertIn("/opt/homebrew/bin", plistlib.loads(plist.read_bytes())["EnvironmentVariables"]["PATH"])
         self.assertTrue((self.root / "home with spaces/Library/Application Support/vzctl/bin/caddy").is_file())
+        self.assertFalse((self.root / "home with spaces/Applications/vzctl.app/Contents/MacOS/previous-client").exists())
 
     def test_stop_and_start_failures_are_not_reported_as_success(self):
         hooks = self.install_hooks()

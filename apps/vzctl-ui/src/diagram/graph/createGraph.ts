@@ -1,3 +1,4 @@
+import { diagramColors } from "@/diagram/graph/colors";
 import {
   Graph,
   Selection,
@@ -121,7 +122,7 @@ export function createTopologyGraph(options: CreateGraphOptions): GraphBundle {
         return graph.createEdge({
           shape: SHAPE_EDGE,
           attrs: {
-            line: { stroke: "#0f6a5a", strokeDasharray: "6 4" },
+            line: { stroke: diagramColors.accent, strokeDasharray: "6 4" },
           },
         });
       },
@@ -163,11 +164,11 @@ export function createTopologyGraph(options: CreateGraphOptions): GraphBundle {
     highlighting: {
       magnetAvailable: {
         name: "stroke",
-        args: { attrs: { fill: "#fff", stroke: "#0f6a5a" } },
+        args: { attrs: { fill: "#fff", stroke: diagramColors.accent } },
       },
       magnetAdsorbed: {
         name: "stroke",
-        args: { attrs: { fill: "#0f6a5a", stroke: "#0f6a5a" } },
+        args: { attrs: { fill: diagramColors.accent, stroke: diagramColors.accent } },
       },
     },
   });

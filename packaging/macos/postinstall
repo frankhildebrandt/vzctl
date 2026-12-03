@@ -30,7 +30,7 @@ done
 user_run mkdir -p "$launch_agents_dir" "$log_dir" "$user_apps" "$state_dir/bin" "$state_dir/libexec"
 user_run chmod 700 "$log_dir" "$state_dir"
 
-user_run ditto /Applications/vzctl.app "$user_apps/vzctl.app"
+replace_app_bundle /Applications/vzctl.app "$user_apps" user_run
 user_run install -m 0755 "$libexec/caddy/caddy" "$state_dir/bin/caddy"
 user_run install -m 0755 "$libexec/dex/dex" "$state_dir/bin/dex"
 user_run install -m 0755 "$bindir/vzctl-oidc-simple" "$state_dir/bin/vzctl-oidc-simple"

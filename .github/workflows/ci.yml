@@ -93,6 +93,12 @@ jobs:
           LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
         run: make test-daemon
 
+      - name: Native macOS app and supervisor client tests
+        timeout-minutes: 5
+        env:
+          SWIFT_FLAGS: "-Xswiftc -warnings-as-errors"
+        run: make test-native
+
       - name: Remaining CI contracts, builds and UI
         timeout-minutes: 20
         env:
@@ -102,6 +108,16 @@ jobs:
 
       - name: UI lint
         run: npm --prefix apps/vzctl-ui run lint
+
+      - name: Build signed native beta with local WebKit assets
+        timeout-minutes: 5
+        run: apps/vzctl-macos/build-app.sh
+
+      - name: Switch appearance in the bundled editor and terminal
+        timeout-minutes: 3
+        env:
+          VZCTL_NATIVE_TEST_RESOURCES: ${{ github.workspace }}/apps/vzctl-macos/.build/vzctl Native Beta.app/Contents/Resources
+        run: swift test --package-path apps/vzctl-macos --filter BundledAppearanceTests -Xswiftc -warnings-as-errors
 
       - name: Tauri clippy and tests
         timeout-minutes: 15
