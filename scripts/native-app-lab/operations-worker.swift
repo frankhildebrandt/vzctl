@@ -1,4 +1,4 @@
-// M3 fixture for the M0 sandbox. Only journal RPCs reach the isolated supervisor.
+// The journal fixture interrupts Apply. The lifecycle fixture simulates only Up.
 import Darwin
 import Foundation
 
@@ -21,6 +21,13 @@ struct OperationsWorker {
     private static func emit(_ json: [String: Any]) {
         let data = try! JSONSerialization.data(withJSONObject: json)
         FileHandle.standardOutput.write(data + Data([10]))
+    }
+
+    private static func append(_ line: Data, to audit: URL) throws {
+        let fd = open(audit.path, O_WRONLY | O_APPEND | O_CREAT, 0o600)
+        guard fd >= 0 else { throw FixtureFailure("cannot open " + audit.lastPathComponent) }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        try file.write(contentsOf: line + Data([10]))
     }
 
     private static func rpc(_ state: URL, _ method: String, _ params: [String: Any]) throws -> [String: Any] {
@@ -58,6 +65,11 @@ struct OperationsWorker {
               URL(fileURLWithPath: marker.trimmingCharacters(in: .newlines)).resolvingSymlinksInPath().path == lab.path else {
             throw FixtureFailure("expected private M0 state")
         }
+        let cli = lab.appendingPathComponent("lifecycle-cli")
+        if FileManager.default.isExecutableFile(atPath: cli.path) {
+            try lifecycle(args, state: state, lab: URL(fileURLWithPath: marker.trimmingCharacters(in: .newlines)), cli: cli)
+            return
+        }
         let checkpoint = lab.appendingPathComponent("release-worker")
         let released = FileManager.default.fileExists(atPath: checkpoint.path)
         let stackID = "edge-dmz:lab"
@@ -77,11 +89,7 @@ struct OperationsWorker {
                 throw FixtureFailure("unexpected fixture target")
             }
             let mode = args.contains("--resume") ? "resume" : args.contains("--abort") ? "abort" : "apply"
-            let audit = lab.appendingPathComponent("calls")
-            let fd = open(audit.path, O_WRONLY | O_APPEND | O_CREAT, 0o600)
-            guard fd >= 0 else { throw FixtureFailure("missing audit file") }
-            let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-            try file.write(contentsOf: Data((mode + "\n").utf8))
+            try append(Data(mode.utf8), to: lab.appendingPathComponent("calls"))
             let holder = "lab:\(getpid())"
             var params: [String: Any] = ["stack_id": stackID, "holder": holder]
             if mode == "abort" {
@@ -108,5 +116,36 @@ struct OperationsWorker {
             throw FixtureFailure("unexpected mutation: " + args.joined(separator: " "))
         default: emit([:])
         }
+    }
+
+    private static func lifecycle(_ args: [String], state: URL, lab: URL, cli: URL) throws {
+        let project = lab.appendingPathComponent("project/cycle")
+        if let action = args.first, ["up", "down", "apply"].contains(action) {
+            // Record argv as received, including rejected requests and duplicates.
+            try append(JSONEncoder().encode(args), to: lab.appendingPathComponent("lifecycle-argv.jsonl"))
+            let common = [action, "-C", project.path, "--format", "json", "--progress", "plain"]
+            guard (action == "up" || action == "down") && (args == common || (action == "down" && args == common + ["--purge"])) else {
+                throw FixtureFailure("unexpected lifecycle arguments: " + args.description)
+            }
+            if action == "up" {
+                // The driver owns this sleep process and checks its actual exit signal.
+                let pidText = try String(contentsOf: lab.appendingPathComponent("stand-in.pid"), encoding: .utf8)
+                guard let pid = Int32(pidText), pid > 1, kill(pid, 0) == 0 else { throw FixtureFailure("missing stand-in") }
+                let bundle = state.appendingPathComponent("vms/cycle/web")
+                let result = try rpc(state, "helper.hello", ["vm_id": "cycle/web", "pid": pid, "bundle": bundle.path, "state": "running"])
+                guard result["ok"] as? Bool == true else { throw FixtureFailure("helper registration rejected") }
+                emit(["status": "ok", "summary": ["message": "Simulated guest start"]])
+                return
+            }
+        } else {
+            let readCommands = [["stack", "status"], ["vm", "list"], ["diff"], ["dns", "status"], ["oidc", "status"], ["certs", "fingerprint"]]
+            guard readCommands.contains(where: { args.starts(with: $0) }) else { emit([:]); return }
+        }
+        let worker = Process()
+        worker.executableURL = cli
+        worker.arguments = args
+        try worker.run()
+        worker.waitUntilExit()
+        exit(worker.terminationStatus)
     }
 }

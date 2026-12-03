@@ -85,6 +85,9 @@ func launch(_ url: URL, state: String, language: String?) async throws -> (NSRun
     configuration.arguments = ["-ApplePersistenceIgnoreState", "YES", "-NSQuitAlwaysKeepsWindows", "NO"]
     if let language {
         configuration.arguments += ["-AppleLanguages", "(\(language))", "-AppleLocale", language == "de" ? "de_DE" : "en_US"]
+        // NativePreferences reads this dictionary before consulting the system language.
+        // The argument domain applies only to this test process.
+        configuration.arguments += ["-vzctl.ui.settings.v1", "{ locale = \(language == "de" ? "deDE" : "enUS"); }"]
     }
     configuration.environment = [
         "VZCTL_STATE_DIR": state,
@@ -123,6 +126,36 @@ func latestServerIndex(lab: URL) throws -> Int {
 
 struct WindowUI {
     let root: AXUIElement
+
+    func hasLabel(_ node: AXUIElement, _ label: String) -> Bool {
+        [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute].contains { read(node, $0) as? String == label }
+    }
+
+    func confirmationSheet(title: String, runLabel: String) throws -> WindowUI {
+        let panel = try waitFor(title) {
+            guard let window = read(root, kAXFocusedWindowAttribute) as! AXUIElement? else { return nil }
+            let sheet = (read(window, "AXSheets") as? [AXUIElement])?.last ?? window
+            return find(in: sheet, where: { hasLabel($0, title) }) != nil ? sheet : nil
+        }
+        let sheet = WindowUI(root: panel)
+        guard hasLabel(try sheet.control("stack.confirm.run"), runLabel) else { throw Failure("Wrong action for " + title) }
+        return sheet
+    }
+
+    func expectStackPhase(_ phase: String) throws {
+        let expected = "Stack · " + phase
+        var observed = "stack.phase missing"
+        do {
+            _ = try waitFor(expected) {
+                find(in: root) { node in
+                    guard read(node, kAXIdentifierAttribute) as? String == "stack.phase" else { return false }
+                    let labels = [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute].compactMap { read(node, $0) as? String }
+                    observed = labels.joined(separator: " / ")
+                    return labels.contains(expected)
+                }
+            }
+        } catch { throw Failure("Expected visible phase '\(expected)', observed '\(observed)'") }
+    }
 
     func control(_ identifier: String, seconds: Double = 20) throws -> AXUIElement {
         try waitFor(identifier, seconds: seconds) {
@@ -287,6 +320,25 @@ func checkWindows(_ app: AXUIElement, instance: NSRunningApplication, first: Win
     print("windows,independent=2,after-switch=1/0,after-close=1/0,first-stream=live")
 }
 
+func checkJournalFixture(lab: URL) throws {
+    let data = try command(URL(fileURLWithPath: "/usr/bin/curl"), [
+        "-q", "--noproxy", "*", "--unix-socket", lab.appendingPathComponent("state/api.sock").path,
+        "--max-time", "10", "-fsS", "http://localhost/v1/stacks/edge-dmz/status",
+    ])
+    let status = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+    let sections = status?["sections"] as? [String: [String: Any]]
+    let stack = sections?["stack"]?["data"] as? [String: Any]
+    let items = stack?["items"] as? [[String: Any]]
+    let health = sections?["health"]?["data"] as? [String: Any]
+    let summary = health?["summary"] as? [String: Any]
+    guard stack?["project"] as? String == "edge-dmz", stack?["phase"] as? String == "down",
+          items?.count == 1, items?.first?["id"] as? String == "edge-dmz/fixture",
+          items?.first?["state"] as? String == "stopped", summary?["checks"] as? String == "skipped" else {
+        throw Failure("Unexpected initial journal fixture: " + String(decoding: data, as: UTF8.self))
+    }
+    print("operations REST edge-dmz phase=down VM=fixture/stopped guest-checks=skipped")
+}
+
 /// Drive only the new instance launched with the marked M0 state.
 func checkOperations(_ ui: WindowUI, lab: URL) throws {
     func visible(_ text: String) throws {
@@ -315,21 +367,11 @@ func checkOperations(_ ui: WindowUI, lab: URL) throws {
     }
     func cancelStackAction(_ control: String, title: String, explanation: String, runLabel: String) throws {
         try pressEnabled(control)
-        func hasLabel(_ node: AXUIElement, _ label: String) -> Bool {
-            [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute].contains { read(node, $0) as? String == label }
-        }
-        let panel = try waitFor(title) {
-            guard let window = read(ui.root, kAXFocusedWindowAttribute) as! AXUIElement? else { return nil }
-            let sheet = (read(window, "AXSheets") as? [AXUIElement])?.last ?? window
-            guard find(in: sheet, where: { hasLabel($0, title) }) != nil,
-                  find(in: sheet, where: { hasLabel($0, explanation) }) != nil else { return nil }
-            return sheet
-        }
-        let sheet = WindowUI(root: panel)
-        guard hasLabel(try sheet.control("stack.confirm.run"), runLabel) else { throw Failure("Wrong action for " + title) }
+        let sheet = try ui.confirmationSheet(title: title, runLabel: runLabel)
+        _ = try waitFor(explanation) { find(in: sheet.root) { ui.hasLabel($0, explanation) } }
         try sheet.press("stack.confirm.cancel")
         _ = try waitFor("dismiss " + title) {
-            find(in: ui.root, where: { hasLabel($0, title) }) == nil ? ui.root : nil
+            find(in: ui.root, where: { ui.hasLabel($0, title) }) == nil ? ui.root : nil
         }
         guard !FileManager.default.fileExists(atPath: lab.appendingPathComponent("unexpected-call").path),
               !FileManager.default.fileExists(atPath: lab.appendingPathComponent("calls").path) else {
@@ -348,7 +390,7 @@ func checkOperations(_ ui: WindowUI, lab: URL) throws {
     try ui.press(project)
     _ = try ui.control("stack.ingress.web.svc.edge-dmz.vz.test")
     _ = try ui.control("stack.ingress.web.localhost")
-    try visible("Gestoppt")
+    try ui.expectStackPhase("Gestoppt")
     try visible("Gastprüfungen pausiert")
     try ui.press("stack.plan")
     try visible("1 Änderung")
@@ -714,6 +756,8 @@ func run(app: URL, lab: URL, tool: URL, mode: String, number: Int, language: Str
     switch mode {
     case "operations":
         try checkOperations(WindowUI(root: target), lab: lab)
+    case "lifecycle":
+        try checkLifecycle(WindowUI(root: target), lab: lab)
     case "logs":
         guard let language else { throw Failure("Missing smoke-test language") }
         try checkLogBrowser(target, ui: ui, lab: lab, language: language)
@@ -754,12 +798,20 @@ func run(app: URL, lab: URL, tool: URL, mode: String, number: Int, language: Str
 
 func runMeasurements() async throws {
     let args = CommandLine.arguments
-    guard args.count == 5 else { throw Failure("usage: measure APP LAB LAB.SH {runs|operations|management|units|logs|recovery|windows}") }
+    guard args.count == 5 else { throw Failure("usage: measure APP LAB LAB.SH {runs|operations|lifecycle|management|units|logs|recovery|windows}") }
     let app = URL(fileURLWithPath: args[1]).standardizedFileURL
     let lab = URL(fileURLWithPath: args[2]).standardizedFileURL
     let marker = try String(contentsOf: lab.appendingPathComponent(".vzctl-native-app-lab"), encoding: .utf8)
-    guard marker.trimmingCharacters(in: .whitespacesAndNewlines) == lab.path,
-          Bundle(url: app)?.bundleIdentifier == "dev.vzctl.ui.native-beta",
+    guard marker.trimmingCharacters(in: .whitespacesAndNewlines) == lab.path else { throw Failure("Expected private lab") }
+    if args[4] == "operations" {
+        try checkJournalFixture(lab: lab)
+        if args[1] == "--probe" { return }
+    }
+    if args[1] == "--probe", args[4] == "lifecycle" {
+        try checkLifecycle(nil, lab: lab)
+        return
+    }
+    guard Bundle(url: app)?.bundleIdentifier == "dev.vzctl.ui.native-beta",
           AXIsProcessTrusted() else { throw Failure("Expected private lab, native beta and Accessibility permission") }
     let count = Int(args[4]) ?? 1
     let tool = URL(fileURLWithPath: args[3])
@@ -770,7 +822,7 @@ func runMeasurements() async throws {
         return
     }
     for n in 1...count {
-        try await run(app: app, lab: lab, tool: tool, mode: args[4], number: n, language: args[4] == "units" ? "de" : nil)
+        try await run(app: app, lab: lab, tool: tool, mode: args[4], number: n, language: ["units", "operations", "lifecycle"].contains(args[4]) ? "de" : nil)
     }
 }
 

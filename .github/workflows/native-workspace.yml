@@ -7,6 +7,9 @@ on:
       - 'apps/vzctl-macos/**'
       - 'apps/vzctl-ui/src/native-embeds/**'
       - 'daemon/Sources/VzSupervisor/**'
+      - 'crates/vzctl/src/reconciler.rs'
+      - 'crates/vzctl/src/reconciler/**'
+      - 'crates/vzctl/src/vm/lifecycle.rs'
       - 'scripts/native-app-lab/**'
   workflow_dispatch:
 
@@ -63,6 +66,11 @@ jobs:
           swiftc -warnings-as-errors scripts/native-app-lab/owned-app.swift scripts/native-app-lab/check-debug-topology.swift -o "$RUNNER_TEMP/check-debug-topology"
           "$RUNNER_TEMP/check-debug-topology" --probe
 
+      - name: Check stack jobs, stop signals and retained files over the private socket
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 4
+        run: scripts/native-app-lab/measure-native.sh --probe lifecycle
+
       - name: Dashboard, project navigation and ingress browser
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 7
@@ -74,6 +82,11 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 5
         run: scripts/native-app-lab/measure-native.sh "$APP" operations
+
+      - name: Confirm Up, Down, Up and Purge across two isolated projects
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: scripts/native-app-lab/measure-native.sh "$APP" lifecycle
 
       - name: Guest service filter and stop confirmation
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
