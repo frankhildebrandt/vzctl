@@ -92,11 +92,38 @@ jobs:
           openssl_prefix="$(brew --prefix openssl@3)"
           printf 'VZCTL_TEST_OPENSSL=%s/bin/openssl\n' "${openssl_prefix}" >> "$GITHUB_ENV"
 
-      - name: CI gates
+      - name: Rust formatting and tests
+        timeout-minutes: 15
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: make fmt-check test-cli
+
+      - name: Swift and daemon script tests
+        timeout-minutes: 8
         env:
           RUSTFLAGS: "-D warnings"
           SWIFT_FLAGS: "-Xswiftc -warnings-as-errors"
-        run: make ci lint
+          LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
+        run: make test-daemon
+
+      - name: Native macOS app and supervisor client tests
+        timeout-minutes: 8
+        env:
+          SWIFT_FLAGS: "-Xswiftc -warnings-as-errors"
+        run: make test-native
+
+      - name: Remaining CI contracts, builds and UI
+        timeout-minutes: 25
+        env:
+          RUSTFLAGS: "-D warnings"
+          SWIFT_FLAGS: "-Xswiftc -warnings-as-errors"
+        run: make test-agent test-packaging build validate ui-check
+
+      - name: Release lint gates
+        timeout-minutes: 15
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: make lint
 
       - name: Import signing certificates
         env:
