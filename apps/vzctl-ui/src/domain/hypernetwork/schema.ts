@@ -66,12 +66,16 @@ export const ContainerConfigSchema = z.object({
   user: z.string().optional(),
 }).strict();
 
-export const VmConfigSchema = z.preprocess((value) => {
+export const VmConfigSchema = z.preprocess((value, ctx) => {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return value;
   }
   const vm = value as Record<string, unknown>;
-  if (vm.disk !== undefined || vm.dataDisk === undefined) return value;
+  if (!Object.hasOwn(vm, "dataDisk")) return value;
+  if (Object.hasOwn(vm, "disk")) {
+    ctx.addIssue({ code: "custom", path: ["disk"], message: "schema.duplicateDisk" });
+    return z.NEVER;
+  }
   const { dataDisk, ...rest } = vm;
   return { ...rest, disk: dataDisk };
 }, z.object({

@@ -922,6 +922,7 @@ export const enUS: Record<MessageKey, string> = {
   "topo.applyDraft": "Apply the edited firewall rules first.",
   "yaml.invalidConfig": "Invalid hypernetwork.config.yaml: {details}",
   "schema.invalidName": "invalid name",
+  "schema.duplicateDisk": "use only one VM disk field, disk or dataDisk",
   "schema.probeUrlInvalid": "Probe URL must be HTTP(S) and must not contain credentials",
   "schema.invalidKubernetesName": "Invalid Kubernetes resource name",
   "schema.serviceNameMissing": "Service name missing",

@@ -4,6 +4,74 @@
 `scripts/package-macos.sh` erzeugt TAR, PKG und DMG samt SHA-256-Dateien unter
 `dist/`. Der Paketbau führt keine Installation aus.
 
+## Native Paketabnahme und Rückwechsel (#128/#129)
+
+| Auswahl für `make package` | App in PKG und DMG | Dateiende vor `.pkg`, `.dmg` und `.tar.gz` |
+|---|---|---|
+| Standard (`PACKAGE_UI=tauri`) | Tauri, Executable `vzctl-ui` | wie bisher, z. B. `-darwin-arm64` |
+| `PACKAGE_UI=native` | Swift/AppKit, Executable `vzctl-macos` | `-darwin-arm64-native` |
+| `PACKAGE_UI=tauri-compat` | Tauri-Rückfallversion, Executable `vzctl-ui` | `-darwin-arm64-tauri-compat` |
+
+Alle drei Pakete verwenden `/Applications/vzctl.app`, die App-ID
+`dev.vzctl.ui` und den Installer-Beleg `dev.vzctl.installer`.
+`VERSION.json` nennt die Variante, die App-ID und das Executable. Beide
+App-Versionsfelder entsprechen der vollständigen Produktversion.
+`apps/vzctl-macos/build-app.sh` ohne Option baut weiter das separate
+`vzctl Native Beta.app` für die parallele Bedienabnahme.
+
+Lokaler Bau und Inhaltsprüfung auf einem Mac mit den Release-Buildwerkzeugen:
+
+```sh
+export RELEASE_TAG=dev
+export PACKAGE_UI=native
+make package
+scripts/check-package-macos.sh dist/vzctl-dev-darwin-arm64-native.pkg
+export PACKAGE_UI=tauri-compat
+make package-ui
+scripts/sign-macos.sh verify "$(scripts/package-macos.sh --app-path)"
+scripts/package-macos.sh
+scripts/check-package-macos.sh dist/vzctl-dev-darwin-arm64-tauri-compat.pkg
+```
+
+Für einen schlüssellosen Bau die Apple-Signing-Variablen vorab entfernen.
+Bei Xcode 27 kann für den Tauri-Bau `CARGO_PROFILE_RELEASE_STRIP=none` nötig
+sein, wenn der Linker Cargo-Makros mit `mis-aligned LINKEDIT string pool`
+erzeugt. Die Prüfung entpackt das PKG und vergleicht Installerhooks, App,
+TAR- und PKG-Inhalt. Sie hängt das DMG schreibgeschützt ein und vergleicht
+die enthaltene App, das Installationspaket und die Lizenzdateien mit dem
+Build derselben Variante. Bei separat angeheftetem Notarticket vergleicht
+sie die archivierten PKG-Inhalte. Signaturen, Paketmetadaten und SHA-256
+werden ebenfalls geprüft.
+
+Der Workflow `macOS package acceptance` baut beide Varianten aus einem
+frischen Checkout auf einem GitHub-gehosteten macOS-26-Runner mit gepinntem
+QEMU-Quellbuild. Er läuft für Paketänderungen im Integrations-PR und per
+`workflow_dispatch`. Auf diesem Wegwerf-Runner startet er die App vom
+schreibgeschützten DMG, installiert das native PKG, wechselt auf das
+Tauri-Kompatibilitäts-PKG derselben Version und aktualisiert wieder auf nativ.
+Nach jedem Schritt prüft er beide App-Kopien, CLI, Supervisor, LaunchAgents
+und ein erhaltenes Beispielprojekt. Die Artefakte, Prüfsummen und Protokolle
+liegen sieben Tage am Actions-Lauf. Die lokalen Befehle oben installieren nichts.
+
+Zwei weitere frische Runner beginnen mit den veröffentlichten Tauri-Paketen
+`v0.2.0-alpha3` und `v0.3.0-alpha4`. Der Workflow prüft die SHA-256-Summe
+jedes Installers vor dem Start. Der historische Supervisor registriert zwei
+Projekte aus dem zugehörigen Quellstand. Nach Installation des nativen
+Kandidaten, Rückwechsel zu Tauri und erneuter nativer Installation liest die
+Prüfung die ursprünglichen IDs, Namen, Pfade und Öffnungszeitpunkte wieder aus.
+YAML und Diagramm werden je Projekt auf der Platte und über die REST-API
+bytegenau mit dem Ausgangszustand verglichen. Jeder Lauf liefert ein eigenes
+Installationsprotokoll. Damit sind der Versionssprung ab alpha3 und der Wechsel
+vom veröffentlichten alpha4 zum aktuellen Build derselben Version unterscheidbar.
+
+Für den Rückwechsel die App beenden und das `-tauri-compat.pkg` derselben
+Version installieren. Beide Varianten verwenden die regulären Installerhooks.
+Developer ID, Gatekeeper und Notarisierung brauchen das Releaseprofil (#108).
+Die integrierte Bedienabnahme und das Beta-GO bleiben in #128, die Umstellung
+des Standards folgt in #129.
+
+## Paketinhalt
+
 Pflichtumfang: `vzctl`, `vzctl-mcp`, `vzctl-oidc-simple`, `vz-net`, `vz-edge`,
 `vz-supervisor`, `vz-helper`, `vz-dns-bind`, Caddy, Dex und ein relocatable
 qemu-img-Bundle. Vendor-Bundles enthalten Lizenz- und Versionsinformationen.
@@ -56,14 +124,30 @@ Live-Update-Abnahme erfolgt separat; diese Tests installieren nichts.
 
 Veröffentlicht wird ausschließlich durch `.github/workflows/release.yml`
 (Push eines `v*`-Tags oder `workflow_dispatch` mit vorhandenem Tag; der Workflow
-erzeugt keine Tags). Ablauf im Build-Job (`contents: read`, `id-token`/
-`attestations: write`): `make ci lint` → Signiermodus bestimmen → Zertifikate
-in einen temporären Keychain importieren → `make release` →
-`make third-party-licenses` → `make ui-build` → `QEMU_IMG_BUILD=source make
-vendor` → `sign-macos.sh vendor|verify` → App notarisieren → Paketbau →
-pkg/dmg notarisieren und stapeln → `make corresponding-source` →
-`SHA256SUMS` → `actions/attest-build-provenance`. Der Publish-Job hat als
-einziger `contents: write` und ist idempotent: fehlendes Release wird als Draft
+erzeugt keine Tags). Der Workflow verwendet heute `PACKAGE_UI: tauri` und
+liefert die drei bisherigen Paketnamen ohne UI-Suffix. Für den Wechsel in #129
+wird nach dem Beta-GO aus #128 dieser Wert auf `native` gesetzt. Dann enthält
+derselbe Release je ein TAR, PKG und DMG mit `-native` und `-tauri-compat`. Der Tag
+bestimmt für beide dieselbe Version.
+
+Der Build-Job hat `contents: read`, `id-token: write` und `attestations: write`.
+Nach `make ci lint` wählt er den Signiermodus und importiert vorhandene
+Zertifikate in einen temporären Schlüsselbund. Er baut und signiert CLI,
+Daemons und Vendor-Binaries einmal (`QEMU_IMG_BUILD=source`).
+Für jede UI baut er die App mit ihren eigenen
+Lizenzhinweisen, prüft den von `--app-path` gemeldeten Bundle-Pfad und
+notarisiert die Apps gemäß Releaseprofil vor dem Verpacken. Die Paketprüfung
+protokolliert je Variante den Inhalt und die Metadaten. Bei gesetzter
+Signieridentität prüft sie auch die Signatur des jeweiligen PKG oder DMG.
+Nach dem Stapling aller PKGs und DMGs aktualisiert er deren SHA-256-Dateien.
+Ein gemeinsames
+Quellarchiv deckt die gebündelten GPL-/LGPL-Komponenten ab. `SHA256SUMS`
+und die Provenienz-Attestierung umfassen alle Pakete und das Quellarchiv.
+Die schlüssellosen Pakettests und der macOS-Smoke decken Auswahl, Paketinhalte
+und Rückwechsel ab. Developer ID, Notartickets und Gatekeeper erfordern die
+Abnahme mit dem Releaseprofil aus #108.
+
+Der Publish-Job hat als einziger `contents: write`. Ein fehlendes Release wird als Draft
 angelegt (`--verify-tag`), Assets werden mit `--clobber` hochgeladen, danach
 veröffentlicht. Ein erneuter Lauf für denselben Tag ersetzt nur die Assets.
 Attestierungen brauchen ein öffentliches Repository oder GitHub Enterprise
@@ -101,7 +185,10 @@ erfasst (Online-Prüfung, kein Stapling für tar.gz möglich).
 `scripts/third-party-licenses.py` erzeugt `THIRD_PARTY_LICENSES` aus
 `cargo metadata --locked` (Workspace und Tauri, normale + Build-Abhängigkeiten
 für `aarch64-apple-darwin`), den npm-Produktionsabhängigkeiten der UI und den
-Go-Modulen des Guest-Agents. Es liegt im tar.gz, unter
+Go-Modulen des Guest-Agents. Die native Variante ergänzt den MIT-Lizenztext
+von Yams aus dem in `Package.resolved` gepinnten Checkout und lässt den
+Tauri-Crate-Baum aus. Die npm-Liste
+enthält X6, xterm.js und dessen Fit-Addon. Es liegt im tar.gz, unter
 `/usr/local/share/vzctl/`, im DMG und in `vzctl.app/Contents/Resources/`.
 `make check-third-party-licenses` (CI) bricht bei fehlenden Lizenzangaben oder
 Lizenzen außerhalb der Allowlist ab; `cargo deny` prüft dieselbe Allowlist

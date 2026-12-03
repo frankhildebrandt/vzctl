@@ -12,7 +12,7 @@ struct VzctlMacApp: App {
     @State private var session = SessionDiagnostics()
 
     var body: some Scene {
-        WindowGroup("vzctl Native Beta", id: "workspace") {
+        WindowGroup(Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "vzctl Native Beta", id: "workspace") {
             Group {
                 switch connection {
                 case .success(let host): ProjectWindow(host: host, quitDelegate: quitDelegate)

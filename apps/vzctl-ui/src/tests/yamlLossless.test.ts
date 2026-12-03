@@ -39,13 +39,30 @@ describe("lossless topology save", () => {
   });
 
   it("retains the original VM disk spelling, comments and implicit defaults", () => {
-    const source = scaffoldFiles({ name: "legacy" }).yaml.replace("vms: {}", "vms:\n    host:\n      from: ubuntu-base\n      dataDisk: 4G # operator\n      networks: [{ name: lan, ip: 10.80.0.10 }]");
+    const source = scaffoldFiles({ name: "legacy" }).yaml.replace("vms: {}", [
+      "vms:", "    host:", "      from: ubuntu-base", "      dataDisk: 4G # operator",
+      "      x-setting: retained # manual", "      networks: [{name: lan, ip: 10.80.0.10}]",
+    ].join("\n"));
     const env = parseEnvironmentYaml(source);
+    expect(serializeEnvironmentYaml(env, source)).toBe(source);
     const vm = Object.values(env.spec.vms)[0]!;
     vm.disk = "8G";
     const saved = serializeEnvironmentYaml(env, source);
     expect(saved).toContain("dataDisk: 8G # operator");
+    expect(saved).toContain("x-setting: retained # manual");
     expect(saved).not.toMatch(/^ +disk:/m);
+    expect(parseEnvironmentYaml(saved).spec.vms.host?.disk).toBe("8G");
+  });
+
+  it.each([
+    ["disk: 4G", "dataDisk: 4G"],
+    ["dataDisk: 8G", "disk: 4G"],
+  ])("rejects ambiguous VM disk fields (%s, %s)", (first, second) => {
+    const source = scaffoldFiles({ name: "legacy" }).yaml.replace("vms: {}", [
+      "vms:", "    host:", "      from: ubuntu-base", `      ${first}`, `      ${second}`,
+      "      networks: [{ name: lan, ip: 10.80.0.10 }]",
+    ].join("\n"));
+    expect(() => parseEnvironmentYaml(source)).toThrow(/spec\.vms\.host\.disk: .*disk.*dataDisk/);
   });
 
   it("keeps a renamed VM's hand-written fields on its original YAML node", () => {

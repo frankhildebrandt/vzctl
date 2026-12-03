@@ -137,6 +137,7 @@ function applyToSource(source: string, next: Record<string, unknown>): string | 
   } catch {
     return null;
   }
+  if (deepEqual(base, next)) return source;
   mergeInto(doc, [], base, next);
   return doc.toString({ lineWidth: 100 });
 }
@@ -161,7 +162,6 @@ function deepEqual(a: unknown, b: unknown): boolean {
 }
 
 function mergeInto(doc: Document, path: PathKey[], base: unknown, next: unknown): void {
-  if (deepEqual(base, next)) return;
   const node = path.length === 0 ? doc.contents : doc.getIn(path, true);
   if (isPlainObject(next) && isMap(node)) {
     const baseObject = isPlainObject(base) ? base : {};
@@ -185,7 +185,9 @@ function mergeInto(doc: Document, path: PathKey[], base: unknown, next: unknown)
     const baseArray = Array.isArray(base) ? base : [];
     const shared = Math.min(next.length, node.items.length);
     for (let index = 0; index < shared; index += 1) {
-      mergeInto(doc, [...path, index], baseArray[index], next[index]);
+      if (!deepEqual(baseArray[index], next[index])) {
+        mergeInto(doc, [...path, index], baseArray[index], next[index]);
+      }
     }
     for (let index = shared; index < next.length; index += 1) {
       node.add(doc.createNode(next[index]));
