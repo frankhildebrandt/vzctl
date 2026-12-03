@@ -78,6 +78,11 @@ jobs:
           VZCTL_LAB_OPEN_INGRESS: '1'
         run: scripts/native-app-lab/check-workspace.sh "$APP"
 
+      - name: Create, start, cancel and confirm stop, reopen and delete a standalone VM
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: scripts/native-app-lab/check-workspace.sh "$APP" standalone-vm
+
       - name: Stack actions and confirmation dialogs
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 5
