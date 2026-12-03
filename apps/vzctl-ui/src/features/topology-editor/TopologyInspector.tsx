@@ -7,7 +7,13 @@ import type { ValidationIssue } from "@/application/validation/topology";
 import { ActionRow, Button } from "@/components/ui";
 import { useT } from "@/lib/i18n";
 
-export function TopologyInspector() {
+type Props = {
+  confirmDelete: (items: string, perform: () => void) => void;
+  onPolicyDraft: (dirty: boolean) => void;
+  onNameDraft: (dirty: boolean) => void;
+};
+
+export function TopologyInspector({ confirmDelete, onPolicyDraft, onNameDraft }: Props) {
   const t = useT();
   const env = useEditorStore((s) => s.env);
   const selection = useEditorStore((s) => s.selection);
@@ -65,7 +71,7 @@ export function TopologyInspector() {
     return (
       <aside className="topology-inspector" aria-label={t("topo.inspector")}>
         <h3 className="topology-panel-title">{t("topo.vmTitle", { name })}</h3>
-        <NameField value={name} onCommit={(next) => renameVm(name, next)} />
+        <NameField onDraft={onNameDraft} value={name} onCommit={(next) => renameVm(name, next)} />
         <label className="topology-field">
           <span>{t("topo.field.cpus")}</span>
           <input
@@ -124,7 +130,7 @@ export function TopologyInspector() {
               <Button
                 tone="secondary"
                 disabled={vm.networks.length <= 1}
-                onClick={() => detachNic(name, nic.name)}
+                onClick={() => confirmDelete(`${name} → ${nic.name}`, () => detachNic(name, nic.name))}
               >
                 {t("topo.detach")}
               </Button>
@@ -169,7 +175,7 @@ export function TopologyInspector() {
     return (
       <aside className="topology-inspector" aria-label={t("topo.inspector")}>
         <h3 className="topology-panel-title">{t("topo.netTitle", { name })}</h3>
-        <NameField
+        <NameField onDraft={onNameDraft}
           value={name}
           onCommit={(next) => renameNetwork(name, next)}
         />
@@ -238,6 +244,7 @@ export function TopologyInspector() {
           </button>
         ) : (
           <PolicyRuleEditor
+            confirmDelete={confirmDelete} onDraft={onPolicyDraft}
             policyName={policy.name}
             networkName={name}
             networks={networkNames}
@@ -249,7 +256,7 @@ export function TopologyInspector() {
           networkName={name}
           env={env}
           onUpsert={upsertRoute}
-          onDelete={deleteRoute}
+          onDelete={(route) => confirmDelete(route, () => deleteRoute(route))}
         />
         <IssuesList
           issues={issuesForSelection}

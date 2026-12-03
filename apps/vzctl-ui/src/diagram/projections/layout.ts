@@ -22,9 +22,13 @@ function containerSizeForCount(count: number): { width: number; height: number }
   };
 }
 
+export function gatewayAbove(x: number, y: number, networkWidth: number) {
+  return { x: x + networkWidth / 2 - 50, y: y - 92, width: 100, height: 68 };
+}
+
 /** Explicit auto-layout — single-homed in containers, multi-homed below. */
-export function layoutByNetwork(env: Environment): DiagramState["nodes"] {
-  const nodes: DiagramState["nodes"] = {};
+export function layoutByNetwork(env: Environment, saved?: DiagramState["nodes"]): DiagramState["nodes"] {
+  const nodes = { ...saved };
   const netNames = Object.keys(env.spec.networks);
 
   const singleByNet = new Map<string, string[]>();
@@ -45,7 +49,7 @@ export function layoutByNetwork(env: Environment): DiagramState["nodes"] {
   netNames.forEach((netName) => {
     const vms = singleByNet.get(netName) ?? [];
     const size = containerSizeForCount(vms.length);
-    nodes[networkCellId(netName)] = {
+    const network = nodes[networkCellId(netName)] ??= {
       x: cursorX,
       y: 80,
       width: size.width,
@@ -55,22 +59,17 @@ export function layoutByNetwork(env: Environment): DiagramState["nodes"] {
       env.spec.networks[netName]?.natEgress !== false &&
       env.spec.networks[netName]?.backend !== "docker"
     ) {
-      nodes[`igw:${netName}`] = {
-        x: cursorX + size.width / 2 - 50,
-        y: -12,
-        width: 100,
-        height: 68,
-      };
+      nodes[`igw:${netName}`] ??= gatewayAbove(network.x, network.y, Math.max(network.width ?? 0, size.width));
     }
-    maxBottom = Math.max(maxBottom, 80 + size.height);
+    maxBottom = Math.max(maxBottom, network.y + Math.max(network.height ?? 0, size.height));
 
     const cols = Math.max(1, Math.min(3, vms.length || 1));
     vms.forEach((vmName, i) => {
       const col = i % cols;
       const row = Math.floor(i / cols);
-      nodes[vmCellId(vmName)] = {
-        x: cursorX + NET_PAD_X + col * (VM_W + VM_GAP),
-        y: 80 + NET_PAD_TOP + row * (VM_H + VM_GAP),
+      nodes[vmCellId(vmName)] ??= {
+        x: network.x + NET_PAD_X + col * (VM_W + VM_GAP),
+        y: network.y + NET_PAD_TOP + row * (VM_H + VM_GAP),
         width: VM_W,
         height: VM_H,
       };
@@ -83,7 +82,7 @@ export function layoutByNetwork(env: Environment): DiagramState["nodes"] {
   multiHomed.forEach((vmName, i) => {
     const col = i % cols;
     const row = Math.floor(i / cols);
-    nodes[vmCellId(vmName)] = {
+    nodes[vmCellId(vmName)] ??= {
       x: 60 + col * (VM_W + VM_GAP + 24),
       y: maxBottom + 48 + row * (VM_H + VM_GAP),
       width: VM_W,

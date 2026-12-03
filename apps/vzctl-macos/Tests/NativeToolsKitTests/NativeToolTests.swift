@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import SupervisorKit
 import Synchronization
 import Testing
 import WebKit
@@ -128,4 +129,24 @@ private struct BridgeTimedOut: Error {}
         guard ContinuousClock.now < deadline else { throw BridgeTimedOut() }
         try await Task.sleep(for: .milliseconds(25))
     }
+}
+
+@Test @MainActor func topologyRejectsRequestsOutsideItsLoadedProject() throws {
+    let client = SupervisorClient(endpoint: try .resolve(environment: ["VZCTL_STATE_DIR": "/tmp/vz-unmounted"]))
+    let project = SupervisorProject(id: "only-here", path: "/fixture", name: "test")
+    let session = NativeToolSession(project: project, windowID: UUID(), client: client)
+    #expect(session.receive(message(session, "ready")))
+    #expect(!session.receive(message(session, "topology.writeConfig", ["id": 1, "text": "never loaded"])))
+    #expect(!session.receive(message(session, "topology.load", ["id": 1, "project": "other"])))
+    #expect(!session.receive(message(session, "topology.load", ["id": true])))
+    #expect(!session.receive(message(session, "topology.request", ["id": 1, "path": "/v1/stacks"])))
+    #expect(!session.receive(message(session, "topology.saving", ["value": 1])))
+    #expect(session.receive(message(session, "topology.saving", ["value": true])))
+    #expect(session.topology?.saving == true)
+    var stale = message(session, "topology.saving", ["value": false])
+    stale["scopeID"] = "elsewhere"
+    #expect(!session.receive(stale))
+    #expect(session.topology?.saving == true)
+    session.close()
+    #expect(!session.receive(message(session, "topology.load", ["id": 1])))
 }

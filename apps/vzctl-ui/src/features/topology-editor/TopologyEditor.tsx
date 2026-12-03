@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -14,10 +15,11 @@ import {
   type ContextMenuState,
 } from "@/features/topology-editor/TopologyContextMenu";
 import { useEditorStore } from "@/store/editorStore";
-import { saveProjectFlexible } from "@/features/persistence/projectIo";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import type { Environment } from "@/domain/hypernetwork/schema";
+import type { DiagramState } from "@/domain/diagram/types";
 import { layoutByNetwork } from "@/diagram/projections/layout";
 import { findNetworkAtPoint } from "@/diagram/projections/projectToGraph";
-import { runVzctl, parseEnvelope } from "@/lib/vzctl";
 import {
   createPalettePreviewNode,
   paletteNameBase,
@@ -37,6 +39,9 @@ import { useT } from "@/lib/i18n";
 
 type Props = {
   projectPath: string;
+  save: (env: Environment, diagram: DiagramState) => Promise<void>;
+  validate: () => Promise<boolean>;
+  onDraftChange?: (dirty: boolean) => void;
   toolbarHost?: HTMLElement | null;
 };
 
@@ -51,7 +56,7 @@ function focusInspectorName() {
   });
 }
 
-export function TopologyEditor({ projectPath, toolbarHost }: Props) {
+export function TopologyEditor({ projectPath, toolbarHost, save, validate, onDraftChange }: Props) {
   const t = useT();
   const graphRef = useRef<Graph | null>(null);
   const dndRef = useRef<Dnd | null>(null);
@@ -73,6 +78,12 @@ export function TopologyEditor({ projectPath, toolbarHost }: Props) {
   const pastLen = useEditorStore((s) => s.past.length);
   const futureLen = useEditorStore((s) => s.future.length);
 
+  const [pendingDelete, setPendingDelete] = useState<{ items: string; perform: () => void } | null>(null);
+  const confirmDelete = (items: string, perform: () => void) => setPendingDelete({ items, perform });
+  const [policyDraft, setPolicyDraft] = useState(false);
+  const [nameDraft, setNameDraft] = useState(false);
+  useLayoutEffect(() => onDraftChange?.(policyDraft || nameDraft), [onDraftChange, policyDraft, nameDraft]);
+
   const [busy, setBusy] = useState<string | null>(null);
   const [validateMsg, setValidateMsg] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(
@@ -91,7 +102,7 @@ export function TopologyEditor({ projectPath, toolbarHost }: Props) {
     if (fitOnceForPath.current === projectPath) return;
     fitOnceForPath.current = projectPath;
     requestAnimationFrame(() => {
-      graph.zoomToFit({ padding: 32, maxScale: 1.2 });
+      if (graph.container.isConnected) graph.zoomToFit({ padding: 32, maxScale: 1.2 });
     });
   }, [env, projectPath, diagram, graphReady]);
 
@@ -171,8 +182,13 @@ export function TopologyEditor({ projectPath, toolbarHost }: Props) {
   );
 
   const onContextDelete = useCallback(() => {
-    deleteSelection();
-  }, [deleteSelection]);
+    const { nodeIds, edgeIds } = useEditorStore.getState().selection;
+    const ids = [...nodeIds, ...edgeIds].filter(id => /^(vm|net|attach|route):/.test(id));
+    if (ids.length) setPendingDelete({ items: ids.join(", "), perform: () => {
+      setSelection({ nodeIds, edgeIds });
+      deleteSelection();
+    } });
+  }, [setSelection, deleteSelection]);
 
   const onContextEdit = useCallback(() => {
     if (!contextMenu) return;
@@ -193,16 +209,24 @@ export function TopologyEditor({ projectPath, toolbarHost }: Props) {
   }, [contextMenu, setSelection]);
 
   const onSave = async () => {
-    if (!env) return;
+    const nameInput = document.activeElement;
+    if (nameInput instanceof HTMLInputElement && nameInput.hasAttribute("data-topology-name")) nameInput.blur();
+    const snapshot = useEditorStore.getState();
+    const { env, diagram } = snapshot;
+    if (!env || snapshot.projectPath !== projectPath) return;
+    if (policyDraft) { setLastError(t("topo.applyDraft")); return; }
     setBusy(t("topo.saveBusy"));
     setValidateMsg(null);
     try {
-      await saveProjectFlexible(projectPath, env, diagram);
-      markSaved();
+      await save(env, diagram);
+      const current = useEditorStore.getState();
+      if (current.projectPath !== projectPath) return;
+      if (env === current.env && diagram === current.diagram) {
+        markSaved();
+        setLastError(null);
+      }
       try {
-        const raw = await runVzctl(projectPath, "validate");
-        const envelope = parseEnvelope(raw);
-        if (envelope.status === "fail" || (envelope.exit_code ?? 0) !== 0) {
+        if (!await validate()) {
           setValidateMsg(t("topo.savedValidateFail"));
         } else {
           setValidateMsg(t("topo.savedValidated"));
@@ -211,7 +235,8 @@ export function TopologyEditor({ projectPath, toolbarHost }: Props) {
         setValidateMsg(t("topo.savedNoValidate"));
       }
     } catch (err) {
-      setLastError(String(err instanceof Error ? err.message : err));
+      const current = useEditorStore.getState();
+      if (current.projectPath === projectPath) current.setSaveError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(null);
     }
@@ -229,6 +254,12 @@ export function TopologyEditor({ projectPath, toolbarHost }: Props) {
   const onFit = () => {
     graphRef.current?.zoomToFit({ padding: 32, maxScale: 1.2 });
   };
+
+  useEffect(() => {
+    const fit = () => requestAnimationFrame(onFit);
+    window.addEventListener("vzctl-topology-fit", fit);
+    return () => window.removeEventListener("vzctl-topology-fit", fit);
+  }, []);
 
   const errorCount = validation.filter((v) => v.severity === "error").length;
   const saveLabel = busy ?? (dirty ? t("topo.saveDirty") : t("topo.save"));
@@ -315,10 +346,15 @@ export function TopologyEditor({ projectPath, toolbarHost }: Props) {
             setGraphReady((n) => n + 1);
           }}
           onPaletteMaterialize={materializeAt}
+          onDelete={onContextDelete}
           onContextMenu={setContextMenu}
         />
-        <TopologyInspector />
+        <TopologyInspector confirmDelete={confirmDelete} onPolicyDraft={setPolicyDraft} onNameDraft={setNameDraft} />
       </div>
+      <ConfirmDialog open={pendingDelete !== null} title={t("common.delete")}
+        message={t("topo.confirmDeleteItems", { items: pendingDelete?.items ?? "" })}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={() => { pendingDelete?.perform(); setPendingDelete(null); }} />
       <TopologyContextMenu
         menu={contextMenu}
         onClose={() => setContextMenu(null)}

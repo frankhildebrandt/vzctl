@@ -1,14 +1,16 @@
 import CoreFoundation
 import Foundation
 import Observation
+import SupervisorKit
 
 public enum NativeTool: String, Sendable {
-    case graph, terminal
+    case graph, terminal, topology
 }
 
 @MainActor @Observable
 public final class NativeToolSession {
     public let tool: NativeTool
+    public private(set) var topology: TopologyBridge?
     public let windowID: UUID
     public let scopeID: String
     public nonisolated let sessionID = UUID()
@@ -61,6 +63,22 @@ public final class NativeToolSession {
         }
     }
 
+    public convenience init(project: SupervisorProject, windowID: UUID, client: SupervisorClient) {
+        self.init(tool: .topology, windowID: windowID, scopeID: project.id)
+        topology = TopologyBridge(files: ProjectTopologyFiles(client: client, project: project))
+    }
+
+    public func checkTopologyChanges(_ answer: @escaping (Bool) -> Void) {
+        guard ready, !closed, tool == .topology, let host else { answer(false); return }
+        // Query at navigation time so a just-committed field or rule draft is included.
+        host.send("topology.hasChanges", [:]) { value in answer(value as? Bool ?? true) }
+    }
+
+    public func fitTopology() {
+        guard ready, !closed, tool == .topology else { return }
+        host?.send("topology.fit", [:])
+    }
+
     var contextFields: [String: Any] {
         ["v": 1, "tool": tool.rawValue, "windowID": windowID.uuidString,
          "scopeID": scopeID, "sessionID": sessionID.uuidString]
@@ -83,6 +101,7 @@ public final class NativeToolSession {
 
     public func close() {
         guard !closed else { return }
+        topology?.close()
         closed = true
         connected = false
         transport?.close()
@@ -104,7 +123,7 @@ public final class NativeToolSession {
         return value.doubleValue
     }
 
-    private static func integer(_ value: Any?, in range: ClosedRange<Int>) -> Int? {
+    static func integer(_ value: Any?, in range: ClosedRange<Int>) -> Int? {
         guard let number = number(value), let result = Int(exactly: number), range.contains(result) else { return nil }
         return result
     }
@@ -123,6 +142,7 @@ public final class NativeToolSession {
             return true
         }
         guard ready else { return false }
+        if let topology { return topology.receive(type, payload, in: self) }
         switch (tool, type) {
         case (.graph, "graph.move"):
             guard payload.count == 3, payload["nodeID"] as? String == "fixture-vm",

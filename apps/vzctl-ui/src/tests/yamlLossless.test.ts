@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { parseDocument } from "yaml";
 import {
+  editorYamlSource,
   parseEnvironmentYaml,
   serializeEnvironmentYaml,
 } from "@/application/services/yaml";
+import { applyRenameVm } from "@/application/commands/mutations";
 import { scaffoldFiles } from "@/application/services/scaffold";
 
 function sourceWithExtras(): string {
@@ -34,6 +36,29 @@ describe("lossless topology save", () => {
     expect(reparsed.spec.networks[netName!]!.cidr).toBe("10.99.0.0/24");
     expect((parseDocument(yaml).toJS() as { spec: { futureFeature: unknown } }).spec.futureFeature)
       .toEqual({ enabled: true, level: 3 });
+  });
+
+  it("retains the original VM disk spelling, comments and implicit defaults", () => {
+    const source = scaffoldFiles({ name: "legacy" }).yaml.replace("vms: {}", "vms:\n    host:\n      from: ubuntu-base\n      dataDisk: 4G # operator\n      networks: [{ name: lan, ip: 10.80.0.10 }]");
+    const env = parseEnvironmentYaml(source);
+    const vm = Object.values(env.spec.vms)[0]!;
+    vm.disk = "8G";
+    const saved = serializeEnvironmentYaml(env, source);
+    expect(saved).toContain("dataDisk: 8G # operator");
+    expect(saved).not.toMatch(/^ +disk:/m);
+  });
+
+  it("keeps a renamed VM's hand-written fields on its original YAML node", () => {
+    const { yaml, diagram } = scaffoldFiles({ name: "test" });
+    const source = yaml.replace("vms: {}", [
+      "vms:", "    host: # primary VM", "      from: ubuntu-base", "      disk: 4G",
+      "      networks: [{ name: lan, ip: 10.80.0.10 }]", "      x-setting: retained # manual",
+    ].join("\n"));
+    const renamed = applyRenameVm({ env: parseEnvironmentYaml(source), diagram }, "host", "web");
+    const result = serializeEnvironmentYaml(renamed.env, editorYamlSource(renamed.env));
+    expect(result).toContain("x-setting: retained # manual");
+    expect(result).toMatch(/web:\s+# primary VM/);
+    expect(parseDocument(result).hasIn(["spec", "vms", "host"])).toBe(false);
   });
 
   it("deletes keys the user removed but not unknown ones", () => {

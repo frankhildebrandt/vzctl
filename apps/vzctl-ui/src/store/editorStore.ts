@@ -1,3 +1,4 @@
+import { cloneEditorEnvironment } from "@/application/services/yaml";
 import { create } from "zustand";
 import type { Environment, AllowRule, NetworkMode } from "@/domain/hypernetwork/schema";
 import {
@@ -54,6 +55,7 @@ type EditorStore = {
   setConnectionHint: (hint: ConnectionHint) => void;
   setProjecting: (value: boolean) => void;
   setLastError: (error: string | null) => void;
+  setSaveError: (message: string) => void;
   markSaved: () => void;
 
   snapshot: () => EditorSnapshot | null;
@@ -152,7 +154,7 @@ function applyMutation(
   const state = get();
   if (!state.env) return;
   const before: EditorSnapshot = {
-    env: structuredClone(state.env),
+    env: cloneEditorEnvironment(state.env),
     diagram: structuredClone(state.diagram),
   };
   try {
@@ -184,12 +186,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   future: [],
 
   load: (path, env, diagram) => {
-    const laidOut = layoutByNetwork(env);
-    const nextDiagram: DiagramState = {
-      ...diagram,
-      // Saved placement is authoritative; layout only fills newly added nodes.
-      nodes: { ...laidOut, ...diagram.nodes },
-    };
+    const nextDiagram: DiagramState = { ...diagram, nodes: layoutByNetwork(env, diagram.nodes) };
     set({
       projectPath: path,
       env,
@@ -222,6 +219,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   setProjecting: (projecting) =>
     set((s) => ({ ui: { ...s.ui, projecting } })),
   setLastError: (lastError) => set((s) => ({ ui: { ...s.ui, lastError } })),
+  setSaveError: (lastError) => set((s) => ({ ui: { ...s.ui, dirty: true, lastError } })),
   markSaved: () => set((s) => ({ ui: { ...s.ui, dirty: false } })),
 
   snapshot: () => {
@@ -241,7 +239,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     const prev = s.past[s.past.length - 1];
     if (!prev || !s.env) return;
     const current: EditorSnapshot = {
-      env: structuredClone(s.env),
+      env: cloneEditorEnvironment(s.env),
       diagram: structuredClone(s.diagram),
     };
     set({
@@ -259,7 +257,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     const next = s.future[0];
     if (!next || !s.env) return;
     const current: EditorSnapshot = {
-      env: structuredClone(s.env),
+      env: cloneEditorEnvironment(s.env),
       diagram: structuredClone(s.diagram),
     };
     set({
