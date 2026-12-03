@@ -12,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -125,6 +126,20 @@ def main():
             super().__init__(stream_path)
             self.units = FixtureUnits(lab / (args.role + ".unit-actions"))
             self.opened_streams = 0
+            self.hold_log = lab / (args.role + ".hold-log")
+            self.log_held_since = None
+
+        def latest(self):
+            now = time.monotonic()
+            if self.hold_log.exists():
+                if self.log_held_since is None:
+                    self.log_held_since = now
+                now = self.log_held_since
+            elif self.log_held_since is not None:
+                # Resume on the same connection without a burst of synthetic lines.
+                self.started += now - self.log_held_since
+                self.log_held_since = None
+            return fixture.WINDOW + int((now - self.started) * fixture.RATE)
 
         def reply(self, method, params):
             if method == "agent.version":
