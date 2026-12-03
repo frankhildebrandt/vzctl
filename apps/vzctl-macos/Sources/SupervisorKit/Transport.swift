@@ -100,14 +100,56 @@ private final class Transfer: @unchecked Sendable {
 
 private typealias StreamContinuation = AsyncThrowingStream<Data, Error>.Continuation
 
+private final class StreamSlots: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var available: Int
+    private var cancelled = false
+
+    init(capacity: Int) { available = capacity }
+
+    func reserve() -> Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        while available == 0 && !cancelled { condition.wait() }
+        guard !cancelled else { return false }
+        available -= 1
+        return true
+    }
+
+    func release() {
+        condition.lock()
+        available += 1
+        condition.signal()
+        condition.unlock()
+    }
+
+    func cancel() {
+        condition.lock()
+        cancelled = true
+        condition.signal()
+        condition.unlock()
+    }
+}
+
+private struct StreamWriter: Sendable {
+    let continuation: StreamContinuation
+    let slots: StreamSlots
+    let transfer: Transfer
+}
+
 internal struct HTTPByteStream: Sendable {
     let chunks: AsyncThrowingStream<Data, Error>
-    fileprivate let transfer: Transfer
+    fileprivate let writer: StreamWriter
     fileprivate let worker: DispatchGroup
+
+    func chunkConsumed() { writer.slots.release() }
 
     // Call on early success/throw, even when the iterator is no longer waiting
     // in next(). A quiet supervisor may otherwise retain the connection.
-    func cancel() { transfer.cancel() }
+    func cancel() {
+        writer.transfer.cancel()
+        writer.slots.cancel()
+    }
 
     func close() async {
         cancel()
@@ -120,13 +162,13 @@ internal struct HTTPByteStream: Sendable {
 
 // libcurl invokes these callbacks serially on the transfer's worker queue.
 private final class ResponseSink {
-    let stream: StreamContinuation?
+    let stream: StreamWriter?
     var status = 0
     var contentType: String?
     var body = Data()
     var error: (any Error)?
 
-    init(stream: StreamContinuation?) { self.stream = stream }
+    init(stream: StreamWriter?) { self.stream = stream }
 
     func headers(status: Int, type: String?) -> Bool {
         self.status = status
@@ -158,7 +200,11 @@ private final class ResponseSink {
 
     private func yield(_ data: Data) -> Bool {
         guard let stream else { return false }
-        switch stream.yield(data) {
+        // The transfer runs on a dedicated worker. Back pressure leaves the
+        // remaining bytes on the socket while a snapshot or UI update runs.
+        // Cancellation wakes this worker even if the buffer is full.
+        guard stream.slots.reserve(), !vz_http_cancelled(stream.transfer.task) else { return false }
+        switch stream.continuation.yield(data) {
         case .enqueued: return true
         case .dropped: error = SupervisorTransportError.slowConsumer
         case .terminated: error = CancellationError()
@@ -187,21 +233,27 @@ internal struct HTTPTransport: Sendable {
 
     func bytes(path: String) throws -> HTTPByteStream {
         let transfer = try Transfer()
-        let (chunks, continuation) = AsyncThrowingStream<Data, Error>.makeStream(bufferingPolicy: .bufferingOldest(64))
-        continuation.onTermination = { _ in transfer.cancel() }
+        let capacity = 64
+        let slots = StreamSlots(capacity: capacity)
+        let (chunks, continuation) = AsyncThrowingStream<Data, Error>.makeStream(bufferingPolicy: .bufferingOldest(capacity))
+        let writer = StreamWriter(continuation: continuation, slots: slots, transfer: transfer)
+        continuation.onTermination = { _ in
+            transfer.cancel()
+            slots.cancel()
+        }
         let worker = DispatchGroup()
         DispatchQueue.global(qos: .userInitiated).async(group: worker) {
             do {
                 _ = try perform(transfer, method: "GET", path: path, body: nil,
-                                contentType: nil, stream: continuation)
+                                contentType: nil, stream: writer)
                 continuation.finish()
             } catch { continuation.finish(throwing: error) }
         }
-        return HTTPByteStream(chunks: chunks, transfer: transfer, worker: worker)
+        return HTTPByteStream(chunks: chunks, writer: writer, worker: worker)
     }
 
     private func perform(_ transfer: Transfer, method: String, path: String, body: Data?,
-                         contentType: String?, stream: StreamContinuation?) throws -> HTTPResponse {
+                         contentType: String?, stream: StreamWriter?) throws -> HTTPResponse {
         let method = method.uppercased()
         let pathname = path.prefix(while: { $0 != "?" })
         guard ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].contains(method),

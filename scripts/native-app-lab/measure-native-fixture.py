@@ -12,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -125,6 +126,20 @@ def main():
             super().__init__(stream_path)
             self.units = FixtureUnits(lab / (args.role + ".unit-actions"))
             self.opened_streams = 0
+            self.hold_log = lab / (args.role + ".hold-log")
+            self.log_held_since = None
+
+        def latest(self):
+            now = time.monotonic()
+            if self.hold_log.exists():
+                if self.log_held_since is None:
+                    self.log_held_since = now
+                now = self.log_held_since
+            elif self.log_held_since is not None:
+                # Resume on the same connection without a burst of synthetic lines.
+                self.started += now - self.log_held_since
+                self.log_held_since = None
+            return fixture.WINDOW + int((now - self.started) * fixture.RATE)
 
         def reply(self, method, params):
             if method == "agent.version":
@@ -148,19 +163,19 @@ def main():
 
         async def stream(self, reader, writer):
             self.opened_streams += 1
-            (lab / (args.role + ".stream-opens")).write_text(str(self.opened_streams))
+            self.save_count("stream-opens", self.opened_streams)
             self.active += 1
-            self.save_count()
+            self.save_count("streams", self.active)
             try:
                 await super().stream(reader, writer)
             finally:
                 self.active -= 1
-                self.save_count()
+                self.save_count("streams", self.active)
 
-        def save_count(self):
-            path = lab / (args.role + ".streams")
-            tmp = path.with_suffix(".new")
-            tmp.write_text(str(self.active))
+        def save_count(self, name, count):
+            path = lab / f"{args.role}.{name}"
+            tmp = path.with_suffix(path.suffix + ".new")
+            tmp.write_text(str(count))
             tmp.replace(path)
 
     fixture.LogSource = CountedSource

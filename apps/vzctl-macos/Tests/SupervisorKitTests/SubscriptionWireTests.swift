@@ -97,3 +97,37 @@ private func eventually(_ condition: () -> Bool) async throws {
     }
     #expect(fixture.requests.count == 1)
 }
+
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func eventBurstBacksUpWhileSnapshotIsLoading(cancel: Bool) async throws {
+    let padding = String(repeating: "x", count: 16_384)
+    let frames = (0..<96).map { Data("data: \($0)-\(padding)\n\n".utf8) }
+    let fixture = try WireFixture { _, _ in
+        .events(frames + [Data("event: done\ndata: succeeded\n\n".utf8)])
+    }
+    defer { fixture.close() }
+    let client = SupervisorClient(endpoint: try .resolve(environment: fixture.environment))
+    let snapshots = Mutex(0)
+    let received = Mutex<[String]>([])
+    let task = Task {
+        try await client.subscribe(path: "/v1/events", onSnapshot: {
+            snapshots.withLock { $0 += 1 }
+            // The producer sends more than the transport buffer can hold
+            // before the snapshot callback lets event consumption start.
+            try await Task.sleep(for: .seconds(cancel ? 10 : 2))
+        }, onEvent: { event in received.withLock { $0.append(event.data) } })
+    }
+    defer { task.cancel() }
+    try await eventually { snapshots.withLock { $0 } == 1 }
+    if cancel {
+        try await Task.sleep(for: .seconds(2))
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(received.withLock { $0.isEmpty })
+    } else {
+        try await task.value
+        #expect(received.withLock { $0 } == (0..<96).map { "\($0)-\(padding)" } + ["succeeded"])
+    }
+    #expect(snapshots.withLock { $0 } == 1)
+    #expect(fixture.requests.count == 1)
+}

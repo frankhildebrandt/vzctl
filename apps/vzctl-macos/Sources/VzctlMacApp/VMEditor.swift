@@ -88,7 +88,9 @@ struct VMEditor: View {
                         }
                     } else {
                         TextField(l("Host-Verzeichnis", "Host directory"), text: $source, prompt: Text(l("/Pfad/zum/Ordner", "/path/to/folder")))
+                            .accessibilityIdentifier("vm.editor.source")
                         TextField("Tag (optional)", text: $tag)
+                            .accessibilityIdentifier("vm.editor.tag")
                     }
                     TextField(l("Ziel im Gast", "Guest mount point"), text: $target, prompt: Text(l("/mnt/daten", "/mnt/data"))).accessibilityIdentifier("vm.editor.target")
                     MountReadOnlyCheckbox(isOn: $readOnly)

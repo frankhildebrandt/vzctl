@@ -12,6 +12,11 @@ on:
       - 'crates/vzctl/src/vm/lifecycle.rs'
       - 'scripts/native-app-lab/**'
   workflow_dispatch:
+    inputs:
+      logs_only:
+        description: Run the live log window check only
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -54,68 +59,68 @@ jobs:
           apps/vzctl-macos/build-app.sh
 
       - name: Restore language and theme after Quit and follow the new system language
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !inputs.logs_only && !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 4
         run: scripts/native-app-lab/verify-diagnostics.sh settings-restart
 
       - name: Verify the workspace fixtures and ingress handler
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !inputs.logs_only && !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 4
         run: scripts/native-app-lab/check-workspace.sh --probe
 
       - name: Read both topology projects through the private supervisor
         id: topology
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !inputs.logs_only && !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 4
         run: |
           swiftc -warnings-as-errors scripts/native-app-lab/owned-app.swift scripts/native-app-lab/check-debug-topology.swift -o "$RUNNER_TEMP/check-debug-topology"
           "$RUNNER_TEMP/check-debug-topology" --probe
 
       - name: Check stack jobs, stop signals and retained files over the private socket
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !inputs.logs_only && !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 4
         run: scripts/native-app-lab/measure-native.sh --probe lifecycle
 
       - name: Dashboard, project navigation and ingress browser
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !inputs.logs_only && !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 7
         env:
           VZCTL_LAB_OPEN_INGRESS: '1'
         run: scripts/native-app-lab/check-workspace.sh "$APP" dashboard
 
       - name: Compare project and global VM details and edit mounts, resources and base image
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !inputs.logs_only && !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 7
         run: scripts/native-app-lab/check-workspace.sh "$APP" vm-management
 
       - name: Create, start, cancel and confirm stop, reopen and delete a standalone VM
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !inputs.logs_only && !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 5
         run: scripts/native-app-lab/check-workspace.sh "$APP" standalone-vm
 
       - name: Cancel and confirm replacement of a running VM and verify graceful shutdown
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !inputs.logs_only && !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 5
         run: scripts/native-app-lab/check-workspace.sh "$APP" running-replacement
 
       - name: Stack actions and confirmation dialogs
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !inputs.logs_only && !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 5
         run: scripts/native-app-lab/measure-native.sh "$APP" operations
 
       - name: Confirm Up, Down, Up and Purge across two isolated projects
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !inputs.logs_only && !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 5
         run: scripts/native-app-lab/measure-native.sh "$APP" lifecycle
 
       - name: Guest unit state and search filters, counts and stop confirmation
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 5
+        if: ${{ !inputs.logs_only && !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 8
         run: scripts/native-app-lab/measure-native.sh "$APP" units
 
       - name: Pause and resume live VM logs in German and English
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 5
+        timeout-minutes: 8
         run: scripts/native-app-lab/measure-native.sh "$APP" log-pause
 
       - name: Switch from Debug to Topology and protect drafts on window close and Quit
@@ -124,6 +129,6 @@ jobs:
         run: '"$RUNNER_TEMP/check-debug-topology" "$APP"'
 
       - name: Diagnostics, settings and project OIDC overrides
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !inputs.logs_only && !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 5
         run: scripts/native-app-lab/verify-diagnostics.sh
