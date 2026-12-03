@@ -27,7 +27,10 @@ public actor DemoProject: StackOperationsAPI, TopologyFiles {
     public func config() -> String { yaml }
     public func diagram() -> String? { layout }
 
-    public func write(_ file: ProjectTopologyFiles.File, text: String) throws {
+    public func write(_ file: ProjectTopologyFiles.File, text: String, expected: String?) throws {
+        let current = file == .config ? yaml : layout
+        if current.utf8.elementsEqual(text.utf8) { return }
+        guard let expected, current.utf8.elementsEqual(expected.utf8) else { throw TopologyWriteError.conflict }
         switch file {
         case .config:
             let declaration = try Self.parse(text)

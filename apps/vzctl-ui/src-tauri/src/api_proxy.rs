@@ -79,6 +79,7 @@ pub struct ApiResponse {
     pub status: u16,
     pub body: String,
     pub content_type: Option<String>,
+    pub etag: Option<String>,
 }
 
 fn validate_method(method: &str) -> Result<&'static str, String> {
@@ -248,7 +249,7 @@ pub fn request(
     stream
         .read_to_end(&mut raw)
         .map_err(|e| format!("api read: {e}"))?;
-    parse_http_response(&raw)
+    parse_http_response(&raw, method.eq_ignore_ascii_case("HEAD"))
 }
 
 /// Read adapter for SSE: read timeouts are idle polls, not failures. When
@@ -428,7 +429,7 @@ fn parse_status_line(status_line: &str) -> Result<u16, String> {
         .ok_or_else(|| format!("api bad status line: {status_line}"))
 }
 
-fn parse_http_response(raw: &[u8]) -> Result<ApiResponse, String> {
+fn parse_http_response(raw: &[u8], head_only: bool) -> Result<ApiResponse, String> {
     let sep = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
@@ -442,6 +443,7 @@ fn parse_http_response(raw: &[u8]) -> Result<ApiResponse, String> {
         .ok_or_else(|| "api response missing status line".to_string())?;
     let status = parse_status_line(status_line)?;
 
+    let mut etag = None;
     let mut content_type = None;
     let mut content_length: Option<usize> = None;
     let mut chunked = false;
@@ -452,6 +454,7 @@ fn parse_http_response(raw: &[u8]) -> Result<ApiResponse, String> {
         let name = name.trim().to_ascii_lowercase();
         let value = value.trim();
         match name.as_str() {
+            "etag" => etag = Some(value.to_string()),
             "content-type" => content_type = Some(value.to_string()),
             "content-length" => content_length = value.parse().ok(),
             "transfer-encoding" => chunked = value.to_ascii_lowercase().contains("chunked"),
@@ -459,14 +462,19 @@ fn parse_http_response(raw: &[u8]) -> Result<ApiResponse, String> {
         }
     }
 
-    let body = if chunked {
+    let body = if head_only || matches!(status, 204 | 304) {
+        String::new()
+    } else if chunked {
         let mut decoded = Vec::new();
         ChunkedReader::new(BufReader::new(body_bytes))
             .read_to_end(&mut decoded)
             .map_err(|e| format!("api chunked body: {e}"))?;
         String::from_utf8_lossy(&decoded).into_owned()
     } else if let Some(len) = content_length {
-        String::from_utf8_lossy(&body_bytes[..len.min(body_bytes.len())]).into_owned()
+        let bytes = body_bytes
+            .get(..len)
+            .ok_or_else(|| "api response body interrupted".to_string())?;
+        String::from_utf8_lossy(bytes).into_owned()
     } else {
         String::from_utf8_lossy(body_bytes).into_owned()
     };
@@ -475,6 +483,7 @@ fn parse_http_response(raw: &[u8]) -> Result<ApiResponse, String> {
         status,
         body,
         content_type,
+        etag,
     })
 }
 
@@ -607,19 +616,34 @@ mod tests {
     #[test]
     fn decodes_chunked_responses() {
         let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: application/json\r\n\r\n4\r\n{\"a\"\r\n5;ext=1\r\n:true\r\n1\r\n}\r\n0\r\nX-Trailer: y\r\n\r\n";
-        let response = parse_http_response(raw).unwrap();
+        let response = parse_http_response(raw, false).unwrap();
         assert_eq!(response.status, 200);
         assert_eq!(response.body, "{\"a\":true}");
         assert!(parse_http_response(
-            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n"
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n",
+            false
         )
         .is_err());
     }
 
     #[test]
+    fn only_complete_document_bodies_carry_their_revision_to_the_editor() {
+        let reply = b"HTTP/1.1 200 OK\r\nETag: \"abc\"\r\nContent-Length: 4\r\n\r\nbody";
+        let document = parse_http_response(reply, false).unwrap();
+        assert_eq!(document.etag.as_deref(), Some("\"abc\""));
+        assert_eq!(document.body, "body");
+        let truncated = &reply[..reply.len() - 3];
+        assert!(parse_http_response(truncated, false).is_err());
+        assert!(parse_http_response(truncated, true)
+            .unwrap()
+            .body
+            .is_empty());
+    }
+
+    #[test]
     fn honours_content_length() {
         let raw = b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}garbage";
-        let response = parse_http_response(raw).unwrap();
+        let response = parse_http_response(raw, false).unwrap();
         assert_eq!(response.status, 404);
         assert_eq!(response.body, "{}");
     }

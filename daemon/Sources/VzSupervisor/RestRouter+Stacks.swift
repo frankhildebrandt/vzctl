@@ -36,24 +36,37 @@ extension RestRouter {
             }
         }
 
+        if rest.count >= 3, rest[2] == "config" || rest[2] == "diagram" {
+            let config = rest[2] == "config"
+            let url = config ? RestStackStore.configURL(for: stack.path) : RestStackStore.diagramURL(for: stack.path)
+            if rest.count == 3 {
+                if method == "GET" {
+                    return try RestStackStore.readDocument(at: url, contentType: config ? "text/yaml" : "application/json")
+                }
+                if method == "PUT" {
+                    try RestStackStore.writeDocument(Data(bodyText(request).utf8), at: url)
+                    return try RestHTTPResponse.jsonValue(200, .object(["ok": .bool(true)]))
+                }
+            }
+            if rest.count == 4, rest[3] == "if-current", method == "PUT" {
+                guard let revision = request.query["revision"],
+                      revision.wholeMatch(of: /[0-9a-f]{64}/) != nil || revision == "missing" else {
+                    throw RestRouteError(400, .badRequest, "Expected a SHA-256 revision or missing")
+                }
+                guard String(data: request.body, encoding: .utf8) != nil else {
+                    throw RestRouteError(400, .badRequest, "UTF-8 body required")
+                }
+                try RestStackStore.writeDocument(request.body, at: url, expected: revision)
+                return try RestHTTPResponse.jsonValue(200, .object([
+                    "ok": .bool(true), "revision": .string(RestStackStore.revision(request.body))
+                ]))
+            }
+        }
+
         if rest.count == 3 {
             switch (rest[2], method) {
             case ("vm-config", "GET"):
                 return try workerJSON(["stack", "vm", "config", "-C", stack.path, "--format", "json"])
-            case ("config", "GET"):
-                let text = try RestStackStore.readText(at: RestStackStore.configURL(for: stack.path))
-                return RestHTTPResponse.text(200, text, contentType: "text/yaml; charset=utf-8")
-            case ("config", "PUT"):
-                let content = try bodyText(request)
-                try RestStackStore.writeText(content, at: RestStackStore.configURL(for: stack.path))
-                return try RestHTTPResponse.jsonValue(200, .object(["ok": .bool(true)]))
-            case ("diagram", "GET"):
-                let text = try RestStackStore.readText(at: RestStackStore.diagramURL(for: stack.path))
-                return RestHTTPResponse.text(200, text, contentType: "application/json; charset=utf-8")
-            case ("diagram", "PUT"):
-                let content = try bodyText(request)
-                try RestStackStore.writeText(content, at: RestStackStore.diagramURL(for: stack.path))
-                return try RestHTTPResponse.jsonValue(200, .object(["ok": .bool(true)]))
             case ("validate", "POST"):
                 return try workerJSON(["validate", "-C", stack.path, "--format", "json"])
             case ("diff", "GET"):
@@ -241,18 +254,16 @@ extension RestRouter {
                 withIntermediateDirectories: true
             )
             let config = RestStackStore.configURL(for: path)
-            if !FileManager.default.fileExists(atPath: config.path) {
-                let yaml = """
-                apiVersion: hypernetwork/v1
-                kind: Environment
-                metadata:
-                  name: \(name)
-                spec:
-                  networks: {}
-                  vms: {}
-                """
-                try RestStackStore.writeText(yaml, at: config)
-            }
+            let yaml = """
+            apiVersion: hypernetwork/v1
+            kind: Environment
+            metadata:
+              name: \(name)
+            spec:
+              networks: {}
+              vms: {}
+            """
+            try RestStackStore.createScaffold(yaml, at: config)
         }
         let record = StackRegistryRecord(
             id: id,

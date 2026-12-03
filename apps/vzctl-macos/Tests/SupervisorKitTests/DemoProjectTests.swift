@@ -19,8 +19,8 @@ private func example() throws -> (yaml: String, diagram: String) {
     #expect(initial.inventory?.items.map(\.id) == ["edge-dmz/docker", "edge-dmz/host", "edge-dmz/router", "edge-dmz/web"])
     #expect(initial.inventory?.phase == "running")
     let changed = seed.yaml.replacingOccurrences(of: "\n    host:\n", with: "\n    explorer:\n")
-    try await one.write(.config, text: changed)
-    try await one.write(.diagram, text: #"{"nodes":{"vm:explorer":{"x":200,"y":88}}}"#)
+    try await one.write(.config, text: changed, expected: seed.yaml)
+    try await one.write(.diagram, text: #"{"nodes":{"vm:explorer":{"x":200,"y":88}}}"#, expected: seed.diagram)
     #expect(await one.config() == changed)
     #expect(await two.config() == seed.yaml)
     #expect(await two.diagram() == seed.diagram)
@@ -35,7 +35,7 @@ private func example() throws -> (yaml: String, diagram: String) {
     #expect(try await one.stackStatus(id).inventory?.items.allSatisfy { !$0.present } == true)
     #expect(try await two.stackStatus(id).inventory?.phase == "running")
     await #expect(throws: (any Error).self) { try await one.startStackOperation(.down, projectID: "different", force: false) }
-    await #expect(throws: (any Error).self) { try await one.write(.config, text: "invalid: [") }
+    await #expect(throws: (any Error).self) { try await one.write(.config, text: "invalid: [", expected: changed) }
     #expect(await one.config() == changed)
 }
 
