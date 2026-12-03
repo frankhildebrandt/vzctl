@@ -1,7 +1,10 @@
 #!/bin/bash
 # Non-installing inspection of the three artefacts from this checkout.
 set -euo pipefail
-[[ $# == 1 ]] || { echo "usage: PACKAGE_UI=... $0 dist/<name>.pkg" >&2; exit 2; }
+if [[ $# != 1 && ! ( $# == 2 && ${2:-} == --gatekeeper ) ]]; then
+    echo "usage: PACKAGE_UI=... $0 dist/<name>.pkg [--gatekeeper]" >&2
+    exit 2
+fi
 root=$(cd "$(dirname "$0")/.." && pwd)
 pkg=$1
 stem=${pkg%.pkg}
@@ -28,7 +31,12 @@ payload="$work/pkg/Payload"
 (cd "$(dirname "$pkg")" && shasum -a 256 -c "$name.pkg.sha256" "$name.dmg.sha256" "$name.tar.gz.sha256")
 hdiutil verify "$stem.dmg" >/dev/null
 if [[ -n ${APPLE_INSTALLER_SIGNING_IDENTITY:-} ]]; then
-    pkgutil --check-signature "$pkg"
+    signature=$(LC_ALL=C pkgutil --check-signature "$pkg")
+    printf '%s\n' "$signature"
+    grep -Eq '^[[:space:]]*1\. Developer ID Installer:' <<<"$signature" || {
+        echo "$pkg lacks a Developer ID Installer signature" >&2
+        exit 1
+    }
 fi
 if [[ -n ${APPLE_SIGNING_IDENTITY:-} ]]; then
     codesign --verify --strict "$stem.dmg"
@@ -45,6 +53,12 @@ cmp "$share/THIRD_PARTY_LICENSES" "$tar_payload/THIRD_PARTY_LICENSES"
 cmp "$share/THIRD_PARTY_LICENSES" "$payload/Applications/vzctl.app/Contents/Resources/THIRD_PARTY_LICENSES"
 diff -qr "$app" "$payload/Applications/vzctl.app"
 codesign --verify --deep --strict "$payload/Applications/vzctl.app"
+if [[ ${2:-} == --gatekeeper ]]; then
+    echo "Assessing $name on macOS with Gatekeeper"
+    spctl --assess --type install -vvv "$pkg"
+    spctl --assess --type open --context context:primary-signature -vvv "$stem.dmg"
+    syspolicy_check distribution "$payload/Applications/vzctl.app"
+fi
 
 mkdir "$mountpoint"
 hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mountpoint" "$stem.dmg" >/dev/null
@@ -57,6 +71,10 @@ codesign --verify --deep --strict "$mountpoint/vzctl.app"
 cmp "$root/LICENSE" "$mountpoint/LICENSE.txt"
 cmp "$share/THIRD_PARTY_LICENSES" "$mountpoint/THIRD_PARTY_LICENSES.txt"
 embedded="$mountpoint/Install vzctl.pkg"
+if [[ ${2:-} == --gatekeeper ]]; then
+    syspolicy_check distribution "$mountpoint/vzctl.app"
+    spctl --assess --type install -vvv "$embedded"
+fi
 if ! cmp -s "$pkg" "$embedded"; then
     # Stapling the external PKG can change its envelope after the DMG is built.
     # Compare every archived install component, including the BOM and scripts.
