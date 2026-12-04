@@ -5,6 +5,7 @@ use rcgen::{
     ExtendedKeyUsagePurpose, GeneralSubtree, IsCa, KeyPair, KeyUsagePurpose, NameConstraints,
 };
 
+mod keychain;
 mod profile;
 mod upgrade;
 use crate::exit::{EXIT_INVALID_INPUT, EXIT_SUPERVISOR, EXIT_USAGE};
@@ -504,7 +505,7 @@ pub(crate) fn ensure_ca(state_dir: &Path, force: bool) -> Result<Value, String> 
     params.not_after = OffsetDateTime::now_utc() + Duration::days(CA_VALIDITY_DAYS);
     params.name_constraints = Some(ca_name_constraints());
     let mut dn = DistinguishedName::new();
-    dn.push(DnType::CommonName, "vzctl Local CA");
+    dn.push(DnType::CommonName, keychain::CA_COMMON_NAME);
     dn.push(DnType::OrganizationName, "vzctl");
     params.distinguished_name = dn;
 
@@ -637,11 +638,16 @@ pub(crate) fn mint_leaf(
     }))
 }
 
+/// Trusts the current root in the login keychain. Superseded roots with the
+/// same key (left behind by a profile upgrade) are removed first, matched by
+/// exact fingerprint; afterwards the current fingerprint must be present.
 fn install_keychain(state_dir: &Path) -> Result<Value, String> {
     let cert = ca_cert_path(state_dir);
     if !cert.exists() {
         return Err("CA not initialized; run vzctl certs ca init".into());
     }
+    let fingerprint = read_fingerprint(state_dir)?;
+    let removed = keychain::remove_superseded(&read_ca_pem(state_dir)?)?;
     let status = Command::new("security")
         .args([
             "add-trusted-cert",
@@ -649,12 +655,9 @@ fn install_keychain(state_dir: &Path) -> Result<Value, String> {
             "-r",
             "trustRoot",
             "-k",
-            &format!(
-                "{}/Library/Keychains/login.keychain-db",
-                std::env::var("HOME").unwrap_or_else(|_| "/".into())
-            ),
-            cert.to_str().unwrap_or(""),
+            &keychain::login_keychain(),
         ])
+        .arg(&cert)
         .status()
         .map_err(|e| format!("security add-trusted-cert: {e}"))?;
     if !status.success() {
@@ -662,15 +665,25 @@ fn install_keychain(state_dir: &Path) -> Result<Value, String> {
             "security add-trusted-cert failed with status {status}"
         ));
     }
+    if !keychain::holds_fingerprint(&fingerprint) {
+        return Err(format!(
+            "keychain does not hold CA fingerprint {fingerprint} after install"
+        ));
+    }
     Ok(json!({
         "installed": true,
         "cert": cert,
-        "fingerprint": read_fingerprint(state_dir)?,
+        "fingerprint": fingerprint,
+        "removed_superseded": removed,
     }))
 }
 
 /// Host Keychain trust for the Local CA (Safari/Chrome/curl). Firefox/Zen need
 /// enterprise roots or a manual import — not covered here.
+///
+/// `trusted` requires the exact current fingerprint in the keychain: a
+/// superseded root with the same key would verify as well but lacks the
+/// current profile (e.g. name constraints).
 pub(crate) fn host_trust_status(state_dir: &Path) -> Value {
     let cert = ca_cert_path(state_dir);
     if !cert.exists() {
@@ -683,7 +696,10 @@ pub(crate) fn host_trust_status(state_dir: &Path) -> Value {
         });
     }
     let fingerprint = read_fingerprint(state_dir).ok();
-    let trusted = mac_keychain_trusts(&cert);
+    let trusted = fingerprint
+        .as_deref()
+        .is_some_and(keychain::holds_fingerprint)
+        && mac_keychain_trusts(&cert);
     let constrained = ca_name_constrained(state_dir).unwrap_or(false);
     json!({
         "present": true,
@@ -1047,6 +1063,12 @@ mod tests {
         assert_eq!(host_trust_status(&temp.0)["name_constrained"], false);
     }
 
+    fn root_serial(pem_text: &str) -> Vec<u8> {
+        let der = pem::parse(pem_text).unwrap().into_contents();
+        let (_, cert) = x509_parser::parse_x509_certificate(&der).unwrap();
+        cert.raw_serial().to_vec()
+    }
+
     #[test]
     fn upgrade_stages_complete_strict_chains_with_identical_keys_and_root_identity() {
         let temp = TempState::new();
@@ -1097,6 +1119,8 @@ mod tests {
         let new_root = fs::read_to_string(ca_cert_path(&candidate)).unwrap();
         profile::same_root_identity(&old_root, &new_root).unwrap();
         assert_ne!(fingerprint_pem(&old_root), fingerprint_pem(&new_root));
+        // A reused serial makes the macOS keychain treat both roots as one item.
+        assert_ne!(root_serial(&old_root), root_serial(&new_root));
         assert_eq!(ensure_ca(&candidate, false).unwrap()["created"], false);
         for hostname in ["auth.svc.legacy.vz.test", "alias.legacy.vz.test"] {
             let output = Command::new(strict_openssl())

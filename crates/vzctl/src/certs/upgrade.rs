@@ -158,6 +158,7 @@ pub(super) fn stage_with_snapshot_hook(
     }
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
     params.use_authority_key_identifier_extension = true;
+    params.serial_number = Some(profile::successor_serial(&old_root)?);
     // F58: constrain the root to vzctl's own zones. Every issued leaf must stay
     // valid under the constrained root, so check SANs before staging.
     params.name_constraints = Some(ca_name_constraints());

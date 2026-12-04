@@ -73,6 +73,11 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
   auflegt. Bisher beendete SIGPIPE den Helper. Dann fielen alle privilegierten
   Ports (:53, :80, :443) aus, bis launchd ihn neu startete. Danach muss der
   Helper einmal mit `sudo vzctl dns install-bind-helper` aktualisiert werden (#233).
+- `certs ca upgrade` vergibt dem Root-Kandidaten eine neue Seriennummer. Mit der
+  alten hielt die macOS-Keychain beide Roots für denselben Eintrag.
+  `certs ca install` ersetzt ältere vzctl-Roots mit demselben Schlüssel jetzt
+  gezielt über den Fingerprint. `doctor` meldet die CA nur noch dann als
+  vertraut, wenn genau der aktuelle Fingerprint in der Keychain liegt (#232).
 - `spec.routes` legt die Routen jetzt auch auf den Member-VMs an. Bisher wurde
   `from`/`to`/`via` nur validiert. Ein Boot-Dienst im Gast stellt die Routen
   nach jedem Neustart wieder her (#218).
