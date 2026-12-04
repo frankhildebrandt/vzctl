@@ -16,9 +16,8 @@ esac
 work=$(mktemp -d "$RUNNER_TEMP/package-smoke.XXXXXX")
 cd "$(dirname "$0")/.."
 native=dist/vzctl-dev-darwin-arm64-native
-compat=dist/vzctl-dev-darwin-arm64-tauri-compat
 socket="$HOME/Library/Application Support/vzctl/api.sock"
-version=$(node -p "require('./apps/vzctl-ui/package.json').version")
+version=$(python3 scripts/package-metadata.py --source-version .)
 echo "$(sw_vers -productVersion) ($(sw_vers -buildVersion)), $(uname -m), $(git rev-parse HEAD)"
 
 if [[ $GITHUB_JOB == package-smoke ]]; then
@@ -54,7 +53,7 @@ check_clean_dmg_launch() {
     hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$native.dmg"
     trap 'hdiutil detach "$mount"' EXIT
     cmp "$native.pkg" "$mount/Install vzctl.pkg"
-    diff -qr "$(PACKAGE_UI=native scripts/package-macos.sh --app-path)" "$mount/vzctl.app"
+    diff -qr "$(scripts/package-macos.sh --app-path)" "$mount/vzctl.app"
     codesign --verify --deep --strict "$mount/vzctl.app"
     swift - "$mount/vzctl.app" <<'SWIFT'
 import AppKit
@@ -78,17 +77,16 @@ SWIFT
 }
 
 install_and_check() {
-    local pkg=$1 variant=$2 executable=$3
-    sudo -n /usr/sbin/installer -pkg "$pkg" -target /
+    sudo -n /usr/sbin/installer -pkg "$native.pkg" -target /
     for app in /Applications/vzctl.app "$HOME/Applications/vzctl.app"; do
-        [[ $(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist") == "$executable" ]] ||
-            fail "$app should contain $executable"
+        [[ $(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist") == vzctl-macos ]] ||
+            fail "$app should contain vzctl-macos"
         [[ $(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist") == "$version" ]] ||
             fail "$app should report version $version"
         codesign --verify --deep --strict "$app"
     done
-    jq -e --arg variant "$variant" '.package_ui == $variant' /usr/local/share/vzctl/VERSION.json >/dev/null ||
-        fail "cannot verify installed package variant $variant"
+    jq -e '.package_ui == "native"' /usr/local/share/vzctl/VERSION.json >/dev/null ||
+        fail "cannot verify the installed native package"
     [[ $(/usr/local/bin/vzctl version --format human) == "vzctl $version" ]] ||
         fail "the installed CLI should report version $version"
     /usr/local/bin/vzctl validate -C "$project" --format json
@@ -102,11 +100,9 @@ install_and_check() {
     if [[ $GITHUB_JOB == package-upgrade ]]; then
         bash scripts/check-package-projects.sh verify "$socket" "$work/registry"
     fi
-    echo "Installed $variant $version; CLI, supervisor and project verified."
+    echo "Installed native $version; CLI, supervisor and project verified."
 }
 if [[ $GITHUB_JOB == package-smoke ]]; then
     check_clean_dmg_launch
 fi
-install_and_check "$native.pkg" native vzctl-macos
-install_and_check "$compat.pkg" tauri-compat vzctl-ui
-install_and_check "$native.pkg" native vzctl-macos
+install_and_check

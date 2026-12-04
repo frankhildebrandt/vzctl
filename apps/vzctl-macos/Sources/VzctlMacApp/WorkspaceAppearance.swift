@@ -85,6 +85,12 @@ extension View {
     func destructiveAction() -> some View { modifier(DestructiveAction()) }
     func workspaceAppearance(_ theme: NativeTheme) -> some View { modifier(WorkspaceAppearance(theme: theme)) }
     func workspacePanel(padding: CGFloat = 16) -> some View { modifier(WorkspacePanel(padding: padding)) }
+    /// Grouped form on the workspace canvas. The system form background is a
+    /// warm grey that does not match the palette.
+    func workspaceForm() -> some View { formStyle(.grouped).scrollContentBackground(.hidden) }
+    /// Table on the workspace canvas. Alternating system row colours turn
+    /// almost black on the dark palette, so rows stay uniform.
+    func workspaceTable() -> some View { tableStyle(.inset(alternatesRowBackgrounds: false)).scrollContentBackground(.hidden) }
 }
 
 struct WorkspaceStatusPill: View {

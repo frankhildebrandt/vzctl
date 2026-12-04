@@ -66,7 +66,7 @@ struct TopologyListView: View {
             }
             .width(min: 40, ideal: 70)
         }
-        .scrollContentBackground(.hidden)
+        .workspaceTable()
         .contextMenu(forSelectionType: TopologyElement.self) { elements in
             if elements.count == 1, case let .vm(name)? = elements.first {
                 Button(l("VM öffnen", "Open VM")) { openVM(name) }

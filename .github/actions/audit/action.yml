@@ -18,23 +18,17 @@ runs:
       with:
         tool: cargo-audit@0.23,cargo-deny@0.22
 
-    - name: cargo audit (workspace + Tauri)
+    - name: cargo audit (workspace)
       shell: bash
-      run: |
-        cargo audit
-        cargo audit --file apps/vzctl-ui/src-tauri/Cargo.lock
+      run: cargo audit
 
-    - name: cargo deny (workspace + Tauri)
+    - name: cargo deny (workspace)
       shell: bash
-      run: |
-        cargo deny --locked check
-        cargo deny --locked --manifest-path apps/vzctl-ui/src-tauri/Cargo.toml --config deny.toml check
+      run: cargo deny --locked check
 
-    - name: npm audit (UI + docs)
+    - name: npm audit (docs)
       shell: bash
-      run: |
-        npm --prefix apps/vzctl-ui audit --audit-level=moderate
-        npm --prefix apps/docs audit --audit-level=moderate
+      run: npm --prefix apps/docs audit --audit-level=moderate
 
     - name: govulncheck (guest agent)
       shell: bash

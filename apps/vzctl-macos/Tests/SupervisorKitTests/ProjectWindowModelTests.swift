@@ -52,11 +52,6 @@ private actor WindowAPI: ProjectAPI {
         return [GuestLogSource(name: "main"), GuestLogSource(name: "other")]
     }
 
-    func logSnapshot(vmID: String, source: String) async throws -> [GuestLogLine] {
-        try connected()
-        return snapshots[vmID + "/" + source] ?? [record(1)]
-    }
-
     func setPage(_ lines: [GuestLogLine]) { page = lines }
 
     func olderLogLines(vmID: String, source: String, before: Int) async throws -> [GuestLogLine] {
@@ -69,7 +64,7 @@ private actor WindowAPI: ProjectAPI {
 
     func subscribeLogs(vmID: String, source: String,
                        onDisconnect: @Sendable (any Error) async -> Void,
-                       onSnapshot: @Sendable ([GuestLogLine]) async throws -> Void,
+                       onOpen: @Sendable () async throws -> Void,
                        onLine: Listener) async throws {
         let key = vmID + "/" + source
         attempts[key, default: 0] += 1
@@ -78,7 +73,9 @@ private actor WindowAPI: ProjectAPI {
         let (stream, continuation) = Stream.makeStream()
         streams[key, default: [:]][id] = continuation
         defer { streams[key]?.removeValue(forKey: id) }
-        try await onSnapshot(try await logSnapshot(vmID: vmID, source: source))
+        try await onOpen()
+        // Like the publisher's SSE endpoint, each connection replays its tail first.
+        for line in snapshots[key] ?? [record(1)] { try await onLine(line) }
         do {
             for try await line in stream {
                 await pause("line:" + key)
@@ -231,7 +228,7 @@ private struct WindowTestFailure: Error {
     defer { model.close() }
     model.start()
     model.selectVM(firstVM)
-    try await waitFor("first snapshot") { model.logState == .ready }
+    try await waitFor("first replay") { model.lines.last?.index == 500 }
     #expect(model.lines.first?.index == 101)
     await api.publish(record(2), to: key)
     await api.publish(record(500), to: key)
@@ -297,7 +294,7 @@ private struct WindowTestFailure: Error {
     await api.setSnapshot((101...500).map { record($0) }, for: stream)
     model.start()
     model.selectVM(firstVM)
-    try await waitFor("live snapshot") { model.canLoadOlder }
+    try await waitFor("live replay") { model.canLoadOlder && model.lines.last?.index == 500 }
 
     // One request despite repeated clicks. Its response overlaps the snapshot,
     // repeats a row and includes a stale publisher session.
@@ -392,11 +389,12 @@ func pausingLogFollowKeepsTheReadingWindowWithABoundedLiveTail(source: String) a
     await api.publish(record(4), to: key)
     try await waitFor("post-reconnect live row") { model.lines.last?.index == 4 }
     #expect(model.displayedLines == reading)
-    #expect(model.unseenLogCount == 2) // The recovered snapshot and its replay are not live arrivals.
+    // Replayed rows already shown are not new. Row 3 arrived during the outage.
+    #expect(model.unseenLogCount == 3)
     // Two journal events can have identical text and omit an index.
     await api.publish(GuestLogLine(text: "service tick"), to: key)
     await api.publish(GuestLogLine(text: "service tick"), to: key)
-    try await waitFor("both unindexed events received") { model.unseenLogCount == 4 }
+    try await waitFor("both unindexed events received") { model.unseenLogCount == 5 }
     #expect(model.lines.suffix(2).map(\.text) == ["service tick", "service tick"])
     #expect(model.displayedLines == reading)
     model.selectSource("main")
@@ -450,4 +448,32 @@ func latePageCannotReplaceANewLogSelection(action: String) async throws {
     #expect(model.history == nil)
     #expect(model.isFollowingLogs == (action != "reconnect"))
     #expect(model.lines.map(\.index) == (action == "close" ? [] : [1]))
+}
+
+@MainActor @Test func journalReplayIsDeduplicatedByCursorAcrossReconnects() async throws {
+    let api = WindowAPI()
+    let model = ProjectWindowModel(api: api, pollInterval: .seconds(5), retryInterval: .milliseconds(10))
+    defer { model.close() }
+    let key = firstVM + "/z.service"
+    // Journald numbers lines per connection; only the cursor is stable.
+    func entry(_ cursor: String, index: Int) -> GuestLogLine {
+        GuestLogLine(text: cursor, index: index, fields: ["__CURSOR": cursor])
+    }
+    await api.setSnapshot([entry("a", index: 0), entry("b", index: 1)], for: key)
+    model.start()
+    model.selectVM(firstVM)
+    try await waitFor("journal available") { model.sources.contains { $0.name == "z.service" } }
+    model.selectSource("z.service")
+    try await waitFor("journal replay") { model.lines.map(\.text) == ["a", "b"] }
+    await api.publish(entry("b", index: 2), to: key) // `journalctl -f` repeats the tail.
+    await api.publish(entry("c", index: 3), to: key)
+    try await waitFor("live row") { model.lines.last?.text == "c" }
+    await api.setOnline(false)
+    try await waitFor("disconnected") { if case .offline = model.logState { true } else { false } }
+    await api.setSnapshot([entry("b", index: 0), entry("c", index: 1)], for: key)
+    await api.setOnline(true)
+    try await waitFor("reconnected") { model.logState == .ready }
+    await api.publish(entry("d", index: 2), to: key)
+    try await waitFor("post-reconnect row") { model.lines.last?.text == "d" }
+    #expect(model.lines.map(\.text) == ["a", "b", "c", "d"])
 }

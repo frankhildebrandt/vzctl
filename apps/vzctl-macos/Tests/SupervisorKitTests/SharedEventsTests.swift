@@ -200,7 +200,6 @@ private extension WireFixture {
             return .http(200, #"{"vm":{"id":"\#(vms[index])","state":"running"}}"#)
         }
         if req.path.hasSuffix("/guest-services") { return .http(200, #"{"services":[{"name":"main","kind":"iwatch"}]}"#) }
-        if req.path.hasSuffix("/api/logs?tail=400") { return .http(200, "[]") }
         return .http(404, "{}")
     }
     defer { server.close() }

@@ -25,7 +25,7 @@ bei ad-hoc codesign führt zu SIGKILL.
 
 ## UI
 
-Die Tauri-UI spricht REST über `invoke` / `api_request` (nicht Browser-fetch).
+Die native App spricht REST direkt über den Unix-Socket. Die frühere Tauri-UI (`apps/vzctl-ui`, nur noch Referenz) nutzte `invoke` / `api_request`.
 Terminal bleibt UDS. Topology-Edits schreiben immer `hypernetwork.config.yaml`.
 
 ## Specs im Repo

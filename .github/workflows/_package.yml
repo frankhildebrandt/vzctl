@@ -40,11 +40,7 @@ jobs:
         uses: ./.github/actions/setup
         with:
           go: "true"
-          node: "true"
           rust: package
-          rust-workspaces: |
-            . -> target
-            apps/vzctl-ui/src-tauri -> target
           swift: package
           swift-packages: daemon apps/vzctl-macos
 
@@ -86,12 +82,12 @@ jobs:
           make release
           scripts/sign-macos.sh vendor
 
-      - name: Build and inspect the default and fallback release packages
+      - name: Build and inspect the release package
         run: |
           scripts/package-release-macos.sh build-apps
           scripts/package-release-macos.sh package
 
-      - name: DMG launch, clean install, fallback and native upgrade
+      - name: DMG launch and clean install
         run: scripts/smoke-package-runner.sh | tee dist/install-smoke.log
 
       - name: Keep candidate artefacts and evidence

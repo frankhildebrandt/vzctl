@@ -111,20 +111,28 @@ private func choose(_ button: AXUIElement, in root: AXUIElement, url: URL) throw
         defer { owned.closeAfterError() }
         let root = AXUIElementCreateApplication(app.processIdentifier)
         let win = try window(root)
-        try press(node(win, id: "nav.settings"))
-        try choose(node(win, id: "profile.import"), in: root, url: profile)
+        // The import lives in Settings; the recent projects page only lists the result.
+        func importProfile(_ file: URL) throws {
+            try press(node(win, id: "nav.settings"))
+            try choose(node(win, id: "profile.import"), in: root, url: file)
+        }
+        func showRecent() throws {
+            try press(node(win, id: "nav.recent"))
+            _ = try node(win, id: "recent.open." + project.path)
+        }
+        try importProfile(profile)
         _ = try node(win, id: "profile.success")
         let language = try node(win, id: "settings.language"), theme = try node(win, id: "settings.theme")
         guard attribute(try named(language, "Deutsch"), kAXValueAttribute) as? Bool == true,
               attribute(theme, kAXValueAttribute) as? String == "Business Gray" else { throw Failure("Imported appearance mismatch") }
         try press(named(language, "English"))
-        try press(node(win, id: "nav.recent"))
-        _ = try node(win, id: "recent.open." + project.path)
-        try choose(node(win, id: "profile.import"), in: root, url: profile)
+        try showRecent()
+        try importProfile(profile)
         _ = try named(win, "Profile imported.")
-        try choose(node(win, id: "profile.import"), in: root, url: incompatible)
+        try importProfile(incompatible)
         _ = try named(win, "Profile version 2 is unsupported. Expected version 1.")
-        try choose(node(win, id: "profile.import"), in: root, url: extra)
+        try importProfile(extra)
+        try press(node(win, id: "nav.recent"))
         let locate = try node(win, id: "recent.locate." + missing.path)
         try choose(locate, in: root, url: replacement)
         _ = try wait("relocated project") {
@@ -136,9 +144,12 @@ private func choose(_ button: AXUIElement, in root: AXUIElement, url: URL) throw
                 return folder.resolvingSymlinksInPath().path == replacement.resolvingSymlinksInPath().path
             }
         }
-        try choose(node(win, id: "profile.import"), in: root, url: extra)
+        try importProfile(extra)
         _ = try node(win, id: "profile.success")
-        guard find(win, matching: { attribute($0, kAXIdentifierAttribute) as? String == "recent.locate." + missing.path }) == nil,
+        try showRecent()
+        // Rows start as "open" until their folder check finishes, so neither ID may name the missing folder.
+        let missingIDs = ["recent.open.", "recent.locate."].map { $0 + missing.path }
+        guard find(win, matching: { missingIDs.contains(attribute($0, kAXIdentifierAttribute) as? String ?? "") }) == nil,
               fixture.requests.allSatisfy({ $0.method == "GET" }), try Data(contentsOf: config) == contents,
               try FileManager.default.contentsOfDirectory(atPath: fixture.state.path) == ["api.sock"] else {
             throw Failure("Reimport restored the missing entry or changed external state")

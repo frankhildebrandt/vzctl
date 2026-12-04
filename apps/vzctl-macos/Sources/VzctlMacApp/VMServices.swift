@@ -1,55 +1,8 @@
 import SupervisorKit
 import SwiftUI
 
-enum VMUnitStateFilter: CaseIterable {
-    case all, running, inactive
-
-    func title(_ l: NativeLanguage) -> String {
-        switch self {
-        case .all: l("Alle", "All")
-        case .running: l("Aktiv", "Running")
-        case .inactive: l("Inaktiv", "Inactive")
-        }
-    }
-}
-
-extension VMUnit {
-    var isRunning: Bool {
-        active.lowercased() == "active" && ["running", "listening", "waiting"].contains(sub.lowercased())
-    }
-}
-
-struct VMUnitInventory {
-    let units: [VMUnit]
-    private let runningCount: Int
-
-    init(_ units: [VMUnit] = []) {
-        self.units = units.sorted { lhs, rhs in
-            if lhs.isRunning != rhs.isRunning { return lhs.isRunning }
-            return lhs.name.localizedCompare(rhs.name) == .orderedAscending
-        }
-        runningCount = units.count(where: \.isRunning)
-    }
-
-    func count(_ filter: VMUnitStateFilter) -> Int {
-        switch filter {
-        case .all: units.count
-        case .running: runningCount
-        case .inactive: units.count - runningCount
-        }
-    }
-
-    func matching(_ filter: VMUnitStateFilter, query: String) -> [VMUnit] {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return units.filter { unit in
-            if filter == .running && !unit.isRunning { return false }
-            if filter == .inactive && unit.isRunning { return false }
-            return term.isEmpty || unit.name.localizedCaseInsensitiveContains(term)
-                || unit.description?.localizedCaseInsensitiveContains(term) == true
-        }
-    }
-}
-
+/// systemd units of one guest as a sortable table. The selected unit's
+/// actions live in the title bar and in the row context menu.
 struct VMServices: View {
     @Environment(\.language) private var l
     @Environment(\.workspacePalette) private var palette
@@ -59,6 +12,7 @@ struct VMServices: View {
     @State private var query = ""
     @State private var filter = VMUnitStateFilter.all
     @State private var inventory = VMUnitInventory()
+    @State private var selection: VMUnit.ID?
     @State private var available: Bool?
     @State private var error: NativeMessage?
     @State private var detail: VMUnit?
@@ -73,119 +27,159 @@ struct VMServices: View {
     }
     private struct Request: Equatable { let type: String; let revision: Int }
 
+    private var selected: VMUnit? { inventory.units.first { $0.id == selection } }
+
     var body: some View {
         let rows = inventory.matching(filter, query: query)
-        VStack(alignment: .leading) {
-            Picker(l("Typ", "Type"), selection: $type) {
-                Text(l("Dienste", "Services")).tag("service")
-                Text(l("Timer", "Timers")).tag("timer")
-                Text("Sockets").tag("socket")
-            }.pickerStyle(.segmented)
-            .onChange(of: type) { resetFilters() }
-            HStack {
-                TextField(l("Name oder Beschreibung suchen", "Search name or description"), text: $query)
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityIdentifier("vm.services.search")
-                Picker(l("Zustand", "State"), selection: $filter) {
-                    ForEach(VMUnitStateFilter.allCases, id: \.self) { state in
-                        let label = state.title(l)
-                        Text(available == true ? "\(label) (\(inventory.count(state)))" : label).tag(state)
-                    }
-                }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel(l("Zustand", "State"))
-                .accessibilityIdentifier("vm.services.state-filter")
-                Button(l("Filter zurücksetzen", "Clear filters"), systemImage: "xmark.circle", action: resetFilters)
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .help(l("Filter zurücksetzen", "Clear filters"))
-                    .disabled(query.isEmpty && filter == .all)
-            }
+        VStack(alignment: .leading, spacing: 10) {
+            filters
             if let error { Label(error.text(l), systemImage: "exclamationmark.triangle").textSelection(.enabled) }
             if available == false {
                 Text(l("systemd ist auf diesem Gast nicht verfügbar.", "systemd is unavailable on this guest."))
-            } else if available == nil && error == nil { ProgressView() }
-            else if inventory.units.isEmpty && error == nil { Text(l("Keine Units vorhanden.", "No units available.")) }
-            else if rows.isEmpty && error == nil {
-                Text(l("Keine Units passen zu den Filtern.", "No units match the current filters."))
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("vm.services.no-matches")
-            }
-            List(rows) { unit in
-                HStack {
-                    Button { show(unit) } label: {
-                        VStack(alignment: .leading) {
-                            Text(unit.name).fontWeight(.medium)
-                            if let description = unit.description { Text(description).foregroundStyle(.secondary).lineLimit(1) }
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("vm.services.unit." + unit.name)
-                    Spacer()
-                    statusPill(unit)
-                    if unit.isRunning {
-                        Button(l("Stoppen …", "Stop…")) { pending = Control(action: .stop, unit: unit.name) }
-                            .accessibilityIdentifier("vm.services.stop." + unit.name)
-                        Button(l("Neustarten …", "Restart…")) { pending = Control(action: .restart, unit: unit.name) }
-                            .accessibilityIdentifier("vm.services.restart." + unit.name)
-                    } else {
-                        Button(l("Starten", "Start")) { control(Control(action: .start, unit: unit.name)) }
-                    }
-                }
-                .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+            } else if available == nil && error == nil {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                table(rows).overlay { emptyState(rows) }
             }
         }
         .disabled(busy)
-        .task(id: Request(type: type, revision: revision)) {
-            inventory = VMUnitInventory(); available = nil; error = nil
-            let selectedType = type
-            do {
-                while !Task.isCancelled {
-                    let enabled = try await client.systemdAvailable(id: id)
-                    let rows = enabled ? try await client.units(id: id, type: selectedType) : []
-                    try Task.checkCancellation()
-                    available = enabled
-                    inventory = VMUnitInventory(rows)
-                    try await Task.sleep(for: .seconds(5))
-                }
-            } catch { if !Task.isCancelled { self.error = NativeMessage(error) } }
-        }
+        .toolbar { unitActions }
+        .task(id: Request(type: type, revision: revision)) { await poll() }
         .sheet(item: $pending) { item in
             ConfirmationSheet(id: "vm.confirm", title: l("Dienst steuern?", "Control service?"),
                               message: l("\(item.unit) auf \(id)", "\(item.unit) on \(id)"),
                               action: item.action == .stop ? l("Stoppen", "Stop") : l("Neustarten", "Restart")) { control(item) }
         }
-        .sheet(item: $detail) { unit in
-            VStack(alignment: .leading, spacing: 12) {
-                Text(unit.name).font(.headline)
-                if let description = unit.description { Text(description) }
-                Text(Self.state(unit, l) + " (\(unit.active)/\(unit.sub))")
-                if let path = unit.fragment { Text(path).textSelection(.enabled) }
-                if let file = unit.unit_file { Text(file) }
-                Button(l("Schließen", "Close")) { detail = nil }.keyboardShortcut(.cancelAction)
-            }.padding(20)
+        .sheet(item: $detail) { VMUnitDetail(unit: $0) }
+    }
+
+    private var filters: some View {
+        HStack(spacing: 10) {
+            WorkspaceSearchField(prompt: l("Name oder Beschreibung suchen", "Search name or description"), text: $query,
+                                 identifier: "vm.services.search")
+                .frame(maxWidth: 320)
+            Picker(l("Zustand", "State"), selection: $filter) {
+                ForEach(VMUnitStateFilter.allCases, id: \.self) { state in
+                    let label = state.title(l)
+                    Text(available == true ? "\(label) (\(inventory.count(state)))" : label).tag(state)
+                }
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(l("Zustand", "State"))
+            .accessibilityIdentifier("vm.services.state-filter")
+            Spacer()
+            Picker(l("Typ", "Type"), selection: $type) {
+                Text(l("Dienste", "Services")).tag("service")
+                Text(l("Timer", "Timers")).tag("timer")
+                Text("Sockets").tag("socket")
+            }
+            .pickerStyle(.menu).fixedSize()
+            .accessibilityIdentifier("vm.services.type")
+            .onChange(of: type) { query = ""; filter = .all; selection = nil }
         }
     }
 
-    private func resetFilters() {
-        query = ""
-        filter = .all
+    private func table(_ rows: [VMUnit]) -> some View {
+        Table(rows, selection: $selection) {
+            TableColumn("Unit") { unit in
+                Text(unit.name).fontWeight(.medium).accessibilityIdentifier("vm.services.unit." + unit.name)
+            }
+            .width(min: 160, ideal: 240)
+            TableColumn(l("Beschreibung", "Description")) { unit in
+                Text(unit.description ?? "").foregroundStyle(palette.muted)
+            }
+            TableColumn(l("Zustand", "State")) { unit in
+                let style = Self.style(unit, palette)
+                Label(Self.state(unit, l), systemImage: style.symbol).foregroundStyle(style.color)
+                    .help("\(unit.active)/\(unit.sub)").accessibilityValue("\(unit.active)/\(unit.sub)")
+            }
+            .width(min: 110, ideal: 130, max: 160)
+        }
+        .workspaceTable()
+        .background(palette.surface, in: RoundedRectangle(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(palette.line).allowsHitTesting(false) }
+        .contextMenu(forSelectionType: VMUnit.ID.self) { ids in
+            if let unit = inventory.units.first(where: { ids.contains($0.id) }) { menuItems(unit) }
+        } primaryAction: { ids in
+            if let unit = inventory.units.first(where: { ids.contains($0.id) }) { show(unit) }
+        }
+        .accessibilityIdentifier("vm.services.table")
     }
 
-    private func statusPill(_ unit: VMUnit) -> some View {
-        let style: (String, Color)
+    @ViewBuilder private func emptyState(_ rows: [VMUnit]) -> some View {
+        if error == nil && inventory.units.isEmpty {
+            ContentUnavailableView(l("Keine Units vorhanden.", "No units available."), systemImage: "gearshape.2")
+        } else if error == nil && rows.isEmpty {
+            ContentUnavailableView {
+                Label(l("Keine Units passen zu den Filtern.", "No units match the current filters."), systemImage: "line.3.horizontal.decrease")
+            } actions: {
+                Button(l("Filter zurücksetzen", "Clear filters")) { query = ""; filter = .all }
+            }
+            .accessibilityIdentifier("vm.services.no-matches")
+        }
+    }
+
+    /// Start, stop, restart and details of the selected unit.
+    @ToolbarContentBuilder private var unitActions: some ToolbarContent {
+        ToolbarSpacer(.fixed)
+        ToolbarItemGroup {
+            let unit = selected
+            Button(l("Starten", "Start"), systemImage: "play.fill") { unit.map(start) }
+                .disabled(unit == nil || unit?.isRunning == true || busy)
+                .help(l("Ausgewählte Unit starten", "Start the selected unit"))
+                .accessibilityIdentifier("vm.services.start")
+            Button(l("Stoppen …", "Stop…"), systemImage: "stop.fill") { unit.map { ask(.stop, $0) } }
+                .disabled(unit?.isRunning != true || busy)
+                .help(l("Ausgewählte Unit stoppen …", "Stop the selected unit…"))
+                .accessibilityIdentifier("vm.services.stop")
+            Button(l("Neustarten …", "Restart…"), systemImage: "arrow.clockwise") { unit.map { ask(.restart, $0) } }
+                .disabled(unit?.isRunning != true || busy)
+                .help(l("Ausgewählte Unit neu starten …", "Restart the selected unit…"))
+                .accessibilityIdentifier("vm.services.restart")
+            Button(l("Details", "Details"), systemImage: "info.circle") { unit.map(show) }
+                .disabled(unit == nil || busy)
+                .help(l("Details der Unit", "Unit details"))
+                .accessibilityIdentifier("vm.services.info")
+        }
+    }
+
+    @ViewBuilder private func menuItems(_ unit: VMUnit) -> some View {
+        if unit.isRunning {
+            Button(l("Stoppen …", "Stop…"), systemImage: "stop.fill") { ask(.stop, unit) }
+            Button(l("Neustarten …", "Restart…"), systemImage: "arrow.clockwise") { ask(.restart, unit) }
+        } else {
+            Button(l("Starten", "Start"), systemImage: "play.fill") { start(unit) }
+        }
+        Divider()
+        Button(l("Details", "Details"), systemImage: "info.circle") { show(unit) }
+        Button(l("Namen kopieren", "Copy name"), systemImage: "doc.on.doc") { ProjectFolder.copy(unit.name) }
+    }
+
+    /// Reloads the units every five seconds until the type or revision changes.
+    private func poll() async {
+        inventory = VMUnitInventory(); available = nil; error = nil
+        let selectedType = type
+        do {
+            while !Task.isCancelled {
+                let enabled = try await client.systemdAvailable(id: id)
+                let rows = enabled ? try await client.units(id: id, type: selectedType) : []
+                try Task.checkCancellation()
+                available = enabled
+                inventory = VMUnitInventory(rows)
+                try await Task.sleep(for: .seconds(5))
+            }
+        } catch { if !Task.isCancelled { self.error = NativeMessage(error) } }
+    }
+
+    static func style(_ unit: VMUnit, _ palette: WorkspacePalette) -> (symbol: String, color: Color) {
         switch (unit.active.lowercased(), unit.sub.lowercased()) {
-        case ("failed", _), (_, "failed"): style = ("exclamationmark.octagon", palette.danger)
-        case _ where unit.isRunning: style = ("checkmark.circle", palette.positive)
-        case ("inactive", _), ("active", "exited"): style = ("pause.circle", palette.muted)
-        case ("activating", _), ("deactivating", _), ("reloading", _): style = ("clock", palette.accent)
-        default: style = ("questionmark.circle", palette.warning)
+        case ("failed", _), (_, "failed"): ("exclamationmark.octagon.fill", palette.danger)
+        case _ where unit.isRunning: ("circle.fill", palette.positive)
+        case ("inactive", _), ("active", "exited"): ("circle", palette.muted)
+        case ("activating", _), ("deactivating", _), ("reloading", _): ("clock", palette.accent)
+        default: ("questionmark.circle", palette.warning)
         }
-        let raw = "\(unit.active)/\(unit.sub)"
-        return WorkspaceStatusPill(title: Self.state(unit, l), symbol: style.0, color: style.1)
-            .help(raw)
-            .accessibilityValue(raw)
     }
 
     /// systemd reports English states; the raw pair stays in the tooltip.
@@ -206,6 +200,9 @@ struct VMServices: View {
         }
     }
 
+    private func ask(_ action: VMAction, _ unit: VMUnit) { pending = Control(action: action, unit: unit.name) }
+    private func start(_ unit: VMUnit) { control(Control(action: .start, unit: unit.name)) }
+
     private func show(_ unit: VMUnit) {
         busy = true
         Task {
@@ -222,5 +219,27 @@ struct VMServices: View {
             do { try await client.controlUnit(item.action, id: id, name: item.unit); revision += 1 }
             catch { self.error = NativeMessage(error) }
         }
+    }
+}
+
+/// Read-only facts of one unit.
+private struct VMUnitDetail: View {
+    @Environment(\.language) private var l
+    @Environment(\.dismiss) private var dismiss
+    let unit: VMUnit
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(unit.name).font(.title3.bold())
+            Form {
+                if let description = unit.description { LabeledContent(l("Beschreibung", "Description"), value: description) }
+                LabeledContent(l("Zustand", "State"), value: VMServices.state(unit, l) + " (\(unit.active)/\(unit.sub))")
+                if let path = unit.fragment { LabeledContent(l("Datei", "File"), value: path) }
+                if let file = unit.unit_file { LabeledContent(l("Aktivierung", "Enablement"), value: file) }
+            }
+            .formStyle(.grouped).textSelection(.enabled)
+            HStack { Spacer(); Button(l("Schließen", "Close")) { dismiss() }.keyboardShortcut(.cancelAction) }
+        }
+        .padding(20).frame(width: 460)
     }
 }

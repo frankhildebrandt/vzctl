@@ -53,18 +53,24 @@ erstellt das Bundle.
 
 ![VM-Seite edge-dmz/host mit Live-Logs von docker.service](../../../../assets/app/vm-logs.webp)
 
-Die VM-Seite hat die Bereiche **Logs & Terminal**, **Übersicht**, **Mounts**,
-**Dienste**, **Serielles Log** und **Inspect**.
+Die VM-Seite hat feste Tabs: **Logs**, **Übersicht**, **Mounts**, **Dienste**,
+**Serielles Log** und **Inspect**. Nach einem Trenner folgen die offenen
+Konsolen- und Shell-Sitzungen; **×** schließt sie. Rechts neben dem Titel laufen
+CPU, RAM und IOPS als Verlauf mit.
 
-- **Live-Logs** zeigen Journald-Units und vom Gast veröffentlichte Quellen.
-  **Ansicht anhalten** hält die Zeilen zum Lesen fest.
-- **Konsole öffnen** öffnet die serielle Konsole.
-- **Shell öffnen** startet eine interaktive Shell über den Gast-Agenten
+Aktionen stehen in der Titelleiste und wechseln mit dem Kontext: Starten,
+Stoppen und Neustarten, **Konsole** und **Neue Shell**, im Tab **Logs**
+**Ansicht anhalten** bzw. **Zurück zu Live**, in einer Sitzung **Trennen**.
+
+- **Logs** zeigt Journald-Units und vom Gast veröffentlichte Quellen. Die Quelle
+  wählt das Auswahlfeld vor dem Textfilter.
+- **Konsole** öffnet die serielle Konsole.
+- **Neue Shell** startet eine interaktive Shell über den Gast-Agenten
   (Capability `exec_tty`). **Ctrl-P Ctrl-Q** trennt die Sitzung.
 
 ![Übersicht der VM mit Zustand, Herkunft, Ressourcen, Gast-Agent und Messwerten](../../../../assets/app/vm-uebersicht.webp)
 
-Die **Übersicht** zeigt Ressourcen, Agent-Zustand und aktuelle Messwerte.
+Die **Übersicht** zeigt Ressourcen und Agent-Zustand.
 **Ressourcen ändern …** schreibt zuerst die Projektdatei und wendet die
 Änderung dann auf das Bundle an.
 

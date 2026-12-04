@@ -100,6 +100,31 @@ struct Window {
         _ = try wait(id + " = " + value) { read(field, kAXValueAttribute) as? String == value ? true : nil }
     }
 
+    /// Opens the trailing ellipsis menu of a list row and presses the item whose
+    /// identifier or title is in `keys`. Menu items exist only while their menu is
+    /// open; the ellipsis follows the row among its AX siblings.
+    func rowMenuItem(_ row: String, _ keys: [String], transition: (() throws -> Void)? = nil) throws {
+        let menuRoles = ["AXMenuButton", "AXPopUpButton"]
+        let menu: AXUIElement = try wait("ellipsis menu of " + row) {
+            guard let node = find(row), let parent = read(node, kAXParentAttribute),
+                  CFGetTypeID(parent) == AXUIElementGetTypeID() else { return nil }
+            let siblings = read(parent as! AXUIElement, kAXChildrenAttribute) as? [AXUIElement] ?? []
+            guard let index = siblings.firstIndex(of: node) else { return nil }
+            return siblings[index...].lazy.compactMap { nodes($0).first { menuRoles.contains(read($0, kAXRoleAttribute) as? String ?? "") } }.first
+        }
+        var item: AXUIElement?
+        try press(menu, "ellipsis menu of " + row) { item = try wait("menu item " + keys[0]) { menuItem(keys, below: menu) } }
+        guard let item else { throw Failure("Missing menu item " + keys[0]) }
+        try press(item, keys[0], transition: transition)
+    }
+
+    private func menuItem(_ keys: [String], below menu: AXUIElement) -> AXUIElement? {
+        nodes(menu).first { item in
+            read(item, kAXRoleAttribute) as? String == "AXMenuItem" && read(item, kAXEnabledAttribute) as? Bool == true &&
+                [kAXIdentifierAttribute, kAXTitleAttribute].contains { keys.contains(read(item, $0) as? String ?? "") }
+        }
+    }
+
     func chooseAlias(_ alias: String) throws {
         func option() -> AXUIElement? {
             nodes(app).first { read($0, kAXRoleAttribute) as? String == "AXMenuItem" && labels($0).contains(alias) }
@@ -186,14 +211,14 @@ func networks(_ ui: Window, lab: Lab) throws {
     try ui.click("workspace.project.edge-dmz")
     try ui.click("workspace.networks")
     try ui.scoped(visible: "resources.net.edge-dmz/lan", absent: "resources.net.edge-alt/lan")
-    try ui.click("resources.net.delete.edge-dmz/lan")
+    try ui.rowMenuItem("resources.net.edge-dmz/lan", ["resources.net.delete.edge-dmz/lan", "Löschen …"])
     try ui.dialog("Abbrechen", expectedText: ["lan", "edge-dmz"])
     let before = try lab.networkIDs()
     guard before == ["edge-dmz/lan", "edge-alt/lan"] else { throw Failure("delete cancel changed networks") }
     try ui.click("workspace.project.edge-alt")
     try ui.click("workspace.networks")
     try ui.scoped(visible: "resources.net.edge-alt/lan", absent: "resources.net.edge-dmz/lan")
-    try ui.click("resources.net.delete.edge-alt/lan")
+    try ui.rowMenuItem("resources.net.edge-alt/lan", ["resources.net.delete.edge-alt/lan", "Löschen …"])
     try ui.dialog("Löschen", expectedText: ["lan", "edge-alt"])
     _ = try wait("only edge-dmz/lan remains in the supervisor and the deleted row disappears") {
         (try? lab.networkIDs()) == ["edge-dmz/lan"] && ui.find("resources.net.edge-alt/lan") == nil ? true : nil

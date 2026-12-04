@@ -18,9 +18,6 @@ inputs:
   go:
     description: Go einrichten
     default: "false"
-  node:
-    description: Node einrichten
-    default: "false"
 
 runs:
   using: composite
@@ -33,14 +30,6 @@ runs:
         # Keep in sync with guest-agent/go.mod.
         go-version: "1.26.x"
         cache-dependency-path: guest-agent/go.sum
-
-    - name: Node
-      if: inputs.node == 'true'
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-      with:
-        node-version: "22"
-        cache: npm
-        cache-dependency-path: apps/vzctl-ui/package-lock.json
 
     - name: Rust toolchain (rust-toolchain.toml)
       if: inputs.rust != ''

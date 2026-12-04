@@ -6,26 +6,8 @@ struct VMLogView: View {
     let model: ProjectWindowModel
     let vm: ProjectVM?
     let l: (String, String) -> String
-    @Environment(\.workspacePalette) private var palette
 
     var body: some View {
-        // The dock tab above already says "Live Logs"; this row picks the source.
-        HStack(spacing: 12) {
-            Text(l("Quelle", "Source")).foregroundStyle(palette.muted)
-            ScrollView(.horizontal) {
-                HStack {
-                    ForEach(model.sources) { source in
-                        Button(source.name) { model.selectSource(source.name) }
-                            .buttonStyle(.bordered)
-                            .tint(model.selectedSource == source.name ? palette.accent : palette.muted)
-                            .accessibilityAddTraits(model.selectedSource == source.name ? .isSelected : [])
-                            .accessibilityIdentifier("workspace.source." + source.name)
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 8)
         LoadStatus(state: model.logState)
         if let source = model.selectedSource {
             LogBrowser(model: model, source: source, l: l)
@@ -52,14 +34,16 @@ private struct LogBrowser: View {
     @State private var position = ScrollPosition(idType: GuestLogLine.ID.self)
     @State private var viewport = CGRect.zero
     @AppStorage("logs.showTime") private var showTime = false
-    @Environment(\.workspacePalette) private var palette
 
     var body: some View {
         HStack {
-            TextField(l("Text filtern", "Filter text"), text: $filter.text)
-                .textFieldStyle(.roundedBorder)
+            Picker(l("Quelle", "Source"), selection: Binding(get: { source }, set: { model.selectSource($0) })) {
+                ForEach(model.sources) { item in Text(item.name).tag(item.name) }
+            }
+            .fixedSize()
+            .accessibilityIdentifier("logs.source")
+            WorkspaceSearchField(prompt: l("Text filtern", "Filter text"), text: $filter.text, identifier: "logs.filter")
                 .help(l("Suchbegriffe mit | trennen", "Separate search terms with |"))
-                .accessibilityIdentifier("logs.filter")
             Picker(l("Mindeststufe", "Minimum level"), selection: $filter.minimumLevel) {
                 ForEach(GuestLogLevel.allCases, id: \.self) { level in
                     Text(level == .all ? l("Alle", "All") : level.name).tag(level)
@@ -71,30 +55,11 @@ private struct LogBrowser: View {
                 .toggleStyle(.button)
                 .help(l("Zeitstempel vor jeder Zeile anzeigen", "Show a timestamp before each line"))
                 .accessibilityIdentifier("logs.time")
+            if !model.isFollowingLogs { PendingLogCount(model: model, l: l) }
         }
         .padding(.horizontal, 20)
-        HStack {
-            if model.supportsLogHistory {
-                Button(l("Ältere Zeilen laden", "Load older lines"), action: model.loadOlder)
-                    .disabled(!model.canLoadOlder)
-                    .accessibilityIdentifier("logs.older")
-            }
-            if model.isFollowingLogs {
-                let canPause = model.logState == .ready || !model.displayedLines.isEmpty
-                Button(l("Ansicht anhalten", "Pause view"), systemImage: "pause", action: model.pauseLogFollowing)
-                    .disabled(!canPause)
-                    // The default disabled tint is barely visible on the dark canvas.
-                    .foregroundStyle(canPause ? palette.accent : palette.muted)
-                    .help(l("Leseposition halten und neue Zeilen weiter empfangen", "Keep your place while new lines arrive"))
-                    .accessibilityIdentifier("logs.pause")
-            } else {
-                Button(l("Zurück zu Live", "Back to live"), systemImage: "arrow.down.to.line", action: model.returnToLive)
-                    .accessibilityIdentifier("logs.live")
-                PendingLogCount(model: model, l: l)
-            }
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 5)
+        .padding(.vertical, 8)
+        .toolbar { followActions }
         LoadStatus(state: model.historyState)
 
         let rows = filter.apply(to: model.displayedLines)
@@ -156,6 +121,29 @@ private struct LogBrowser: View {
         .accessibilityIdentifier("workspace.log")
         .sheet(item: $detail) { line in
             LogLineDetail(line: line, source: source, l: l)
+        }
+    }
+
+    /// Reading position controls live in the title bar while the logs are shown.
+    @ToolbarContentBuilder private var followActions: some ToolbarContent {
+        ToolbarSpacer(.fixed)
+        ToolbarItemGroup {
+            if model.supportsLogHistory {
+                Button(l("Ältere Zeilen laden", "Load older lines"), systemImage: "clock.arrow.circlepath", action: model.loadOlder)
+                    .disabled(!model.canLoadOlder)
+                    .help(l("Ältere Zeilen laden", "Load older lines"))
+                    .accessibilityIdentifier("logs.older")
+            }
+            if model.isFollowingLogs {
+                Button(l("Ansicht anhalten", "Pause view"), systemImage: "pause", action: model.pauseLogFollowing)
+                    .disabled(model.logState != .ready && model.displayedLines.isEmpty)
+                    .help(l("Leseposition halten und neue Zeilen weiter empfangen", "Keep your place while new lines arrive"))
+                    .accessibilityIdentifier("logs.pause")
+            } else {
+                Button(l("Zurück zu Live", "Back to live"), systemImage: "arrow.down.to.line", action: model.returnToLive)
+                    .help(l("Zu den neuesten Zeilen springen", "Jump to the newest lines"))
+                    .accessibilityIdentifier("logs.live")
+            }
         }
     }
 

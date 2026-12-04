@@ -27,7 +27,6 @@ env:
   HOMEBREW_NO_INSTALL_CLEANUP: "1"
   HOMEBREW_NO_ENV_HINTS: "1"
   VZCTL_RELEASE: "1"
-  PACKAGE_UI: native
 
 jobs:
   verify:
@@ -57,11 +56,6 @@ jobs:
           go-version: "1.26.x"
           cache: false
 
-      - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "22"
-
       - name: Rust toolchain (rust-toolchain.toml)
         run: |
           rustup show active-toolchain || rustup toolchain install
@@ -72,13 +66,6 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: core
-          save-if: false
-
-      - name: Rust cache for Tauri (read-only)
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: tauri
-          workspaces: apps/vzctl-ui/src-tauri -> target
           save-if: false
 
       - name: Prepare strict X.509 verification
@@ -101,9 +88,9 @@ jobs:
         timeout-minutes: 8
         run: make test-native
 
-      - name: Remaining CI contracts, builds and UI
+      - name: Remaining CI contracts and builds
         timeout-minutes: 25
-        run: make test-agent test-packaging build validate ui-check
+        run: make test-agent test-packaging build validate
 
       - name: Release lint gates
         timeout-minutes: 15
@@ -112,7 +99,6 @@ jobs:
   build:
     name: Build, sign and attest
     runs-on: macos-26
-    # A native release submits two apps, two PKGs and two DMGs to the notary.
     timeout-minutes: 240
     permissions:
       contents: read
@@ -152,13 +138,8 @@ jobs:
         with:
           # macOS 26 dyld requires LC_UUID; Go <1.24 omits it → abort trap in tests.
           go-version: "1.26.x"
-          cache: false
-
-      - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "22"
           # No caches in this job: what is signed and attested comes from the lockfiles only.
+          cache: false
 
       - name: Rust toolchain (rust-toolchain.toml)
         run: |
@@ -306,8 +287,7 @@ jobs:
         run: |
           set -euo pipefail
           # A manually dispatched build may target a release before Sparkle.
-          if [[ "$PACKAGE_UI" != native || ! -f scripts/sparkle_update.py ||
-                -z "${SPARKLE_PUBLIC_KEY}${SPARKLE_PRIVATE_KEY}" ]]; then
+          if [[ ! -f scripts/sparkle_update.py || -z "${SPARKLE_PUBLIC_KEY}${SPARKLE_PRIVATE_KEY}" ]]; then
             exit 0
           fi
           if [[ -z "$SPARKLE_PUBLIC_KEY" || -z "$SPARKLE_PRIVATE_KEY" || "$GATEKEEPER" != accepted ]]; then
@@ -368,12 +348,7 @@ jobs:
             exit 1
           fi
           notes="Built by the Release workflow from ${RELEASE_TAG} (${BUILT_COMMIT}). App signing: ${APP_SIGNING}. Installer signing: ${INSTALLER_SIGNING}. Notarized apps: ${APPS_NOTARIZED}. Notarized PKG/DMG: ${PACKAGES_NOTARIZED}. Gatekeeper: ${GATEKEEPER}. The corresponding source of the bundled GPL/LGPL components is the *-corresponding-source.tar.gz asset."
-          if [ "${PACKAGE_UI}" = native ]; then
-            guide="https://github.com/${GH_REPO}/blob/${BUILT_COMMIT}/apps/docs/src/content/docs/docs/guides/install.md#wechsel-zwischen-tauri-und-nativer-app"
-            notes+=" Before installing either package, let jobs finish, shut down running guests and quit vzctl."
-            notes+=" To keep your profile from alpha3 or alpha4, install this release's -tauri-compat.pkg first and export the profile from Settings."
-            notes+=" Install the -native.pkg for the native app, or install the -tauri-compat.pkg to switch back. [Profile import and rollback](${guide})."
-          fi
+          notes+=" Before installing, let jobs finish, shut down running guests and quit vzctl."
           if [ "${APP_SIGNING}" = adhoc ]; then
             notes="> [!WARNING]
           > UNSIGNED (ad-hoc) build: no Developer ID signature, no hardened runtime, not notarized.
