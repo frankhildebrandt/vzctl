@@ -1,4 +1,7 @@
 ---
+import { Image } from 'astro:assets';
+import operations from '../../assets/app/betrieb.webp';
+
 const base = import.meta.env.BASE_URL;
 
 function href(path: string) {
@@ -52,4 +55,14 @@ function href(path: string) {
       >
     </div>
   </div>
+
+  <figure class="hero__shot">
+    <Image
+      src={operations}
+      widths={[720, 1100, 1600, 2200]}
+      sizes="(max-width: 1100px) 100vw, 1100px"
+      alt="Die macOS-App von vzctl: Betrieb des Projekts edge-dmz mit laufendem Apply, Fortschrittslog, VMs und Ingress-Adressen"
+      loading="eager"
+    />
+  </figure>
 </section>

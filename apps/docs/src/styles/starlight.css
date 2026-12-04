@@ -162,3 +162,18 @@ header.header {
 #starlight__mobile-toc .display-current {
   color: var(--vz-ink);
 }
+
+/* App screenshots: frame them so light UI does not blend into the page. */
+.sl-markdown-content img[src*='/_astro/'] {
+  display: block;
+  height: auto;
+  border: 1px solid var(--vz-line);
+  border-radius: var(--vz-radius);
+  box-shadow: 0 12px 32px -20px rgba(28, 25, 21, 0.4);
+}
+
+/* Rendered at 2x: show narrow panels at their logical size. */
+.sl-markdown-content img[src*='topologie-speichern'] { max-width: 460px; }
+.sl-markdown-content img[src*='schnellzugriff'] { max-width: 560px; }
+.sl-markdown-content img[src*='vm-dienste'] { max-width: 620px; }
+.sl-markdown-content img[src*='vm-logs'] { max-width: 725px; }
