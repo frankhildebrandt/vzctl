@@ -887,6 +887,30 @@ func pageUpInLogs(_ app: AXUIElement, ui: WindowUI, prefix: String) throws {
         }
         return "role=\(role), id=\(id), target window=\(targetWindowIsFocused()), foreground=\(foreground), app=\(pid), row AX=\(row)"
     }
+    // Tells missing accessibility rows from rows that moved or were not drawn.
+    func viewportDiagnostic(_ ys: [CGFloat]) -> String {
+        let hits = ys.map { y -> String in
+            var hit: AXUIElement?
+            let result = AXUIElementCopyElementAtPosition(app, Float(bounds.midX), Float(y), &hit)
+            guard result == .success, let hit else { return "AX\(result.rawValue)" }
+            return logIndex(of: hit, prefix: prefix).map(String.init) ?? (read(hit, kAXRoleAttribute) as? String ?? "?")
+        }
+        func scan(_ keys: [String]) -> String {
+            var pending = [logs], seen = Set<AXUIElement>(), rows: [String] = []
+            while let node = pending.popLast(), seen.count < 400 {
+                guard seen.insert(node).inserted else { continue }
+                if read(node, kAXRoleAttribute) as? String == kAXButtonRole {
+                    let y = logFrame(node).map { String(Int($0.minY)) } ?? "-"
+                    rows.append("\(logIndex(of: node, prefix: prefix) ?? -1)@\(y)")
+                } else {
+                    for key in keys { pending += (read(node, key) as? [AXUIElement] ?? []).reversed() }
+                }
+            }
+            return "\(rows.count)[" + rows.prefix(40).joined(separator: " ") + "]"
+        }
+        return "viewport=\(Int(bounds.minY))..\(Int(bounds.maxY)), hits=\(hits), children=\(scan([kAXChildrenAttribute])), "
+            + "visible=\(scan([kAXVisibleChildrenAttribute]))"
+    }
     if focusedLogControl() == nil {
         _ = AXUIElementSetAttributeValue(logs, kAXFocusedAttribute as CFString, kCFBooleanTrue)
     }
@@ -926,7 +950,7 @@ func pageUpInLogs(_ app: AXUIElement, ui: WindowUI, prefix: String) throws {
             return ui.root
         }
     } catch {
-        throw Failure("After Page Up: \(points.map(\.index)) -> \(after); \(focusDiagnostic())")
+        throw Failure("After Page Up: \(points.map(\.index)) -> \(after); \(focusDiagnostic()); \(viewportDiagnostic(points.map(\.y)))")
     }
 }
 

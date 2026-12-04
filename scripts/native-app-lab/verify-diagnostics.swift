@@ -391,7 +391,10 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
             try type(second, "Issuer (HTTPS)", "https://host.fixture.invalid", pid: app.processIdentifier)
             try type(second, "Client ID", "fixture-host-client", pid: app.processIdentifier)
             try type(second, "New client secret", "fixture-only-host-secret", pid: app.processIdentifier)
-            try activate(control(second, "Save"))
+            let save = try control(second, "Save")
+            // The host section starts below the fold, where a user scrolls to reach the button.
+            _ = AXUIElementPerformAction(save, "AXScrollToVisible" as CFString)
+            try activate(save)
         } stored: {
             let data = try Data(contentsOf: hostConfig)
             let yaml = String(decoding: data, as: UTF8.self)
