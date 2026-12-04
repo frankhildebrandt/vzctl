@@ -107,7 +107,14 @@ enum VzDnsBindMain {
         }
     }
 
+    /// Serves bind requests until the process is stopped.
+    ///
+    /// SIGPIPE is ignored: a caller that hangs up while the helper still
+    /// writes (e.g. an accept stream being replaced) must only end that one
+    /// session. Without it, the signal kills the helper and every privileged
+    /// listener (:53, :80, :443) drops until launchd restarts it.
     private static func serve(_ options: ServeOptions) throws {
+        signal(SIGPIPE, SIG_IGN)
         try prepareSocketDirectory(options.socketPath)
         unlink(options.socketPath)
 
@@ -136,6 +143,8 @@ enum VzDnsBindMain {
                 if errno == EINTR { continue }
                 throw ServeError.system("accept", errno)
             }
+            var noSigPipe: Int32 = 1
+            setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
             // One request per connection; TCP accept streams hold the connection open.
             DispatchQueue.global(qos: .userInitiated).async {
                 handle(client: client, allowUID: options.allowUID)

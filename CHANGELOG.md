@@ -69,6 +69,10 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 
 ### Fixed
 
+- `vz-dns-bind` stürzt nicht mehr ab, wenn ein Aufrufer vor der Antwort
+  auflegt. Bisher beendete SIGPIPE den Helper. Dann fielen alle privilegierten
+  Ports (:53, :80, :443) aus, bis launchd ihn neu startete. Danach muss der
+  Helper einmal mit `sudo vzctl dns install-bind-helper` aktualisiert werden (#233).
 - `certs ca upgrade` vergibt dem Root-Kandidaten eine neue Seriennummer. Mit der
   alten hielt die macOS-Keychain beide Roots für denselben Eintrag.
   `certs ca install` ersetzt ältere vzctl-Roots mit demselben Schlüssel jetzt
