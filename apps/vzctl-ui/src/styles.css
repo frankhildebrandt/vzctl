@@ -8,6 +8,7 @@
   --accent-hover: #0c5649;
   --panel: #fffaf0;
   --sidebar: #1c2b27;
+  --sidebar-brand: #3db89a;
   --sidebar-text: #d7e8e2;
   --sidebar-muted: #8aa69c;
   --sidebar-active: rgba(15, 106, 90, 0.45);
@@ -36,6 +37,7 @@
   --accent-hover: #52c9ab;
   --panel: #1a221f;
   --sidebar: #0c1210;
+  --sidebar-brand: #3db89a;
   --sidebar-text: #c8dcd4;
   --sidebar-muted: #6f8a7f;
   --sidebar-active: rgba(61, 184, 154, 0.28);
@@ -58,6 +60,7 @@
   --accent-hover: #33ff66;
   --panel: #0a120a;
   --sidebar: #020502;
+  --sidebar-brand: #00ff41;
   --sidebar-text: #33ff33;
   --sidebar-muted: #1a8a1a;
   --sidebar-active: rgba(0, 255, 65, 0.22);
@@ -84,6 +87,7 @@
   --accent-hover: #ff57aa;
   --panel: #24101c;
   --sidebar: #12060e;
+  --sidebar-brand: #ff2d95;
   --sidebar-text: #ffd6ec;
   --sidebar-muted: #c46b9a;
   --sidebar-active: rgba(255, 45, 149, 0.32);
@@ -231,14 +235,28 @@ button.secondary:hover:not(:disabled) {
 }
 
 .sidebar-logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
   font-size: clamp(1.2rem, 1.6vw, 1.45rem);
   font-weight: 700;
   letter-spacing: -0.03em;
 }
 
 .sidebar-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35em;
   color: var(--sidebar-muted);
   font-size: 0.8rem;
+}
+
+.brand-mark {
+  flex: none;
+  width: 1em;
+  height: 1em;
+  background: var(--sidebar-brand, currentColor);
+  mask: url("./assets/vzctl-mark.svg") center / contain no-repeat;
 }
 
 .sidebar-nav {
