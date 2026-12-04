@@ -599,6 +599,10 @@ nicht. `status` liest den aktiven nftables-Status über Helper und Guest-Agent.
 
 Das v1-Ergebnis enthält `routers[]`, `summary.changed` und pro Router
 `active`, `forward_policy`, `policies[]`, `rules[]` und `policy_changes[]`.
+Mit `spec.project` senden `plan`/`apply` auch `spec.routes` mit (RPC-Parameter
+`routes`). Das Ergebnis enthält dann zusätzlich `members[]` mit `vm_id`,
+`routes[]` (`destination`, `via`) und bei `apply` `changed`; ohne Member-VMs
+fehlt das Feld. Siehe [routes.md](../routes.md#member-routen).
 Exit `18` steht für Route-/Guest-Apply-/Statusfehler, Exit `3` für ungültige
 Konfiguration, Rollen oder Topologien.
 

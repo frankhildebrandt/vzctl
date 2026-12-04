@@ -42,6 +42,47 @@ verwendet. Fehlt auch diese, gilt wie in #32 eine leere Allow-Liste bei
 Default-Deny. `route plan` liest denselben Sollzustand, verändert den Gast aber
 nicht und liefert `policy_changes[]` mit `add`, `update` oder `remove`.
 
+## Member-Routen
+
+`spec.routes` beschreibt, über welchen Router die übrigen VMs eines Netzes ein
+anderes Netz erreichen:
+
+```yaml
+spec:
+  routes:
+    - { name: core-to-external, from: core, to: external, via: main-node }
+```
+
+`route apply` mit Stack-Config und `vzctl apply` setzen auf jeder laufenden
+VM, die an `from` hängt, `ip route replace <CIDR von to> via <IP von via in from>`.
+Ausgenommen sind die Router-VM selbst und VMs, die bereits an `to` hängen.
+Ohne passende `policies` verwirft der Router den Verkehr weiterhin
+(`forward: deny-all`).
+
+Im Gast übernimmt `/usr/local/lib/vzctl/member-routes` (Teil der Guest-Utils,
+per `sudo -n` über den Guest-Agent) die Anwendung. Es
+
+- erhält immer den vollständigen Sollzustand der VM, auch einen leeren;
+- entfernt Routen, die ein früherer Apply gesetzt hat und die nicht mehr
+  gewünscht sind;
+- speichert den Sollzustand in `/etc/vzctl/member-routes`;
+- aktiviert `vzctl-member-routes.service` (systemd) bzw.
+  `/etc/init.d/vzctl-member-routes` (OpenRC). Der Dienst ruft beim Boot
+  `member-routes --restore` auf;
+- entfernt bei leerem Sollzustand Datei und Boot-Dienst wieder.
+
+Ein Gast ohne Helper (ältere Guest-Utils) wird bei leerem Sollzustand
+übersprungen; mit gewünschten Routen scheitert der Apply sichtbar. Gestoppte
+VMs erhalten ihre Routen beim nächsten Apply. Fremde Units unter dem
+Dienstnamen werden nicht überschrieben. Entfernt man `routes` und `policies`
+vollständig aus einem Stack, läuft kein Routing-Schritt mehr; bereits gesetzte
+Member-Routen bleiben dann bis zu einem Apply mit leerem `routes: []` bestehen,
+solange noch eine Policy existiert, oder bis zum Löschen der VM.
+
+`route plan --format json` liefert unter `members[]` den Sollzustand pro VM,
+`route apply` zusätzlich `changed`. `vzctl route apply --router …` ohne
+Stack-Config verändert keine Member-Routen.
+
 ## Forward-Policies
 
 ```yaml

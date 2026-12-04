@@ -69,6 +69,11 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 
 ### Fixed
 
+- `spec.routes` legt die Routen jetzt auch auf den Member-VMs an. Bisher wurde
+  `from`/`to`/`via` nur validiert. Ein Boot-Dienst im Gast stellt die Routen
+  nach jedem Neustart wieder her (#218).
+- vz-net gibt die vmnet-Netze vor dem Prozessende frei. Bisher blockierte jeder
+  Neustart der Dienste die CIDRs bis zum Reboot des Macs (#216).
 - `stack … add/remove` verliert keine Felder (`kubernetes`,
   `serviceProviders`, `serviceClaims`) und keine Kommentare mehr; Writes mit
   `flock`, fsync und eindeutiger Temp-Datei (#87).

@@ -278,6 +278,11 @@ read-only Debug-Queries via Via-VM — siehe [debug-sources-v1.md](debug-sources
   auch an mindestens ein `natEgress: true`-Netz hängt — Ausnahme: Quellnetz
   mit `backend: docker` (Forward ohne lokale MASQUERADE). TCP/UDP brauchen Ports,
   ICMP nicht.
+- `routes[]` (`from`, `to`, `via`) legt auf jeder laufenden Member-VM von
+  `from` eine Route `<to-CIDR> via <IP von via in from>` an. Ausgenommen sind
+  die Router-VM selbst und VMs, die schon an `to` hängen. Die Routen bleiben
+  über Gast-Neustarts erhalten; Details in [routes.md](../routes.md#member-routen).
+  Die Firewall-Freigabe kommt weiterhin nur aus `policies`.
 - `policies.*.via` (optional) pinnt die Policy auf eine Router-VM (Config-Key),
   analog zu `routes.*.via`. Die VM muss `roles: [router]` haben und am
   Quellnetz hängen (sowie an jedem `allow.to`-Netz außer `internet`). Bei
