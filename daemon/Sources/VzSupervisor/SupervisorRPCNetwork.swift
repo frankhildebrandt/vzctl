@@ -190,10 +190,16 @@ extension SupervisorServer {
                 let policies = operation == .status
                     ? []
                     : try forwardPolicies(from: params["policies"])
+                let routeSpecs = operation == .status
+                    ? nil
+                    : try memberRouteSpecs(from: params["routes"])
                 let snapshot = try networkRegistry.snapshot()
                 let records = stateLock.withLock {
                     helpers.values.filter { $0.state == "running" }
                 }
+                let memberPlan = try memberRoutePlan(
+                    project: project, specs: routeSpecs, snapshot: snapshot, running: records
+                )
                 let routers = try routeRouterRecords(
                     records, requestedRouter: requestedRouter, project: project, operation: operation
                 )
@@ -298,10 +304,25 @@ extension SupervisorServer {
                         )
                     }
                 }
+                // Members route through the routers, so they follow them.
+                let members: [JSONValue]
+                switch operation {
+                case .apply:
+                    let applied = try applyMemberRoutes(memberPlan)
+                    members = applied.results
+                    anyChanged = anyChanged || applied.changed
+                case .plan:
+                    members = memberPlan.keys.sorted().map {
+                        memberRouteJSON(vmID: $0, routes: memberPlan[$0] ?? [])
+                    }
+                case .status:
+                    members = []
+                }
                 return JSONRPCResponse(
                     result: .object([
                         "changed": .bool(anyChanged),
                         "routers": .array(results),
+                        "members": .array(members),
                     ]),
                     id: request.id ?? .null
                 )

@@ -126,6 +126,7 @@ fn stack_route_apply_always_transmits_its_project_scope() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0]["method"], "route.apply");
     assert_eq!(requests[0]["params"]["project"], environment.spec.project);
+    assert_eq!(requests[0]["params"]["routes"], json!([]));
 }
 
 #[test]

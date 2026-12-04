@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const VIRTIOFS_BIND_SCRIPT: &str = include_str!("../../../guest-agent/scripts/virtiofs-bind");
 pub const ROUTER_APPLY_SCRIPT: &str = include_str!("../../../guest-agent/scripts/router-apply");
+pub const MEMBER_ROUTES_SCRIPT: &str = include_str!("../../../guest-agent/scripts/member-routes");
 pub const CA_INJECT_SCRIPT: &str = include_str!("../../../guest-agent/scripts/ca-inject");
 pub const AGENT_SYSTEMD_UNIT: &str =
     include_str!("../../../guest-agent/systemd/vzctl-agent.service");
@@ -87,6 +88,17 @@ pub fn guest_deploy_files() -> Vec<GuestFile> {
         GuestFile {
             path: "/etc/sudoers.d/vzctl-router",
             content: "vzctl-agent ALL=(root) NOPASSWD: /usr/local/lib/vzctl/router-apply\n"
+                .to_string(),
+            mode: "0440",
+        },
+        GuestFile {
+            path: "/usr/local/lib/vzctl/member-routes",
+            content: MEMBER_ROUTES_SCRIPT.to_string(),
+            mode: "0755",
+        },
+        GuestFile {
+            path: "/etc/sudoers.d/vzctl-member-routes",
+            content: "vzctl-agent ALL=(root) NOPASSWD: /usr/local/lib/vzctl/member-routes\n"
                 .to_string(),
             mode: "0440",
         },
