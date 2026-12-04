@@ -43,15 +43,16 @@ struct VMMetricsStrip: View {
     var body: some View {
         let stats = history.latest
         HStack(spacing: 16) {
-            Sparkline(label: "CPU", value: Self.percent(stats?.cpu.percent), values: history.cpu, ceiling: 100)
+            Sparkline(label: "CPU", value: Self.percent(stats?.cpu.percent), values: history.cpu, ceiling: 100,
+                      spoken: stats?.cpu.percent.map { String(format: "CPU %.1f %%", $0) } ?? "CPU")
             Sparkline(label: "RAM", value: Self.percent(stats.flatMap(VMMetricHistory.ramPercent)), values: history.ram,
-                      ceiling: 100)
-                .help(ramHelp(stats))
+                      ceiling: 100, spoken: ramDetail(stats))
+                .help(ramDetail(stats))
             Sparkline(label: "IOPS", value: stats.flatMap(VMMetricHistory.iops).map { String(format: "%.1f/s", $0) } ?? "—",
-                      values: history.iops, ceiling: nil)
+                      values: history.iops, ceiling: nil, spoken: iopsDetail(stats))
                 .help(l("Lese- und Schreibvorgänge pro Sekunde", "Read and write operations per second"))
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("vm.metrics")
         .task(id: vm) { await poll() }
     }
@@ -65,9 +66,16 @@ struct VMMetricsStrip: View {
         }
     }
 
-    private func ramHelp(_ stats: VMStats?) -> String {
+    /// Used and total memory, e.g. "RAM 137 / 768 MiB".
+    private func ramDetail(_ stats: VMStats?) -> String {
         guard let used = stats?.memory.used_mib, let total = stats?.memory.total_mib else { return "RAM" }
         return "RAM \(Int(used)) / \(Int(total)) MiB"
+    }
+
+    /// Read and write rates apart, e.g. "IOPS ↓ 3.5 ↑ 4.5".
+    private func iopsDetail(_ stats: VMStats?) -> String {
+        guard let disk = stats?.disk, disk.read_iops != nil || disk.write_iops != nil else { return "IOPS" }
+        return String(format: "IOPS ↓ %.1f ↑ %.1f", disk.read_iops ?? 0, disk.write_iops ?? 0)
     }
 
     private static func percent(_ value: Double?) -> String {
@@ -83,6 +91,8 @@ private struct Sparkline: View {
     let values: [Double]
     /// Fixed top of the scale, e.g. 100 for percentages; nil scales to the data.
     let ceiling: Double?
+    /// Detailed reading for VoiceOver, richer than the compact value.
+    let spoken: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -96,6 +106,8 @@ private struct Sparkline: View {
                 .frame(height: 16)
         }
         .frame(width: 88)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken)
     }
 }
 
