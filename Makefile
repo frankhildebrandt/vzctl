@@ -150,8 +150,9 @@ install: release package-ui ## CLI, Daemons und App (PACKAGE_UI, Standard native
 	@app=$$(./scripts/package-macos.sh --app-path) && \
 		{ test -d "$$app" || { echo "missing app bundle: $$app" >&2; exit 3; }; } && \
 		mkdir -p "$(APPLICATIONS_DIR)" && \
-		. ./packaging/macos/installer-common.sh && replace_app_bundle "$$app" "$(APPLICATIONS_DIR)" && \
-		echo "installed: $(APPLICATIONS_DIR)/vzctl.app ($(PACKAGE_UI))"
+		. ./packaging/macos/installer-common.sh && replace_app_bundle "$$app" "$(APPLICATIONS_DIR)"
+	@# replace_app_bundle must stay last in its && list: set -e is ignored elsewhere.
+	@echo "installed: $(APPLICATIONS_DIR)/vzctl.app ($(PACKAGE_UI))"
 	@echo "note: guest DNS :53 → sudo $(BINDIR)/vzctl dns install-bind-helper"
 
 test: test-cli test-daemon test-native test-agent test-packaging ## Alle Tests ausführen
