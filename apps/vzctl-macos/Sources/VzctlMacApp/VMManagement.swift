@@ -209,10 +209,20 @@ struct VMManagement: View {
         if inspection?.vm.state == "stopped" { return l("Die VM ist gestoppt.", "The VM is stopped.") }
         if let error = inspection?.agentError { return error }
         if inspection?.guestReady != true {
-            let state = inspection?.agentState ?? l("unbekannt", "unknown")
+            let state = Self.agentState(inspection?.agentState, l)
             return l("Guest-Agent nicht bereit (\(state)).", "Guest agent is not ready (\(state)).")
         }
         return unsupported
+    }
+
+    /// The supervisor reports `ready` or `unavailable`; other values pass through.
+    static func agentState(_ state: String?, _ l: NativeLanguage) -> String {
+        switch state {
+        case "ready": l("Bereit", "Ready")
+        case "unavailable": l("Nicht erreichbar", "Unavailable")
+        case nil: l("unbekannt", "unknown")
+        case let value?: value
+        }
     }
 
     private var overview: some View {
@@ -224,8 +234,8 @@ struct VMManagement: View {
                 Button(l("Ersetzen …", "Replace…")) { edit(.replace) }.disabled(!editable).accessibilityIdentifier("vm.replace")
                 Spacer()
                 Button(l("Löschen …", "Delete…"), role: .destructive) { confirm = .delete }
-                    .foregroundStyle(editable ? palette.danger : palette.muted.opacity(0.6))
                     .disabled(!editable)
+                    .destructiveAction()
                     .accessibilityIdentifier("vm.delete")
             }
             if present && inspection?.vm.state == "running" {
@@ -253,7 +263,7 @@ struct VMManagement: View {
                 }
             }
             if let agent = inspection?.agentState, inspection?.vm.state != "stopped" {
-                LabeledContent(l("Guest-Agent", "Guest agent"), value: agent)
+                LabeledContent(l("Guest-Agent", "Guest agent")) { Text(Self.agentState(agent, l)).help(agent) }
             }
             if let issue = inspection?.agentError, inspection?.vm.state != "stopped" { problem(issue) }
             if let caps = inspection?.capabilities, !caps.isEmpty {

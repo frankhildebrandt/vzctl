@@ -70,7 +70,19 @@ private struct WorkspacePanel: ViewModifier {
     }
 }
 
+/// Buttons that delete or remove something share the danger colour on every
+/// page. macOS draws bordered button labels with the tint, not the foreground.
+private struct DestructiveAction: ViewModifier {
+    @Environment(\.workspacePalette) private var palette
+    @Environment(\.isEnabled) private var enabled
+
+    func body(content: Content) -> some View {
+        content.tint(palette.danger).foregroundStyle(enabled ? palette.danger : palette.muted.opacity(0.6))
+    }
+}
+
 extension View {
+    func destructiveAction() -> some View { modifier(DestructiveAction()) }
     func workspaceAppearance(_ theme: NativeTheme) -> some View { modifier(WorkspaceAppearance(theme: theme)) }
     func workspacePanel(padding: CGFloat = 16) -> some View { modifier(WorkspacePanel(padding: padding)) }
 }

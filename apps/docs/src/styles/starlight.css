@@ -5,41 +5,39 @@
 html[data-theme='dark'],
 :root[data-theme='light'],
 [data-theme='light'] ::backdrop {
-  color-scheme: light;
-
   --sl-font: var(--vz-font);
   --sl-font-mono: var(--vz-font-mono);
 
   /* Accent: high = dark (text), low = pale (surfaces) */
-  --sl-color-accent-high: #08453b;
+  --sl-color-accent-high: var(--vz-accent-high);
   --sl-color-accent: var(--vz-accent);
-  --sl-color-accent-low: #cfe9e2;
+  --sl-color-accent-low: var(--vz-accent-low);
 
   /* Inverted gray ramp (light theme) */
   --sl-color-white: var(--vz-ink);
-  --sl-color-gray-1: #2c2924;
-  --sl-color-gray-2: #3f3a33;
-  --sl-color-gray-3: #5b564c;
-  --sl-color-gray-4: #8a8274;
-  --sl-color-gray-5: #cfc5b3;
-  --sl-color-gray-6: #ebe4d6;
-  --sl-color-gray-7: #f7f3ea;
-  --sl-color-black: #ffffff;
+  --sl-color-gray-1: var(--vz-gray-1);
+  --sl-color-gray-2: var(--vz-gray-2);
+  --sl-color-gray-3: var(--vz-gray-3);
+  --sl-color-gray-4: var(--vz-gray-4);
+  --sl-color-gray-5: var(--vz-gray-5);
+  --sl-color-gray-6: var(--vz-gray-6);
+  --sl-color-gray-7: var(--vz-gray-7);
+  --sl-color-black: var(--vz-panel);
 
   --sl-color-text: var(--vz-ink);
   --sl-color-text-accent: var(--vz-accent);
-  --sl-color-text-invert: #ffffff;
+  --sl-color-text-invert: var(--vz-panel);
   --sl-color-bg: var(--vz-bg);
   --sl-color-bg-nav: var(--vz-panel);
   --sl-color-bg-sidebar: var(--vz-sidebar);
-  --sl-color-bg-inline-code: #ebe4d6;
+  --sl-color-bg-inline-code: var(--vz-gray-6);
   --sl-color-bg-accent: var(--vz-accent);
   --sl-color-hairline: var(--vz-line);
   --sl-color-hairline-light: var(--vz-line);
   --sl-color-hairline-shade: var(--vz-line);
 
   --sl-color-banner-bg: var(--vz-accent);
-  --sl-color-banner-text: #fff;
+  --sl-color-banner-text: var(--vz-on-accent);
 
   --sl-nav-height: var(--vz-header-h);
 }
@@ -48,9 +46,9 @@ html[data-theme='dark'],
 .sidebar-pane,
 nav.sidebar {
   --sl-color-text: var(--vz-sidebar-text);
-  --sl-color-text-accent: #9fd9cb;
+  --sl-color-text-accent: var(--vz-sidebar-accent);
   --sl-color-white: #f3faf7;
-  --sl-color-gray-1: #e4f0eb;
+  --sl-color-gray-1: var(--vz-sidebar-text);
   --sl-color-gray-2: var(--vz-sidebar-text);
   --sl-color-gray-3: var(--vz-sidebar-muted);
   --sl-color-gray-4: #6f8f84;
@@ -71,7 +69,7 @@ nav.sidebar {
 .sidebar-content a[aria-current='page'],
 .sidebar-content a[aria-current='page']:hover {
   color: #fff;
-  background: rgba(15, 106, 90, 0.55);
+  background: var(--vz-sidebar-current);
 }
 
 .sidebar-content .group-label .large {
@@ -169,7 +167,7 @@ header.header {
   height: auto;
   border: 1px solid var(--vz-line);
   border-radius: var(--vz-radius);
-  box-shadow: 0 12px 32px -20px rgba(28, 25, 21, 0.4);
+  box-shadow: 0 12px 32px -20px var(--vz-shadow);
 }
 
 /* Rendered at 2x: show narrow panels at their logical size. */

@@ -103,7 +103,7 @@ struct TerminalActions: View {
 
     private var tabs: some View {
         HStack(spacing: 4) {
-            tab(l("Live-Logs", "Live logs"), "text.alignleft", selected: dock.selected(.vm(vm)) == nil) { dock.showLogs(vm) }
+            tab(l("Live-Logs", "Live Logs"), "text.alignleft", selected: dock.selected(.vm(vm)) == nil) { dock.showLogs(vm) }
                 .help(l("Live-Logs (⌘L)", "Live logs (⌘L)"))
                 .accessibilityIdentifier("terminal.logs")
             ForEach(dock.tabs.filter { $0.scope == .vm(vm) }) { item in

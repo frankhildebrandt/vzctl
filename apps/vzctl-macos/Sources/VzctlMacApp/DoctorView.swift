@@ -31,7 +31,7 @@ struct DoctorView: View {
             if let project {
                 Section("DNS · " + project.name) {
                     action(l("Resolver installieren", "Install resolver"), .resolver(install: true, projectFolder: URL(fileURLWithPath: project.path)))
-                    Button(l("Resolver entfernen …", "Remove resolver…"), role: .destructive) { confirmRemoval = true }
+                    Button(l("Resolver entfernen …", "Remove resolver…"), role: .destructive) { confirmRemoval = true }.destructiveAction()
                 }
             }
             if let report {

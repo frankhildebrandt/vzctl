@@ -82,14 +82,8 @@ struct ProjectDashboard: View {
     }
 
     private var heading: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "square.3.layers.3d")
-                .font(.system(size: 32, weight: .medium)).foregroundStyle(palette.accent)
-                .accessibilityHidden(true)
-            Text(showsAll ? l("Alle Projekte", "All projects") : "Dashboard")
-                .font(.largeTitle.bold()).tracking(-0.7)
-                .accessibilityAddTraits(.isHeader)
-        }.fixedSize(horizontal: true, vertical: false)
+        PageHeading(title: showsAll ? l("Alle Projekte", "All projects") : "Dashboard", symbol: WorkspaceSymbol.project, prominent: true)
+            .fixedSize(horizontal: true, vertical: false)
     }
 
     /// An empty host explains the way to the first running stack.
@@ -107,7 +101,7 @@ struct ProjectDashboard: View {
                      l("Images öffnen", "Open images"), run: showImages)
                 Divider().overlay(palette.line)
                 step("3", l("Projekt anlegen", "Create a project"), l("Oder einen vorhandenen Ordner öffnen.", "Or open an existing folder."),
-                     l("Projekt anlegen …", "Create project…"), run: create)
+                     l("Projekt anlegen …", "Create Project…"), run: create)
                 Divider().overlay(palette.line)
                 step("4", l("Topologie zeichnen und starten", "Draw the topology and start"), l("Plan zeigt jede Änderung, bevor Apply sie ausführt.", "Plan shows every change before Apply runs it."),
                      openDemo == nil ? nil : l("Beispiel ansehen", "View example")) { openDemo?() }
@@ -144,7 +138,7 @@ struct ProjectDashboard: View {
             .help(l("Vorhandenes Projekt öffnen (⌘O)", "Open an existing project (⌘O)"))
             .accessibilityIdentifier("dashboard.open-folder")
             Button(action: create) {
-                Label(l("Projekt anlegen …", "Create project…"), systemImage: "plus")
+                Label(l("Projekt anlegen …", "Create Project…"), systemImage: "plus")
                     .foregroundStyle(palette.canvas)
                     .padding(.horizontal, 12).padding(.vertical, 7)
                     .background(palette.accent, in: RoundedRectangle(cornerRadius: 8))
@@ -184,7 +178,7 @@ struct ProjectDashboard: View {
                    detail: machines.map { l("\($0.active) aktiv", "\($0.active) active") },
                    error: counts?.machines.failureDescription(l), action: showVMs)
             metric(l("Netze", "Networks"), value: counts?.networks.successValue.map(String.init) ?? "—",
-                   icon: "point.3.connected.trianglepath.dotted", id: "networks",
+                   icon: WorkspaceSymbol.network, id: "networks",
                    error: counts?.networks.failureDescription(l), action: showNetworks)
             metric("Images", value: counts?.images.successValue.map(String.init) ?? "—", icon: "externaldrive",
                    id: "images", error: counts?.images.failureDescription(l), action: showImages)

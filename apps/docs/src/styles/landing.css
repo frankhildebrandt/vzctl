@@ -92,13 +92,27 @@ body.landing {
   margin: 3.5rem auto 0;
 }
 
+.hero__shot-dark {
+  display: none !important;
+}
+
+@media (prefers-color-scheme: dark) {
+  .hero__shot-light {
+    display: none !important;
+  }
+
+  .hero__shot-dark {
+    display: block !important;
+  }
+}
+
 .hero__shot img {
   display: block;
   width: 100%;
   height: auto;
   border: 1px solid var(--vz-line);
   border-radius: 12px;
-  box-shadow: 0 24px 60px -28px rgba(28, 25, 21, 0.45);
+  box-shadow: 0 24px 60px -28px var(--vz-shadow);
 }
 
 .hero__ctas {
@@ -133,7 +147,7 @@ body.landing {
 
 .btn--primary {
   background: var(--vz-accent);
-  color: #fff;
+  color: var(--vz-on-accent);
 }
 
 .btn--primary:hover {
@@ -275,7 +289,7 @@ body.landing {
 }
 
 .quickstart .section__eyebrow {
-  color: #7dcfbc;
+  color: var(--vz-sidebar-accent);
 }
 
 .quickstart .section__title {
@@ -290,12 +304,12 @@ body.landing {
   margin: 0;
   padding: 1.25rem 1.35rem;
   border-radius: var(--vz-radius);
-  background: #0c1210;
+  background: var(--vz-code-dark);
   overflow-x: auto;
   font-family: var(--vz-font-mono);
   font-size: 0.9rem;
   line-height: 1.55;
-  color: #d7e8e2;
+  color: var(--vz-sidebar-text);
 }
 
 .quickstart .hero__ctas {
@@ -309,12 +323,12 @@ body.landing {
 }
 
 .quickstart .btn--ghost:hover {
-  border-color: #7dcfbc;
+  border-color: var(--vz-sidebar-accent);
   color: #fff;
 }
 
 .quickstart a:not(.btn) {
-  color: #7dcfbc;
+  color: var(--vz-sidebar-accent);
 }
 
 .quickstart a:not(.btn):hover {

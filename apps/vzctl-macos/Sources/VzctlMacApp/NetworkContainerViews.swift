@@ -8,7 +8,10 @@ struct NetworkResourcesView: View {
     let project: SupervisorProject?
     let client: SupervisorClient
     var navigate: ((WorkspacePage) -> Void)?
-    var body: some View { NetworkPage(project: project, client: client, navigate: navigate).id(project) }
+    var openTopology: ((SupervisorProject) -> Void)?
+    var body: some View {
+        NetworkPage(project: project, client: client, navigate: navigate, openTopology: openTopology).id(project)
+    }
 }
 
 struct ContainerResourcesView: View {
@@ -81,23 +84,27 @@ private struct NetworkPage: View {
     let project: SupervisorProject?
     let client: SupervisorClient
     let navigate: ((WorkspacePage) -> Void)?
+    let openTopology: ((SupervisorProject) -> Void)?
     @State private var feed = ResourceFeed<NetworkResources>()
     @State private var pending: NetworkResource?
-    @State private var confirming = false
     private func read() async throws -> NetworkResources { try await client.networkResources(project: project) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            PageHeader(title: project == nil ? l("Alle Netze", "All networks") : l("Netze", "Networks"), symbol: "network",
+            PageHeader(title: project == nil ? l("Alle Netze", "All Networks") : l("Netze", "Networks"), symbol: "network",
                        detail: l("Neue Netze entstehen in der Topologie eines Projekts.", "New networks are added in a project's topology.")) {
                 if project != nil, let navigate {
                     Button(l("Topologie öffnen", "Open topology"), systemImage: "point.3.connected.trianglepath.dotted") { navigate(.topology) }
                 }
             }
             if let value = feed.value {
-                if let name = value.defaultName {
-                    LabeledContent(l("Default-Netz", "Default network"), value: [name, value.defaultCIDR].compactMap { $0 }.joined(separator: " · "))
-                        .padding(.horizontal, 20).padding(.bottom, 8)
+                // The default network appears in the list with its own label.
+                // Only a default outside the listed scope needs a line here.
+                if let name = value.defaultName, !value.networks.contains(where: \.isDefault) {
+                    LabeledContent(l("Default-Netz", "Default network")) {
+                        Text([name, value.defaultCIDR].compactMap { $0 }.joined(separator: " · ")).monospaced()
+                    }
+                    .padding(.horizontal, 20).padding(.bottom, 8)
                 }
                 if value.networks.isEmpty {
                     ContentUnavailableView(l("Keine Netze", "No networks"), systemImage: "network",
@@ -108,22 +115,40 @@ private struct NetworkPage: View {
                         HStack(alignment: .center) {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(row.id).font(.headline)
-                                Text([row.cidr, row.backend, row.state, row.isDefault ? l("Standard", "Default") : nil]
-                                    .compactMap { $0 }.joined(separator: " · ")).foregroundStyle(.secondary)
+                                HStack(spacing: 0) {
+                                    if let cidr = row.cidr { Text(cidr).monospaced(); if row.backend != nil || row.state != nil { Text(" · ") } }
+                                    Text([row.backend, row.state].compactMap { $0 }.joined(separator: " · "))
+                                }
+                                .foregroundStyle(.secondary)
                                 if let count = row.attachments, count > 0 {
                                     Text(l("Belegt · \(count) Anschlüsse", "In use · \(count) attachments") + (row.attachmentVMs.isEmpty ? "" : " · " + row.attachmentVMs.joined(separator: ", ")))
-                                } else if !row.canDelete {
+                                } else if row.isAmbiguous {
                                     Text(l("Zuordnung nicht eindeutig", "Ambiguous assignment")).foregroundStyle(.secondary)
                                 }
                             }
                             Spacer()
-                            Button(l("Löschen", "Delete"), role: .destructive) {
-                                pending = row
-                                confirming = true
+                            if row.isDefault {
+                                Label(l("Standardnetz des Hosts", "Host default network"), systemImage: "star")
+                                    .foregroundStyle(.secondary)
+                                    .help(l("VMs ohne eigenes Netz nutzen dieses Netz. Es lässt sich nicht löschen.",
+                                            "VMs without a network use this network. It cannot be deleted."))
+                                    .accessibilityIdentifier("resources.net.default." + row.id)
+                            } else if let owner = row.declaredIn {
+                                Button(l("In Topologie öffnen", "Open in topology"), systemImage: "point.3.connected.trianglepath.dotted") {
+                                    if let openTopology { openTopology(owner) } else { navigate?(.topology) }
+                                }
+                                .help(l("Deklariert in hypernetwork.config.yaml von \(owner.name). Ändern oder löschen in der Topologie.",
+                                        "Declared in hypernetwork.config.yaml of \(owner.name). Change or delete it in the topology."))
+                                .disabled(openTopology == nil && navigate == nil)
+                                .accessibilityIdentifier("resources.net.topology." + row.id)
+                            } else {
+                                Button(l("Löschen …", "Delete…"), role: .destructive) { pending = row }
+                                    .disabled(!row.canDelete || feed.busy || feed.readError != nil)
+                                    .destructiveAction()
+                                    .accessibilityIdentifier("resources.net.delete." + row.id)
                             }
-                            .disabled(!row.canDelete || feed.busy || feed.readError != nil)
-                            .accessibilityIdentifier("resources.net.delete." + row.id)
                         }
+                        .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("resources.net." + row.id)
                         .contextMenu {
@@ -139,17 +164,14 @@ private struct NetworkPage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityIdentifier("resources.networks")
         .task { await feed.poll(read) }
-        .alert(l("Netz löschen?", "Delete network?"), isPresented: $confirming, presenting: pending) { row in
-            Button(l("Abbrechen", "Cancel"), role: .cancel) { pending = nil }
-            Button(l("Löschen", "Delete"), role: .destructive) {
-                pending = nil
-                Task {
-                    await feed.perform({
-                        try await client.deleteNetwork(row)
-                    }, then: read)
-                }
+        .sheet(item: $pending) { row in
+            ConfirmationSheet(id: "resources.net.confirm", title: l("Netz löschen?", "Delete network?"),
+                              message: l("\(row.id) wird vom Host entfernt. Es ist in keiner Projektdatei deklariert.",
+                                         "\(row.id) is removed from the host. No project file declares it."),
+                              action: l("Löschen", "Delete")) {
+                Task { await feed.perform({ try await client.deleteNetwork(row) }, then: read) }
             }
-        } message: { Text($0.id) }
+        }
     }
 }
 
@@ -165,8 +187,12 @@ private struct ContainerPage: View {
     @State private var inspectError: NativeMessage?
     @State private var inspectRevision = 0
     @State private var showRun = false
-    @State private var confirming = false
-    @State private var pending: (action: ContainerAction, container: ProjectContainer)?
+    private struct PendingAction: Identifiable {
+        let action: ContainerAction
+        let container: ProjectContainer
+        var id: String { container.id }
+    }
+    @State private var pending: PendingAction?
     private func read() async throws -> ContainerResources { try await client.containerResources(project: project) }
 
     var body: some View {
@@ -216,14 +242,14 @@ private struct ContainerPage: View {
                 }
             }
         }
-        .alert(pending?.action == .restart ? l("Container neu starten?", "Restart container?") : l("Container stoppen?", "Stop container?"),
-               isPresented: $confirming, presenting: pending) { operation in
-            Button(l("Abbrechen", "Cancel"), role: .cancel) { pending = nil }
-            Button(operation.action == .restart ? l("Neu starten", "Restart") : l("Stoppen", "Stop"), role: .destructive) {
-                pending = nil
+        .sheet(item: $pending) { operation in
+            ConfirmationSheet(id: "resources.container.confirm",
+                              title: operation.action == .restart ? l("Container neu starten?", "Restart container?") : l("Container stoppen?", "Stop container?"),
+                              message: operation.container.names ?? operation.container.id,
+                              action: operation.action == .restart ? l("Neu starten", "Restart") : l("Stoppen", "Stop")) {
                 run(operation.action, on: operation.container)
             }
-        } message: { Text($0.container.names ?? $0.container.id) }
+        }
     }
 
     @ViewBuilder private func inventory(_ value: ContainerResources, vmID: String) -> some View {
@@ -307,8 +333,7 @@ private struct ContainerPage: View {
     }
 
     private func confirm(_ action: ContainerAction, _ container: ProjectContainer) {
-        pending = (action, container)
-        confirming = true
+        pending = PendingAction(action: action, container: container)
     }
     private func run(_ action: ContainerAction, on row: ProjectContainer) {
         guard let value = feed.value, case .running = value.host else { return }

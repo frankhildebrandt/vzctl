@@ -119,6 +119,7 @@ struct UplinkEditor: View {
                     }
                     if !isHost && snapshot?.uplink != nil {
                         Button(l("Overrides entfernen …", "Remove overrides…"), role: .destructive) { confirmRemoval = true }
+                            .destructiveAction()
                     }
                 }
                 if (isHost || !usesHostSecret) && snapshot?.secretPresent == true {

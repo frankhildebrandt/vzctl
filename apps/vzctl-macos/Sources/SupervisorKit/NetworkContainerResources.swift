@@ -9,9 +9,14 @@ public struct NetworkResource: Identifiable, Sendable {
     public let attachments: Int?
     public let attachmentVMs: [String]
     public let isDefault: Bool
+    /// The registered stack whose hypernetwork.config.yaml declares this
+    /// network. Such networks change in the topology, not on the host page.
+    public let declaredIn: SupervisorProject?
     fileprivate let deleteID: String?
     public var id: String { [project, name].compactMap { $0 }.joined(separator: "/") }
-    public var canDelete: Bool { deleteID != nil && attachments == 0 }
+    public var canDelete: Bool { deleteID != nil && attachments == 0 && !isDefault && declaredIn == nil }
+    /// The supervisor cannot tell this row apart from another with the same name.
+    public var isAmbiguous: Bool { deleteID == nil || attachments == nil }
 }
 
 public struct NetworkResources: Sendable {
@@ -147,7 +152,9 @@ extension SupervisorClient {
         if let project { scope = try await runtimeProject(for: project) } else { scope = nil }
         async let snapshot = get("/v1/nets", as: NetSnapshot.self)
         async let defaultNet = get("/v1/nets/default", as: Net?.self)
+        async let declarations = declaredNetworks(project)
         let (all, standard) = try await (snapshot, defaultNet)
+        let declared = await declarations
         // Resolve against the complete host inventory. Filtering first would
         // make an ambiguous legacy short name appear unique inside a project.
         let byName = Dictionary(grouping: all.networks.indices, by: { all.networks[$0].name })
@@ -178,15 +185,37 @@ extension SupervisorClient {
                 if let a = value.id, let b = net.id { return a == b && deleteID != nil }
                 return value.project == nil && net.project == nil && net.name == (value.id ?? value.name) && deleteID != nil
             } ?? false
+            let owner = net.project.flatMap { declared[$0] }.flatMap { $0.networks.contains(net.name) ? $0.registry : nil }
             return NetworkResource(name: net.name, project: net.project, cidr: net.cidr, backend: net.backend,
                                    state: net.runtime_state, attachments: ambiguous.contains(index) ? nil : counts[index, default: 0],
                                    attachmentVMs: attachedVMs[index, default: []].sorted(),
-                                   isDefault: isDefault, deleteID: deleteID)
+                                   isDefault: isDefault, declaredIn: owner, deleteID: deleteID)
         }
         let visibleDefault = standard.flatMap { net in
             net.project == nil || scope == nil || net.project == scope ? net : nil
         }
         return NetworkResources(networks: rows, defaultName: visibleDefault?.name, defaultCIDR: visibleDefault?.cidr)
+    }
+
+    /// Declared network names per runtime project (spec.project). A stack
+    /// whose configuration cannot be read is left out; its networks stay
+    /// orphan candidates, as before.
+    private func declaredNetworks(_ selected: SupervisorProject?) async -> [String: (registry: SupervisorProject, networks: Set<String>)] {
+        let stacks: [SupervisorProject]
+        if let selected { stacks = [selected] } else { stacks = (try? await listProjects()) ?? [] }
+        return await withTaskGroup(of: (String, SupervisorProject, Set<String>)?.self) { group in
+            for stack in stacks {
+                group.addTask {
+                    guard let config = try? await self.vmConfiguration(stack).config else { return nil }
+                    return (config.project, stack, Set(config.networks))
+                }
+            }
+            var result: [String: (registry: SupervisorProject, networks: Set<String>)] = [:]
+            for await entry in group {
+                if let (project, registry, networks) = entry { result[project] = (registry, networks) }
+            }
+            return result
+        }
     }
 
     public func deleteNetwork(_ row: NetworkResource) async throws {
