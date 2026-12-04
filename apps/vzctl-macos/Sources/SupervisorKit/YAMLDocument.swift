@@ -626,9 +626,9 @@ struct YAMLDocument: Sendable {
             if !chunk.hasSuffix("\n"), !chunk.hasSuffix("\r\n") { chunk += newline }
             return chunk
         }
-        var text = order.map { chunks[$0] }.joined()
-        if end == scalars.count, scalars.last != "\n" { text.removeLast() }
-        return Output(text: replacing([(first..<end, text)]))
+        var reordered = order.map { chunks[$0] }.joined()
+        if end == scalars.count, scalars.last != "\n" { reordered.removeLast() }
+        return Output(text: replacing([(first..<end, reordered)]))
     }
 }
 

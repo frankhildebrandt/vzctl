@@ -392,6 +392,12 @@ struct TopologyMapView: View {
         let opacity = dimmed(focus?.vms.contains(vm.name))
         let entered = document.entrances.contains { $0.vm == vm.name }
         let state = state(vm.name)
+        // Separate statements: Swift 6.3 gives up on type-checking this as one expression.
+        var spoken: [String] = [vm.name]
+        spoken += vm.nics.map { "\($0.network) \($0.ip)" }
+        spoken += vm.roles
+        if let state { spoken.append(state.topologyLabel(l)) }
+        if let problem { spoken.append(problem.message.text(l)) }
         return ZStack(alignment: .topLeading) {
             ForEach(card.ports, id: \.network) { port in
                 HStack(spacing: 5) {
@@ -445,8 +451,7 @@ struct TopologyMapView: View {
             .help([vm.name, vm.cpus.map { "\($0) vCPU" }, vm.memory, vm.disk].compactMap { $0 }.joined(separator: " · "))
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-            .accessibilityLabel(([vm.name] + vm.nics.map { "\($0.network) \($0.ip)" } + vm.roles
-                                 + [state.map { $0.topologyLabel(l) }, problem?.message.text(l)].compactMap { $0 }).joined(separator: ", "))
+            .accessibilityLabel(spoken.joined(separator: ", "))
             .accessibilityAction { model.reveal(element) }
             .accessibilityAction(named: l("VM öffnen", "Open VM")) { openVM(vm.name) }
             .accessibilityIdentifier("topology.node." + element.id)

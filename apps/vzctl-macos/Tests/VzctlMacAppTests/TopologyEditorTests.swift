@@ -324,14 +324,16 @@ actor TopologyFixture: TopologyFiles {
         let document = try #require(model.document)
         let states = ["t/a": ProjectVM(id: "t/a", state: "running")]
         let map = TopologyMapView(model: model, document: document, states: states) { opened.append($0) }
+        // content() is called outside the view tree and therefore uses the system language.
+        let l = NativeLanguage.system
         try controls(map.content(TopologyMapLayout(document), nil)) { found in
             for id in ["topology.node.internet", "topology.node.net:lan", "topology.node.vm:b", "topology.add.vm.lan", "topology.add.net.lane"] { #expect(found[id] != nil, "\(id)") }
             let card = try #require(found["topology.node.vm:a"])
-            #expect(card.accessibilityLabel?() == "a, lan 10.0.0.10, läuft")
+            #expect(card.accessibilityLabel?() == "a, lan 10.0.0.10, " + l("läuft", "running"))
             #expect(card.accessibilityPerformPress?() == true)
             #expect(model.selected == .vm("a"))
             let custom: [NSAccessibilityCustomAction]? = card.accessibilityCustomActions?() ?? nil
-            let open = try #require(custom?.first { $0.name == "VM öffnen" })
+            let open = try #require(custom?.first { $0.name == l("VM öffnen", "Open VM") })
             _ = open.handler?()
         }
         #expect(opened == ["a"])

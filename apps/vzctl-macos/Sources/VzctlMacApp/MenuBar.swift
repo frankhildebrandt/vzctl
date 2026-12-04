@@ -194,13 +194,13 @@ struct ShellSettings: View {
         Section(l("Bedienung", "Behavior")) {
             Toggle(l("In der Menüleiste anzeigen", "Show in menu bar"), isOn: $menuBar)
                 .accessibilityIdentifier("settings.menu-bar")
-            Toggle(isOn: Binding(get: { notifications }, set: setNotifications)) {
+            Toggle(isOn: Binding(get: { notifications }, set: { setNotifications($0) })) {
                 Text(l("Über abgeschlossene Aufträge benachrichtigen", "Notify when jobs finish"))
                 Text(denied ? l("In den Systemeinstellungen unter Mitteilungen erlauben.", "Allow notifications in System Settings.")
                             : l("Nur, wenn vzctl im Hintergrund ist.", "Only while vzctl is in the background."))
             }
             .accessibilityIdentifier("settings.notifications")
-            Toggle(l("Beim Anmelden öffnen", "Open at login"), isOn: Binding(get: { loginItem }, set: setLoginItem))
+            Toggle(l("Beim Anmelden öffnen", "Open at login"), isOn: Binding(get: { loginItem }, set: { setLoginItem($0) }))
                 .accessibilityIdentifier("settings.login-item")
         }
     }

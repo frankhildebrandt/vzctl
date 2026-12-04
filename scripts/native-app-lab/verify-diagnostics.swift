@@ -121,6 +121,38 @@ private func feedbackIsVisible(_ text: AXUIElement, expected: String) -> Bool {
     return CFEqual(hit, text) || strings(hit).contains(expected)
 }
 
+private func scrollToEnd(around item: AXUIElement) {
+    var node: AXUIElement? = item
+    while let current = node {
+        if attribute(current, kAXRoleAttribute) as? String == kAXScrollAreaRole,
+           let bar = attribute(current, kAXVerticalScrollBarAttribute), CFGetTypeID(bar) == AXUIElementGetTypeID() {
+            _ = AXUIElementSetAttributeValue(bar as! AXUIElement, kAXValueAttribute as CFString, 1.0 as CFNumber)
+            return
+        }
+        node = attribute(current, kAXParentAttribute).flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
+    }
+}
+
+/// Names the ancestors and the frame of a notice that the hit test did not find.
+private func placement(_ item: AXUIElement) -> String {
+    func frame(_ node: AXUIElement) -> String {
+        var origin = CGPoint.zero
+        var size = CGSize.zero
+        guard let position = attribute(node, kAXPositionAttribute), let bounds = attribute(node, kAXSizeAttribute),
+              CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(bounds) == AXValueGetTypeID(),
+              AXValueGetValue(position as! AXValue, .cgPoint, &origin),
+              AXValueGetValue(bounds as! AXValue, .cgSize, &size) else { return "-" }
+        return "\(Int(origin.x)),\(Int(origin.y)) \(Int(size.width))x\(Int(size.height))"
+    }
+    var result: [String] = []
+    var node: AXUIElement? = item
+    while let current = node, result.count < 16 {
+        result.append("\(attribute(current, kAXRoleAttribute) as? String ?? "?")(\(frame(current)))")
+        node = attribute(current, kAXParentAttribute).flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
+    }
+    return result.joined(separator: " < ")
+}
+
 private func verifyUplinkAction<T>(_ window: AXUIElement, _ action: String, feedback: String,
                                    submit: () throws -> Void, stored: () throws -> T) throws -> T {
     let feedbackID = "uplink.feedback"
@@ -141,7 +173,9 @@ private func verifyUplinkAction<T>(_ window: AXUIElement, _ action: String, feed
               let message = find(notice, matching: { strings($0).contains(feedback) }) else {
             throw Failure("unexpected notice: " + strings(notice).joined(separator: " "))
         }
-        _ = try wait("visible " + feedback) { feedbackIsVisible(message, expected: feedback) ? message : nil }
+        do {
+            _ = try wait("visible " + feedback) { feedbackIsVisible(message, expected: feedback) ? message : nil }
+        } catch { throw Failure(error.localizedDescription + "; " + placement(message)) }
     } catch { feedbackError = error.localizedDescription }
     let result: T
     do { result = try stored() } catch {
@@ -366,11 +400,11 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
 
         let (second, language) = try await openSettingsInSecondWindow(app, root: root, first: first)
         try activate(named(language, "Deutsch"))
-        _ = try named(first, "Virtuelle Maschinen")
+        _ = try named(first, "Alle VMs")
         let menu = try wait("menu bar") { attribute(root, kAXMenuBarAttribute).map { $0 as! AXUIElement } }
         _ = try named(menu, "Projektordner öffnen …")
         try activate(named(language, "English"))
-        _ = try named(first, "Virtual machines")
+        _ = try named(first, "All VMs")
         _ = try named(second, "Host OIDC defaults")
         _ = try named(menu, "Open Project Folder…")
         _ = try named(menu, "Diagnostics")
@@ -391,7 +425,10 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
             try type(second, "Issuer (HTTPS)", "https://host.fixture.invalid", pid: app.processIdentifier)
             try type(second, "Client ID", "fixture-host-client", pid: app.processIdentifier)
             try type(second, "New client secret", "fixture-only-host-secret", pid: app.processIdentifier)
-            try activate(control(second, "Save"))
+            let save = try control(second, "Save")
+            // The host section starts below the fold, where a user scrolls to reach the button.
+            scrollToEnd(around: save)
+            try activate(save)
         } stored: {
             let data = try Data(contentsOf: hostConfig)
             let yaml = String(decoding: data, as: UTF8.self)

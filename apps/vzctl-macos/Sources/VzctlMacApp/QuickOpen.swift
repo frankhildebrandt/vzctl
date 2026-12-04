@@ -57,7 +57,7 @@ enum QuickOpenIndex {
 @MainActor enum QuickEntries {
     static func build(_ l: NativeLanguage, projects: [SupervisorProject], project: SupervisorProject?, vms: [ProjectVM],
                       monitor: HostMonitor, readPlan: @escaping (Bool) -> Void,
-                      send: @escaping (WorkspaceIntent) -> Void) -> [QuickEntry] {
+                      send: @escaping @MainActor (WorkspaceIntent) -> Void) -> [QuickEntry] {
         var entries: [QuickEntry] = []
         if let project {
             let operations = monitor.operations(for: project)

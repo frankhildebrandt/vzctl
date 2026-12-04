@@ -205,6 +205,9 @@ private func key(_ characters: String, ignoring: String, code: UInt16, _ flags: 
         #expect(wider > before)
         #expect(test.slot.handle(try key("+", ignoring: "+", code: 30, .command), test.session))
         #expect(test.session.surface.font.pointSize == 14)
+        // Cells snap to whole pixels: on a 1x display Menlo has the same width at 13 and 14 points.
+        #expect(test.slot.handle(try key("+", ignoring: "+", code: 30, .command), test.session))
+        #expect(test.session.surface.font.pointSize == 15)
         #expect((test.session.columns ?? .max) < wider)
         #expect(test.slot.handle(try key("-", ignoring: "-", code: 27, .command), test.session))
         #expect(test.slot.handle(try key("0", ignoring: "0", code: 29, .command), test.session))
