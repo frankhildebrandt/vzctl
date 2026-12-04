@@ -87,6 +87,20 @@ body.landing {
   line-height: 1.55;
 }
 
+.hero__shot {
+  width: min(100%, 68.75rem);
+  margin: 3.5rem auto 0;
+}
+
+.hero__shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--vz-line);
+  border-radius: 12px;
+  box-shadow: 0 24px 60px -28px rgba(28, 25, 21, 0.45);
+}
+
 .hero__ctas {
   display: flex;
   flex-wrap: wrap;

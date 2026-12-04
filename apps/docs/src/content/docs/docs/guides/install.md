@@ -66,12 +66,18 @@ make install-vendor
 `make install` holt `qemu-img` auch allein (`make install-qemu-img`), ohne Caddy/Dex.
 Das Bundle liegt unter `~/Library/Application Support/vzctl/libexec/qemu-img/`.
 
-## UI (optional)
+## macOS-App
+
+Das `-native.pkg` installiert die native App unter `/Applications/vzctl.app`.
+Was sie kann, steht unter [macOS-App](/vzctl/docs/guides/app/).
+Aus dem Repo bauen:
 
 ```bash
-make ui-install
-make ui-dev
+swift test --package-path apps/vzctl-macos -Xswiftc -warnings-as-errors
+apps/vzctl-macos/build-app.sh
 ```
+
+Die ältere Tauri-UI startet weiter mit `make ui-install` und `make ui-dev`.
 
 ### Wechsel zwischen Tauri und nativer App
 

@@ -43,6 +43,7 @@ export default defineConfig({
           items: [
             { label: 'Installation', slug: 'docs/guides/install' },
             { label: 'Quickstart', slug: 'docs/guides/quickstart' },
+            { label: 'macOS-App', slug: 'docs/guides/app' },
             { label: 'Hypernetwork', slug: 'docs/guides/hypernetwork' },
             { label: 'Netze & DNS', slug: 'docs/guides/networks-dns' },
             { label: 'Docker', slug: 'docs/guides/docker' },

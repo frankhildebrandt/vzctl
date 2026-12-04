@@ -31,6 +31,17 @@ LOG = [
     'ensure_guest_utils    router, web, docker, host',
     'ensure_docker_context vzctl-edge-dmz',
 ]
+GUEST_LOGS = '/v1/vms/edge-dmz%2Fhost/guest-services/'
+JOURNAL = [
+    ('info', 'Started docker.service - Docker Application Container Engine.'),
+    ('info', 'API listen on /run/docker.sock'),
+    ('info', 'Loading containers: done.'),
+    ('warning', 'No swap limit support'),
+    ('info', 'Docker daemon version=27.3.1 storage-driver=overlay2'),
+    ('info', 'Processing signal: reload'),
+    ('info', 'Container web-proxy started'),
+    ('info', 'Container postgres started'),
+]
 
 
 def machines(index):
@@ -67,6 +78,11 @@ def payload(path, query=''):
             dict(name='cloud-final.service', active='active', sub='exited', description='Cloud-init final stage'),
             dict(name='cron.service', active='inactive', sub='dead', description='Regular background program processing daemon'),
         ]}
+    if path.startswith(GUEST_LOGS) and path.endswith('/api/logs'):
+        anchor = datetime(2026, 12, 3, 10, 0, tzinfo=timezone.utc)
+        return {'lines': [dict(text=text, index=i, session=1, level=level, source='docker.service',
+                               ts=(anchor + timedelta(seconds=3 * i)).isoformat().replace('+00:00', 'Z'))
+                          for i, (level, text) in enumerate(JOURNAL)]}
     if path == '/v1/images':
         return {'images': [dict(alias=name) for name in ('ubuntu', 'debian', 'alpine')], 'catalog': []}
     if path == '/v1/nets/default':
@@ -104,7 +120,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlsplit(self.path)
         path = url.path
-        if path == '/v1/events':
+        if path == '/v1/events' or (path.startswith(GUEST_LOGS) and path.endswith('/api/logs/sse')):
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
             self.end_headers()
