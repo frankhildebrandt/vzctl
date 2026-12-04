@@ -191,6 +191,12 @@ final class HostGatewayIngressProxy: @unchecked Sendable {
         throw lastError ?? PortProxyError.bindFailed(binding.gatewayIP, binding.port, EADDRINUSE)
     }
 
+    /// Writes a timestamped ingress diagnostic line to stderr (edge.error.log).
+    static func log(_ message: String) {
+        let stamp = Date().formatted(.iso8601.time(includingFractionalSeconds: true))
+        fputs("\(stamp) ingress \(message)\n", stderr)
+    }
+
     func list() -> [Binding] {
         lock.withLock {
             listeners.values.map(\.binding).sorted { $0.key < $1.key }
@@ -318,7 +324,7 @@ final class HostGatewayIngressProxy: @unchecked Sendable {
                     continue
                 } catch {
                     if stopped { return }
-                    fputs("ingress \(binding.key): accept source lost (\(error)); reopening\n", stderr)
+                    HostGatewayIngressProxy.log("\(binding.key): accept source lost (\(error)); reopening")
                     acceptStream?.close()
                     acceptStream = nil
                     if localFD >= 0 {
@@ -388,6 +394,7 @@ final class HostGatewayIngressProxy: @unchecked Sendable {
                 sessionLock.unlock()
                 session.start()
             } catch {
+                HostGatewayIngressProxy.log("\(binding.key): backend connect failed (\(error)); dropping client")
                 Darwin.close(client)
             }
         }
