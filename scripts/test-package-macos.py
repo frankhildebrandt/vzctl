@@ -287,9 +287,10 @@ class PackagingTests(unittest.TestCase):
         self.applications.mkdir()
         return tauri, native, self.applications / "vzctl.app"
 
-    def make_install(self, **env):
+    def make_install(self, ui="native", **env):
+        # `-o package-ui` keeps the prebuilt fixture apps; no npm/swift build runs.
         return subprocess.run([
-            "make", "-o", "release", "-o", "ui-build", "install", "PACKAGE_UI=native",
+            "make", "-o", "release", "-o", "package-ui", "install", f"PACKAGE_UI={ui}",
             f"APPLICATIONS_DIR={self.applications}", f"PREFIX={self.root}/prefix",
             f"STATE_DIR={self.root}/state", "ACTIVATE=0",
         ], cwd=self.project, env=dict(os.environ, **env), capture_output=True, text=True, timeout=30)
@@ -305,7 +306,7 @@ class PackagingTests(unittest.TestCase):
     def test_make_install_replaces_signed_native_app_with_tauri(self):
         tauri, native, installed = self.signed_install_fixtures()
         subprocess.run(["ditto", native, installed], check=True)
-        result = self.make_install()
+        result = self.make_install(ui="tauri-compat")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_installed_app(tauri, installed)
 
@@ -315,12 +316,12 @@ class PackagingTests(unittest.TestCase):
         obsolete = tauri / "Contents/Resources/obsolete.css"
         obsolete.write_text("old resource")
         self.sign_app(tauri)
-        first = self.make_install()
+        first = self.make_install(ui="tauri-compat")
         self.assertEqual(first.returncode, 0, first.stderr)
         self.assert_installed_app(tauri, installed)
         obsolete.unlink()
         self.sign_app(tauri)
-        update = self.make_install()
+        update = self.make_install(ui="tauri-compat")
         self.assertEqual(update.returncode, 0, update.stderr)
         self.assert_installed_app(tauri, installed)
 
