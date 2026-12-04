@@ -99,8 +99,7 @@ func legacyInventoryUsesOnlyAnUnambiguousScope(colliding: Bool) async throws {
     #expect(fixture.requests.allSatisfy { $0.method == "GET" })
 }
 
-@Test(arguments: [false, true])
-func guestAPIsPreserveEncodedPathsAndReadTheLogTail(bareArray: Bool) async throws {
+@Test func guestAPIsPreserveEncodedPathsAndReadTheLogTailFromTheStream() async throws {
     let vmID = "scope/web"
     let source = "web/logs +%"
     let vm = "/v1/vms/scope%2Fweb"
@@ -115,10 +114,12 @@ func guestAPIsPreserveEncodedPathsAndReadTheLogTail(bareArray: Bool) async throw
         case vm + "/guest-services": .http(200, #"""
             {"services":[{"name":"web/logs +%","kind":"iwatch"},{"name":"ignored","kind":"http"}]}
             """#)
-        case logs + "?tail=400": .http(200, bareArray ? "[" + row + "]" : #"{"lines":["# + row + "]}")
         case logs + "/sse?tail=400": .events([Data("""
             event: status
             data: {"process":"running"}
+
+            event: line
+            data: \(row)
 
             event: line
             data: {"index":4,"session":4,"text":"live"}
@@ -138,15 +139,15 @@ func guestAPIsPreserveEncodedPathsAndReadTheLogTail(bareArray: Bool) async throw
     #expect(inspection.roles == ["docker"] && inspection.agentState == "ready")
     #expect(try await client.logSources(vmID: vmID).map(\.name) == [source])
     let received = Mutex<[GuestLogLine]>([])
-    try await client.subscribeLogs(vmID: vmID, source: source) { snapshot in
-        received.withLock { $0 = snapshot }
+    try await client.subscribeLogs(vmID: vmID, source: source) {
+        received.withLock { $0 = [] }
     } onLine: { line in received.withLock { $0.append(line) } }
     #expect(received.withLock { $0.map(\.text) } == ["snapshot", "live"])
     #expect(received.withLock { $0.map(\.id) } == [.indexed(session: 4, index: 3), .indexed(session: 4, index: 4)])
     #expect(fixture.requests.allSatisfy { $0.method == "GET" })
 }
 
-@Test(arguments: ["invalidEventStream", "invalidLogSnapshot", "invalidLogEvent", "not_found"])
+@Test(arguments: ["invalidEventStream", "invalidLogEvent", "not_found"])
 func guestLogDiagnosticsIdentifyTheFailedStageWithoutPayloads(reason: String) async throws {
     let path = "/v1/vms/scope%2Fweb/guest-services/app/api/logs"
     let fixture = try WireFixture { request, _ in
@@ -158,8 +159,6 @@ func guestLogDiagnosticsIdentifyTheFailedStageWithoutPayloads(reason: String) as
             default:
                 return .events([Data("event: line\ndata: {\"private\":\"fixture-secret\"}\n\n".utf8)], idle: true)
             }
-        case path + "?tail=400":
-            return .http(200, reason == "invalidLogSnapshot" ? #"{"message":"fixture-secret"}"# : #"{"lines":[]}"#)
         default:
             return .http(500, "{}")
         }
@@ -167,7 +166,7 @@ func guestLogDiagnosticsIdentifyTheFailedStageWithoutPayloads(reason: String) as
     defer { fixture.close() }
     let client = try api(fixture)
     do {
-        try await client.subscribeLogs(vmID: "scope/web", source: "app", onSnapshot: { _ in }, onLine: { _ in })
+        try await client.subscribeLogs(vmID: "scope/web", source: "app", onOpen: {}, onLine: { _ in })
         Issue.record("The malformed stream succeeded")
     } catch {
         let issue = DiagnosticIssue(error)

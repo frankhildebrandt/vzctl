@@ -4,17 +4,16 @@
 `scripts/package-macos.sh` erzeugt TAR, PKG und DMG samt SHA-256-Dateien unter
 `dist/`. Der Paketbau führt keine Installation aus.
 
-## Native Paketabnahme und Rückwechsel (#128/#129)
+## Native Paketabnahme (#128/#129)
 
-| Auswahl für `make package` | App in PKG und DMG | Dateiende vor `.pkg`, `.dmg` und `.tar.gz` |
-|---|---|---|
-| Standard (`PACKAGE_UI=native`) | Swift/AppKit, Executable `vzctl-macos` | `-darwin-arm64-native` |
-| `PACKAGE_UI=tauri` | Tauri, Executable `vzctl-ui` | `-darwin-arm64` |
-| `PACKAGE_UI=tauri-compat` | Tauri-Rückfallversion, Executable `vzctl-ui` | `-darwin-arm64-tauri-compat` |
+PKG und DMG enthalten die native Swift/AppKit-App (Executable `vzctl-macos`).
+Die Dateinamen enden vor `.pkg`, `.dmg` und `.tar.gz` auf `-darwin-arm64-native`.
+Die frühere Tauri-App (`apps/vzctl-ui`) wird nicht mehr gebaut oder paketiert;
+`v0.3.0-alpha5` war das letzte Release mit `-tauri-compat`-Paketen.
 
-Alle drei Varianten verwenden `/Applications/vzctl.app`, die App-ID
+Die App liegt unter `/Applications/vzctl.app` und verwendet die App-ID
 `dev.vzctl.ui` und den Installer-Beleg `dev.vzctl.installer`.
-`VERSION.json` nennt die Variante, die App-ID und das Executable. Beide
+`VERSION.json` nennt `package_ui: native`, die App-ID und das Executable. Beide
 App-Versionsfelder entsprechen der vollständigen Produktversion.
 `apps/vzctl-macos/build-app.sh` ohne Option baut weiter das separate
 `vzctl Native Beta.app` für die parallele Bedienabnahme.
@@ -23,33 +22,24 @@ Lokaler Bau und Inhaltsprüfung auf einem Mac mit den Release-Buildwerkzeugen:
 
 ```sh
 export RELEASE_TAG=dev
-unset PACKAGE_UI
 make package
 scripts/check-package-macos.sh dist/vzctl-dev-darwin-arm64-native.pkg
-export PACKAGE_UI=tauri-compat
-make package-ui
-scripts/sign-macos.sh verify "$(scripts/package-macos.sh --app-path)"
-scripts/package-macos.sh
-scripts/check-package-macos.sh dist/vzctl-dev-darwin-arm64-tauri-compat.pkg
 ```
 
 Für einen schlüssellosen Bau die Apple-Signing-Variablen vorab entfernen.
-Bei Xcode 27 kann für den Tauri-Bau `CARGO_PROFILE_RELEASE_STRIP=none` nötig
-sein, wenn der Linker Cargo-Makros mit `mis-aligned LINKEDIT string pool`
-erzeugt. Die Prüfung entpackt das PKG und vergleicht Installerhooks, App,
+Die Prüfung entpackt das PKG und vergleicht Installerhooks, App,
 TAR- und PKG-Inhalt. Sie hängt das DMG schreibgeschützt ein und vergleicht
 die enthaltene App, das Installationspaket und die Lizenzdateien mit dem
-Build derselben Variante. Bei separat angeheftetem Notarticket vergleicht
+Build. Bei separat angeheftetem Notarticket vergleicht
 sie die archivierten PKG-Inhalte. Signaturen, Paketmetadaten und SHA-256
 werden ebenfalls geprüft.
 
-Der Workflow `macOS package acceptance` baut beide Varianten aus einem
+Der Workflow `macOS package acceptance` baut das Paket aus einem
 frischen Checkout auf einem GitHub-gehosteten macOS-26-Runner mit gepinntem
 QEMU-Quellbuild. Er läuft für Paketänderungen im Integrations-PR und per
 `workflow_dispatch`. Auf diesem Wegwerf-Runner startet er die App vom
-schreibgeschützten DMG, installiert das native PKG, wechselt auf das
-Tauri-Kompatibilitäts-PKG derselben Version und aktualisiert wieder auf nativ.
-Nach jedem Schritt prüft er beide App-Kopien, CLI, Supervisor, LaunchAgents
+schreibgeschützten DMG und installiert das native PKG.
+Danach prüft er beide App-Kopien, CLI, Supervisor, LaunchAgents
 und ein erhaltenes Beispielprojekt. Die Artefakte, Prüfsummen und Protokolle
 liegen sieben Tage am Actions-Lauf. Die lokalen Befehle oben installieren nichts.
 
@@ -57,17 +47,12 @@ Zwei weitere frische Runner beginnen mit den veröffentlichten Tauri-Paketen
 `v0.2.0-alpha3` und `v0.3.0-alpha4`. Der Workflow prüft die SHA-256-Summe
 jedes Installers vor dem Start. Der historische Supervisor registriert zwei
 Projekte aus dem zugehörigen Quellstand. Nach Installation des nativen
-Kandidaten, Rückwechsel zu Tauri und erneuter nativer Installation liest die
+Kandidaten liest die
 Prüfung die ursprünglichen IDs, Namen, Pfade und Öffnungszeitpunkte wieder aus.
 YAML und Diagramm werden je Projekt auf der Platte und über die REST-API
 bytegenau mit dem Ausgangszustand verglichen. Jeder Lauf liefert ein eigenes
-Installationsprotokoll. Damit sind der Versionssprung ab alpha3 und der Wechsel
-vom veröffentlichten alpha4 zum aktuellen Build derselben Version unterscheidbar.
+Installationsprotokoll.
 
-Für den Rückwechsel die App beenden und das `-tauri-compat.pkg` derselben
-Version installieren. Beide Varianten verwenden die regulären Installerhooks.
-Das Rückfallpaket ersetzt das App-Bundle auch bei einer höheren internen
-Buildnummer der nativen App. Sparkle verwendet diese Nummer zur Update-Prüfung.
 Developer ID, Gatekeeper und Notarisierung brauchen das Releaseprofil (#108).
 Die Freigabe zur Übernahme des nativen Paketstandards wird in #128 und #129 dokumentiert.
 
@@ -79,17 +64,20 @@ qemu-img-Bundle. Vendor-Bundles enthalten Lizenz- und Versionsinformationen.
 Die Projektlizenz, `THIRD_PARTY_LICENSES` und `VERSION.json` sind ebenfalls
 enthalten. Fehlende oder nicht ausführbare Pflichtdateien brechen den Build ab.
 
-`package-metadata.py` vergleicht Cargo-, Swift-, UI-/Tauri-, App-Bundle- und
+`package-metadata.py` vergleicht Cargo-, Swift-, App-Bundle- und
 ausführbare Binary-Versionen. Ein Release-Tag muss dieser Version entsprechen.
+Maßgeblich ist die Version von `crates/vzctl/Cargo.toml`;
+`python3 scripts/package-metadata.py --source-version .` gibt sie nach der
+Konsistenzprüfung aus (genutzt von `build-app.sh --production` und dem Paket-Smoke).
 Für lokale Pakete ist `RELEASE_TAG=dev` möglich. `pkgbuild` erhält ausschließlich
 die numerische Basisversion; ein Alpha-Suffix bleibt in den Metadaten erhalten.
 Die Versionsnummer wird nicht automatisch geändert. Git-Commit und Dirty-Status
 des Paket-Checkouts stehen in `VERSION.json`; dies ersetzt keine reproduzierbare
 Build-Attestierung.
 
-Die App weist macOS 26 als Mindestversion aus. `make ui-build` legt
-`dist/THIRD_PARTY_LICENSES` (falls erzeugt) nach `Contents/Resources/` und
-signiert danach über `scripts/sign-macos.sh app`: Developer ID mit Hardened
+Die App weist macOS 26 als Mindestversion aus. `make package-ui` erzeugt
+`dist/native/THIRD_PARTY_LICENSES`, `build-app.sh --production` legt die Datei nach
+`Contents/Resources/` und signiert danach über `scripts/sign-macos.sh app`: Developer ID mit Hardened
 Runtime, wenn `APPLE_SIGNING_IDENTITY` gesetzt ist, sonst ad hoc. Lokale
 Dev-Pakete sind keine veröffentlichten Release-Pakete.
 
@@ -125,14 +113,11 @@ Live-Update-Abnahme erfolgt separat; diese Tests installieren nichts.
 
 Veröffentlicht wird ausschließlich durch `.github/workflows/release.yml`
 (Push eines `v*`-Tags oder `workflow_dispatch` mit vorhandenem Tag; der Workflow
-erzeugt keine Tags). Der Release-Workflow verwendet `PACKAGE_UI: native`. Für die
-Übergangsversion veröffentlicht er je ein TAR, PKG und DMG mit `-native` und
-`-tauri-compat`. Der Tag bestimmt für beide dieselbe Version. Ein expliziter
-lokaler Build mit `PACKAGE_UI=tauri` erzeugt die historischen Namen ohne UI-Suffix.
+erzeugt keine Tags). Er veröffentlicht je ein TAR, PKG und DMG mit `-native`.
 
 Der Build-Job hat `contents: read`, `id-token: write` und `attestations: write`.
 Unmittelbar nach dem Checkout vergleicht er den Tag mit den Versionsangaben
-der Cargo-, Swift-, UI- und Tauri-Quellen. Vor dem Taggen lässt sich dieselbe
+der Cargo- und Swift-Quellen. Vor dem Taggen lässt sich dieselbe
 Prüfung lokal mit `python3 scripts/package-metadata.py --check-source-versions . "v$version"`
 ausführen, wobei `version` die geplante Produktversion enthält.
 Parallel dazu führt der Job `verify` Tests und Lint für denselben Tag aus. Der
@@ -146,7 +131,7 @@ notarisiert die Apps gemäß Releaseprofil vor dem Verpacken. Nach dem Stapling
 der PKGs und DMGs aktualisiert er deren SHA-256-Dateien. Ein gemeinsames
 Quellarchiv deckt die gebündelten GPL-/LGPL-Komponenten ab. `SHA256SUMS`
 und die Provenienz-Attestierung umfassen alle Pakete und das Quellarchiv.
-Unmittelbar vor dem Upload prüft der macOS-26-Runner für jede gebaute Variante
+Unmittelbar vor dem Upload prüft der macOS-26-Runner für das gebaute Paket
 Paketinhalt, Metadaten und Signaturen. Mit Developer ID für App und Installer
 und bestätigten Notartickets für alle Apps, PKGs und DMGs verwendet er die
 folgenden Gatekeeper-Prüfungen.
@@ -227,10 +212,9 @@ erfasst (Online-Prüfung, kein Stapling für tar.gz möglich).
 ## Drittanbieter-Lizenzen und Corresponding Source
 
 `scripts/third-party-licenses.py` erzeugt `THIRD_PARTY_LICENSES` aus
-`cargo metadata --locked` (Workspace und Tauri, normale + Build-Abhängigkeiten
-für `aarch64-apple-darwin`), den npm-Produktionsabhängigkeiten der UI und den
-Go-Modulen des Guest-Agents.
-Die native Variante führt Yams und das darin eingebettete C-Target `CYaml` (LibYAML)
+`cargo metadata --locked` (Workspace, normale + Build-Abhängigkeiten
+für `aarch64-apple-darwin`) und den Go-Modulen des Guest-Agents.
+Mit `--native` führt es Yams und das darin eingebettete C-Target `CYaml` (LibYAML)
 sowie SwiftTerm und dessen von Ghostty übernommene Link-Prüfung mit ihren
 jeweiligen MIT-Lizenztexten auf. Der Pin `swift-argument-parser` gehört zum
 SwiftTerm-Werkzeug `termcast` und wird nicht in die App gelinkt. Beta- und

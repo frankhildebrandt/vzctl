@@ -169,7 +169,7 @@ Der Body von `PATCH …/vm-config/{project%2Fvm}` enthält `action`. Bei `create
 | `GET` | `/v1/vms/{id}/logs/serial` | Bis zu 400 redigierte serielle Logzeilen aus dem Logverzeichnis des Supervisors |
 | `GET` | `/v1/vms/{id}/stats` | Guest-Agent CPU/RAM/IOPS (`vm.agent.stats`) |
 | `GET` | `/v1/vms/{id}/guest-services` | Named guest publishers (`vm.agent.services.list`) |
-| `*` | `/v1/vms/{id}/guest-services/{name}/api/...` | Proxy onto the published loopback API (`services.http`; SSE via `services.stream`). Includes iwatch `POST /api/restart`. |
+| `*` | `/v1/vms/{id}/guest-services/{name}/api/...` | Proxy onto the published loopback API (`services.http`; SSE via `services.stream`). Includes iwatch `POST /api/restart`. A body over the agent's 256 KiB cap returns `502` instead of a truncated `200`; read log tails from `/api/logs/sse?tail=N`. |
 | `DELETE` | `/v1/vms/{id}?force=` | Delete/purge |
 | `PATCH` | `/v1/vms/{id}` | Modify resources |
 | `GET` | `/v1/vms/{id}/mounts` | Mounts |

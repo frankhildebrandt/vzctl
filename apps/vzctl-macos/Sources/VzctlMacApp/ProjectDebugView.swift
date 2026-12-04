@@ -1,6 +1,8 @@
 import SupervisorKit
 import SwiftUI
 
+/// Queries against the debug sources (Postgres, MySQL, NATS) of one project.
+/// Reload, debug doctor and copy sit in the title bar; the query is a form.
 struct ProjectDebugView: View {
     let client: SupervisorClient
     let project: SupervisorProject
@@ -36,77 +38,109 @@ struct ProjectDebugView: View {
     @State private var busy = true
 
     var body: some View {
-        Form {
-            Section {
-                HStack {
-                    Text(l("Projekt-Debug", "Project debug")).font(.title2.bold())
-                    Spacer()
-                    Button(l("Quellen laden", "Reload sources")) { Task { await loadSources() } }
-                    Button("Debug Doctor") { Task { await check() } }.disabled(stopped)
-                }
-                if stopped { Label(l("Stack gestoppt", "Stack stopped"), systemImage: "pause.circle") }
-                if let health, !stopped {
-                    if health.ok { Text(l("Quellen bereit", "Sources ready")) }
-                    ForEach(Array(health.checks.enumerated()), id: \.offset) { _, check in
-                        let vm = check.vmId ?? check.via
-                        if isStopped(vm) {
-                            Label([vm, l("VM gestoppt", "VM stopped")].compactMap { $0 }.joined(separator: " · "),
-                                  systemImage: "pause.circle")
-                        } else {
-                            Text([check.tool ?? check.type, vm, check.status, check.message].compactMap { $0 }.joined(separator: " · "))
-                        }
+        VStack(alignment: .leading, spacing: 0) {
+            PageHeader(title: l("Projekt-Debug", "Project debug"), symbol: "ladybug", detail: summary)
+            Form {
+                statusSection
+                querySection
+                if let result {
+                    Section(l("Ergebnis", "Result")) {
+                        Text(verbatim: result.display).font(.body.monospaced()).textSelection(.enabled)
                     }
-                    if !health.ok && health.checks.isEmpty { Text(l("Quellen prüfen", "Check sources")) }
-                }
-                if let issue { IssueNotice(issue: issue) }
-                if busy { ProgressView().controlSize(.small) }
-            }
-            if !sources.isEmpty {
-                Section {
-                    Picker(l("Typ", "Type"), selection: $kind) {
-                        ForEach(DebugKind.allCases.filter { sources[$0.rawValue] != nil }, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    .onChange(of: kind) { selectDefault() }
-                    Picker(l("Quelle", "Source"), selection: $source) {
-                        ForEach(sources[kind.rawValue]?.entries ?? [], id: \.self) { Text($0).tag($0) }
-                    }
-                    if let via = sources[kind.rawValue]?.via {
-                        LabeledContent("Via", value: via)
-                        if !stopped && isStopped(via) { Label(l("VM gestoppt", "VM stopped"), systemImage: "pause.circle") }
-                    }
-                    if kind == .nats {
-                        queryButton(l("Streams anzeigen", "List streams"), .streams)
-                        TextField("Subject", text: $subject)
-                        queryButton(l("Nachrichten lesen", "Read messages"), .subscribe(subject)).disabled(subject.isEmpty)
-                        TextField("Bucket", text: $bucket)
-                        TextField(l("Schlüssel", "Key"), text: $key)
-                        queryButton(l("Wert lesen", "Read value"), .value(bucket: bucket, key: key)).disabled(bucket.isEmpty || key.isEmpty)
-                    } else {
-                        TextField("SQL", text: $sql, axis: .vertical)
-                            .font(.body.monospaced()).lineLimit(2...8)
-                            .accessibilityIdentifier("debug.sql")
-                        queryButton(l("Abfrage ausführen", "Run query"), kind == .postgres ? .postgres(sql) : .mysql(sql))
-                            .disabled(sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            .accessibilityIdentifier("debug.run")
-                    }
-                }
-            } else if !busy && issue == nil {
-                Text(l("Keine Debugquellen konfiguriert.", "No debug sources configured."))
-            }
-            if let result {
-                Section(l("Ergebnis", "Result")) {
-                    CopyReport(report: result.report)
-                    Text(verbatim: result.display).font(.body.monospaced()).textSelection(.enabled)
                 }
             }
+            .workspaceForm().disabled(busy)
+            .pageColumn()
         }
-        .formStyle(.grouped).disabled(busy)
+        .toolbar { pageActions }
         .onChange(of: source) { result = nil }
         .task(id: project.id) {
             await loadSources()
             if !sources.isEmpty && sources.values.allSatisfy({ viaVM($0.via)?.state == "running" }) && !Task.isCancelled {
                 await check()
             }
+        }
+    }
+
+    /// State of the stack and its sources for the page header.
+    private var summary: String {
+        if stopped { return l("Stack gestoppt", "Stack stopped") }
+        if health?.ok == true { return l("Quellen bereit", "Sources ready") }
+        return l("Datenbanken und NATS von \(project.name) abfragen", "Query databases and NATS of \(project.name)")
+    }
+
+    /// Debug doctor results and load errors; hidden while there are none.
+    @ViewBuilder private var statusSection: some View {
+        let checks = stopped ? [] : health?.checks ?? []
+        if issue != nil || !checks.isEmpty || (health?.ok == false && !stopped) {
+            Section("Status") {
+                if let issue { IssueNotice(issue: issue) }
+                ForEach(Array(checks.enumerated()), id: \.offset) { _, check in
+                    let vm = check.vmId ?? check.via
+                    if isStopped(vm) {
+                        Label([vm, l("VM gestoppt", "VM stopped")].compactMap { $0 }.joined(separator: " · "),
+                              systemImage: "pause.circle")
+                    } else {
+                        Text([check.tool ?? check.type, vm, check.status, check.message].compactMap { $0 }.joined(separator: " · "))
+                    }
+                }
+                if health?.ok == false && checks.isEmpty && !stopped { Text(l("Quellen prüfen", "Check sources")) }
+            }
+        }
+    }
+
+    @ViewBuilder private var querySection: some View {
+        if !sources.isEmpty {
+            Section(l("Abfrage", "Query")) {
+                Picker(l("Typ", "Type"), selection: $kind) {
+                    ForEach(DebugKind.allCases.filter { sources[$0.rawValue] != nil }, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .onChange(of: kind) { selectDefault() }
+                Picker(l("Quelle", "Source"), selection: $source) {
+                    ForEach(sources[kind.rawValue]?.entries ?? [], id: \.self) { Text($0).tag($0) }
+                }
+                if let via = sources[kind.rawValue]?.via {
+                    LabeledContent("Via", value: via)
+                    if !stopped && isStopped(via) { Label(l("VM gestoppt", "VM stopped"), systemImage: "pause.circle") }
+                }
+                if kind == .nats { natsFields } else { sqlFields }
+            }
+        } else if !busy && issue == nil {
+            Text(l("Keine Debugquellen konfiguriert.", "No debug sources configured."))
+        }
+    }
+
+    @ViewBuilder private var natsFields: some View {
+        queryButton(l("Streams anzeigen", "List streams"), .streams)
+        TextField("Subject", text: $subject)
+        queryButton(l("Nachrichten lesen", "Read messages"), .subscribe(subject)).disabled(subject.isEmpty)
+        TextField("Bucket", text: $bucket)
+        TextField(l("Schlüssel", "Key"), text: $key)
+        queryButton(l("Wert lesen", "Read value"), .value(bucket: bucket, key: key)).disabled(bucket.isEmpty || key.isEmpty)
+    }
+
+    @ViewBuilder private var sqlFields: some View {
+        TextField("SQL", text: $sql, axis: .vertical)
+            .font(.body.monospaced()).lineLimit(2...8)
+            .accessibilityIdentifier("debug.sql")
+        queryButton(l("Abfrage ausführen", "Run query"), kind == .postgres ? .postgres(sql) : .mysql(sql))
+            .disabled(sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .accessibilityIdentifier("debug.run")
+    }
+
+    /// Reload, debug doctor and copying the last result.
+    @ToolbarContentBuilder private var pageActions: some ToolbarContent {
+        ToolbarSpacer(.fixed)
+        ToolbarItemGroup {
+            if busy { ProgressView().controlSize(.small) }
+            Button(l("Quellen laden", "Reload sources"), systemImage: "arrow.clockwise") { Task { await loadSources() } }
+                .disabled(busy).help(l("Debugquellen neu laden", "Reload the debug sources"))
+                .accessibilityIdentifier("debug.reload")
+            Button("Debug Doctor", systemImage: "stethoscope") { Task { await check() } }
+                .disabled(busy || stopped)
+                .help(l("Erreichbarkeit der Debugquellen prüfen", "Check that the debug sources are reachable"))
+                .accessibilityIdentifier("debug.doctor")
+            if let result { CopyReport(report: result.report).help(l("Ergebnis kopieren", "Copy result")) }
         }
     }
 

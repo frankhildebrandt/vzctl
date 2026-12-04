@@ -42,8 +42,6 @@ struct TopologyEditorView: View {
 
     private func editor(_ document: TopologyDocument) -> some View {
         VStack(spacing: 0) {
-            TopologyBar(model: model)
-            Divider()
             TopologyMessages(model: model, showPlan: showPlan)
             GeometryReader { geometry in
                 if geometry.size.width >= 700 {
@@ -65,13 +63,18 @@ struct TopologyEditorView: View {
                 }
             }
         }
+        .toolbar { TopologyToolbar(model: model, l: l) }
     }
 
     private func inspector(_ document: TopologyDocument) -> some View {
         TopologyInspector(model: model, document: document, openVM: openVM)
     }
 
-    @ViewBuilder private func content(_ document: TopologyDocument) -> some View {
+    private func content(_ document: TopologyDocument) -> some View {
+        view(document).overlay(alignment: .bottomLeading) { TopologyCanvasControls(model: model) }
+    }
+
+    @ViewBuilder private func view(_ document: TopologyDocument) -> some View {
         switch model.view {
         case .list:
             keyboard(TopologyListView(model: model, document: document, states: states, openVM: openVM))
@@ -105,144 +108,6 @@ struct TopologyEditorView: View {
                 return .handled
             }
             .onAppear { contentFocused = true }
-    }
-}
-
-// MARK: - Bar
-
-private struct TopologyBar: View {
-    @Bindable var model: TopologyEditorModel
-    @Environment(\.workspacePalette) private var palette
-    @Environment(\.language) private var l
-
-    private enum Density { case full, medium, compact }
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            row(.full)
-            row(.medium)
-            row(.compact)
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 46)
-        .background(palette.surface)
-    }
-
-    private func row(_ density: Density) -> some View {
-        HStack(spacing: density == .compact ? 6 : 10) {
-            picker(icons: density == .compact)
-            Divider().frame(height: 18)
-            button(l("Netz", "Network"), "network.badge.shield.half.filled", "plus.rectangle.on.rectangle", id: "topology.add.net",
-                   help: l("Netz anlegen", "Create network"), titled: density == .full) { model.createNetwork() }
-            button("VM", "desktopcomputer", "plus.square", id: "topology.add.vm",
-                   help: l("VM anlegen", "Create VM"), titled: density == .full) { model.createVM() }
-                .disabled(model.document?.networks.isEmpty != false)
-            Divider().frame(height: 18)
-            icon(l("Widerrufen", "Undo"), "arrow.uturn.backward", id: "topology.undo") { model.undo() }
-                .keyboardShortcut("z", modifiers: .command)
-                .disabled(!model.canUndo || model.isTyping)
-            icon(l("Wiederholen", "Redo"), "arrow.uturn.forward", id: "topology.redo") { model.redo() }
-                .keyboardShortcut("z", modifiers: [.command, .shift])
-                .disabled(!model.canRedo || model.isTyping)
-            Spacer(minLength: 4)
-            problems(titled: density == .full)
-            if model.view == .map { zoom(density) }
-            icon(l("Eigenschaften ein- oder ausblenden", "Show or hide inspector"), "sidebar.trailing", id: "topology.inspector-toggle") {
-                model.inspectorVisible.toggle()
-            }
-            save(titled: density != .compact)
-        }
-    }
-
-    private func picker(icons: Bool) -> some View {
-        Picker(l("Ansicht", "View"), selection: $model.view) {
-            ForEach(TopologyView.allCases) { view in
-                if icons { Image(systemName: view.symbol).accessibilityLabel(view.label(l)).help(view.label(l)).tag(view) }
-                else { Text(view.label(l)).tag(view) }
-            }
-        }
-        .pickerStyle(.segmented).labelsHidden().fixedSize()
-        .accessibilityLabel(l("Ansicht", "View"))
-        .accessibilityIdentifier("topology.view")
-    }
-
-    private func button(_ title: String, _ symbol: String, _ compactSymbol: String, id: String, help: String, titled: Bool,
-                        action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            if titled { Label(title, systemImage: "plus").labelStyle(.titleAndIcon) }
-            else { HStack(spacing: 2) { Image(systemName: "plus"); Text(title).fixedSize() }.font(.callout) }
-        }
-        .help(help)
-        .accessibilityLabel(help)
-        .disabled(!model.canEdit)
-        .accessibilityIdentifier(id)
-    }
-
-    private func icon(_ title: String, _ symbol: String, id: String, action: @escaping () -> Void) -> some View {
-        Button(title, systemImage: symbol, action: action)
-            .labelStyle(.iconOnly).buttonStyle(.borderless)
-            .help(title)
-            .accessibilityIdentifier(id)
-    }
-
-    @ViewBuilder private func problems(titled: Bool) -> some View {
-        let errors = model.issues.filter { $0.severity == .error }.count
-        let warnings = model.issues.filter { $0.severity == .warning }.count
-        if errors + warnings > 0 {
-            Menu {
-                ForEach(model.issues) { issue in
-                    Button(issue.message.text(l)) { if let element = issue.element { model.reveal(element) } }
-                }
-            } label: {
-                Label("\(errors + warnings)", systemImage: errors > 0 ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(errors > 0 ? palette.danger : palette.warning)
-            }
-            .menuStyle(.button).buttonStyle(.borderless).fixedSize()
-            .help(l("Probleme", "Problems"))
-            .accessibilityLabel(l("\(errors + warnings) Probleme", "\(errors + warnings) problems"))
-            .accessibilityIdentifier("topology.problems")
-        } else if titled {
-            Label(l("Geprüft", "Checked"), systemImage: "checkmark.circle").font(.callout).foregroundStyle(palette.positive).fixedSize()
-        }
-    }
-
-    @ViewBuilder private func zoom(_ density: Density) -> some View {
-        if density == .full {
-            HStack(spacing: 4) {
-                icon(l("Verkleinern", "Zoom out"), "minus.magnifyingglass", id: "topology.zoom.out") { model.zoomOut() }
-                Button("\(Int((model.effectiveZoom * 100).rounded())) %") { model.actualSize() }
-                    .buttonStyle(.borderless).monospacedDigit().frame(minWidth: 44)
-                    .help(l("Originalgröße", "Actual size"))
-                    .accessibilityIdentifier("topology.zoom.actual")
-                icon(l("Vergrößern", "Zoom in"), "plus.magnifyingglass", id: "topology.zoom.in") { model.zoomIn() }
-                icon(l("Einpassen", "Fit"), "arrow.up.left.and.down.right.and.arrow.up.right.and.down.left", id: "topology.zoom.fit") { model.zoomToFit() }
-            }
-        } else {
-            Menu {
-                Button(l("Einpassen", "Fit")) { model.zoomToFit() }
-                Button(l("Originalgröße", "Actual size")) { model.actualSize() }
-                Button(l("Vergrößern", "Zoom in")) { model.zoomIn() }
-                Button(l("Verkleinern", "Zoom out")) { model.zoomOut() }
-            } label: { Image(systemName: "magnifyingglass") }
-            .menuStyle(.button).buttonStyle(.borderless).fixedSize()
-            .help("Zoom").accessibilityLabel("Zoom")
-            .accessibilityIdentifier("topology.zoom")
-        }
-    }
-
-    private func save(titled: Bool) -> some View {
-        Button { model.requestSave() } label: {
-            if model.saving { ProgressView().controlSize(.small) }
-            else if titled { Text(l("Speichern", "Save")) }
-            else { Image(systemName: "square.and.arrow.down") }
-        }
-        .buttonStyle(.borderedProminent)
-        .keyboardShortcut("s", modifiers: .command)
-        .disabled(!model.hasChanges || !model.canEdit)
-        .fixedSize()
-        .help(l("Änderungen ansehen und speichern", "Review and save changes"))
-        .accessibilityLabel(l("Speichern", "Save"))
-        .accessibilityIdentifier("topology.save")
     }
 }
 

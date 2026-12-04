@@ -74,19 +74,10 @@ private struct UI {
     func text(_ label: String, under parent: AXUIElement? = nil) throws -> AXUIElement {
         try wait(label) { find(parent ?? root) { labels($0).contains { $0.contains(label) } } }
     }
-    func segment(_ label: String, in surface: AXUIElement? = nil) throws -> AXUIElement {
-        try wait(label) {
-            if let surface, activeSurface != surface { return nil }
-            return find(surface ?? root) {
-                labels($0).contains(label) && [kAXButtonRole, kAXRadioButtonRole, kAXCheckBoxRole]
-                    .contains(attribute($0, kAXRoleAttribute) as? String)
-            }
-        }
-    }
     // macOS may expose a sheet under its owner, or as the focused window itself.
     private var activeSurface: AXUIElement? {
         guard var surface = attribute(root, kAXFocusedWindowAttribute) as! AXUIElement? else { return nil }
-        // The mount editor and unmount confirmation are sheets on the management sheet.
+        // The mount editor and unmount confirmation are sheets on the workspace window.
         while attribute(surface, kAXIdentifierAttribute) as? String != "OpenPanel",
               let child = (attribute(surface, "AXSheets") as? [AXUIElement])?.last ?? find(surface, matching: {
             $0 != surface && (attribute($0, kAXRoleAttribute) as? String == kAXSheetRole ||
@@ -106,7 +97,7 @@ private struct UI {
             return try wait("active sheet containing " + id) {
                 guard let sheet = activeLabSurface else { return nil }
                 // VM management is part of the workspace window.
-                guard id == "vm.manage.close" ? sheet == win : sheet != win && sheet != parent,
+                guard id == "vm.section.logs" ? sheet == win : sheet != win && sheet != parent,
                       find(sheet, matching: { attribute($0, kAXIdentifierAttribute) as? String == id }) != nil else { return nil }
                 return sheet
             }
@@ -127,7 +118,7 @@ private struct UI {
             return find(win) { labels($0).contains(id) }
         }
         return try press(activeControl("vm.manage", in: win)) {
-            let management = try sheet(containing: "vm.manage.close", above: win)
+            let management = try sheet(containing: "vm.section.logs", above: win)
             _ = try named(management, id)
             return management
         }
@@ -174,8 +165,11 @@ private struct UI {
 
     enum ForgetAnswer { case cancel, escape, accept }
 
+    /// Forgetting is an item of the project row's ellipsis menu.
     func answerForget(id: String, folder: URL, with answer: ForgetAnswer) throws {
-        let dialog = try press(activeControl("dashboard.forget." + id, in: win)) {
+        let more = try activeControl("dashboard.more." + id, in: win)
+        let forget = try menuItem(["dashboard.forget." + id, "Projekt vergessen …"], opening: more, in: root)
+        let dialog = try press(forget) {
             try wait("active forget confirmation for " + folder.path) {
                 guard let surface = activeLabSurface, surface != win,
                       find(surface, matching: { labels($0).contains("Projekt vergessen?") }) != nil,
@@ -244,8 +238,11 @@ private struct UI {
         }
         try ensure("Could not edit " + label) { attribute(item, kAXValueAttribute) as? String == value }
     }
+    /// Opens the folder picker from the global "+" menu in the title bar.
     func openFolder(_ url: URL?) throws {
-        let panel = try press(activeControl("dashboard.open-folder", in: win)) {
+        let add = try toolbarControl(win, "Hinzufügen")
+        let item = try menuItem(["Projektordner öffnen …"], opening: add, in: root)
+        let panel = try press(item) {
             try wait("active NSOpenPanel") {
                 guard let surface = activeSurface, surface != win,
                       find(surface, matching: { attribute($0, kAXIdentifierAttribute) as? String == "OKButton" }) != nil else { return nil }
@@ -274,13 +271,19 @@ private struct UI {
     func dashboardIDs() -> [String] {
         var result: [String] = []
         _ = find(win) { item in
-            if let id = attribute(item, kAXIdentifierAttribute) as? String, id.hasPrefix("dashboard.forget.") {
-                result.append(String(id.dropFirst("dashboard.forget.".count)))
+            if let id = attribute(item, kAXIdentifierAttribute) as? String, id.hasPrefix("dashboard.open.") {
+                result.append(String(id.dropFirst("dashboard.open.".count)))
             }
             return false
         }
         return result
     }
+    /// The window title names the page; the operations page heads with the project.
+    /// The window's AX title joins title and subtitle: "Betrieb – <project>".
+    func showsOperations(of project: String) -> Bool {
+        attribute(win, kAXTitleAttribute) as? String == "Betrieb – " + project
+    }
+
     func metric(_ key: String, _ value: String) throws {
         _ = try wait("dashboard." + key + " = " + value) {
             find(win) { attribute($0, kAXIdentifierAttribute) as? String == "dashboard." + key
@@ -381,7 +384,7 @@ private func dashboard(_ ui: UI, _ lab: Lab) throws {
     try step("open project-6 from dashboard") {
         try press(ui.activeControl("dashboard.open.project-6", in: ui.win)) {
             _ = try node(ui.win, id: "workspace.project-vms")
-            try ensure("expected project-6 window title") { attribute(ui.win, kAXTitleAttribute) as? String == "project-6 – Betrieb" }
+            try ensure("expected the operations page of project-6") { ui.showsOperations(of: "project-6") }
         }
     }
     print("Dashboard: empty and populated network counts match REST; 6 projects, 2 VMs (1 active), \(networks) networks, 2 images; latest 6/5/4/3/2; six in all; recent opens")
@@ -394,9 +397,7 @@ private func compareVMRoutes(_ ui: UI, _ lab: Lab) throws {
     for inProject in [true, false] {
         if inProject {
             try ui.click("workspace.project.project-1")
-            try ensure("project-1 was not selected") {
-                attribute(ui.win, kAXTitleAttribute) as? String == "project-1 – Betrieb"
-            }
+            try ensure("project-1 was not selected") { ui.showsOperations(of: "project-1") }
             try ui.click("workspace.project-vms")
         } else {
             try ui.click("workspace.show-vms")
@@ -424,9 +425,9 @@ private func compareVMRoutes(_ ui: UI, _ lab: Lab) throws {
                 }
             }
         }
-        try press(ui.segment("Inspect"))
+        try ui.click("vm.section.inspect")
         try ui.checkInspect(id: vmID, expected: expected)
-        try ui.click("vm.manage.close")
+        try ui.click("vm.section.logs")
         try ui.click("workspace.back")
         try checkList()
         print("VM route \(inProject ? "project" : "global"): \(vmID), running, 3 vCPU/768 MiB, 10.230.3.23; 12.5% CPU, 137/768 MiB, 3.5/4.5 IOPS; Inspect matches REST; back to list with \(included)")
@@ -457,9 +458,9 @@ private func createSolo(_ ui: UI, _ lab: Lab) throws {
     print("Global create: real bundle, 2 NICs visible, project-1/solo still exists")
 }
 
-// From the open management pane, return to the global list and reopen the same row.
+// From the open VM detail, return to the global list and reopen the same row.
 private func reopenSolo(_ ui: UI, state: String) throws {
-    try press(ui.enabled("vm.manage.close")) { _ = try ui.activeControl("workspace.back", in: ui.win) }
+    try press(ui.enabled("vm.section.logs")) { _ = try ui.activeControl("workspace.back", in: ui.win) }
     let row = try press(ui.activeControl("workspace.back", in: ui.win)) {
         let row = try ui.activeControl("workspace.vm.solo", in: ui.win)
         _ = try ui.text(state, under: row)
@@ -507,9 +508,9 @@ private func stopSolo(_ ui: UI, _ lab: Lab) throws {
 
 private func checkSoloMount(_ ui: UI, _ lab: Lab, in management: AXUIElement) throws {
     let share = lab.dir.appending(path: "project").path
-    try press(ui.segment("Inspect", in: management))
+    try press(ui.activeControl("vm.section.inspect", in: management))
     try ui.checkInspect(id: "solo", expected: lab.get("vms/solo"))
-    try press(ui.segment("Mounts", in: management))
+    try press(ui.activeControl("vm.section.mounts", in: management)) { _ = try ui.activeControl("vm.mount", in: management) }
     let editor = try press(ui.activeControl("vm.mount", in: management)) {
         try ui.sheet(containing: "vm.editor.target", above: management)
     }
@@ -517,14 +518,18 @@ private func checkSoloMount(_ ui: UI, _ lab: Lab, in management: AXUIElement) th
     try ui.change("vm.editor.tag", to: "src", in: editor)
     try ui.change("vm.editor.target", to: "/mnt/src", in: editor)
     try ui.check("vm.editor.read-only", in: editor)
+    // Saving stays on the Mounts tab, which then shows the new card.
     try press(ui.activeControl("vm.editor.save", in: editor), dismissesSheet: true) {
-        _ = try ui.activeControl("vm.resources", in: management)
+        _ = try ui.activeControl("vm.unmount.src", in: management)
     }
-    try press(ui.segment("Mounts", in: management))
     for cancel in [true, false] {
         let unmount = try ui.activeControl("vm.unmount.src", in: management)
-        _ = try ui.text("src · " + share + " → /mnt/src", under: management)
-        _ = try named(management, "ro")
+        // The lab lies outside the home folder, so the card shows the full host path.
+        _ = try ui.text("Mac · src", under: management)
+        _ = try ui.text(share, under: management)
+        _ = try named(management, "/mnt/src")
+        _ = try named(management, "nur lesen")
+        _ = try named(management, "Eingehängt")
         guard let mounts = try lab.get("vms/solo/mounts")["mounts"] as? [JSON], mounts.count == 1,
               let mount = mounts.first, mount["name"] as? String == "src", mount["source"] as? String == share,
               mount["target"] as? String == "/mnt/src", mount["read_only"] as? Bool == true
@@ -537,14 +542,14 @@ private func checkSoloMount(_ ui: UI, _ lab: Lab, in management: AXUIElement) th
         }
     }
     try ensure("Unmount kept the live mount") { (try lab.get("vms/solo/mounts")["mounts"] as? [JSON])?.isEmpty == true }
-    _ = try named(management, "Keine Mounts vorhanden.")
-    try press(ui.segment("Übersicht", in: management)) { _ = try ui.activeControl("vm.resources", in: management) }
+    _ = try named(management, "Noch keine geteilten Ordner")
+    try press(ui.activeControl("vm.manage", in: management)) { _ = try ui.activeControl("vm.resources", in: management) }
     try lab.verifySolo("created")
-    print("AX solo: src at /mnt/src is read-only in the mount list and REST. Cancel retained it. Confirm removed it and the overview reopened.")
+    print("AX solo: src at /mnt/src is read-only in the mount card and REST. Cancel retained it. Confirm removed it and the overview reopened.")
 }
 
 private func changeSoloMemory(_ ui: UI, _ lab: Lab) throws {
-    let management = try ui.sheet(containing: "vm.manage.close", above: ui.win)
+    let management = try ui.sheet(containing: "vm.section.logs", above: ui.win)
     _ = try named(management, "solo")
     let editor = try press(ui.activeControl("vm.resources", in: management)) {
         try ui.sheet(containing: "vm.editor.memory", above: management)
@@ -565,7 +570,7 @@ private func changeSoloMemory(_ ui: UI, _ lab: Lab) throws {
 }
 
 private func replaceSolo(_ ui: UI, _ lab: Lab, running: Bool) throws {
-    let management = try ui.sheet(containing: "vm.manage.close", above: ui.win)
+    let management = try ui.sheet(containing: "vm.section.logs", above: ui.win)
     let token = lab.manifest.deletingLastPathComponent().appending(path: "agent.token")
     let initialToken = try Data(contentsOf: token)
     let beforeReplace = try Data(contentsOf: lab.manifest)
@@ -590,7 +595,7 @@ private func replaceSolo(_ ui: UI, _ lab: Lab, running: Bool) throws {
     guard try Data(contentsOf: lab.manifest) == beforeReplace, try Data(contentsOf: token) == initialToken
     else { throw Failure("Cancelled replacement changed bundle") }
     try press(ui.activeControl("vm.confirm.accept", in: confirmation()), dismissesSheet: true) {
-        _ = try ui.activeControl("vm.manage.close", in: management)
+        _ = try ui.activeControl("vm.section.logs", in: management)
     }
     try ensure("Replacement kept previous identity") { (try? Data(contentsOf: token)).map { $0 != initialToken } == true }
     try lab.verifySolo("stopped")
@@ -618,7 +623,7 @@ private func deleteSolo(_ ui: UI, _ lab: Lab) throws {
         try ensure("Standalone bundle survives confirmed delete") { !FileManager.default.fileExists(atPath: lab.manifest.deletingLastPathComponent().path) }
     }
     _ = try ui.activeControl("workspace.vm.project-1/solo", in: ui.win)
-    try press(ui.activeControl("workspace.dashboard", in: ui.win)) { _ = try ui.activeControl("dashboard.open-folder", in: ui.win) }
+    try press(ui.activeControl("workspace.dashboard", in: ui.win)) { _ = try ui.activeControl("dashboard.vms", in: ui.win) }
     try press(ui.activeControl("workspace.show-vms", in: ui.win)) {
         for (id, state) in [("project-1/solo", "Läuft"), ("standby", "Gestoppt")] {
             _ = try ui.text(state, under: ui.activeControl("workspace.vm." + id, in: ui.win))

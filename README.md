@@ -52,23 +52,22 @@ Für einen Installations-Test ohne launchd-Aktivierung:
 make install ACTIVATE=0
 ```
 
-Ingress/OIDC-Vendor und UI:
+Ingress/OIDC-Vendor:
 
 ```bash
 make vendor          # Caddy + Dex + qemu-img nach daemon/Vendor/
 make install-vendor  # → Application Support/vzctl/{bin,libexec}/
 make validate        # examples/edge-dmz Schema
-make ui-install && make ui-dev
 ```
 
-Auf macOS 26 kannst du die SwiftUI-Beta neben der Tauri-App ausprobieren. Beide
-greifen standardmäßig auf denselben Supervisor zu. Die Beta hat eine eigene
+Die SwiftUI-Beta läuft neben der installierten App. Beide greifen
+standardmäßig auf denselben Supervisor zu. Die Beta hat eine eigene
 Bundle-ID für ihre Einstellungen. Die Anleitung beschreibt auch den Start mit
 einem separaten Test-Supervisor. [SwiftUI-Beta bauen und starten](apps/vzctl-macos/README.md#bauen-und-starten)
 
 ## Tests
 
-`make ci` prüft Formatierung, Tests, Builds, Schema und UI-Verträge. Die
+`make ci` prüft Formatierung, Tests, Builds und Schema. Die
 Zertifikatstests benötigen OpenSSL 3 oder neuer für die strikte Prüfung der
 vollständigen Zertifikatskette. Auf macOS:
 
@@ -87,7 +86,7 @@ fehlendem OpenSSL nicht übersprungen.
 | `crates/vzctl` | Rust CLI (`doctor`, stacks, certs, oidc, …) |
 | `daemon/` | Swift `vz-net`, `vz-edge`, `vz-supervisor` und `vz-helper` (ADR 0002) |
 | `daemon/Vendor/` | Gepinnte Caddy/Dex/qemu-img-Binaries (`make vendor`) |
-| `apps/vzctl-ui/` | Tauri 2 UI mit Supervisor-REST über lokale Unix-Sockets |
+| `apps/vzctl-ui/` | Frühere Tauri-UI; nicht mehr gebaut, nur Referenz für Protokolle |
 | `apps/vzctl-macos/` | Native SwiftUI-App für macOS 26 und neuer, Standard für `make package` |
 | `guest-agent/` | vsock Guest-Agent |
 | `docs/adr/` | Accepted ADRs (macOS 26, process ownership, apply) |

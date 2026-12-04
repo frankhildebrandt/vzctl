@@ -283,7 +283,7 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
         find(window) { attribute($0, kAXIdentifierAttribute) as? String == id } != nil
     }
     func isNewDashboard(_ window: AXUIElement) -> Bool {
-        !CFEqual(window, first) && contains(window, "dashboard.create")
+        !CFEqual(window, first) && contains(window, "dashboard.vms")
     }
     func focusedWorkspace(_ step: String, matching: (AXUIElement) -> Bool) async throws -> AXUIElement {
         let deadline = ContinuousClock.now.advanced(by: .seconds(8))
@@ -446,14 +446,15 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
         try expectField(second, "Client ID", "fixture-host-client")
         _ = try named(second, "Secret configured. Leave empty to keep it.")
         try activate(node(second, id: "nav.doctor"))
-        try activate(node(second, id: "doctor.bind"))
+        // Doctor repairs are title bar buttons, one per failing check.
+        try activate(toolbarControl(second, "doctor.bind"))
         _ = try named(second, "Administrator dialog cancelled.")
-        try activate(control(second, "Install bind helper"))
+        try activate(toolbarControl(second, "Install bind helper"))
         try text(second, "fixture bind ready")
-        try activate(control(second, "Initialize CA"))
-        try activate(control(second, "Trust CA"))
+        try activate(toolbarControl(second, "Initialize CA"))
+        try activate(toolbarControl(second, "Trust CA"))
         try text(second, "fixture CA trusted")
-        try activate(control(second, "Restart vz-edge"))
+        try activate(toolbarControl(second, "Restart vz-edge"))
         try text(second, "fixture edge ready")
         _ = try named(second, "doctor · ok=3 warnings=0 failures=0")
         print("Doctor: bind cancellation + success, CA initialize/trust, edge restart, all three refreshed checks OK.")
@@ -532,7 +533,7 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
         _ = try named(second, "Run query")
         try activate(run)
         try text(second, "fixture-postgres-row")
-        _ = try node(second, id: "diagnostics.copy")
+        _ = try toolbarControl(second, "diagnostics.copy")
         try activate(run)
         _ = try node(second, id: "diagnostics.notice")
         try picker(second, label: "Type", option: "mysql")
@@ -550,21 +551,22 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
         try activate(control(second, "Read value"))
         try text(second, "fixture-stored-value")
         try activate(node(second, id: "nav.errors"))
+        // Each entry is a group in errors.list; it copies itself from its ellipsis menu.
         let postgresRow = try wait("Postgres error entry") {
-            find(second) { row in
-                attribute(row, kAXRoleAttribute) as? String == "AXRow" && find(row) { label($0, "postgresQuery") } != nil
+            find(second) { attribute($0, kAXIdentifierAttribute) as? String == "errors.list" }.flatMap { list in
+                (attribute(list, kAXChildrenAttribute) as? [AXUIElement])?.first { row in find(row) { label($0, "postgresQuery") } != nil }
             }
         }
-        let single = try verifyCopy(node(postgresRow, id: "diagnostics.copy"))
+        let single = try verifyCopy(menuItem(["errors.entry.copy", "Copy diagnostics"], opening: rowMenu(of: postgresRow), in: root))
         guard single.contains("postgresQuery"), single.contains("HTTP 400"), !single.contains("private-sentinel"),
               !single.contains("adminCancelled") else { throw Failure("Unexpected single clipboard entry") }
-        let report = try verifyCopy(node(second, id: "diagnostics.copy"))
+        let report = try verifyCopy(toolbarControl(second, "diagnostics.copy"))
         guard !report.contains("private-sentinel"), report.components(separatedBy: "postgresQuery").count == 2,
               report.contains("HTTP 400"), report.contains("adminCancelled") else { throw Failure("Unexpected exported diagnosis") }
-        try activate(control(second, "Clear"))
+        try activate(toolbarControl(second, "errors.clear"))
         try answer(second, "Cancel")
         _ = try named(second, "postgresQuery")
-        try activate(control(second, "Clear"))
+        try activate(toolbarControl(second, "errors.clear"))
         try answer(second, "Clear")
         _ = try named(second, "No errors")
         try checkRequests(fixture.requests, projectSecret: projectSecret)

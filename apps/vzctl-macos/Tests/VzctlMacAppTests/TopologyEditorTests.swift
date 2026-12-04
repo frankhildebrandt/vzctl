@@ -298,17 +298,43 @@ actor TopologyFixture: TopologyFiles {
         try check(found)
     }
 
-    @Test func toolbarActsThroughAccessibility() async throws {
+    /// Title bar items by identifier: the hosting view bridges its toolbar into
+    /// a titled window that is never shown.
+    private func toolbarControls(_ content: some View, _ check: ([String: AnyObject]) throws -> Void) throws {
+        _ = NSApplication.shared
+        let host = NSHostingView(rootView: content.environment(\.language, .deDE).environment(\.accessibilityEnabled, true).frame(width: 1400, height: 700))
+        host.sceneBridgingOptions = [.toolbars]
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1400, height: 700), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+        host.layoutSubtreeIfNeeded()
+        var found: [String: AnyObject] = [:]
+        func visit(_ element: AnyObject) {
+            if let id = element.accessibilityIdentifier?(), !id.isEmpty { found[id] = element }
+            let children: [Any]? = element.accessibilityChildren?()
+            for child in children ?? [] { visit(child as AnyObject) }
+        }
+        for item in window.toolbar?.items ?? [] { if let view = item.view { visit(view) } }
+        visit(window)
+        #expect(!window.isVisible)
+        try check(found)
+    }
+
+    /// The title bar carries every editor action. An unshown window does not
+    /// dispatch toolbar presses, so the actions run through the model here.
+    @Test func toolbarExposesEditorActions() async throws {
         let model = await editor()
-        try controls(TopologyEditorView(model: model)) { found in
-            for id in ["topology.add.net", "topology.add.vm", "topology.undo", "topology.redo", "topology.save"] { #expect(found[id] != nil, "\(id)") }
+        // The segmented view picker is not bridged into an unshown test window.
+        let ids = ["topology.add.net", "topology.add.vm", "topology.undo", "topology.redo",
+                   "topology.zoom.in", "topology.zoom.out", "topology.zoom.fit", "topology.inspector-toggle", "topology.save"]
+        try toolbarControls(TopologyEditorView(model: model)) { found in
+            for id in ids { #expect(found[id] != nil, "\(id)") }
             #expect(found["topology.save"]?.accessibilityLabel?() == "Speichern")
-            #expect(found["topology.add.net"]?.accessibilityPerformPress?() == true)
         }
+        model.createNetwork()
         #expect(model.selected == .network("net"))
-        try controls(TopologyEditorView(model: model)) { found in
-            #expect(found["topology.save"]?.accessibilityPerformPress?() == true)
-        }
+        model.requestSave()
         #expect(model.reviewing)
         try controls(TopologySaveReview(model: model)) { found in
             #expect(found["topology.save.cancel"] != nil)

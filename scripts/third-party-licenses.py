@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """Generate or check THIRD_PARTY_LICENSES for everything vzctl ships.
 
-Covers the Rust workspace and the Tauri app (normal + build dependencies for
-aarch64-apple-darwin, from `cargo metadata --locked`), the UI's npm production
-dependencies (package-lock.json + node_modules), the guest agent's Go modules
-(`go list -deps`, GOOS=linux) and points at the license bundles of the vendored
-binaries (Caddy, Dex, qemu-img).
+Covers the Rust workspace (normal + build dependencies for aarch64-apple-darwin,
+from `cargo metadata --locked`), the guest agent's Go modules (`go list -deps`,
+GOOS=linux), with --native the pinned Swift packages of the native app, and
+points at the license bundles of the vendored binaries (Caddy, Dex, qemu-img).
 
-  third-party-licenses.py [--root DIR] --output FILE   write the notice file
-  third-party-licenses.py [--root DIR] --check         validate only
+  third-party-licenses.py [--root DIR] [--native] --output FILE   write the notice file
+  third-party-licenses.py [--root DIR] [--native] --check         validate only
 
 --check fails when a dependency has no license metadata or uses a license
 outside ALLOWED. Missing license *texts* are listed in the output with an SPDX
@@ -30,7 +29,7 @@ ALLOWED = {
 }
 LICENSE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE|COPYRIGHT)([-._].*)?$", re.I)
 RUST_TARGET = "aarch64-apple-darwin"
-OWN_PACKAGES = {"vzctl", "vzctl-mcp", "vzctl-oidc-simple", "vzctl-ui"}
+OWN_PACKAGES = {"vzctl", "vzctl-mcp", "vzctl-oidc-simple"}
 
 
 def run(argv, cwd=None, env=None):
@@ -132,30 +131,6 @@ def rust_packages(manifest):
     return result
 
 
-def npm_packages(app):
-    lock = json.loads((app / "package-lock.json").read_text())
-    result = []
-    for key, entry in sorted(lock.get("packages", {}).items()):
-        if not key or entry.get("dev") or entry.get("devOptional") or entry.get("link"):
-            continue
-        directory = app / key
-        manifest = directory / "package.json"
-        if not manifest.is_file():
-            # Optional platform packages that are not installed on this host.
-            if entry.get("optional"):
-                continue
-            raise FileNotFoundError(f"{manifest} missing; run npm ci in {app}")
-        data = json.loads(manifest.read_text())
-        expression = data.get("license") or entry.get("license")
-        if isinstance(expression, dict):
-            expression = expression.get("type")
-        name = key.split("node_modules/")[-1]
-        result.append({"name": name, "version": data.get("version", entry.get("version")),
-                       "license": expression, "texts": license_texts(directory),
-                       "url": f"https://www.npmjs.com/package/{name}"})
-    return result
-
-
 def go_packages(module):
     env = dict(os.environ, GOOS="linux", GOARCH="arm64", GOFLAGS="-mod=readonly")
     output = run(["go", "list", "-deps", "-f",
@@ -241,7 +216,6 @@ def main():
     root = args.root
     sections = [
         ("Rust crates (vzctl, vzctl-mcp, vzctl-oidc-simple)", rust_packages(root / "Cargo.toml")),
-        ("npm production dependencies (vzctl.app UI bundle)", npm_packages(root / "apps/vzctl-ui")),
         ("Go modules (guest agent vzctl-agent)", go_packages(root / "guest-agent")),
     ]
     if args.native:
@@ -280,8 +254,6 @@ def main():
             "url": "https://github.com/ghostty-org/ghostty/commit/77537c8065f3055d214144caab7d137543a6e133",
             "license": "MIT", "texts": [(ghostty_license.name, ghostty_license.read_text().strip())],
         }]))
-    else:
-        sections.insert(1, ("Rust crates (vzctl.app / Tauri)", rust_packages(root / "apps/vzctl-ui/src-tauri/Cargo.toml")))
     errors, warnings = [], []
     for title, packages in sections:
         for package in packages:

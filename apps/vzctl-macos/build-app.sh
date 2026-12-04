@@ -31,7 +31,7 @@ install -m 644 "$package/Licenses/LibYAML-LICENSE.txt" "$app/Contents/Resources/
 install -m 644 "$package/.build/checkouts/SwiftTerm/LICENSE" "$app/Contents/Resources/SwiftTerm-LICENSE.txt"
 install -m 644 "$package/Licenses/Ghostty-LICENSE.txt" "$app/Contents/Resources/"
 if [[ "$product" == vzctl ]]; then
-    version=$(node -p "require(process.argv[1]).version" "$package/../vzctl-ui/package.json")
+    version=$(python3 "$root/scripts/package-metadata.py" --source-version "$root")
     plist="$app/Contents/Info.plist"
     plutil -replace CFBundleIdentifier -string dev.vzctl.ui "$plist"
     plutil -replace CFBundleName -string vzctl "$plist"

@@ -69,7 +69,13 @@ jobs:
             crates/vzctl/src/vm/lifecycle.rs
           changed resources "${pipeline[@]}" \
             apps/vzctl-macos/Sources/VzctlMacApp/ImageResourceView.swift \
+            apps/vzctl-macos/Sources/VzctlMacApp/ImageLocalList.swift \
+            apps/vzctl-macos/Sources/VzctlMacApp/ImageJobPanel.swift \
             apps/vzctl-macos/Sources/VzctlMacApp/NetworkContainerViews.swift \
+            apps/vzctl-macos/Sources/VzctlMacApp/NetworkPage.swift \
+            apps/vzctl-macos/Sources/VzctlMacApp/ContainerPage.swift \
+            apps/vzctl-macos/Sources/VzctlMacApp/ContainerRunForm.swift \
+            apps/vzctl-macos/Sources/VzctlMacApp/WorkspaceList.swift \
             apps/vzctl-macos/Sources/VzctlMacApp/WorkspaceSidebar.swift \
             apps/vzctl-macos/Sources/SupervisorKit/ImageResources.swift \
             apps/vzctl-macos/Sources/SupervisorKit/NetworkContainerResources.swift \
@@ -79,7 +85,7 @@ jobs:
           changed package "${pipeline[@]}" \
             .github/workflows/_package.yml .github/workflows/release.yml Makefile \
             apps/vzctl-macos/build-app.sh apps/vzctl-macos/Info.plist \
-            apps/vzctl-ui/src-tauri/tauri.conf.json packaging/macos \
+            packaging/macos \
             ':(glob)scripts/*package*' scripts/sign-macos.sh scripts/third-party-licenses.py \
             ':(glob)scripts/fetch-*.sh'
 

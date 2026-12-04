@@ -1,6 +1,9 @@
 import SupervisorKit
 import SwiftUI
 
+/// Host checks of the supervisor. Checks that need attention come first in one
+/// list panel; re-run, copy, available repairs and the project resolver sit in
+/// the window's title bar.
 struct DoctorView: View {
     let client: SupervisorClient
     let project: SupervisorProject?
@@ -14,58 +17,21 @@ struct DoctorView: View {
     @State private var confirmRemoval = false
 
     var body: some View {
-        Form {
-            Section {
-                HStack {
-                    Label("Doctor", systemImage: "stethoscope").font(.title2.bold())
-                    Spacer()
-                    Button(l("Erneut prüfen", "Run checks")) { Task { await refresh() } }
-                    if let report { CopyReport(report: report.report) }
-                }
-                if let report { verdict(report) }
-                if let report { Text(report.report) }
-                if busy { ProgressView().controlSize(.small) }
-                if let issue { IssueNotice(issue: issue) }
-                if completed { Label(l("Aktion ausgeführt", "Action completed"), systemImage: "checkmark") }
-            }
-            if let project {
-                Section("DNS · " + project.name) {
-                    action(l("Resolver installieren", "Install resolver"), .resolver(install: true, projectFolder: URL(fileURLWithPath: project.path)))
-                    Button(l("Resolver entfernen …", "Remove resolver…"), role: .destructive) { confirmRemoval = true }.destructiveAction()
-                }
-            }
-            if let report {
-                ForEach(sorted(report.checks), id: \.id) { check in
-                    Section {
-                        LabeledContent(check.status) { Text(check.message).textSelection(.enabled) }
-                        if let socket = check.details?.socket { LabeledContent("Socket", value: socket).textSelection(.enabled) }
-                        if let port = check.details?.guest_port { LabeledContent(l("Gast-Port", "Guest port"), value: String(port)) }
-                        if let cert = check.details?.cert { LabeledContent(l("Zertifikat", "Certificate"), value: cert).textSelection(.enabled) }
-                        if let fp = check.details?.fingerprint { LabeledContent("Fingerprint", value: fp).textSelection(.enabled) }
-                        if check.id == "dns.bind_helper", check.details?.requires_helper == true, check.status != "ok" {
-                            action(l("Bind-Helper installieren", "Install bind helper"), .installBindHelper)
-                                .accessibilityIdentifier("doctor.bind")
-                        }
-                        if check.id == "certs.host_trust" {
-                            if check.details?.present == false {
-                                action(l("CA anlegen", "Initialize CA"), .initializeCA)
-                            } else if check.details?.present == true && check.details?.trusted == false {
-                                action(l("CA vertrauen", "Trust CA"), .trustCA)
-                            }
-                        }
-                        if check.id == "supervisor.health", check.details?.vz_edge_ok == false,
-                           check.details?.remediation?.edge?.action == "restart" {
-                            action(l("vz-edge neu starten", "Restart vz-edge"), .restartEdge)
-                        }
-                    } header: {
-                        Label { Text(check.id) } icon: {
-                            Image(systemName: symbol(check.status)).foregroundStyle(color(check.status))
-                        }
+        VStack(alignment: .leading, spacing: 0) {
+            PageHeader(title: "Doctor", symbol: "stethoscope", detail: summary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let issue { IssueNotice(issue: issue).foregroundStyle(palette.danger) }
+                    if completed {
+                        Label(l("Aktion ausgeführt", "Action completed"), systemImage: "checkmark").foregroundStyle(palette.positive)
                     }
+                    if let report { checks(report) }
                 }
+                .padding(.horizontal, 20).padding(.bottom, 20)
+                .pageColumn()
             }
         }
-        .formStyle(.grouped).disabled(busy)
+        .toolbar { pageActions }
         .task { await refresh() }
         .alert(l("Projekt-Resolver entfernen?", "Remove project resolver?"), isPresented: $confirmRemoval) {
             Button(l("Entfernen", "Remove"), role: .destructive) {
@@ -75,14 +41,30 @@ struct DoctorView: View {
         }
     }
 
-    private func verdict(_ report: DoctorReport) -> some View {
-        let open = report.checks.filter { $0.status != "ok" }
-        let failed = open.contains { $0.status == "fail" }
-        return Label(open.isEmpty ? l("Alles in Ordnung", "Everything is fine")
-                        : open.count == 1 ? l("1 Punkt braucht Aufmerksamkeit", "1 item needs attention")
-                        : l("\(open.count) Punkte brauchen Aufmerksamkeit", "\(open.count) items need attention"),
-                     systemImage: symbol(open.isEmpty ? "ok" : failed ? "fail" : "warn"))
-            .font(.headline).foregroundStyle(color(open.isEmpty ? "ok" : failed ? "fail" : "warn"))
+    private func checks(_ report: DoctorReport) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            VStack(spacing: 0) {
+                ForEach(Array(sorted(report.checks).enumerated()), id: \.element.id) { index, check in
+                    if index > 0 { Divider() }
+                    DoctorCheckRow(check: check, fix: DoctorFix.fix(for: check, l)) { action in Task { await run(action) } }
+                }
+            }
+            .disabled(busy)
+            .workspacePanel(padding: 0)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("doctor.checks")
+            Text(verbatim: report.report).font(.caption.monospaced()).foregroundStyle(palette.muted).textSelection(.enabled)
+        }
+    }
+
+    /// Verdict and number of checks for the page header.
+    private var summary: String? {
+        guard let report else { return busy ? l("Prüfe …", "Checking…") : nil }
+        let open = report.checks.count { $0.status != "ok" }
+        let verdict = open == 0 ? l("Alles in Ordnung", "Everything is fine")
+            : open == 1 ? l("1 Punkt braucht Aufmerksamkeit", "1 item needs attention")
+            : l("\(open) Punkte brauchen Aufmerksamkeit", "\(open) items need attention")
+        return verdict + " · " + l("\(report.checks.count) Prüfungen", "\(report.checks.count) checks")
     }
 
     /// Whatever needs attention comes first.
@@ -91,26 +73,41 @@ struct DoctorView: View {
             + checks.filter { $0.status != "fail" && $0.status != "warn" }
     }
 
-    private func symbol(_ status: String) -> String {
-        switch status {
-        case "ok": "checkmark.circle.fill"
-        case "warn": "exclamationmark.triangle.fill"
-        case "fail": "xmark.octagon.fill"
-        default: "questionmark.circle"
+    /// Re-run and copy, then one button per available repair, then the
+    /// resolver of the selected project.
+    @ToolbarContentBuilder private var pageActions: some ToolbarContent {
+        ToolbarSpacer(.fixed)
+        ToolbarItemGroup {
+            if busy { ProgressView().controlSize(.small) }
+            Button(l("Erneut prüfen", "Run checks"), systemImage: "arrow.clockwise") { Task { await refresh() } }
+                .disabled(busy).help(l("Alle Prüfungen erneut ausführen", "Run all checks again"))
+                .accessibilityIdentifier("doctor.refresh")
+            if let report { CopyReport(report: report.report).help(l("Diagnose kopieren", "Copy diagnostics")) }
+        }
+        ToolbarSpacer(.fixed)
+        ToolbarItemGroup {
+            ForEach(report?.checks.compactMap { DoctorFix.fix(for: $0, l) } ?? []) { fix in
+                Button(fix.label, systemImage: fix.symbol) { Task { await run(fix.action) } }
+                    .disabled(busy).help(fix.label)
+                    .accessibilityIdentifier(fix.id)
+            }
+            if let project { resolverMenu(project) }
         }
     }
 
-    private func color(_ status: String) -> Color {
-        switch status {
-        case "ok": palette.positive
-        case "warn": palette.warning
-        case "fail": palette.danger
-        default: palette.muted
+    private func resolverMenu(_ project: SupervisorProject) -> some View {
+        let folder = URL(fileURLWithPath: project.path)
+        return Menu(l("DNS-Resolver", "DNS resolver"), systemImage: "network") {
+            Button(l("Resolver installieren", "Install resolver"), systemImage: "plus.circle") {
+                Task { await run(.resolver(install: true, projectFolder: folder)) }
+            }
+            .accessibilityIdentifier("doctor.resolver.install")
+            Button(l("Resolver entfernen …", "Remove resolver…"), systemImage: "trash", role: .destructive) { confirmRemoval = true }
+                .accessibilityIdentifier("doctor.resolver.remove")
         }
-    }
-
-    private func action(_ label: String, _ action: HostAction) -> some View {
-        Button(label) { Task { await run(action) } }
+        .disabled(busy)
+        .help(l("/etc/resolver für \(project.name)", "/etc/resolver for \(project.name)"))
+        .accessibilityIdentifier("doctor.resolver")
     }
 
     private func capture(_ operation: DiagnosticOperation, _ error: any Error) {

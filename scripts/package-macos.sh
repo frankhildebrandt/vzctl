@@ -3,21 +3,8 @@
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
-variant=${PACKAGE_UI:-native}
-notices="$root/dist/THIRD_PARTY_LICENSES"
-case "$variant" in
-  tauri|tauri-compat)
-    app="$root/apps/vzctl-ui/src-tauri/target/release/bundle/macos/vzctl.app"
-    suffix=""
-    [ "$variant" = tauri ] || suffix="-tauri-compat"
-    ;;
-  native)
-    app="$root/apps/vzctl-macos/.build/vzctl.app"
-    notices="$root/dist/native/THIRD_PARTY_LICENSES"
-    suffix="-native"
-    ;;
-  *) echo "package-macos: invalid PACKAGE_UI: $variant" >&2; exit 1 ;;
-esac
+app="$root/apps/vzctl-macos/.build/vzctl.app"
+notices="$root/dist/native/THIRD_PARTY_LICENSES"
 if [ "$#" -eq 1 ] && [ "$1" = --app-path ]; then echo "$app"; exit 0; fi
 tag=${RELEASE_TAG:-}
 if [ -z "$tag" ]; then
@@ -39,7 +26,7 @@ case "$arch" in
 esac
 
 dist="$root/dist"
-name="vzctl-${tag}-darwin-${arch_label}${suffix}"
+name="vzctl-${tag}-darwin-${arch_label}-native"
 if [ "$#" -eq 1 ] && [ "$1" = --pkg-path ]; then echo "$dist/$name.pkg"; exit 0; fi
 [ "$#" -eq 0 ] || { echo "usage: $0 [--app-path|--pkg-path]" >&2; exit 2; }
 tar_dir="$dist/${name}"
@@ -73,7 +60,7 @@ need_file() {
 }
 
 need_dir() {
-  [ -d "$1" ] || die "missing $1 (run make package-ui PACKAGE_UI=$variant first)"
+  [ -d "$1" ] || die "missing $1 (run make package-ui first)"
 }
 
 checksum() {
@@ -105,7 +92,7 @@ done
 need_file "$root/LICENSE"
 [ -f "$third_party" ] || die "missing $third_party (run make third-party-licenses)"
 cmp -s "$third_party" "$app/Contents/Resources/THIRD_PARTY_LICENSES" \
-  || die "vzctl.app THIRD_PARTY_LICENSES missing or stale (run make package-ui PACKAGE_UI=$variant)"
+  || die "vzctl.app THIRD_PARTY_LICENSES missing or stale (run make package-ui)"
 qemu_bundle="$root/daemon/Vendor/qemu-img"
 if [ "$tag" != dev ]; then
   # Release packages must ship the pinned qemu-img source build with full
@@ -117,7 +104,7 @@ if [ "$tag" != dev ]; then
 fi
 metadata=$(mktemp "${TMPDIR:-/tmp}/vzctl-package-metadata.XXXXXX")
 trap 'rm -f "$metadata"' EXIT INT TERM
-python3 "$root/scripts/package-metadata.py" "$root" "$tag" "$app" "$variant" > "$metadata"
+python3 "$root/scripts/package-metadata.py" "$root" "$tag" "$app" > "$metadata"
 version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pkg_version"])' "$metadata")
 
 rm -rf "$tar_dir" "$pkg_root" "$dmg_stage" "$scripts_dir"
@@ -162,7 +149,7 @@ install -m 0755 "$stop_helpers_src" "$scripts_dir/stop-vz-helpers.sh"
 
 # Do not let Installer redirect the app into an existing build/runtime mirror.
 components="$dist/components-${name}.plist"
-python3 - "$components" "$variant" <<'PY'
+python3 - "$components" <<'PY'
 import plistlib
 import sys
 with open(sys.argv[1], "wb") as output:
@@ -170,8 +157,7 @@ with open(sys.argv[1], "wb") as output:
         "RootRelativeBundlePath": "Applications/vzctl.app",
         "BundleIsRelocatable": False,
         "BundleHasStrictIdentifier": True,
-        # Sparkle can give the same release a higher internal version than Tauri.
-        "BundleIsVersionChecked": sys.argv[2] != "tauri-compat",
+        "BundleIsVersionChecked": True,
         "BundleOverwriteAction": "upgrade",
     }], output)
 PY
@@ -202,7 +188,7 @@ cp "$dist/${name}.pkg" "$dmg_stage/Install vzctl.pkg"
 cp "$root/LICENSE" "$dmg_stage/LICENSE.txt"
 cp "$third_party" "$dmg_stage/THIRD_PARTY_LICENSES.txt"
 cat >"$dmg_stage/README.txt" <<EOF
-vzctl ${tag} ($variant)
+vzctl ${tag}
 
 Recommended: double-click "Install vzctl.pkg"
   → installs /Applications/vzctl.app, CLI under /usr/local/bin,
