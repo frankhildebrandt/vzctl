@@ -939,7 +939,8 @@ func pageUpInLogs(_ app: AXUIElement, ui: WindowUI, prefix: String) throws {
     do {
         _ = try waitFor("earlier log rows after Page Up", seconds: 15) {
             let rows = visibleRows()
-            after = points.map { point in rows.first { $0.frame.minY <= point.y && point.y < $0.frame.maxY }?.index }
+            // A point can fall into the spacing between two rows.
+            after = points.map { point in rows.min { abs($0.frame.midY - point.y) < abs($1.frame.midY - point.y) }?.index }
             let earlier = zip(points, after).enumerated().compactMap { offset, pair -> (point: Int, old: Int, new: Int)? in
                 let (old, new) = pair
                 guard let new, new < old.index else { return nil }
