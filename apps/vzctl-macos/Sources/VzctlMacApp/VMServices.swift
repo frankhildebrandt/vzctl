@@ -125,8 +125,8 @@ struct VMServices: View {
                     Spacer()
                     statusPill(unit)
                     if unit.isRunning {
-                        Button(l("Stoppen", "Stop")) { pending = Control(action: .stop, unit: unit.name) }
-                        Button(l("Neustarten", "Restart")) { pending = Control(action: .restart, unit: unit.name) }
+                        Button(l("Stoppen …", "Stop…")) { pending = Control(action: .stop, unit: unit.name) }
+                        Button(l("Neustarten …", "Restart…")) { pending = Control(action: .restart, unit: unit.name) }
                     } else {
                         Button(l("Starten", "Start")) { control(Control(action: .start, unit: unit.name)) }
                     }
@@ -158,7 +158,7 @@ struct VMServices: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text(unit.name).font(.headline)
                 if let description = unit.description { Text(description) }
-                Text("\(unit.active)/\(unit.sub)")
+                Text(Self.state(unit, l) + " (\(unit.active)/\(unit.sub))")
                 if let path = unit.fragment { Text(path).textSelection(.enabled) }
                 if let file = unit.unit_file { Text(file) }
                 Button(l("Schließen", "Close")) { detail = nil }.keyboardShortcut(.cancelAction)
@@ -180,9 +180,28 @@ struct VMServices: View {
         case ("activating", _), ("deactivating", _), ("reloading", _): style = ("clock", palette.accent)
         default: style = ("questionmark.circle", palette.warning)
         }
-        let title = "\(unit.active)/\(unit.sub)"
-        return WorkspaceStatusPill(title: title, symbol: style.0, color: style.1)
-            .accessibilityLabel(title)
+        let raw = "\(unit.active)/\(unit.sub)"
+        return WorkspaceStatusPill(title: Self.state(unit, l), symbol: style.0, color: style.1)
+            .help(raw)
+            .accessibilityValue(raw)
+    }
+
+    /// systemd reports English states; the raw pair stays in the tooltip.
+    static func state(_ unit: VMUnit, _ l: NativeLanguage) -> String {
+        switch (unit.active.lowercased(), unit.sub.lowercased()) {
+        case ("failed", _), (_, "failed"): l("Fehlgeschlagen", "Failed")
+        case (_, "running"): l("Läuft", "Running")
+        case ("active", "exited"): l("Beendet", "Exited")
+        case ("active", "waiting"), ("active", "elapsed"): l("Wartet", "Waiting")
+        case ("active", "listening"): l("Lauscht", "Listening")
+        case ("active", "mounted"), ("active", "plugged"): l("Eingehängt", "Mounted")
+        case ("active", _): l("Aktiv", "Active")
+        case ("inactive", _): l("Inaktiv", "Inactive")
+        case ("activating", _): l("Startet", "Starting")
+        case ("deactivating", _): l("Stoppt", "Stopping")
+        case ("reloading", _): l("Lädt neu", "Reloading")
+        default: "\(unit.active)/\(unit.sub)"
+        }
     }
 
     private func show(_ unit: VMUnit) {

@@ -61,7 +61,7 @@ export default defineConfig({
         },
       ],
       expressiveCode: {
-        themes: ['github-light'],
+        themes: ['github-dark', 'github-light'],
       },
     }),
   ],

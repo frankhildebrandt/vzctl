@@ -59,6 +59,7 @@ struct TopologyInspector: View {
         } else if model.selection.count > 1 {
             Section(l("\(model.selection.count) Elemente ausgewählt", "\(model.selection.count) elements selected")) {
                 Button(l("Auswahl löschen …", "Delete selection…"), role: .destructive) { model.deleteSelection() }
+                    .destructiveAction()
                     .accessibilityIdentifier("topology.delete-selection")
             }
         } else { overview }
@@ -204,6 +205,7 @@ private struct DeleteSection: View {
                 Label(l("\(TopologyStyle.kind(element, l)) löschen …", "Delete \(TopologyStyle.kind(element, l))…"), systemImage: "trash")
             }
             .disabled(!model.canEdit)
+            .destructiveAction()
             .accessibilityIdentifier("topology.delete")
         }
     }
@@ -552,6 +554,7 @@ struct TopologyRuleFields: View {
             .accessibilityIdentifier("topology.rule.\(policy).\(index).ports")
         }
         Button(l("Regel löschen …", "Delete rule…"), systemImage: "trash", role: .destructive) { model.requestDeletion(rule: index, of: policy) }
+            .destructiveAction()
             .accessibilityIdentifier("topology.rule.\(policy).\(index).delete")
     }
 }
@@ -606,6 +609,7 @@ struct TopologyAccessEditor: View {
                     get: { route.via },
                     set: { via in model.change { try $0.setRoute(.init(name: route.name, from: route.from, to: route.to, via: via)) } }))
                 Button(l("Route löschen …", "Delete route…"), systemImage: "trash", role: .destructive) { model.requestDeletion([.route(route.name)]) }
+                    .destructiveAction()
             }
             if routes.isEmpty {
                 Button(l("Route anlegen", "Create route"), systemImage: "plus") { model.createRoute(from: pair.source, to: pair.target) }

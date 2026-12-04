@@ -294,7 +294,7 @@ struct TopologySaveReview: View {
 
     var body: some View {
         let changes = model.changes
-        let errors = model.issues.filter { $0.severity == .error }.count
+        let blocking = model.issues.filter { $0.severity == .error }
         VStack(alignment: .leading, spacing: 12) {
             Text(l("Änderungen speichern", "Save changes")).font(.title3.weight(.semibold))
             ScrollView {
@@ -314,10 +314,24 @@ struct TopologySaveReview: View {
             .frame(minHeight: 60, maxHeight: 260)
             .background(palette.surface, in: RoundedRectangle(cornerRadius: 8))
             .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(palette.line) }
-            if errors > 0 {
-                Label(errors == 1 ? l("1 Fehler ist noch offen.", "1 error is unresolved.")
-                      : l("\(errors) Fehler sind noch offen.", "\(errors) errors are unresolved."), systemImage: "exclamationmark.octagon.fill")
-                    .foregroundStyle(palette.danger)
+            if !blocking.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(blocking.count == 1 ? l("1 Fehler ist noch offen.", "1 error is unresolved.")
+                          : l("\(blocking.count) Fehler sind noch offen.", "\(blocking.count) errors are unresolved."),
+                          systemImage: "exclamationmark.octagon.fill")
+                        .foregroundStyle(palette.danger)
+                    ForEach(blocking.prefix(4)) { issue in
+                        Text("• " + issue.message.text(l)).font(.callout).foregroundStyle(palette.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if blocking.count > 4 {
+                        Text(l("… und \(blocking.count - 4) weitere", "… and \(blocking.count - 4) more")).font(.callout).foregroundStyle(palette.muted)
+                    }
+                    Text(l("vzctl validate lehnt die Datei mit diesen Fehlern ab.", "vzctl validate rejects the file with these errors."))
+                        .font(.callout).foregroundStyle(palette.muted)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("topology.save.errors")
             }
             Text(l("Laufende VMs ändern sich erst mit Plan/Apply.", "Running VMs change only with plan/apply."))
                 .font(.callout).foregroundStyle(palette.muted)
@@ -326,9 +340,22 @@ struct TopologySaveReview: View {
                 Button(l("Abbrechen", "Cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("topology.save.cancel")
-                Button(l("Speichern", "Save")) { dismiss(); model.startSave() }
+                if blocking.isEmpty {
+                    Button(l("Speichern", "Save")) { dismiss(); model.startSave() }
+                        .keyboardShortcut(.defaultAction)
+                        .accessibilityIdentifier("topology.save.confirm")
+                } else {
+                    // Saving an invalid file stays possible, but never by Return.
+                    Button(l("Trotzdem speichern", "Save Anyway")) { dismiss(); model.startSave() }
+                        .destructiveAction()
+                        .accessibilityIdentifier("topology.save.confirm")
+                    Button(l("Fehler ansehen", "Show Errors")) {
+                        dismiss()
+                        if let element = blocking.first(where: { $0.element != nil })?.element { model.reveal(element) }
+                    }
                     .keyboardShortcut(.defaultAction)
-                    .accessibilityIdentifier("topology.save.confirm")
+                    .accessibilityIdentifier("topology.save.review")
+                }
             }
         }
         .padding(20)

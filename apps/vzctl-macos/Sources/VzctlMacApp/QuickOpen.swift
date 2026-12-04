@@ -67,14 +67,14 @@ enum QuickOpenIndex {
                 entries.append(QuickEntry(id: "stack." + action.rawValue, group: .actions, title: action.menuLabel(l),
                                           detail: project.name, symbol: action.symbol) { send(.stack(action, project)) })
             }
-            entries.append(QuickEntry(id: "config", group: .actions, title: l("Konfiguration bearbeiten", "Edit configuration"),
+            entries.append(QuickEntry(id: "config", group: .actions, title: l("Konfiguration bearbeiten", "Edit Configuration"),
                                       detail: project.name, symbol: "doc.text", keywords: "hypernetwork.config.yaml yaml") {
                 ProjectFolder.edit(project)
             })
         }
-        entries.append(QuickEntry(id: "create", group: .actions, title: l("Projekt anlegen …", "Create project…"),
+        entries.append(QuickEntry(id: "create", group: .actions, title: l("Projekt anlegen …", "Create Project…"),
                                   symbol: "plus.square", keywords: "new neu") { send(.createProject) })
-        entries.append(QuickEntry(id: "open", group: .actions, title: l("Projektordner öffnen …", "Open project folder…"),
+        entries.append(QuickEntry(id: "open", group: .actions, title: l("Projektordner öffnen …", "Open Project Folder…"),
                                   symbol: "folder") { send(.openFolder) })
 
         var seen = Set<String>()
@@ -109,7 +109,7 @@ enum QuickOpenIndex {
         let host: [(String, String, String, WorkspacePage, SupervisorProject?)] = [
             ("dashboard", "Dashboard", "square.3.layers.3d", .dashboard, nil),
             ("inventory", l("Alle VMs", "All VMs"), "desktopcomputer", .inventory, nil),
-            ("networks", l("Alle Netze", "All networks"), "network", .networks, nil),
+            ("networks", l("Alle Netze", "All Networks"), "network", .networks, nil),
             ("images", "Images", "externaldrive", .images, project),
             ("recent", l("Zuletzt geöffnet", "Recent projects"), "clock", .recent, nil),
             ("doctor", "Doctor", "stethoscope", .doctor, project),

@@ -309,7 +309,8 @@ private struct ProjectWindow: View {
         case .inventory, .projectVMs:
             WorkspaceDetail(model: model, terminals: terminals, client: client, power: power, section: $section)
         case .networks: NetworkResourcesView(project: model.selectedProject, client: client,
-                                              navigate: { navigate($0, model: model, project: model.selectedProject) }).id(refreshID)
+                                              navigate: { navigate($0, model: model, project: model.selectedProject) },
+                                              openTopology: { navigate(.topology, model: model, project: $0) }).id(refreshID)
         case .containers: ContainerResourcesView(project: model.selectedProject, client: client, terminals: terminals,
                                                   navigate: { navigate($0, model: model, project: model.selectedProject) }).id(refreshID)
         case .images: ImageResourceView(model: host.images)

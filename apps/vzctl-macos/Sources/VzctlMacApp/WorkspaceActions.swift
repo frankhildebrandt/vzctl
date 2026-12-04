@@ -149,6 +149,15 @@ extension VMAction {
         case .restart: "arrow.clockwise"
         }
     }
+
+    /// Icon-only power buttons: start green, stop neutral (as on the dashboard).
+    func tint(_ palette: WorkspacePalette) -> Color {
+        switch self {
+        case .start: palette.positive
+        case .stop: palette.ink
+        case .restart: palette.accent
+        }
+    }
 }
 
 extension ProjectVM {
@@ -265,7 +274,7 @@ struct ProjectMenuItems: View {
                 .disabled(!operations.allows(action))
         }
         Divider()
-        Button(l("Konfiguration bearbeiten", "Edit configuration"), systemImage: "doc.text") { ProjectFolder.edit(project) }
+        Button(l("Konfiguration bearbeiten", "Edit Configuration"), systemImage: "doc.text") { ProjectFolder.edit(project) }
         Button(l("Im Finder zeigen", "Show in Finder"), systemImage: "folder") { ProjectFolder.reveal(project) }
         Button(l("Im Terminal öffnen", "Open in Terminal"), systemImage: "terminal") { ProjectFolder.terminal(project) }
         Button(l("Pfad kopieren", "Copy path"), systemImage: "doc.on.doc") { ProjectFolder.copy(project.path) }
@@ -323,23 +332,62 @@ struct PageHeader<Actions: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var heading: some View {
-        HStack(spacing: 12) {
+    private var heading: some View { PageHeading(title: title, symbol: symbol, detail: detail) }
+}
+
+/// The symbol tile, title and detail line every page starts with. Overview
+/// pages (Dashboard, Betrieb) use the prominent size; the layout is the same.
+struct PageHeading<Badge: View>: View {
+    let title: String
+    let symbol: String
+    var detail: String?
+    var monospacedDetail = false
+    var prominent = false
+    @ViewBuilder var badge: Badge
+    @Environment(\.workspacePalette) private var palette
+
+    var body: some View {
+        HStack(spacing: prominent ? 14 : 12) {
             Image(systemName: symbol)
-                .font(.system(size: 20, weight: .medium)).foregroundStyle(palette.accent)
-                .frame(width: 38, height: 38)
-                .background(palette.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
+                .font(.system(size: prominent ? 26 : 20, weight: .medium)).foregroundStyle(palette.accent)
+                .frame(width: prominent ? 50 : 38, height: prominent ? 50 : 38)
+                .background(palette.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: prominent ? 11 : 9))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.title2.bold()).foregroundStyle(palette.ink).accessibilityAddTraits(.isHeader)
+                HStack(spacing: 10) {
+                    Text(verbatim: title)
+                        .font(prominent ? .largeTitle.bold() : .title2.bold()).foregroundStyle(palette.ink)
+                        .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                        .accessibilityAddTraits(.isHeader)
+                    badge
+                }
                 if let detail {
-                    Text(detail).font(.callout).foregroundStyle(palette.muted)
-                        .lineLimit(2).frame(maxWidth: 480, alignment: .leading)
+                    Text(verbatim: detail)
+                        .font(monospacedDetail ? .callout.monospaced() : .callout).foregroundStyle(palette.muted)
+                        .lineLimit(2).truncationMode(.middle).frame(maxWidth: 520, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
                 }
             }
         }
     }
+}
+
+extension PageHeading where Badge == EmptyView {
+    init(title: String, symbol: String, detail: String? = nil, monospacedDetail: Bool = false, prominent: Bool = false) {
+        self.init(title: title, symbol: symbol, detail: detail, monospacedDetail: monospacedDetail, prominent: prominent) { EmptyView() }
+    }
+}
+
+/// One symbol per kind of object, shared by sidebar, tiles, headers and lists.
+enum WorkspaceSymbol {
+    static let project = "square.3.layers.3d"
+    static let vm = "desktopcomputer"
+    static let network = "network"
+    static let topology = "point.3.connected.trianglepath.dotted"
+    static let image = "externaldrive"
+    static let container = "shippingbox"
+    static let ingress = "globe"
 }
 
 extension PageHeader where Actions == EmptyView {

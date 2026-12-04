@@ -20,7 +20,7 @@ ditto "$sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework" "$app/
 install -m 644 "$sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
 install -m 755 "$bin/vzctl-macos" "$app/Contents/MacOS/vzctl-macos"
 install -m 644 "$package/Info.plist" "$app/Contents/Info.plist"
-install -m 644 "$package/../vzctl-ui/src-tauri/icons/icon.icns" "$app/Contents/Resources/icon.icns"
+install -m 644 "$package/AppIcon/icon.icns" "$app/Contents/Resources/icon.icns"
 mkdir -p "$app/Contents/Resources/Demo"
 install -m 644 "$package/../../examples/edge-dmz/hypernetwork.config.yaml" "$app/Contents/Resources/Demo/hypernetwork.config.yaml"
 install -m 644 "$package/../../examples/edge-dmz/.vzctl/diagram.json" "$app/Contents/Resources/Demo/diagram.json"

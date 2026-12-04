@@ -66,22 +66,8 @@ struct ProjectOperationsView: View {
     }
 
     private var projectTitle: some View {
-        HStack(alignment: .center, spacing: 13) {
-            Image(systemName: "square.3.layers.3d")
-                .font(.system(size: 35, weight: .medium))
-                .foregroundStyle(palette.accent)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: model.project.name)
-                    .font(.largeTitle.bold()).foregroundStyle(palette.ink)
-                    .accessibilityAddTraits(.isHeader)
-                Label {
-                    Text(verbatim: model.project.path)
-                        .lineLimit(2).truncationMode(.middle).textSelection(.enabled)
-                } icon: { Image(systemName: "folder") }
-                .font(.callout).foregroundStyle(palette.muted)
-            }
-        }
+        PageHeading(title: model.project.name, symbol: WorkspaceSymbol.project, detail: model.project.path,
+                    monospacedDetail: true, prominent: true)
     }
 
     @ViewBuilder private var stackState: some View {

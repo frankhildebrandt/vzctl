@@ -116,10 +116,11 @@ struct WorkspaceDetail: View {
         HStack(spacing: 8) {
             Button { model.selectVM(vm.id) } label: {
                 HStack {
-                    Image(systemName: "desktopcomputer")
-                        .foregroundStyle(vm.isRunning ? palette.positive : palette.muted)
+                    // Same tint as every object symbol; the pill carries the state.
+                    Image(systemName: WorkspaceSymbol.vm)
+                        .foregroundStyle(palette.accent)
                         .padding(7)
-                        .background((vm.isRunning ? palette.positive : palette.muted).opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+                        .background(palette.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
                         .accessibilityHidden(true)
                     Text(model.selectedProject == nil ? vm.id : vm.name).fontWeight(.medium)
                     Spacer()
@@ -136,6 +137,7 @@ struct WorkspaceDetail: View {
                 }
                 ForEach(vm.powerActions.filter { $0 != .restart }, id: \.self) { action in
                     icon(vm.name + ": " + action.menuLabel(l), action.symbol) { power.request(action, vm: vm.id) }
+                        .foregroundStyle(action.tint(palette))
                         .disabled(power.busy.contains(vm.id))
                 }
             }
@@ -209,11 +211,7 @@ struct WorkspaceDetail: View {
     }
 
     private func title(_ id: String, _ vm: ProjectVM?) -> some View {
-        HStack(spacing: 10) {
-            Text(id).font(.title2.bold()).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
-                .accessibilityAddTraits(.isHeader)
-            if let vm { stateBadge(vm) }
-        }
+        PageHeading(title: id, symbol: WorkspaceSymbol.vm) { if let vm { stateBadge(vm) } }
     }
 
     @ViewBuilder private func powerButtons(_ vm: ProjectVM?) -> some View {
@@ -238,7 +236,7 @@ struct WorkspaceDetail: View {
             if let ips = model.inspection?.ips, !ips.isEmpty {
                 HStack(spacing: 4) {
                     Text(ips.joined(separator: " · ")).font(.body.monospaced()).textSelection(.enabled)
-                    icon(l("IP-Adresse kopieren", "Copy IP address"), "doc.on.doc") { ProjectFolder.copy(ips[0]) }
+                    icon(l("IP-Adresse kopieren", "Copy IP Address"), "doc.on.doc") { ProjectFolder.copy(ips[0]) }
                 }
             }
         }

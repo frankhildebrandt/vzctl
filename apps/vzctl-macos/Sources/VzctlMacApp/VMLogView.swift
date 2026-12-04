@@ -9,8 +9,9 @@ struct VMLogView: View {
     @Environment(\.workspacePalette) private var palette
 
     var body: some View {
+        // The dock tab above already says "Live Logs"; this row picks the source.
         HStack(spacing: 12) {
-            Text(l("Live-Logs", "Live logs")).font(.headline)
+            Text(l("Quelle", "Source")).foregroundStyle(palette.muted)
             ScrollView(.horizontal) {
                 HStack {
                     ForEach(model.sources) { source in
@@ -50,6 +51,8 @@ private struct LogBrowser: View {
     @State private var scrollingByHand = false
     @State private var position = ScrollPosition(idType: GuestLogLine.ID.self)
     @State private var viewport = CGRect.zero
+    @AppStorage("logs.showTime") private var showTime = false
+    @Environment(\.workspacePalette) private var palette
 
     var body: some View {
         HStack {
@@ -64,6 +67,10 @@ private struct LogBrowser: View {
             }
             .fixedSize()
             .accessibilityIdentifier("logs.level")
+            Toggle(l("Zeit", "Time"), isOn: $showTime)
+                .toggleStyle(.button)
+                .help(l("Zeitstempel vor jeder Zeile anzeigen", "Show a timestamp before each line"))
+                .accessibilityIdentifier("logs.time")
         }
         .padding(.horizontal, 20)
         HStack {
@@ -73,8 +80,11 @@ private struct LogBrowser: View {
                     .accessibilityIdentifier("logs.older")
             }
             if model.isFollowingLogs {
+                let canPause = model.logState == .ready || !model.displayedLines.isEmpty
                 Button(l("Ansicht anhalten", "Pause view"), systemImage: "pause", action: model.pauseLogFollowing)
-                    .disabled(model.logState != .ready && model.displayedLines.isEmpty)
+                    .disabled(!canPause)
+                    // The default disabled tint is barely visible on the dark canvas.
+                    .foregroundStyle(canPause ? palette.accent : palette.muted)
                     .help(l("Leseposition halten und neue Zeilen weiter empfangen", "Keep your place while new lines arrive"))
                     .accessibilityIdentifier("logs.pause")
             } else {
@@ -92,12 +102,13 @@ private struct LogBrowser: View {
             LazyVStack(alignment: .leading, spacing: 3) {
                 ForEach(rows) { line in
                     Button { detail = line } label: {
-                        Text(verbatim: line.text)
+                        LogRow(line: line, showTime: showTime)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(line.text)
+                    .accessibilityValue(line.severity.rawValue >= GuestLogLevel.warn.rawValue ? line.severity.name : "")
                     .accessibilityHint(l("Zeilendetails öffnen", "Open line details"))
                     .onKeyPress(.pageUp, action: pageUp)
                 }
@@ -157,6 +168,44 @@ private struct LogBrowser: View {
 
     nonisolated private static func aboveEnd(_ geometry: ScrollGeometry) -> Bool {
         geometry.visibleRect.maxY + 2 < geometry.contentSize.height
+    }
+}
+
+/// One log line: optional time, a badge for warnings and errors, the text.
+private struct LogRow: View {
+    let line: GuestLogLine
+    let showTime: Bool
+    @Environment(\.workspacePalette) private var palette
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if showTime { Text(verbatim: Self.time(line.ts)).foregroundStyle(palette.muted) }
+            if let color = tone {
+                Text(verbatim: line.severity.name)
+                    .font(.caption.monospaced().weight(.semibold))
+                    .foregroundStyle(color)
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+            }
+            Text(verbatim: line.text).foregroundStyle(tone ?? palette.ink)
+        }
+    }
+
+    private var tone: Color? {
+        switch line.severity {
+        case .warn: palette.warning
+        case .error, .fatal: palette.danger
+        default: nil
+        }
+    }
+
+    /// Local HH:mm:ss for an ISO-8601 stamp; the raw value otherwise.
+    static func time(_ stamp: String?) -> String {
+        guard let stamp else { return "--:--:--" }
+        let parsed = (try? Date(stamp, strategy: .iso8601))
+            ?? (try? Date(stamp, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
+        guard let parsed else { return stamp }
+        return parsed.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits))
     }
 }
 

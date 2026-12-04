@@ -223,7 +223,7 @@ func exportWorkspaceDesignPreviews() async throws {
     try await render(QuickOpenView(entries: entries, choose: { _ in }), appearance: theme, width: 560, height: 430,
                      file: output.appending(path: "quick-open" + suffix))
     try await render(ShortcutsWindow(), appearance: theme, width: 440, height: 700, file: output.appending(path: "shortcuts" + suffix))
-    let networks = NetworkResourcesView(project: nil, client: client)
+    let networks = NetworkResourcesView(project: nil, client: client, openTopology: { _ in })
     try await render(workspace(.networks, model: inventory, monitor: monitor, detail: networks), appearance: theme,
                      width: 1100, height: 730, file: output.appending(path: "networks" + suffix))
 }

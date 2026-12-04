@@ -168,7 +168,8 @@ struct TopologyMapView: View {
         }
     }
 
-    private func dimmed(_ lit: Bool?) -> Double { lit == false ? 0.4 : 1 }
+    // Unfocused elements stay readable; 0.4 made ingress text illegible.
+    private func dimmed(_ lit: Bool?) -> Double { lit == false ? 0.6 : 1 }
 
     private func internet(_ layout: TopologyMapLayout, _ focus: TopologyFocus?) -> some View {
         let selected = model.selection.contains(.internet)

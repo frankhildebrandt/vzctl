@@ -694,16 +694,16 @@ func management(_ ui: WindowUI, lab: URL, unitsOnly: Bool = false) throws {
         try setField("unit search", "mEsSpRoBe", element: searchField())
         try expectUnits(["lab.service"], total: 3, running: 2)
         guard try actions().isEmpty else { throw Failure("Expected a fresh private unit fixture") }
-        try pressTitle("Neustarten")
+        try pressTitle("Neustarten …")
         try answer("vm.confirm.accept")
         let restarted = "restart lab.service\n"
         try waitUntil("confirmed unit restart") { try actions() == restarted }
 
-        try pressTitle("Stoppen")
+        try pressTitle("Stoppen …")
         try answer("vm.confirm.cancel")
         guard try actions() == restarted, try state(of: "lab.service") == "active" else { throw Failure("Cancel stopped the unit") }
 
-        try pressTitle("Stoppen")
+        try pressTitle("Stoppen …")
         try answer("vm.confirm.accept")
         try waitUntil("visible stopped unit") { hasText("inactive/dead") && hasText("Starten") }
         guard try actions() == restarted + "stop lab.service\n", try state(of: "lab.service") == "inactive",

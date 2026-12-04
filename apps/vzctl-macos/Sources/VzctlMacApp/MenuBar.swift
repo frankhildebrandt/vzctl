@@ -63,7 +63,7 @@ struct MenuBarContent: View {
         Divider()
         Button(l("vzctl öffnen", "Open vzctl")) { router.showWorkspace { openWindow(id: "workspace") } }
         Button(l("Schnellzugriff …", "Quick Open…")) { send(.quickOpen) }
-        Button(l("Projekt anlegen …", "Create project…")) { send(.createProject) }
+        Button(l("Projekt anlegen …", "Create Project…")) { send(.createProject) }
         Button(l("Projektordner öffnen …", "Open Project Folder…")) { send(.openFolder) }
         Divider()
         Button("Doctor") { send(.show(.doctor, nil)) }
