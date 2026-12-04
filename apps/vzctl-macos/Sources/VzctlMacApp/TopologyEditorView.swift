@@ -63,14 +63,18 @@ struct TopologyEditorView: View {
                 }
             }
         }
-        .toolbar { TopologyToolbar(model: model, l: l, palette: palette) }
+        .toolbar { TopologyToolbar(model: model, l: l) }
     }
 
     private func inspector(_ document: TopologyDocument) -> some View {
         TopologyInspector(model: model, document: document, openVM: openVM)
     }
 
-    @ViewBuilder private func content(_ document: TopologyDocument) -> some View {
+    private func content(_ document: TopologyDocument) -> some View {
+        view(document).overlay(alignment: .bottomLeading) { TopologyCanvasControls(model: model) }
+    }
+
+    @ViewBuilder private func view(_ document: TopologyDocument) -> some View {
         switch model.view {
         case .list:
             keyboard(TopologyListView(model: model, document: document, states: states, openVM: openVM))

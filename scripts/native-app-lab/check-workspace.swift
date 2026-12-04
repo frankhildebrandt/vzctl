@@ -279,9 +279,9 @@ private struct UI {
         return result
     }
     /// The window title names the page; the operations page heads with the project.
+    /// The window's AX title joins title and subtitle: "Betrieb – <project>".
     func showsOperations(of project: String) -> Bool {
-        attribute(win, kAXTitleAttribute) as? String == "Betrieb" &&
-            find(win) { attribute($0, kAXRoleAttribute) as? String == kAXStaticTextRole && labels($0).contains(project) } != nil
+        attribute(win, kAXTitleAttribute) as? String == "Betrieb – " + project
     }
 
     func metric(_ key: String, _ value: String) throws {

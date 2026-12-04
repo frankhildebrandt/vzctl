@@ -125,18 +125,23 @@ struct VMServices: View {
         ToolbarSpacer(.fixed)
         ToolbarItemGroup {
             let unit = selected
-            Button(l("Starten", "Start"), systemImage: "play.fill") { unit.map(start) }
-                .disabled(unit == nil || unit?.isRunning == true || busy)
-                .help(l("Ausgewählte Unit starten", "Start the selected unit"))
-                .accessibilityIdentifier("vm.services.start")
-            Button(l("Stoppen …", "Stop…"), systemImage: "stop.fill") { unit.map { ask(.stop, $0) } }
-                .disabled(unit?.isRunning != true || busy)
-                .help(l("Ausgewählte Unit stoppen …", "Stop the selected unit…"))
-                .accessibilityIdentifier("vm.services.stop")
-            Button(l("Neustarten …", "Restart…"), systemImage: "arrow.clockwise") { unit.map { ask(.restart, $0) } }
-                .disabled(unit?.isRunning != true || busy)
-                .help(l("Ausgewählte Unit neu starten …", "Restart the selected unit…"))
-                .accessibilityIdentifier("vm.services.restart")
+            // Only the actions that fit the selected unit's state, to keep the
+            // title bar short enough for a default-sized window.
+            if unit?.isRunning == true {
+                Button(l("Stoppen …", "Stop…"), systemImage: "stop.fill") { unit.map { ask(.stop, $0) } }
+                    .disabled(busy)
+                    .help(l("Ausgewählte Unit stoppen …", "Stop the selected unit…"))
+                    .accessibilityIdentifier("vm.services.stop")
+                Button(l("Neustarten …", "Restart…"), systemImage: "arrow.clockwise") { unit.map { ask(.restart, $0) } }
+                    .disabled(busy)
+                    .help(l("Ausgewählte Unit neu starten …", "Restart the selected unit…"))
+                    .accessibilityIdentifier("vm.services.restart")
+            } else {
+                Button(l("Starten", "Start"), systemImage: "play.fill") { unit.map(start) }
+                    .disabled(unit == nil || busy)
+                    .help(l("Ausgewählte Unit starten", "Start the selected unit"))
+                    .accessibilityIdentifier("vm.services.start")
+            }
             Button(l("Details", "Details"), systemImage: "info.circle") { unit.map(show) }
                 .disabled(unit == nil || busy)
                 .help(l("Details der Unit", "Unit details"))

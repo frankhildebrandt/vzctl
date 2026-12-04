@@ -325,7 +325,7 @@ actor TopologyFixture: TopologyFiles {
     /// dispatch toolbar presses, so the actions run through the model here.
     @Test func toolbarExposesEditorActions() async throws {
         let model = await editor()
-        // The principal view picker is not bridged into an unshown test window.
+        // The segmented view picker is not bridged into an unshown test window.
         let ids = ["topology.add.net", "topology.add.vm", "topology.undo", "topology.redo",
                    "topology.zoom.in", "topology.zoom.out", "topology.zoom.fit", "topology.inspector-toggle", "topology.save"]
         try toolbarControls(TopologyEditorView(model: model)) { found in
