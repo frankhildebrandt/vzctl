@@ -25,8 +25,10 @@ export PATH="$HOME/.local/bin:$PATH"
 vzctl doctor
 ```
 
-`make install` legt Binaries unter `~/.local/bin` ab und aktiviert den LaunchAgent
-`com.vzctl.supervisor.plist`. Laufende Agents werden vor dem Binary-Replace
+`make install` legt Binaries unter `~/.local/bin` ab, installiert die native App
+nach `~/Applications/vzctl.app` und aktiviert den LaunchAgent
+`com.vzctl.supervisor.plist`. Die Tauri-App gibt es nur noch als Rückfall:
+`make install PACKAGE_UI=tauri-compat`. Laufende Agents werden vor dem Binary-Replace
 gestoppt; `vz-net` nur graceful (kein SIGKILL), damit keine CIDR-Orphans bleiben.
 
 Test ohne launchd-Aktivierung:
