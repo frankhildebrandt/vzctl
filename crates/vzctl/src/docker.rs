@@ -1122,6 +1122,11 @@ pub(crate) struct DoctorDockerCheck {
     pub(crate) details: JsonValue,
 }
 
+/// Pings every managed Docker context whose project Docker VM runs.
+///
+/// Stopped projects are a normal state: their contexts are listed as
+/// `stopped` and never turn the check into a warning. Without a supervisor
+/// inventory every context is pinged.
 pub(crate) fn doctor_check(state_dir: &Path) -> DoctorDockerCheck {
     if !docker_binary_available() {
         return DoctorDockerCheck {
@@ -1141,6 +1146,7 @@ pub(crate) fn doctor_check(state_dir: &Path) -> DoctorDockerCheck {
         };
     };
     let mut contexts = Vec::new();
+    let mut stopped = Vec::new();
     let mut failed = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
@@ -1150,28 +1156,42 @@ pub(crate) fn doctor_check(state_dir: &Path) -> DoctorDockerCheck {
             continue;
         }
         let context = context_name(&project);
+        if transport::docker_vm_running(&project, state_dir) == Some(false) {
+            stopped.push(context);
+            continue;
+        }
         contexts.push(context.clone());
         if let Err(error) = context_ping(&project) {
             failed.push(json!({ "context": context, "error": error }));
         }
     }
+    let details = json!({ "contexts": contexts, "stopped": stopped });
     if failed.is_empty() {
         DoctorDockerCheck {
             id: "docker.context",
             ok: true,
-            message: if contexts.is_empty() {
-                "no managed docker contexts".into()
-            } else {
-                format!("{} docker context(s) reachable", contexts.len())
-            },
-            details: json!({ "contexts": contexts }),
+            message: docker_context_summary(contexts.len(), stopped.len()),
+            details,
         }
     } else {
+        let mut details = details;
+        details["failures"] = json!(failed);
         DoctorDockerCheck {
             id: "docker.context",
             ok: false,
             message: format!("{} docker context(s) unreachable", failed.len()),
-            details: json!({ "contexts": contexts, "failures": failed }),
+            details,
+        }
+    }
+}
+
+fn docker_context_summary(reachable: usize, stopped: usize) -> String {
+    match (reachable, stopped) {
+        (0, 0) => "no managed docker contexts".into(),
+        (reachable, 0) => format!("{reachable} docker context(s) reachable"),
+        (0, stopped) => format!("{stopped} docker context(s) skipped (project stopped)"),
+        (reachable, stopped) => {
+            format!("{reachable} docker context(s) reachable, {stopped} skipped (project stopped)")
         }
     }
 }
@@ -1283,6 +1303,23 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("no address in managed Docker CIDR"));
+    }
+
+    #[test]
+    fn docker_context_summary_keeps_stopped_projects_neutral() {
+        assert_eq!(docker_context_summary(0, 0), "no managed docker contexts");
+        assert_eq!(
+            docker_context_summary(2, 0),
+            "2 docker context(s) reachable"
+        );
+        assert_eq!(
+            docker_context_summary(0, 2),
+            "2 docker context(s) skipped (project stopped)"
+        );
+        assert_eq!(
+            docker_context_summary(1, 1),
+            "1 docker context(s) reachable, 1 skipped (project stopped)"
+        );
     }
 
     #[test]

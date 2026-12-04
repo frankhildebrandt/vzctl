@@ -31,12 +31,48 @@ fn component(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
 }
 
+/// Whether the project's Docker VM runs: `None` when the supervisor
+/// inventory is unavailable, `Some(false)` when no Docker VM of the project
+/// exists or it is stopped.
+pub(super) fn docker_vm_running(project: &str, state: &Path) -> Option<bool> {
+    if !component(project) {
+        return Some(false);
+    }
+    let socket = state.join("vz.sock");
+    let inventory = crate::vm::supervisor_rpc_deadline(&socket, "vm.list", json!({}), 3).ok()?;
+    let candidates = docker_vms(project, state, None, &inventory).ok()?;
+    Some(
+        candidates
+            .iter()
+            .any(|(_, vm_state)| *vm_state == Some("running")),
+    )
+}
+
 fn select_vm(
     project: &str,
     state: &Path,
     requested: Option<&str>,
     inventory: &Value,
 ) -> Result<String, String> {
+    let candidates = docker_vms(project, state, requested, inventory)?;
+    if candidates.len() != 1 {
+        return Err(
+            "Docker management requires exactly one selected Docker VM in this project".into(),
+        );
+    }
+    if candidates[0].1 != Some("running") {
+        return Err("selected Docker management VM is not running".into());
+    }
+    Ok(candidates[0].0.into())
+}
+
+/// Docker-role VMs of `project` (optionally only `requested`) with their state.
+fn docker_vms<'a>(
+    project: &str,
+    state: &Path,
+    requested: Option<&str>,
+    inventory: &'a Value,
+) -> Result<Vec<(&'a str, Option<&'a str>)>, String> {
     let records = inventory
         .as_array()
         .ok_or("invalid Docker management VM inventory")?;
@@ -70,15 +106,7 @@ fn select_vm(
             candidates.push((id, record["state"].as_str()));
         }
     }
-    if candidates.len() != 1 {
-        return Err(
-            "Docker management requires exactly one selected Docker VM in this project".into(),
-        );
-    }
-    if candidates[0].1 != Some("running") {
-        return Err("selected Docker management VM is not running".into());
-    }
-    Ok(candidates[0].0.into())
+    Ok(candidates)
 }
 
 fn select_address(

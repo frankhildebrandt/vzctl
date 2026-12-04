@@ -81,12 +81,15 @@ pub(crate) fn doctor(options: DoctorOptions) -> ExitCode {
     checks.push(check_apfs(&images_dir));
     checks.push(check_disk_space(&images_dir, options.min_free_gib));
     let (dns_port_check, dns_port_free) = check_dns_port(dns_port);
-    checks.push(dns_port_check);
+    let host_probe = dns::doctor_host_listener_check(dns_port, dns_port_free == Some(false));
+    checks.push(settle_dns_port_check(
+        dns_port_check,
+        dns_port_free == Some(false) && host_probe.ok,
+    ));
     checks.push(check_resolvers(dns_port, dns_port_free));
     checks.push(check_vmnet_hint(macos_version));
     checks.push(check_image_backend(&images_dir));
     checks.push(check_supervisor());
-    let host_probe = dns::doctor_host_listener_check(dns_port, dns_port_free == Some(false));
     checks.push(Check::new(
         host_probe.id,
         if host_probe.ok {
@@ -536,6 +539,24 @@ pub(crate) fn check_dns_port(port: u16) -> (Check, Option<bool>) {
             Some(false),
         )
     }
+}
+
+/// An occupied DNS port is expected while the vzctl listener answers on it;
+/// only a port held by something that does not answer DNS stays a warning.
+pub(crate) fn settle_dns_port_check(check: Check, served_by_vzctl: bool) -> Check {
+    if !served_by_vzctl || check.status != CheckStatus::Warn {
+        return check;
+    }
+    let server = check.details["port"]
+        .as_u64()
+        .map(|port| format!("127.0.0.1:{port}"))
+        .unwrap_or_else(|| "the DNS port".into());
+    Check::new(
+        check.id,
+        CheckStatus::Ok,
+        format!("{server} is served by the vzctl DNS listener"),
+        check.details,
+    )
 }
 
 pub(crate) fn check_resolvers(dns_port: u16, dns_port_free: Option<bool>) -> Check {
