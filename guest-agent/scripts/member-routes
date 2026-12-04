@@ -1,0 +1,216 @@
+#!/bin/sh
+# Privileged member route helper for vzctl-agent (invoked via sudo -n).
+# Usage: member-routes | --restore
+#
+# Apply reads the complete desired route set on stdin, one
+# "<destination-cidr> <via-ip>" pair per line. It installs the set, removes
+# routes a previous apply installed but the set no longer contains, and
+# persists the set for boot (vzctl-member-routes service). An empty set
+# removes every managed route and the boot service.
+# --restore re-installs the saved set; it is what the boot service runs.
+set -eu
+
+saved=/etc/vzctl/member-routes
+script=/usr/local/lib/vzctl/member-routes
+marker='# Managed by vzctl member-routes'
+systemd_unit_path=/etc/systemd/system/vzctl-member-routes.service
+openrc_unit_path=/etc/init.d/vzctl-member-routes
+
+usage() {
+  echo "usage: member-routes | --restore" >&2
+  exit 2
+}
+
+# Rejects anything but "a.b.c.d/nn a.b.c.d" so no input reaches ip unchecked.
+valid_line() {
+  printf '%s\n' "$1" |
+    grep -Eqx '([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2} ([0-9]{1,3}\.){3}[0-9]{1,3}'
+}
+
+# Succeeds when the kernel already routes $1 via $2.
+route_present() {
+  printf ' %s \n' "$(ip route show "$1" 2>/dev/null)" | grep -qF " via $2 "
+}
+
+# Installs every route of file $1; prints "changed" when one was missing.
+install_routes() {
+  status=0
+  while read -r destination via; do
+    [ -n "$destination" ] || continue
+    route_present "$destination" "$via" && continue
+    if ip route replace "$destination" via "$via"; then
+      echo changed
+    else
+      echo "cannot install route $destination via $via" >&2
+      status=1
+    fi
+  done <"$1"
+  return "$status"
+}
+
+# Removes routes listed in file $1 but not in file $2.
+remove_stale_routes() {
+  while read -r destination via; do
+    [ -n "$destination" ] || continue
+    grep -qxF "$destination $via" "$2" && continue
+    ip route del "$destination" via "$via" 2>/dev/null || true
+    echo changed
+  done <"$1"
+}
+
+managed_unit_check() {
+  if [ -L "$1" ] ||
+     { [ -e "$1" ] && { [ ! -f "$1" ] || ! grep -qxF "$marker" "$1"; }; }; then
+    echo "refusing to replace unmanaged boot unit: $1" >&2
+    exit 1
+  fi
+}
+
+systemd_unit() {
+  cat <<UNIT
+$marker
+[Unit]
+Description=Restore vzctl member routes
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=$saved
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$script --restore
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+}
+
+openrc_unit() {
+  cat <<UNIT
+#!/sbin/openrc-run
+$marker
+description="Restore vzctl member routes"
+
+depend() {
+    need net
+}
+
+start() {
+    ebegin "Restoring vzctl member routes"
+    $script --restore
+    eend \$?
+}
+UNIT
+}
+
+# Installs and enables (or with "remove", disables and deletes) the boot
+# service; prints "changed" on every mutation.
+persist_boot_service() {
+  action=$1
+  if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    unit=$systemd_unit_path
+    if [ "$action" = remove ]; then
+      [ -e "$unit" ] || return 0
+      systemctl disable vzctl-member-routes.service >/dev/null 2>&1 || true
+      rm -f "$unit"
+      systemctl daemon-reload
+      echo changed
+      return 0
+    fi
+    systemd_unit >"$unit_tmp"
+    if [ ! -f "$unit" ] || ! cmp -s "$unit_tmp" "$unit"; then
+      install -m 0644 "$unit_tmp" "$unit"
+      systemctl daemon-reload
+      echo changed
+    fi
+    if [ "$(systemctl is-enabled vzctl-member-routes.service 2>/dev/null || true)" != enabled ]; then
+      systemctl enable vzctl-member-routes.service >/dev/null
+      echo changed
+    fi
+  elif [ -x /sbin/openrc-run ] && command -v rc-update >/dev/null 2>&1; then
+    unit=$openrc_unit_path
+    if [ "$action" = remove ]; then
+      [ -e "$unit" ] || return 0
+      rc-update del vzctl-member-routes default >/dev/null 2>&1 || true
+      rm -f "$unit"
+      echo changed
+      return 0
+    fi
+    openrc_unit >"$unit_tmp"
+    if [ ! -f "$unit" ] || ! cmp -s "$unit_tmp" "$unit"; then
+      install -m 0755 "$unit_tmp" "$unit"
+      echo changed
+    fi
+    if [ ! -e /etc/runlevels/default/vzctl-member-routes ]; then
+      rc-update add vzctl-member-routes default >/dev/null
+      echo changed
+    fi
+  elif [ "$action" = install ]; then
+    echo 'warning: no supported init; member routes are not restored at boot' >&2
+  fi
+}
+
+mode=${1:-apply}
+[ "$#" -le 1 ] || usage
+case "$mode" in
+  apply | --restore) ;;
+  *) usage ;;
+esac
+
+if [ "$mode" = --restore ]; then
+  [ -f "$saved" ] && [ ! -L "$saved" ] || exit 0
+  install_routes "$saved" >/dev/null
+  exit 0
+fi
+
+umask 022
+input_tmp=$(mktemp)
+desired_tmp=$(mktemp)
+previous_tmp=$(mktemp)
+unit_tmp=$(mktemp)
+changes_tmp=$(mktemp)
+trap 'rm -f "$input_tmp" "$desired_tmp" "$previous_tmp" "$unit_tmp" "$changes_tmp"' EXIT
+
+while IFS= read -r line || [ -n "$line" ]; do
+  [ -n "$line" ] || continue
+  valid_line "$line" || {
+    echo "invalid member route: $line" >&2
+    exit 2
+  }
+  printf '%s\n' "$line" >>"$input_tmp"
+done
+sort -u "$input_tmp" >"$desired_tmp"
+
+# Ownership checks run before any route or file mutation.
+managed_unit_check "$systemd_unit_path"
+managed_unit_check "$openrc_unit_path"
+
+if [ -L "$saved" ]; then
+  echo "refusing unsafe saved member routes: $saved" >&2
+  exit 1
+fi
+[ ! -f "$saved" ] || cp "$saved" "$previous_tmp"
+
+remove_stale_routes "$previous_tmp" "$desired_tmp" >>"$changes_tmp"
+install_routes "$desired_tmp" >>"$changes_tmp"
+
+if [ -s "$desired_tmp" ]; then
+  mkdir -p /etc/vzctl
+  if ! cmp -s "$desired_tmp" "$previous_tmp" || [ ! -f "$saved" ]; then
+    install -m 0644 "$desired_tmp" "$saved"
+    echo changed >>"$changes_tmp"
+  fi
+  persist_boot_service install >>"$changes_tmp"
+else
+  if [ -f "$saved" ]; then
+    rm -f "$saved"
+    echo changed >>"$changes_tmp"
+  fi
+  persist_boot_service remove >>"$changes_tmp"
+fi
+
+if [ -s "$changes_tmp" ]; then
+  echo changed=true
+else
+  echo changed=false
+fi

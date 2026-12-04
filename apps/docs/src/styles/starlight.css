@@ -47,13 +47,13 @@ html[data-theme='dark'],
 nav.sidebar {
   --sl-color-text: var(--vz-sidebar-text);
   --sl-color-text-accent: var(--vz-sidebar-accent);
-  --sl-color-white: #ffffff;
+  --sl-color-white: #f3faf7;
   --sl-color-gray-1: var(--vz-sidebar-text);
   --sl-color-gray-2: var(--vz-sidebar-text);
   --sl-color-gray-3: var(--vz-sidebar-muted);
-  --sl-color-gray-4: #6f7389;
-  --sl-color-gray-5: #3a3d50;
-  --sl-color-hairline-light: rgba(227, 227, 239, 0.14);
+  --sl-color-gray-4: #6f8f84;
+  --sl-color-gray-5: #3a4f48;
+  --sl-color-hairline-light: rgba(215, 232, 226, 0.14);
   background: var(--vz-sidebar);
   color: var(--vz-sidebar-text);
 }
