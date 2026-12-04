@@ -14,6 +14,12 @@ struct VzctlMacApp: App {
     @StateObject private var updates = AppUpdates()
     @AppStorage(ShellPreference.menuBar) private var menuBar = true
 
+    /// The status item reports its visibility on every update. Storing an unchanged
+    /// value would invalidate the app again and spin the main thread.
+    private var menuBarInserted: Binding<Bool> {
+        Binding(get: { menuBar }, set: { if $0 != menuBar { menuBar = $0 } })
+    }
+
     private var monitor: HostMonitor? { (try? connection.get())?.monitor }
 
     var body: some Scene {
@@ -63,7 +69,7 @@ struct VzctlMacApp: App {
         .commandsRemoved()
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
-        MenuBarExtra(isInserted: $menuBar) {
+        MenuBarExtra(isInserted: menuBarInserted) {
             MenuBarContent(monitor: monitor, router: router)
                 .environment(\.language, preferences.language)
         } label: {
