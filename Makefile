@@ -122,7 +122,7 @@ install-qemu-img: ## Vendored qemu-img nach Application Support/vzctl/libexec/ k
 	@ditto daemon/Vendor/qemu-img "$(QEMU_IMG_LIBEXEC)"
 	@echo "installed: $(QEMU_IMG_LIBEXEC)/qemu-img"
 
-install: release ui-build ## CLI, Daemons und Tauri-App installieren/aktualisieren
+install: release package-ui ## CLI, Daemons und App (PACKAGE_UI, Standard native) installieren/aktualisieren
 	PREFIX="$(PREFIX)" BINDIR="$(BINDIR)" \
 		LAUNCH_AGENTS_DIR="$(LAUNCH_AGENTS_DIR)" LOG_DIR="$(LOG_DIR)" \
 		ACTIVATE="$(ACTIVATE)" daemon/scripts/install.sh \
@@ -147,10 +147,11 @@ install: release ui-build ## CLI, Daemons und Tauri-App installieren/aktualisier
 		echo "note: skip Caddy/Dex vendor (run make vendor && make install-vendor for Ingress/OIDC)"; \
 		$(MAKE) install-qemu-img; \
 	fi
-	@test -d "$(TAURI_APP)" || { echo "missing Tauri app: $(TAURI_APP)" >&2; exit 3; }
-	@mkdir -p "$(APPLICATIONS_DIR)"
-	@. ./packaging/macos/installer-common.sh && replace_app_bundle "$(TAURI_APP)" "$(APPLICATIONS_DIR)"
-	@echo "installed: $(APPLICATIONS_DIR)/vzctl.app"
+	@app=$$(./scripts/package-macos.sh --app-path) && \
+		{ test -d "$$app" || { echo "missing app bundle: $$app" >&2; exit 3; }; } && \
+		mkdir -p "$(APPLICATIONS_DIR)" && \
+		. ./packaging/macos/installer-common.sh && replace_app_bundle "$$app" "$(APPLICATIONS_DIR)" && \
+		echo "installed: $(APPLICATIONS_DIR)/vzctl.app ($(PACKAGE_UI))"
 	@echo "note: guest DNS :53 → sudo $(BINDIR)/vzctl dns install-bind-helper"
 
 test: test-cli test-daemon test-native test-agent test-packaging ## Alle Tests ausführen
