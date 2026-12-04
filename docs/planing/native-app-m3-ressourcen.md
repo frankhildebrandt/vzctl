@@ -27,7 +27,7 @@ Der Supervisor führt die Container- und Image-Aufträge mit einem kleinen Testw
 
 ## Nachstellen
 
-Lokal genügt ein gebauter Supervisor für die fensterlose REST-Probe. Für die signierten Fenster nutzt der Ressourcen-Workflow einen GitHub-gehosteten macOS-26-Runner. Jeder Bedienablauf bekommt einen eigenen Supervisor und neue Testdaten. Der Treiber schließt die eigene App-Instanz und entfernt sein Labor beim Beenden. [Workflow](../../.github/workflows/native-resources.yml)
+Lokal genügt ein gebauter Supervisor für die fensterlose REST-Probe. Für die signierten Fenster nutzt der Ressourcen-Workflow einen GitHub-gehosteten macOS-26-Runner. Jeder Bedienablauf bekommt einen eigenen Supervisor und neue Testdaten. Der Treiber schließt die eigene App-Instanz und entfernt sein Labor beim Beenden. [Workflow](../../.github/workflows/pr.yml)
 
 ```sh
 swift build --package-path daemon --product vz-supervisor -Xswiftc -warnings-as-errors

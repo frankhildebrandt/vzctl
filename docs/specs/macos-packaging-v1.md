@@ -135,8 +135,10 @@ Unmittelbar nach dem Checkout vergleicht er den Tag mit den Versionsangaben
 der Cargo-, Swift-, UI- und Tauri-Quellen. Vor dem Taggen lässt sich dieselbe
 Prüfung lokal mit `python3 scripts/package-metadata.py --check-source-versions . "v$version"`
 ausführen, wobei `version` die geplante Produktversion enthält.
-Nach `make ci lint` wählt er den Signiermodus und importiert vorhandene
-Zertifikate in einen temporären Schlüsselbund. Er baut und signiert CLI,
+Parallel dazu führt der Job `verify` Tests und Lint für denselben Tag aus. Der
+Publish-Job startet erst, wenn beide Jobs erfolgreich sind. Nur `verify` liest
+Caches von `main`; der Build-Job verwendet keine. Er wählt den Signiermodus und
+importiert vorhandene Zertifikate in einen temporären Schlüsselbund. Er baut und signiert CLI,
 Daemons und Vendor-Binaries einmal (`QEMU_IMG_BUILD=source`).
 Für jede UI baut er die App mit ihren eigenen
 Lizenzhinweisen, prüft den von `--app-path` gemeldeten Bundle-Pfad und
@@ -185,7 +187,7 @@ Für Folge-Updates denselben Schlüssel verwenden. Releases mit diesem Profil
 benötigen Developer-ID-Signierung und Notarisierung für App und Installer.
 
 Die Release-CI signiert nach der Gatekeeper-Prüfung das fertige native PKG
-und den Appcast. Die Doku-CI veröffentlicht den höchsten signierten Stand
+und den Appcast. Die Dev-Pipeline veröffentlicht den höchsten signierten Stand
 jeweils für stabile Versionen und für Vorabversionen. Der Feed für
 Vorabversionen bietet auch Nachfolger aus stabilen Releases an. Pro Release
 wird das Paket über SHA-256 und Sparkles EdDSA-Signatur geprüft. Sparkle nutzt eine numerische Bundle-Version, die

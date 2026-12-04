@@ -1,3 +1,5 @@
+# Pipeline 3 von 3: prüft, baut, signiert und veröffentlicht einen Tag.
+# Prüfung und Build laufen parallel; veröffentlicht wird nur, wenn beide grün sind.
 name: Release
 
 # Releases are built and published only by this workflow (docs/specs/macos-packaging-v1.md).
@@ -28,6 +30,85 @@ env:
   PACKAGE_UI: native
 
 jobs:
+  verify:
+    name: Verify tag
+    runs-on: macos-26
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      # Must match _checks.yml, otherwise the Rust caches are not found.
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: "-D warnings"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      SWIFT_FLAGS: "-Xswiftc -warnings-as-errors"
+
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # macOS 26 dyld requires LC_UUID; Go <1.24 omits it → abort trap in tests.
+          go-version: "1.26.x"
+          cache: false
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+
+      # Nothing built in this job is shipped, so it may read the caches of main.
+      - name: Rust cache (read-only)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: core
+          save-if: false
+
+      - name: Rust cache for Tauri (read-only)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: tauri
+          workspaces: apps/vzctl-ui/src-tauri -> target
+          save-if: false
+
+      - name: Prepare strict X.509 verification
+        run: |
+          brew list --versions openssl@3 >/dev/null 2>&1 || brew install openssl@3
+          openssl_prefix="$(brew --prefix openssl@3)"
+          printf 'VZCTL_TEST_OPENSSL=%s/bin/openssl\n' "${openssl_prefix}" >> "$GITHUB_ENV"
+
+      - name: Rust formatting and tests
+        timeout-minutes: 15
+        run: make fmt-check test-cli
+
+      - name: Swift and daemon script tests
+        timeout-minutes: 8
+        env:
+          LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
+        run: make test-daemon
+
+      - name: Native macOS app and supervisor client tests
+        timeout-minutes: 8
+        run: make test-native
+
+      - name: Remaining CI contracts, builds and UI
+        timeout-minutes: 25
+        run: make test-agent test-packaging build validate ui-check
+
+      - name: Release lint gates
+        timeout-minutes: 15
+        run: make lint
+
   build:
     name: Build, sign and attest
     runs-on: macos-26
@@ -77,53 +158,18 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
-          # No dependency cache in the release job: build from the lockfiles only.
+          # No caches in this job: what is signed and attested comes from the lockfiles only.
 
       - name: Rust toolchain (rust-toolchain.toml)
         run: |
           rustup show active-toolchain || rustup toolchain install
           rustc --version
 
-      - name: Build tools (OpenSSL for tests, meson/ninja/glib for qemu-img)
+      - name: Build tools (meson/ninja/glib for qemu-img)
         run: |
-          for formula in openssl@3 meson ninja pkg-config glib; do
+          for formula in meson ninja pkg-config glib; do
             brew list --versions "${formula}" >/dev/null 2>&1 || brew install "${formula}"
           done
-          openssl_prefix="$(brew --prefix openssl@3)"
-          printf 'VZCTL_TEST_OPENSSL=%s/bin/openssl\n' "${openssl_prefix}" >> "$GITHUB_ENV"
-
-      - name: Rust formatting and tests
-        timeout-minutes: 15
-        env:
-          RUSTFLAGS: "-D warnings"
-        run: make fmt-check test-cli
-
-      - name: Swift and daemon script tests
-        timeout-minutes: 8
-        env:
-          RUSTFLAGS: "-D warnings"
-          SWIFT_FLAGS: "-Xswiftc -warnings-as-errors"
-          LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
-        run: make test-daemon
-
-      - name: Native macOS app and supervisor client tests
-        timeout-minutes: 8
-        env:
-          SWIFT_FLAGS: "-Xswiftc -warnings-as-errors"
-        run: make test-native
-
-      - name: Remaining CI contracts, builds and UI
-        timeout-minutes: 25
-        env:
-          RUSTFLAGS: "-D warnings"
-          SWIFT_FLAGS: "-Xswiftc -warnings-as-errors"
-        run: make test-agent test-packaging build validate ui-check
-
-      - name: Release lint gates
-        timeout-minutes: 15
-        env:
-          RUSTFLAGS: "-D warnings"
-        run: make lint
 
       - name: Import signing certificates
         env:
@@ -289,7 +335,7 @@ jobs:
 
   publish:
     name: Publish GitHub release
-    needs: build
+    needs: [verify, build]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

@@ -215,7 +215,7 @@ Der Abnahmebuild vom 3. Dezember 2026 enthält das gestaltete Projektfenster, de
 
 Die fensterlosen Proben liefen mit dem Supervisor und der CLI aus demselben Quellstand. Sie bestätigten beide Topologieprojekte mit unveränderten Dateien, den Pfad zum Ingress-Ziel und die VM-Verwaltung im privaten Labor. Der frühere Sperrentest blockierte unter derselben CI-Einstellung bis zum Timeout. Mit getrennten Threads für Lockhalter und REST-Aufrufer liefert er den erwarteten Konflikt (HTTP 409).
 
-Die [Fensterprüfung](../../.github/workflows/native-workspace.yml) läuft separat auf macOS 26. Sie prüft Dashboard und Ingress, Down und Purge, Dienstaktionen, den zweimaligen Wechsel von Debug zur Topologie in jedem der beiden Projekte sowie Diagnose und Einstellungen. Beim Projekt-OIDC prüft der Treiber Setzen und Behalten des Secrets, Abbrechen und Bestätigen beim Entfernen des Overrides sowie die Host-Vorgaben nach erneutem Öffnen. Die Ergebnisse der einzelnen Routen stehen in der [Funktionsmatrix](native-app-funktionsmatrix.md).
+Die [Fensterprüfung](../../.github/workflows/pr.yml) läuft separat auf macOS 26. Sie prüft Dashboard und Ingress, Down und Purge, Dienstaktionen, den zweimaligen Wechsel von Debug zur Topologie in jedem der beiden Projekte sowie Diagnose und Einstellungen. Beim Projekt-OIDC prüft der Treiber Setzen und Behalten des Secrets, Abbrechen und Bestätigen beim Entfernen des Overrides sowie die Host-Vorgaben nach erneutem Öffnen. Die Ergebnisse der einzelnen Routen stehen in der [Funktionsmatrix](native-app-funktionsmatrix.md).
 
 ### Fensterläufe auf macOS 26 am 3. Dezember 2026
 

@@ -1,0 +1,312 @@
+# Pipeline 1 von 3: prüft Pull Requests.
+# Checks, Audit und Doku laufen immer; Paket- und Fensterabnahme wie bisher nur,
+# wenn passende Dateien geändert sind. Sammelstatus ist der Job "PR OK".
+# Ohne PR: gh workflow run pr.yml --ref <branch> (dann läuft alles)
+name: PR
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      logs_only:
+        description: In der Fensterabnahme nur die Live-Logs prüfen
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: pr-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# Must match _checks.yml, otherwise the window jobs miss the Rust cache.
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  changes:
+    name: Umfang bestimmen
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      windows: ${{ steps.scope.outputs.windows }}
+      resources: ${{ steps.scope.outputs.resources }}
+      package: ${{ steps.scope.outputs.package }}
+    steps:
+      - name: Checkout merge commit and base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Compare with the base branch
+        id: scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            printf '%s=true\n' windows resources package | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed() {
+            local name=$1 status=0
+            shift
+            git diff --quiet HEAD^1 HEAD -- "$@" || status=$?
+            case $status in
+              0) ;;
+              1) echo "$name=true" | tee -a "$GITHUB_OUTPUT" ;;
+              *) exit "$status" ;;
+            esac
+          }
+          pipeline=(.github/actions/setup .github/workflows/pr.yml scripts/ci-mtimes.py)
+          changed windows "${pipeline[@]}" \
+            apps/vzctl-macos daemon/Sources/VzSupervisor scripts/native-app-lab \
+            crates/vzctl/src/reconciler.rs crates/vzctl/src/reconciler \
+            crates/vzctl/src/vm/lifecycle.rs
+          changed resources "${pipeline[@]}" \
+            apps/vzctl-macos/Sources/VzctlMacApp/ImageResourceView.swift \
+            apps/vzctl-macos/Sources/VzctlMacApp/NetworkContainerViews.swift \
+            apps/vzctl-macos/Sources/VzctlMacApp/WorkspaceSidebar.swift \
+            apps/vzctl-macos/Sources/SupervisorKit/ImageResources.swift \
+            apps/vzctl-macos/Sources/SupervisorKit/NetworkContainerResources.swift \
+            daemon/Sources/VzSupervisor/RestRouter+Resources.swift \
+            ':(glob)scripts/native-app-lab/check-resource*' \
+            scripts/native-app-lab/lab.sh scripts/native-app-lab/owned-app.swift
+          changed package "${pipeline[@]}" \
+            .github/workflows/_package.yml .github/workflows/release.yml Makefile \
+            apps/vzctl-macos/build-app.sh apps/vzctl-macos/Info.plist \
+            apps/vzctl-ui/src-tauri/tauri.conf.json packaging/macos \
+            ':(glob)scripts/*package*' scripts/sign-macos.sh scripts/third-party-licenses.py \
+            ':(glob)scripts/fetch-*.sh'
+
+  checks:
+    name: Checks
+    permissions:
+      contents: read
+    uses: ./.github/workflows/_checks.yml
+
+  audit:
+    name: Dependency-Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/audit
+
+  docs:
+    name: Doku bauen
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/docs/package-lock.json
+      - name: Build
+        working-directory: apps/docs
+        run: |
+          npm ci
+          npm run build
+
+  package:
+    name: Pakete
+    needs: changes
+    if: needs.changes.outputs.package == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/_package.yml
+
+  resources:
+    name: Fensterabnahme Ressourcen
+    needs: changes
+    if: needs.changes.outputs.resources == 'true' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: macos-26
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      VZCTL_LAB_SUPERVISOR_BIN: ${{ github.workspace }}/daemon/.build/debug/vz-supervisor
+      APP: ${{ github.workspace }}/apps/vzctl-macos/.build/vzctl Native Beta.app
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain and cache (daemon)
+        uses: ./.github/actions/setup
+        with:
+          swift: daemon
+          swift-packages: daemon
+
+      - name: Toolchain and cache (native app)
+        uses: ./.github/actions/setup
+        with:
+          swift: native
+          swift-packages: apps/vzctl-macos
+
+      - name: Build the supervisor and sign the native app
+        run: |
+          sw_vers
+          swift build --package-path daemon --product vz-supervisor -Xswiftc -warnings-as-errors
+          apps/vzctl-macos/build-app.sh
+          codesign --verify --deep --strict "$APP"
+
+      - name: Verify the simulated workers over the private supervisor socket
+        id: probe
+        run: scripts/native-app-lab/check-resources.sh --probe
+
+      - name: Select catalog image, pull, validate tag, bake and seal
+        if: ${{ !cancelled() && steps.probe.outcome == 'success' }}
+        run: scripts/native-app-lab/check-resources.sh "$APP" images
+
+      - name: Create, stop, start and restart the same container
+        if: ${{ !cancelled() && steps.probe.outcome == 'success' }}
+        run: scripts/native-app-lab/check-resources.sh "$APP" containers
+
+  windows:
+    name: Fensterabnahme Workspace
+    needs: changes
+    if: needs.changes.outputs.windows == 'true' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      VZCTL_LAB_SUPERVISOR_BIN: ${{ github.workspace }}/daemon/.build/debug/vz-supervisor
+      VZCTL_LAB_CLI_BIN: ${{ github.workspace }}/target/debug/vzctl
+      APP: ${{ github.workspace }}/apps/vzctl-macos/.build/vzctl Native Beta.app
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchains and caches (CLI, daemon)
+        uses: ./.github/actions/setup
+        with:
+          rust: core
+          swift: daemon
+          swift-packages: daemon
+
+      - name: Toolchain and cache (native app)
+        uses: ./.github/actions/setup
+        with:
+          swift: native
+          swift-packages: apps/vzctl-macos
+
+      - name: Build the CLI, supervisor and signed native window
+        id: build
+        run: |
+          cargo build --locked -p vzctl --bin vzctl
+          swift build --package-path daemon --product vz-supervisor -Xswiftc -warnings-as-errors
+          apps/vzctl-macos/build-app.sh
+
+      - name: Restore language and theme after Quit and follow the new system language
+        if: ${{ !inputs.logs_only && !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 4
+        run: scripts/native-app-lab/verify-diagnostics.sh settings-restart
+
+      - name: Verify the workspace fixtures and ingress handler
+        if: ${{ !inputs.logs_only && !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 4
+        run: scripts/native-app-lab/check-workspace.sh --probe
+
+      - name: Read both topology projects through the private supervisor
+        id: topology
+        if: ${{ !inputs.logs_only && !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 4
+        run: |
+          swiftc -warnings-as-errors scripts/native-app-lab/owned-app.swift scripts/native-app-lab/check-debug-topology.swift -o "$RUNNER_TEMP/check-debug-topology"
+          "$RUNNER_TEMP/check-debug-topology" --probe
+
+      - name: Check stack jobs, stop signals and retained files over the private socket
+        if: ${{ !inputs.logs_only && !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 4
+        run: scripts/native-app-lab/measure-native.sh --probe lifecycle
+
+      - name: Dashboard, project navigation and ingress browser
+        if: ${{ !inputs.logs_only && !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 7
+        env:
+          VZCTL_LAB_OPEN_INGRESS: '1'
+        run: scripts/native-app-lab/check-workspace.sh "$APP" dashboard
+
+      - name: Compare project and global VM details and edit mounts, resources and base image
+        if: ${{ !inputs.logs_only && !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 7
+        run: scripts/native-app-lab/check-workspace.sh "$APP" vm-management
+
+      - name: Create, start, cancel and confirm stop, reopen and delete a standalone VM
+        if: ${{ !inputs.logs_only && !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: scripts/native-app-lab/check-workspace.sh "$APP" standalone-vm
+
+      - name: Cancel and confirm replacement of a running VM and verify graceful shutdown
+        if: ${{ !inputs.logs_only && !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: scripts/native-app-lab/check-workspace.sh "$APP" running-replacement
+
+      - name: Stack actions and confirmation dialogs
+        if: ${{ !inputs.logs_only && !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: scripts/native-app-lab/measure-native.sh "$APP" operations
+
+      - name: Confirm Up, Down, Up and Purge across two isolated projects
+        if: ${{ !inputs.logs_only && !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: scripts/native-app-lab/measure-native.sh "$APP" lifecycle
+
+      - name: Guest unit state and search filters, counts and stop confirmation
+        if: ${{ !inputs.logs_only && !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 8
+        run: scripts/native-app-lab/measure-native.sh "$APP" units
+
+      - name: Pause and resume live VM logs in German and English
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 8
+        run: scripts/native-app-lab/measure-native.sh "$APP" log-pause
+
+      - name: Switch from Debug to Topology and protect drafts on window close and Quit
+        if: ${{ !cancelled() && steps.topology.outcome == 'success' }}
+        timeout-minutes: 5
+        run: '"$RUNNER_TEMP/check-debug-topology" "$APP"'
+
+      - name: Diagnostics, settings and project OIDC overrides
+        if: ${{ !inputs.logs_only && !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: scripts/native-app-lab/verify-diagnostics.sh
+
+  gate:
+    name: PR OK
+    needs: [changes, checks, audit, docs, package, resources, windows]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Required jobs passed; path-dependent jobs passed or were not needed
+        env:
+          REQUIRED_OK: ${{ needs.changes.result == 'success' && needs.checks.result == 'success' && needs.audit.result == 'success' && needs.docs.result == 'success' }}
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "$RESULTS"
+          [ "$REQUIRED_OK" = true ] && [ "$FAILED" = false ]

@@ -77,6 +77,17 @@ By making a contribution to this project, I certify that:
 - Neue Dependencies: Lizenz muss in der Allowlist von `deny.toml` bzw.
   `scripts/third-party-licenses.py` stehen; Lockfiles mitcommitten.
 
+## Pipelines
+
+| Workflow | Auslöser | Aufgabe |
+| --- | --- | --- |
+| `pr.yml` | Pull Request | Checks, Audit und Doku-Build; Paket- und Fensterabnahme bei passenden Änderungen |
+| `dev.yml` | Push auf `main` | Checks, Dev-Pakete, Audit, Doku; schreibt als einzige die Build-Caches |
+| `release.yml` | `v*`-Tag | prüft, baut, signiert und veröffentlicht |
+
+`_checks.yml`, `_package.yml` und `.github/actions/` sind gemeinsame Bausteine.
+Branches ohne PR prüfen: `gh workflow run pr.yml --ref <branch>`.
+
 ## Releases
 
 Releases baut und veröffentlicht ausschließlich
