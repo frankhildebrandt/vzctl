@@ -595,6 +595,14 @@ func management(_ ui: WindowUI, lab: URL, unitsOnly: Bool = false) throws {
         guard AXUIElementPerformAction(node, kAXPressAction as CFString) == .success else { throw Failure(title) }
         Thread.sleep(forTimeInterval: 0.3)
     }
+    // The VM header shares "Stoppen …"/"Neustarten …" with the unit rows.
+    func pressID(_ id: String) throws {
+        let node = try waitFor(id, seconds: 8) {
+            find(in: modalRoot()) { read($0, kAXIdentifierAttribute) as? String == id && read($0, kAXEnabledAttribute) as? Bool != false }
+        }
+        guard AXUIElementPerformAction(node, kAXPressAction as CFString) == .success else { throw Failure(id) }
+        Thread.sleep(forTimeInterval: 0.3)
+    }
     func setField(_ key: String, _ value: String, element: AXUIElement? = nil) throws {
         let node = try element ?? ui.control(key)
         var pid: pid_t = 0
@@ -694,16 +702,16 @@ func management(_ ui: WindowUI, lab: URL, unitsOnly: Bool = false) throws {
         try setField("unit search", "mEsSpRoBe", element: searchField())
         try expectUnits(["lab.service"], total: 3, running: 2)
         guard try actions().isEmpty else { throw Failure("Expected a fresh private unit fixture") }
-        try pressTitle("Neustarten …")
+        try pressID("vm.services.restart.lab.service")
         try answer("vm.confirm.accept")
         let restarted = "restart lab.service\n"
         try waitUntil("confirmed unit restart") { try actions() == restarted }
 
-        try pressTitle("Stoppen …")
+        try pressID("vm.services.stop.lab.service")
         try answer("vm.confirm.cancel")
         guard try actions() == restarted, try state(of: "lab.service") == "active" else { throw Failure("Cancel stopped the unit") }
 
-        try pressTitle("Stoppen …")
+        try pressID("vm.services.stop.lab.service")
         try answer("vm.confirm.accept")
         try waitUntil("visible stopped unit") { hasText("inactive/dead") && hasText("Starten") }
         guard try actions() == restarted + "stop lab.service\n", try state(of: "lab.service") == "inactive",

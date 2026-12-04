@@ -126,7 +126,9 @@ struct VMServices: View {
                     statusPill(unit)
                     if unit.isRunning {
                         Button(l("Stoppen …", "Stop…")) { pending = Control(action: .stop, unit: unit.name) }
+                            .accessibilityIdentifier("vm.services.stop." + unit.name)
                         Button(l("Neustarten …", "Restart…")) { pending = Control(action: .restart, unit: unit.name) }
+                            .accessibilityIdentifier("vm.services.restart." + unit.name)
                     } else {
                         Button(l("Starten", "Start")) { control(Control(action: .start, unit: unit.name)) }
                     }
