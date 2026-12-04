@@ -366,11 +366,11 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
 
         let (second, language) = try await openSettingsInSecondWindow(app, root: root, first: first)
         try activate(named(language, "Deutsch"))
-        _ = try named(first, "Virtuelle Maschinen")
+        _ = try named(first, "Alle VMs")
         let menu = try wait("menu bar") { attribute(root, kAXMenuBarAttribute).map { $0 as! AXUIElement } }
         _ = try named(menu, "Projektordner öffnen …")
         try activate(named(language, "English"))
-        _ = try named(first, "Virtual machines")
+        _ = try named(first, "All VMs")
         _ = try named(second, "Host OIDC defaults")
         _ = try named(menu, "Open Project Folder…")
         _ = try named(menu, "Diagnostics")

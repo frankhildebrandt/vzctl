@@ -381,7 +381,7 @@ private func dashboard(_ ui: UI, _ lab: Lab) throws {
     try step("open project-6 from dashboard") {
         try press(ui.activeControl("dashboard.open.project-6", in: ui.win)) {
             _ = try node(ui.win, id: "workspace.project-vms")
-            try ensure("expected project-6 window title") { attribute(ui.win, kAXTitleAttribute) as? String == "project-6" }
+            try ensure("expected project-6 window title") { attribute(ui.win, kAXTitleAttribute) as? String == "project-6 – Betrieb" }
         }
     }
     print("Dashboard: empty and populated network counts match REST; 6 projects, 2 VMs (1 active), \(networks) networks, 2 images; latest 6/5/4/3/2; six in all; recent opens")
@@ -395,7 +395,7 @@ private func compareVMRoutes(_ ui: UI, _ lab: Lab) throws {
         if inProject {
             try ui.click("workspace.project.project-1")
             try ensure("project-1 was not selected") {
-                attribute(ui.win, kAXTitleAttribute) as? String == "project-1"
+                attribute(ui.win, kAXTitleAttribute) as? String == "project-1 – Betrieb"
             }
             try ui.click("workspace.project-vms")
         } else {
