@@ -69,6 +69,10 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 
 ### Fixed
 
+- `vz-dns-bind` stürzt nicht mehr ab, wenn ein Aufrufer vor der Antwort
+  auflegt. Bisher beendete SIGPIPE den Helper. Dann fielen alle privilegierten
+  Ports (:53, :80, :443) aus, bis launchd ihn neu startete. Danach muss der
+  Helper einmal mit `sudo vzctl dns install-bind-helper` aktualisiert werden (#233).
 - `spec.routes` legt die Routen jetzt auch auf den Member-VMs an. Bisher wurde
   `from`/`to`/`via` nur validiert. Ein Boot-Dienst im Gast stellt die Routen
   nach jedem Neustart wieder her (#218).

@@ -318,6 +318,7 @@ final class HostGatewayIngressProxy: @unchecked Sendable {
                     continue
                 } catch {
                     if stopped { return }
+                    fputs("ingress \(binding.key): accept source lost (\(error)); reopening\n", stderr)
                     acceptStream?.close()
                     acceptStream = nil
                     if localFD >= 0 {
