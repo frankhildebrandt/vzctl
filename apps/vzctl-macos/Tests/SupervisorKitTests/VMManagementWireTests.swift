@@ -372,9 +372,13 @@ func guestCapabilitiesGateDiscoveryAndSystemd(
     let model = ProjectWindowModel(api: try client(fixture))
     defer { model.close() }
     model.start(); model.selectVM(id)
-    let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-    while model.detailState != .ready && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    let expected = systemd ? ["app.service"] : publishers ? ["publisher"] : []
+    // Publisher discovery may finish after the detail itself is ready.
+    let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+    while (model.detailState != .ready || model.sources.map(\.name) != expected) && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(5))
+    }
     #expect(model.inspection?.supports("systemd") == systemd)
-    #expect(model.sources.map(\.name) == (systemd ? ["app.service"] : publishers ? ["publisher"] : []))
+    #expect(model.sources.map(\.name) == expected)
     #expect(fixture.requests.contains { $0.path.hasSuffix("/guest-services") } == publishers)
 }

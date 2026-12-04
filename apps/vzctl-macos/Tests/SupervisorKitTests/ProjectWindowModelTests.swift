@@ -127,7 +127,8 @@ private struct WindowTestFailure: Error {
 @MainActor private func waitFor(
     _ label: String, _ predicate: @MainActor () async -> Bool
 ) async throws {
-    let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+    // Generous: only a failing wait reaches it, and CI runners are slow.
+    let deadline = ContinuousClock.now.advanced(by: .seconds(10))
     while !(await predicate()) {
         guard ContinuousClock.now < deadline else { throw WindowTestFailure("Timed out: " + label) }
         try await Task.sleep(for: .milliseconds(5))
@@ -342,7 +343,8 @@ func pausingLogFollowKeepsTheReadingWindowWithABoundedLiveTail(source: String) a
         model.selectVM(firstVM)
         try await waitFor("source discovered") { model.sources.contains { $0.name == source } }
         model.selectSource(source)
-        try await waitFor("source ready") { model.logState == .ready }
+        // Ready opens the stream; its replayed tail may still be on the way.
+        try await waitFor("source ready") { model.logState == .ready && model.lines.last?.index == 1 }
     }
     reader.pauseLogFollowing()
     #expect(reader.history == nil && !reader.isFollowingLogs)
@@ -375,7 +377,7 @@ func pausingLogFollowKeepsTheReadingWindowWithABoundedLiveTail(source: String) a
     model.selectVM(firstVM)
     try await waitFor("journal available") { model.sources.contains { $0.name == "z.service" } }
     model.selectSource("z.service")
-    try await waitFor("journal snapshot") { model.logState == .ready }
+    try await waitFor("journal snapshot") { model.logState == .ready && model.lines.last?.index == 1 }
     model.pauseLogFollowing()
     let reading = model.displayedLines
     await api.publish(record(2), to: key)
