@@ -6,7 +6,7 @@ use crate::cloud_init::{
 use crate::doctor::{
     doctor_json, filesystem_for_mount_point, filesystem_type, has_virtualization_entitlement,
     parse_df_available_kib, parse_doctor_options, resilience_doctor_status, resolver_points_to,
-    supervisor_edge_remediation,
+    settle_dns_port_check, supervisor_edge_remediation,
 };
 use crate::events::{parse_events_options, valid_event_filter};
 use crate::image_cli::{
@@ -34,6 +34,28 @@ fn ca_nocloud_assets_include_privileged_installer_and_trust_update() {
     assert!(commands.contains("openssl verify"));
 }
 use std::cell::RefCell;
+
+#[test]
+fn doctor_dns_port_held_by_the_vzctl_listener_is_ok() {
+    let busy = || {
+        Check::new(
+            "dns.host_port",
+            CheckStatus::Warn,
+            "127.0.0.1:15353 is in use (UDP)",
+            json!({ "port": 15353 }),
+        )
+    };
+    let served = settle_dns_port_check(busy(), true);
+    assert_eq!(served.status, CheckStatus::Ok);
+    assert_eq!(
+        served.message,
+        "127.0.0.1:15353 is served by the vzctl DNS listener"
+    );
+    assert_eq!(
+        settle_dns_port_check(busy(), false).status,
+        CheckStatus::Warn
+    );
+}
 
 #[test]
 fn doctor_options_default_to_human_and_twenty_gib() {
