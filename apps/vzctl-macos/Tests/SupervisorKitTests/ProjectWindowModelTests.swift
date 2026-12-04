@@ -262,7 +262,7 @@ private struct WindowTestFailure: Error {
     let api = WindowAPI()
     let key = firstVM + "/main"
     let failure = SupervisorProtocolError.invalidLogEvent
-    let model = ProjectWindowModel(api: api, pollInterval: .milliseconds(20), retryInterval: .milliseconds(10))
+    let model = ProjectWindowModel(api: api, pollInterval: .milliseconds(250), retryInterval: .milliseconds(10))
     var reported: [DiagnosticIssue] = []
     model.reportFailure = { operation, issue in
         if operation == .liveLogs { reported.append(issue) }
