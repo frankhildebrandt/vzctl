@@ -42,7 +42,12 @@ pub(super) fn desired_resources(environment: &Environment) -> Result<Vec<Resourc
         "active",
     )?;
     for (name, image) in &environment.spec.images {
-        add("image", name, json!(image), "sealed")?;
+        let state = if image.tag.is_some() {
+            "sealed"
+        } else {
+            "pulled"
+        };
+        add("image", name, json!(image), state)?;
     }
     for (name, network) in &environment.spec.networks {
         add("network", name, json!(network), "active")?;

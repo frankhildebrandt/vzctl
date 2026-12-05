@@ -134,6 +134,7 @@ pub(crate) fn image_list_json(result: &image::ListResult) -> Value {
             "baked": image.baked,
             "sealed": image.sealed,
             "agent_version": image.agent_version,
+            "clone_safe": image.clone_safe,
             "tags": image.tags.iter().map(|tag| json!({
                 "tag": tag.tag,
                 "path": tag.path,
@@ -149,6 +150,7 @@ pub(crate) fn image_list_json(result: &image::ListResult) -> Value {
             "aliases": entry.aliases,
             "distribution": entry.distribution,
             "release": entry.release,
+            "clone_safe": entry.clone_safe,
         })).collect::<Vec<_>>(),
     })
 }
@@ -1036,6 +1038,8 @@ pub(crate) fn images_dir() -> PathBuf {
         .unwrap_or_else(|| state_dir().join("images"))
 }
 
+/// Resolve `vm create --from`: paths as given, aliases to a sealed tag first,
+/// otherwise to the pulled object (clone-safety is checked by the caller).
 pub(crate) fn resolve_vm_image_input(input: &str, images_dir: &Path) -> Result<PathBuf, Failure> {
     let direct = PathBuf::from(input);
     if direct.is_absolute() || direct.components().count() > 1 {
@@ -1046,20 +1050,7 @@ pub(crate) fn resolve_vm_image_input(input: &str, images_dir: &Path) -> Result<P
     {
         return Ok(path);
     }
-    let resolved = resolve_image_input(input, images_dir)?;
-    if resolved
-        .parent()
-        .and_then(|parent| parent.file_name())
-        .is_some_and(|name| name == "objects")
-    {
-        return Err(Failure::new(
-            EXIT_IMAGE_STATE,
-            format!(
-                "image alias {input} is pulled but not sealed; run `vzctl image bake {input} --tag v1` and `vzctl image seal {input} --tag v1` first",
-            ),
-        ));
-    }
-    Ok(resolved)
+    resolve_image_input(input, images_dir)
 }
 
 pub(crate) fn resolve_image_input(input: &str, images_dir: &Path) -> Result<PathBuf, Failure> {

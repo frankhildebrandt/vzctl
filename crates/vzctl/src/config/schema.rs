@@ -421,11 +421,14 @@ pub(crate) struct ImageConfig {
     pub(crate) from: String,
     pub(crate) role: ImageRole,
     /// Artifact pin for the sealed bake/seal product (`sealed/<alias>@<tag>.raw`).
+    /// Omitted: boot the pulled upstream image unchanged (`clone_safe` aliases
+    /// only); the guest agent installs from the NoCloud seed on first boot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
         length(min = 1, max = 64),
         regex(pattern = "^[A-Za-z0-9][A-Za-z0-9._-]*$")
     )]
-    pub(crate) tag: String,
+    pub(crate) tag: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]

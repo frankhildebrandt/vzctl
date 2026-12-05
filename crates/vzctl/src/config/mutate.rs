@@ -80,7 +80,7 @@ pub(crate) fn scaffold_environment(name: &str, cidr: &str) -> Result<Environment
                 ImageConfig {
                     from: "ubuntu-latest".to_string(),
                     role: ImageRole::Base,
-                    tag: "v1".to_string(),
+                    tag: Some("v1".to_string()),
                 },
             )]),
             networks: BTreeMap::from([(
