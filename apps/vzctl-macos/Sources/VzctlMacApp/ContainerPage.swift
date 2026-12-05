@@ -128,17 +128,31 @@ struct ContainerPage: View {
             ContentUnavailableView(l("Keine Container", "No containers"), systemImage: WorkspaceSymbol.container).frame(maxHeight: .infinity)
         } else {
             ScrollView {
-                WorkspaceListPanel {
-                    ForEach(value.containers) { row in
-                        WorkspaceListRow(identifier: "resources.container." + row.id, open: { selectedID = row.id }) {
-                            ContainerRowLabel(container: row)
-                        } actions: {
-                            menuItems(row, vmID: vmID)
+                VStack(spacing: 16) {
+                    ForEach(value.groups) { group in
+                        WorkspaceListPanel(title: title(of: group.origin)) {
+                            ForEach(group.containers) { row in
+                                WorkspaceListRow(identifier: "resources.container." + row.id, open: { selectedID = row.id }) {
+                                    ContainerRowLabel(container: row)
+                                } actions: {
+                                    menuItems(row, vmID: vmID)
+                                }
+                            }
                         }
                     }
                 }
                 .padding(.horizontal, 20).padding(.bottom, 20)
             }
+        }
+    }
+
+    /// Group heading; containers of unknown origin need none.
+    private func title(of origin: ContainerGroup.Origin) -> String? {
+        switch origin {
+        case .stack: l("Aus der Stack-Konfiguration", "From the stack config")
+        case .compose(let project): "Compose · " + project
+        case .manual: l("Manuell gestartet", "Started manually")
+        case .unknown: nil
         }
     }
 
@@ -235,7 +249,7 @@ private struct ContainerRowLabel: View {
     }
 
     private var facts: String {
-        [container.image, container.status ?? container.state, container.ip, container.ports]
+        [container.builtFrom.map { "Dockerfile " + $0 } ?? container.image, container.status ?? container.state, container.ip, container.ports]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }

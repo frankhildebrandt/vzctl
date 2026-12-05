@@ -71,6 +71,16 @@ vms:
   erhalten.
 - Bind-Mounts nutzen den Project-Mount (Host-Pfad = Guest-Pfad).
 
+Bearbeiten ohne Texteditor:
+
+- CLI: `vzctl stack container add|remove`, `vzctl stack compose add|remove`
+  (siehe [CLI Contract](specs/cli-contract-v1.md)).
+- App: Topologie → VM mit Rolle `docker` → Abschnitte „Docker Compose“ und
+  „Container“. Dateien und Build-Kontext lassen sich auswählen (relativ zum
+  Stack-Ordner), Entfernen fragt nach. Speichern schreibt
+  `hypernetwork.config.yaml`, danach wie gewohnt Apply. Die Container-Seite
+  gruppiert nach Herkunft (Stack, Compose-Projekt, manuell).
+
 ## `backend: docker` (Hypernetwork)
 
 Ein Netz mit `backend: docker` ist kein vmnet, sondern das Docker-Bridge-Subnetz

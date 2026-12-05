@@ -135,8 +135,11 @@ private func client(_ fixture: WireFixture) throws -> SupervisorClient {
         }
     }
     defer { fixture.close() }
-    let containers = try await client(fixture).containerResources(project: red).containers
+    let resources = try await client(fixture).containerResources(project: red)
+    let containers = resources.containers
     #expect(containers.map(\.source) == [.stack, .compose, .manual, .manual, nil])
+    #expect(resources.groups.map(\.origin) == [.stack, .compose("docker-compose"), .manual, .unknown])
+    #expect(resources.groups[2].containers.map(\.id) == ["c", "d"])
     #expect(containers[0].builtFrom == "build/api")
     #expect(containers[1].composeProject == "docker-compose" && containers[1].service == "web")
 }
