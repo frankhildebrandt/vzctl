@@ -33,6 +33,15 @@ pub(super) struct Load {
     pub(super) load1: Option<f64>,
 }
 
+impl Load {
+    pub(super) fn from_stats(stats: &serde_json::Value) -> Self {
+        Self {
+            cpu_percent: stats["cpu"]["percent"].as_f64(),
+            load1: stats["load1"].as_f64(),
+        }
+    }
+}
+
 /// What the run knows about the running VM.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Facts {

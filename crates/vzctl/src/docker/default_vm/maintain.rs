@@ -3,9 +3,9 @@
 //! `projects/default/docker/maintenance.json`.
 use super::host::{vm_id, SupervisorHost};
 use super::lifecycle::{Host, Presence};
-use super::maintenance::{self, Action, Facts};
+use super::maintenance::{self, Action, Facts, Load};
 use super::settings::Settings;
-use super::{activity, guest, state_file};
+use super::{activity, autosize, guest, state_file};
 use crate::exit::EXIT_OPERATION;
 use crate::failure::Failure;
 use serde::{Deserialize, Serialize};
@@ -61,7 +61,15 @@ pub(super) fn run(
         "reclaimed": { "dockerBytes": 0, "hostBytes": 0 },
     });
     if skipped.is_none() {
-        let plan = maintenance::plan(settings, &facts(state_dir, now)?, options.force_prune);
+        let stats = guest::stats(state_dir);
+        if !options.dry_run {
+            learn(&host, state_dir, &stats, now);
+        }
+        let plan = maintenance::plan(
+            settings,
+            &facts(state_dir, now, &stats)?,
+            options.force_prune,
+        );
         report["actions"] = json!(plan.actions.iter().map(|a| a.as_str()).collect::<Vec<_>>());
         report["keptBecause"] = json!(plan.kept_because);
         if !options.dry_run {
@@ -75,7 +83,18 @@ pub(super) fn run(
     Ok(report)
 }
 
-fn facts(state_dir: &Path, now: OffsetDateTime) -> Result<Facts, Failure> {
+/// Feeds autosizing; a failed sample only costs learning, so it warns.
+fn learn(host: &SupervisorHost, state_dir: &Path, stats: &Value, now: OffsetDateTime) {
+    let cpus = host
+        .manifest()
+        .and_then(|m| autosize::active(&m))
+        .map_or(1, |size| size.cpus);
+    if let Err(failure) = autosize::sample(state_dir, stats, cpus, now) {
+        eprintln!("warning: autosizing sample failed: {}", failure.message);
+    }
+}
+
+fn facts(state_dir: &Path, now: OffsetDateTime, stats: &Value) -> Result<Facts, Failure> {
     let record = load(state_dir);
     let activity = activity::load(state_dir);
     Ok(Facts {
@@ -83,7 +102,7 @@ fn facts(state_dir: &Path, now: OffsetDateTime) -> Result<Facts, Failure> {
         last_prune: state_file::parse_timestamp(record.last_prune.as_deref()),
         last_used: state_file::parse_timestamp(activity.last_used.as_deref()),
         running_containers: guest::running_containers(state_dir)?,
-        load: guest::load(state_dir),
+        load: Load::from_stats(stats),
     })
 }
 

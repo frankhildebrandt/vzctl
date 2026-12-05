@@ -1,21 +1,38 @@
 //! `vzctl docker default status`: state, sizes and activity in one document.
 use super::activity::Activity;
+use super::autosize;
 use super::lifecycle::Presence;
 use super::maintain::{self, Record};
-use super::settings::Settings;
+use super::settings::{Settings, Size};
+use super::sizing;
 use super::units::{format_gib, format_mib};
 use serde_json::{json, Value};
 
+/// Everything the status reports on.
+pub(super) struct Inputs<'a> {
+    pub(super) presence: Presence,
+    pub(super) settings: &'a Settings,
+    pub(super) manifest: Option<&'a Value>,
+    pub(super) activity: &'a Activity,
+    pub(super) maintenance: &'a Record,
+    pub(super) sizing: &'a sizing::Record,
+}
+
 /// Status as JSON. `active` holds the sizes the VM was created or last
-/// modified with; `configured` the settings (`auto` or a fixed size).
-pub(super) fn document(
-    presence: Presence,
-    settings: &Settings,
-    manifest: Option<&Value>,
-    activity: &Activity,
-    maintenance: &Record,
-) -> Value {
+/// resized with, `learned` the size it takes at its next start (with the
+/// reasons), `configured` the settings (`auto` or a fixed size).
+pub(super) fn document(inputs: &Inputs) -> Value {
+    let Inputs {
+        presence,
+        settings,
+        manifest,
+        activity,
+        maintenance,
+        sizing,
+    } = *inputs;
     let configured = settings.to_json();
+    let active = manifest.and_then(autosize::active);
+    let learned = active.map(|active| sizing::recommend(settings, active, sizing));
     json!({
         "vmId": super::host::vm_id(),
         "state": presence.as_str(),
@@ -27,19 +44,23 @@ pub(super) fn document(
                 "memory": configured["memory"],
                 "disk": configured["disk"],
             },
-            "active": manifest.map(active),
+            "active": active.map(size_json),
+            "learned": learned.map(|learned| {
+                let mut size = size_json(learned.size);
+                size["reasons"] = json!(learned.reasons);
+                size
+            }),
         },
         "activity": activity,
         "maintenance": maintenance,
     })
 }
 
-fn active(manifest: &Value) -> Value {
-    let resources = &manifest["resources"];
+fn size_json(size: Size) -> Value {
     json!({
-        "cpus": resources["cpus"],
-        "memory": resources["memory_mib"].as_u64().map(format_mib),
-        "disk": manifest["disks"]["root"]["size_gib"].as_u64().map(format_gib),
+        "cpus": size.cpus,
+        "memory": format_mib(size.memory_mib),
+        "disk": format_gib(size.disk_gib),
     })
 }
 
@@ -57,11 +78,19 @@ pub(super) fn print_human(status: &Value) {
     let resources = &status["resources"];
     for key in ["cpus", "memory", "disk"] {
         println!(
-            "  {:<11} {} (configured: {})",
+            "  {:<11} {} (learned: {}, configured: {})",
             format!("{key}:"),
             text(&resources["active"][key]),
+            text(&resources["learned"][key]),
             text(&resources["configured"][key])
         );
+    }
+    for reason in resources["learned"]["reasons"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        println!("  learned:    {}", text(reason));
     }
     let maintenance = &status["maintenance"];
     for (label, value) in [

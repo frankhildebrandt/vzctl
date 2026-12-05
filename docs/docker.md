@@ -209,6 +209,26 @@ meldet das Event `docker.default.status.changed`; REST: `GET
 `projects/default/docker/maintenance.json` (`lastPrune`, `lastTrim`, `lastRun`
 mit Aktionen, `keptBecause` und freigegebenen Bytes) und in `status`.
 
+### Autosizing
+
+Größen auf `auto` lernt die VM aus ihrer Nutzung. Jeder Wartungslauf bei
+laufender VM nimmt ein Sample: RAM ohne Page-Cache, belegte CPU-Kerne,
+Füllstand des Docker-Dateisystems und OOM-Kills seit dem Boot. Gespeichert
+werden die Tagesspitzen der letzten 7 Tage (`projects/default/docker/sizing.json`).
+
+- **CPUs/RAM:** p95 der Tagesspitzen × 1,25, CPUs aufgerundet, RAM in
+  512-MiB-Stufen, innerhalb `autosize`. Ein Tag mit OOM-Kill zählt als voll
+  ausgelasteter RAM (die Spitze wurde abgeschnitten), und ein OOM seit dem
+  letzten Start hebt den RAM eine Stufe über die aktive Größe (× 1,25).
+- **Disk:** über 75 % Füllstand wächst die (sparse) Disk um 25 %, nie kleiner;
+  der Gast vergrößert das Dateisystem beim Boot (cloud-init growpart).
+- **Angewendet** wird nur bei gestoppter VM direkt vor dem nächsten Start,
+  also nach einem Idle-Stop beim nächsten `vzctl docker`-Aufruf. Eine feste
+  Größe in den Einstellungen schaltet das Lernen für diese Ressource ab.
+
+`vzctl docker default status` zeigt je Ressource aktiv, gelernt und
+konfiguriert, dazu die Gründe.
+
 ### Einstellungen der Default-Docker-VM
 
 Host-Setting unter `~/Library/Application Support/vzctl/config/default-docker.yaml`

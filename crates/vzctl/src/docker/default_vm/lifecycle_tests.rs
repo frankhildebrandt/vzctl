@@ -4,7 +4,6 @@ use super::lifecycle::{
     bring_up, presence_from, Host, Missing, Presence, Step, CREATE_TIMEOUT, START_TIMEOUT,
     STOP_TIMEOUT,
 };
-use super::maintain::Record;
 use super::settings::{Bounds, Settings, Size, Sizing};
 use super::status;
 use super::tests::State;
@@ -18,6 +17,7 @@ use std::time::Duration;
 struct FakeHost {
     presence: Result<Presence, u8>,
     create_fails: bool,
+    resize_to: Option<Size>,
     calls: RefCell<Vec<String>>,
 }
 
@@ -26,6 +26,7 @@ impl FakeHost {
         Self {
             presence: Ok(presence),
             create_fails: false,
+            resize_to: None,
             calls: RefCell::default(),
         }
     }
@@ -71,6 +72,15 @@ impl Host for FakeHost {
         self.record(format!("waitStopped {}", timeout.as_secs()));
         Ok(())
     }
+
+    fn resize_target(&self, _: &Settings) -> Option<Size> {
+        self.resize_to
+    }
+
+    fn resize(&self, target: Size) -> Result<(), Failure> {
+        self.record(format!("resize {}/{}", target.cpus, target.memory_mib));
+        Ok(())
+    }
 }
 
 fn run(host: &FakeHost, settings: &Settings, missing: Missing) -> Result<Vec<Step>, Failure> {
@@ -103,6 +113,24 @@ fn a_stopped_vm_is_started_and_awaited() {
     run(&host, &Settings::default(), Missing::Create).unwrap();
     let wait = format!("wait {}", START_TIMEOUT.as_secs());
     assert_eq!(host.calls(), ["presence", "start", &wait]);
+}
+
+#[test]
+fn a_stopped_vm_takes_its_learned_size_before_it_starts() {
+    let mut host = FakeHost::new(Presence::Stopped);
+    host.resize_to = Some(Size {
+        cpus: 3,
+        memory_mib: 6144,
+        disk_gib: 60,
+    });
+    run(&host, &Settings::default(), Missing::Create).unwrap();
+    let wait = format!("wait {}", START_TIMEOUT.as_secs());
+    assert_eq!(host.calls(), ["presence", "resize 3/6144", "start", &wait]);
+
+    let mut running = FakeHost::new(Presence::Running);
+    running.resize_to = host.resize_to;
+    run(&running, &Settings::default(), Missing::Create).unwrap();
+    assert_eq!(running.calls(), ["presence"], "a running VM keeps its size");
 }
 
 #[test]
@@ -210,13 +238,17 @@ fn status_shows_configured_and_active_sizes() {
         "resources": { "cpus": 2, "memory_mib": 4096 },
         "disks": { "root": { "size_gib": 60 } },
     });
-    let document = status::document(
-        Presence::Stopped,
-        &Settings::default(),
-        Some(&manifest),
-        &Activity::default(),
-        &Record::default(),
-    );
+    let settings = Settings::default();
+    let (activity, maintenance, sizing) = Default::default();
+    let inputs = |presence, manifest| status::Inputs {
+        presence,
+        settings: &settings,
+        manifest,
+        activity: &activity,
+        maintenance: &maintenance,
+        sizing: &sizing,
+    };
+    let document = status::document(&inputs(Presence::Stopped, Some(&manifest)));
     assert_eq!(document["state"], "stopped");
     assert_eq!(document["resources"]["configured"]["memory"], "auto");
     assert_eq!(
@@ -229,12 +261,11 @@ fn status_shows_configured_and_active_sizes() {
         serde_json::Value::Null
     );
 
-    let missing = status::document(
-        Presence::Missing,
-        &Settings::default(),
-        None,
-        &Activity::default(),
-        &Record::default(),
+    assert_eq!(
+        document["resources"]["learned"]["reasons"],
+        json!(["no samples yet"])
     );
+    let missing = status::document(&inputs(Presence::Missing, None));
     assert_eq!(missing["resources"]["active"], serde_json::Value::Null);
+    assert_eq!(missing["resources"]["learned"], serde_json::Value::Null);
 }

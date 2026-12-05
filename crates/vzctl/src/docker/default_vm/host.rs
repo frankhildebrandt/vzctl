@@ -1,6 +1,7 @@
 //! The real [`Host`]: supervisor RPC, `vm create` and the Docker context.
+use super::autosize;
 use super::lifecycle::{presence_from, Host, Presence};
-use super::settings::Size;
+use super::settings::{Settings, Size};
 use super::{PROJECT, VM};
 use crate::docker::context::{ensure_context, ssh_command};
 use crate::docker::exec::docker_output;
@@ -112,6 +113,21 @@ impl Host for SupervisorHost {
         })?;
         progress(&format!("{} is ready", vm_id()));
         Ok(())
+    }
+
+    fn resize_target(&self, settings: &Settings) -> Option<Size> {
+        let active = autosize::active(&self.manifest()?)?;
+        autosize::target(settings, active, &autosize::load(&self.state_dir))
+    }
+
+    fn resize(&self, target: Size) -> Result<(), Failure> {
+        let active = self
+            .manifest()
+            .and_then(|manifest| autosize::active(&manifest))
+            .ok_or_else(|| {
+                Failure::new(EXIT_OPERATION, format!("{} has no readable size", vm_id()))
+            })?;
+        autosize::apply(&self.state_dir, active, target)
     }
 
     fn wait_stopped(&self, timeout: Duration) -> Result<(), Failure> {

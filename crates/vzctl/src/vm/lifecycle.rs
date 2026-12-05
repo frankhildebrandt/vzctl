@@ -241,7 +241,7 @@ pub(super) fn map_network_failure(failure: Failure) -> Failure {
     }
 }
 
-pub(super) fn modify_vm(
+pub(crate) fn modify_vm(
     id: &str,
     cpus: Option<u32>,
     memory_mib: Option<u64>,

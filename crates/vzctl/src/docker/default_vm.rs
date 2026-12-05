@@ -10,6 +10,7 @@ use settings::Settings;
 use std::path::Path;
 
 mod activity;
+mod autosize;
 pub(super) mod cli;
 mod guest;
 mod host;
@@ -19,6 +20,7 @@ mod maintain;
 mod maintenance;
 mod parse;
 mod settings;
+mod sizing;
 mod state_file;
 mod status;
 mod store;
@@ -28,6 +30,8 @@ mod units;
 mod lifecycle_tests;
 #[cfg(test)]
 mod maintenance_tests;
+#[cfg(test)]
+mod sizing_tests;
 #[cfg(test)]
 mod tests;
 

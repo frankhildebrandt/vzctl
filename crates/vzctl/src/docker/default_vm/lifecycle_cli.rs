@@ -2,7 +2,7 @@
 use super::host::{vm_id, SupervisorHost};
 use super::lifecycle::{bring_up, Host, Missing, Presence};
 use super::maintain::{self, Options};
-use super::{activity, load_settings, status};
+use super::{activity, autosize, load_settings, status};
 use crate::docker::cli::{docker_failure, print_envelope_or_human, OutputFormat};
 use crate::failure::Failure;
 use serde_json::{json, Value};
@@ -110,13 +110,12 @@ fn current_status(host: &SupervisorHost, state_dir: &Path) -> Result<Value, Fail
     let settings = load_settings(state_dir)?;
     let presence = host.presence()?;
     let manifest = host.manifest();
-    let activity = activity::load(state_dir);
-    let maintenance = maintain::load(state_dir);
-    Ok(status::document(
+    Ok(status::document(&status::Inputs {
         presence,
-        &settings,
-        manifest.as_ref(),
-        &activity,
-        &maintenance,
-    ))
+        settings: &settings,
+        manifest: manifest.as_ref(),
+        activity: &activity::load(state_dir),
+        maintenance: &maintain::load(state_dir),
+        sizing: &autosize::load(state_dir),
+    }))
 }

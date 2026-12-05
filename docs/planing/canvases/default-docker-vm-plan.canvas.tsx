@@ -21,7 +21,7 @@ export default function DefaultDockerVMPlan() {
           <Pill tone="success">Entscheidungen bestätigt</Pill>
           <Pill>Branch t3/default-docker-vm</Pill>
           <Pill tone="info">Epic #274</Pill>
-          <Pill tone="success">D0–D5 fertig</Pill>
+          <Pill tone="success">D0–D5 + D8 fertig</Pill>
           <Pill>baut auf PR #273 auf</Pill>
         </Row>
       </Stack>
@@ -137,7 +137,7 @@ trim: afterPrune            # afterPrune | never`}</pre>
           { id: "d4", label: "#279 D4 · Wartung: vzctl docker default maintain [--now] [--dry-run] per Agent-exec: Prune (nie Volumes/-a), fstrim, Idle-Stop (keine Container, lastUsed > idleStop, CPU ruhig); maintenance.json. Live: 1,57 GB Docker / 2,54 GB Host frei, Idle-Stop in 1 s", done: true },
           { id: "d5", label: "#280 D5 · Supervisor-Controller: DefaultDockerController (60 s, ein Lauf, disabled → Pause bis Settings-Änderung), default-docker-status.json, Event docker.default.status.changed; REST GET /v1/docker/default + POST ensure|maintain|stop als Jobs (einer gleichzeitig). Live-Lauf nach make install offen", done: true },
           { id: "d6", label: "#282 D6 · App: Host-Seite „Default-Docker“ (Container-Liste, Status, Start/Stop, „Jetzt aufräumen“ mit Bestätigungs-Modal) + Settings-Abschnitt", done: false },
-          { id: "d8", label: "#281 D8 · Autosizing: Stats sammeln, Empfehlung (p95 × 1,25, Grenzen, OOM-Stufe), beim nächsten Start anwenden; Disk nur wachsen", done: false },
+          { id: "d8", label: "#281 D8 · Autosizing: maintain sammelt Tagesspitzen (7 Tage, sizing.json), p95 × 1,25 in Grenzen, OOM-Tag zählt als voller RAM + Stufe, Disk >75 % → +25 % (growpart verifiziert); resize vor dem nächsten Start. Live: OOM → 4→5 GiB, Disk 60→70G", done: true },
           { id: "d7", label: "#283 D7 · Doku (docker.md, Starlight, Skill, cli-contract, supervisor-rest); MCP später mit dem MCP-Thread", done: false },
         ]}
       />
@@ -164,7 +164,7 @@ trim: afterPrune            # afterPrune | never`}</pre>
       </Callout>
 
       <Divider />
-      <Text tone="secondary">Issues: Epic #274, Slices #275–#283 (Sub-Issues). D0 #275 bis D5 #280 fertig. Nächster Schritt: D8 #281 (Autosizing), danach D6 #282 (App).</Text>
+      <Text tone="secondary">Issues: Epic #274, Slices #275–#283 (Sub-Issues). D0 #275 bis D5 #280 und D8 #281 fertig. Nächster Schritt: D6 #282 (App), danach D7 #283 (Doku).</Text>
     </Stack>
   );
 }

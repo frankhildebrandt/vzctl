@@ -13,7 +13,7 @@ use args::*;
 use guest::*;
 use inventory::*;
 use lifecycle::*;
-pub(crate) use lifecycle::{lock_bundle, start_vm, stop_vm};
+pub(crate) use lifecycle::{lock_bundle, modify_vm, start_vm, stop_vm};
 use logs::*;
 use mounts::*;
 use output::*;

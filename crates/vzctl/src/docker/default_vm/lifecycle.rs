@@ -56,6 +56,8 @@ pub(super) fn presence_from(bundle_exists: bool, inventory: &Value) -> Presence 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Step {
     Create(Size),
+    /// Applies the learned size to the stopped VM.
+    Resize(Size),
     Start,
     WaitReady(Duration),
     WaitStopped(Duration),
@@ -65,6 +67,7 @@ impl Step {
     pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Create(_) => "create",
+            Self::Resize(_) => "resize",
             Self::Start => "start",
             Self::WaitReady(_) => "wait",
             Self::WaitStopped(_) => "waitStopped",
@@ -88,15 +91,24 @@ pub(super) trait Host {
     fn wait_ready(&self, timeout: Duration) -> Result<(), Failure>;
     /// Waits until a stopping VM is down.
     fn wait_stopped(&self, timeout: Duration) -> Result<(), Failure>;
+    /// The learned size when it differs from the active one.
+    fn resize_target(&self, settings: &Settings) -> Option<Size>;
+    fn resize(&self, target: Size) -> Result<(), Failure>;
 }
 
 /// The steps that bring the VM from `presence` to running and ready. A
-/// running VM needs none, so everyday `vzctl docker` calls stay fast.
+/// running VM needs none, so everyday `vzctl docker` calls stay fast. A
+/// stopped VM takes its learned size (`resize`) before it starts.
 pub(super) fn plan(
     settings: &Settings,
     presence: Presence,
     missing: Missing,
+    resize: Option<Size>,
 ) -> Result<Vec<Step>, Failure> {
+    let start = resize
+        .map(Step::Resize)
+        .into_iter()
+        .chain([Step::Start, Step::WaitReady(START_TIMEOUT)]);
     check_enabled(settings)?;
     match (presence, missing) {
         (Presence::Missing, Missing::Create) => Ok(vec![
@@ -108,14 +120,10 @@ pub(super) fn plan(
             EXIT_OPERATION,
             "the default Docker VM does not exist yet; create it with `vzctl docker default ensure`",
         )),
-        (Presence::Stopped, _) => Ok(vec![Step::Start, Step::WaitReady(START_TIMEOUT)]),
+        (Presence::Stopped, _) => Ok(start.collect()),
         (Presence::Starting, _) => Ok(vec![Step::WaitReady(START_TIMEOUT)]),
         (Presence::Running, _) => Ok(Vec::new()),
-        (Presence::Stopping, _) => Ok(vec![
-            Step::WaitStopped(STOP_TIMEOUT),
-            Step::Start,
-            Step::WaitReady(START_TIMEOUT),
-        ]),
+        (Presence::Stopping, _) => Ok([Step::WaitStopped(STOP_TIMEOUT)].into_iter().chain(start).collect()),
     }
 }
 
@@ -140,10 +148,14 @@ pub(super) fn bring_up(
 ) -> Result<(Presence, Vec<Step>), Failure> {
     check_enabled(settings)?;
     let presence = host.presence()?;
-    let steps = plan(settings, presence, missing)?;
+    let resize = matches!(presence, Presence::Stopped | Presence::Stopping)
+        .then(|| host.resize_target(settings))
+        .flatten();
+    let steps = plan(settings, presence, missing, resize)?;
     for step in &steps {
         match *step {
             Step::Create(size) => host.create(&settings.image, size)?,
+            Step::Resize(size) => host.resize(size)?,
             Step::Start => host.start()?,
             Step::WaitReady(timeout) => host.wait_ready(timeout)?,
             Step::WaitStopped(timeout) => host.wait_stopped(timeout)?,
