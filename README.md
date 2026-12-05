@@ -111,6 +111,9 @@ Aktueller Release: [Latest Release](https://github.com/frankhildebrandt/vzctl/re
 | [`vzctl doctor`](docs/doctor.md) | Checks, Konfiguration und Exitcodes |
 | [CLI Contract v1](docs/specs/cli-contract-v1.md) | JSON, stdout/stderr und Exitcodes |
 | [hypernetwork/v1](docs/specs/hypernetwork-v1.md) | Config-Schema, Validierung und JSON-Pfade |
+| [Image Pull](docs/images/pull-contract-v1.md) | Katalog, `clone_safe`, Upstream-Images ohne Bake |
+| [Image Bake](docs/images/bake-contract-v1.md) / [Seal](docs/images/seal-contract-v1.md) | Fallback für nicht clone-safe und eigene Images |
+| [Guest-Agent v1](docs/specs/guest-agent-v1.md) | Wire-Protokoll, Rollout und Agent-Install beim ersten Boot |
 | [Event Stream v1](docs/specs/events-v1.md) | NDJSON-Envelope, Typen und Filter |
 | [Router und Policies](docs/routes.md) | nftables Forward-Policies, Plan und Status |
 | [Dienst-Controller und K3s](docs/specs/service-controllers-v1.md) | Deklarative Dienste, Kubernetes-Manifestreferenzen, Bindings und Agent-Verträge |
