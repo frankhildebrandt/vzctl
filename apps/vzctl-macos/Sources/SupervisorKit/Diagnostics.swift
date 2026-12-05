@@ -6,7 +6,7 @@ public enum DiagnosticOperation: String, Sendable {
     case inventory, inspection, liveLogs, openProject, connection, doctor, debugDoctor, debugSources
     case postgresQuery, mysqlQuery, natsStreams, natsSubscribe, natsValue
     case installResolver, removeResolver, installBindHelper, initializeCA, trustCA, restartEdge
-    case hostUplink, stackUplink
+    case hostUplink, stackUplink, mcpAccess
 }
 
 public enum HostLinks {

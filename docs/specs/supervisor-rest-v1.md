@@ -254,12 +254,16 @@ Die Felder sind additiv: Clients ignorieren unbekannte `source`-Werte bzw.
 behandeln sie wie `manual`. Container, die vor diesem Feld ohne Build-Label
 gestartet wurden, bekommen `builtFrom` erst beim nächsten Recreate.
 
-### Host / Doctor / Certs / DNS / OIDC
+### Host / Doctor / MCP / Certs / DNS / OIDC
 
 | Method | Path | Beschreibung |
 |---|---|---|
 | `GET` | `/v1/doctor` | Doctor report |
 | `POST` | `/v1/services/edge/restart` | Restart `com.vzctl.edge` LaunchAgent |
+| `GET` | `/v1/mcp` | MCP server status (`vzctl mcp status`: `mcp.url`, `listen`, `protocol_version`, `service`, `token_count`) |
+| `GET` | `/v1/mcp/tokens` | MCP tokens without secrets (`vzctl mcp token list`) |
+| `POST` | `/v1/mcp/tokens` | Create token. Body `{"name", "scope": "read"\|"control"\|"admin"}` (beide Pflicht, `name` nicht mit `-` beginnend; sonst `400`). Antwort `token.secret` nur dieses eine Mal. |
+| `DELETE` | `/v1/mcp/tokens/{id}` | Revoke token (`{id}`: `[a-z0-9_]{1,32}`, sonst `400`) |
 | `POST` | `/v1/certs/ca/init` | Init CA |
 | `POST` | `/v1/certs/ca/install` | Install into Keychain (elevated path) |
 | `GET` | `/v1/certs/fingerprint` | CA fingerprint |

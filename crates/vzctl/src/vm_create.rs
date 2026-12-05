@@ -1,14 +1,16 @@
 //! VM creation, identity-independent disks and manifest contract.
 
+mod base;
+
+use base::resolve_base_image;
+pub(crate) use base::BaseImage;
+
 use crate::cloud_init::{
     emit_vm_create_failure, ensure_root_disk_min_bytes, new_vm_identity, prepare_cloud_init_seed,
     CloudInitSeed,
 };
 use crate::doctor::{command_text, filesystem_type};
-use crate::image_cli::{
-    images_dir, read_existing_seal, requested_output_format, resolve_vm_image_input,
-    seal_marker_path,
-};
+use crate::image_cli::{images_dir, requested_output_format};
 use crate::*;
 
 pub(crate) fn vm_command(mut args: impl Iterator<Item = String>) -> ExitCode {
@@ -168,10 +170,10 @@ pub(crate) fn parse_vm_create_options(
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--from" => {
-                from =
-                    Some(args.next().ok_or_else(|| {
-                        Failure::new(EXIT_USAGE, "--from requires a sealed image")
-                    })?);
+                from = Some(
+                    args.next()
+                        .ok_or_else(|| Failure::new(EXIT_USAGE, "--from requires an image"))?,
+                );
             }
             "--disk" | "--data-disk" => {
                 let value = args
@@ -315,7 +317,7 @@ pub(crate) fn parse_vm_create_options(
             "-h" | "--help" => {
                 return Err(Failure::new(
                     EXIT_USAGE,
-                    "usage: vzctl vm create <id> --from <sealed> --disk <GiB> \
+                    "usage: vzctl vm create <id> --from <image> --disk <GiB> \
                      [--cpus N] [--memory <SIZE>] [--network <name>] [--role router|docker] \
                      [--mount tag=…,source=…,target=…[,ro]] [--cloud-init PATH] [--project P] \
                      [--root-password-file <path>|--root-password-stdin] [--format human|json]",
@@ -340,7 +342,7 @@ pub(crate) fn parse_vm_create_options(
     let id = id.ok_or_else(|| {
         Failure::new(
             EXIT_USAGE,
-            "usage: vzctl vm create <id> --from <sealed> --disk <GiB> \
+            "usage: vzctl vm create <id> --from <image> --disk <GiB> \
              [--cpus N] [--memory <SIZE>] [--network <name>] [--role router|docker] \
              [--mount tag=…,source=…,target=…[,ro]] [--cloud-init PATH] [--project P] \
              [--root-password-file <path>|--root-password-stdin] [--format human|json]",
@@ -352,8 +354,7 @@ pub(crate) fn parse_vm_create_options(
             "vm id must be a flat label (1-63) or project/vm (segments alphanumeric/._-, total ≤127)",
         ));
     }
-    let from =
-        from.ok_or_else(|| Failure::new(EXIT_USAGE, "vm create requires --from <sealed>"))?;
+    let from = from.ok_or_else(|| Failure::new(EXIT_USAGE, "vm create requires --from <image>"))?;
     let disk_gib =
         disk_gib.ok_or_else(|| Failure::new(EXIT_USAGE, "vm create requires --disk <GiB>"))?;
     if roles.iter().any(|role| role == "docker") && project.is_none() {
@@ -543,53 +544,17 @@ pub(crate) fn create_vm_bundle_in_dirs(
 fn check_create_image(
     options: &VmCreateOptions,
     images_directory: &Path,
-) -> Result<(ImageSealResult, u64), Failure> {
-    let source_path = resolve_vm_image_input(&options.from, images_directory)?;
-    let source_path = fs::canonicalize(&source_path).map_err(|error| {
-        Failure::new(
-            EXIT_INVALID_INPUT,
-            format!("cannot resolve image {}: {error}", source_path.display()),
-        )
-    })?;
-    let marker_path = seal_marker_path(images_directory, &source_path);
-    if !marker_path.is_file() {
-        return Err(Failure::new(
-            EXIT_IMAGE_STATE,
-            format!(
-                "sealed marker missing for {}; run `vzctl image seal` first",
-                source_path.display()
-            ),
-        ));
-    }
-    let name = source_path
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or("image")
-        .to_string();
-    let source = read_existing_seal(&marker_path, &source_path, name)?;
-    if source.image_format != "raw" {
-        return Err(Failure::new(
-            EXIT_INVALID_INPUT,
-            format!(
-                "vm create requires a sealed raw image; {} is {}",
-                source.source_path.display(),
-                source.image_format
-            ),
-        ));
-    }
-
+) -> Result<(BaseImage, u64), Failure> {
+    let source = resolve_base_image(&options.from, images_directory)?;
     let size_bytes = options
         .disk_gib
         .checked_mul(1024 * 1024 * 1024)
         .ok_or_else(|| Failure::new(EXIT_INVALID_INPUT, "VM disk size exceeds u64 bytes"))?;
-    let base_bytes = fs::metadata(&source.source_path)
+    let base_bytes = fs::metadata(source.path())
         .map_err(|error| {
             Failure::new(
                 EXIT_IMAGE_STATE,
-                format!(
-                    "cannot stat sealed base {}: {error}",
-                    source.source_path.display()
-                ),
+                format!("cannot stat base {}: {error}", source.path().display()),
             )
         })?
         .len();
@@ -598,12 +563,28 @@ fn check_create_image(
         return Err(Failure::new(
             EXIT_INVALID_INPUT,
             format!(
-                "VM disk must be at least {minimum_gib} GiB for sealed base {}",
-                source.source_path.display()
+                "VM disk must be at least {minimum_gib} GiB for base {}",
+                source.path().display()
             ),
         ));
     }
     Ok((source, size_bytes))
+}
+
+/// Agent payload directory for unbaked upstream bases; `None` for sealed ones.
+fn agent_payload_for(
+    source: &BaseImage,
+    backend: &dyn VmDiskBackend,
+) -> Result<Option<PathBuf>, Failure> {
+    if !source.needs_agent_payload() {
+        return Ok(None);
+    }
+    backend.agent_payload_dir().map(Some).map_err(|error| {
+        Failure::new(
+            EXIT_UNAVAILABLE,
+            format!("cannot prepare guest agent payload: {error}"),
+        )
+    })
 }
 
 /// Files inside one VM bundle directory (`vms/{project}/{vm}/`).
@@ -628,7 +609,7 @@ impl VmBundlePaths {
 pub(crate) fn prepare_vm_disks(
     options: &VmCreateOptions,
     backend: &dyn VmDiskBackend,
-    source: ImageSealResult,
+    source: BaseImage,
     paths: VmBundlePaths,
     size_bytes: u64,
 ) -> Result<VmCreateResult, Failure> {
@@ -651,13 +632,13 @@ pub(crate) fn prepare_vm_disks(
         ));
     }
     backend
-        .clone_linked(&source.source_path, &root_disk_path)
+        .clone_linked(source.path(), &root_disk_path)
         .map_err(|error| {
             Failure::new(
                 EXIT_VM_DISK,
                 format!(
                     "clonefile failed for shared base {} -> {}: {error}",
-                    source.source_path.display(),
+                    source.path().display(),
                     root_disk_path.display()
                 ),
             )
@@ -684,6 +665,7 @@ pub(crate) fn prepare_vm_disks(
         .map(|network| format!("{}/{}", network.ip, network.prefix));
     let nic_count = nic_networks.len().max(1);
     let identity = new_vm_identity(&options.id, nic_count)?;
+    let agent_payload = agent_payload_for(&source, backend)?;
     let cloud_init_summary = prepare_cloud_init_seed(
         backend,
         &CloudInitSeed {
@@ -697,6 +679,7 @@ pub(crate) fn prepare_vm_disks(
             root_password: options.root_password.as_deref(),
             cloud_init: options.cloud_init.as_deref(),
             project: options.project.as_deref(),
+            agent_payload: agent_payload.as_deref(),
         },
     )?;
 
@@ -737,11 +720,7 @@ pub(crate) fn write_vm_manifest(result: &VmCreateResult) -> Result<(), Failure> 
             "cpus": result.cpus,
             "memory_mib": result.memory_mib,
         },
-        "base": {
-            "path": result.source.source_path,
-            "marker": result.source.marker_path,
-            "read_only": true,
-        },
+        "base": result.source.image_json(),
         "disks": {
             "root": {
                 "path": result.root_disk_path,
@@ -803,8 +782,13 @@ pub(crate) fn print_vm_create_human(result: &VmCreateResult) {
         result.clone_mode.as_str()
     );
     println!(
-        "  base: {} (read-only)",
-        result.source.source_path.display()
+        "  base: {} (read-only{})",
+        result.source.path().display(),
+        if result.source.needs_agent_payload() {
+            ", upstream; agent installs on first boot"
+        } else {
+            ""
+        }
     );
     println!("  hostname: {}", result.identity.fqdn);
     println!("  mac: {}", result.identity.mac_addresses.join(", "));
@@ -866,12 +850,7 @@ pub(crate) fn vm_create_json(result: &VmCreateResult) -> Value {
                 "automatic": network.automatic,
             })
         }),
-        "image": {
-            "name": result.source.name,
-            "path": result.source.source_path,
-            "marker": result.source.marker_path,
-            "read_only": true,
-        },
+        "image": result.source.image_json(),
         "disks": {
             "root": {
                 "path": result.root_disk_path,
@@ -907,6 +886,12 @@ pub(crate) fn vm_create_json(result: &VmCreateResult) -> Value {
 impl VmDiskBackend for NativeVmDiskBackend {
     fn filesystem_type(&self, path: &Path) -> Option<String> {
         filesystem_type(path)
+    }
+
+    fn agent_payload_dir(&self) -> Result<PathBuf, io::Error> {
+        guest_utils::ensure_cached_bundle(&state_dir())
+            .map(|bundle| bundle.cache_dir)
+            .map_err(|error| io::Error::other(error.message))
     }
 
     fn clone_linked(&self, source: &Path, destination: &Path) -> Result<(), io::Error> {

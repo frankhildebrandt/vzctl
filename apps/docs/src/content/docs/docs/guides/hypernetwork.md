@@ -59,7 +59,8 @@ Unvollständige Apply-Journals: `--resume` oder `--abort`.
 
 ## Wichtige Felder
 
-- **Images:** `from` (Pull-Alias), `role: base`, `tag` pinnt sealed Artefakte
+- **Images:** `from` (Pull-Alias), `role: base`, optional `tag` pinnt sealed Artefakte
+  (ohne `tag`: clone-safe Upstream-Image, Agent kommt beim ersten Boot)
 - **VMs:** `from`, `disk` (Root-Kapazität), mindestens ein Netz mit `name` + `ip`
 - **Optional:** `cpus`, `memory`, `cloudInit`, `dependsOn`, `roles` (`router`, `docker`)
 - **Policies:** bei mehreren passenden Routern `policies.*.via` setzen

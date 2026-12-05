@@ -86,6 +86,7 @@ pub(crate) fn print_topic(topic: &str) -> bool {
         "oidc" => print_oidc(),
         "events" => print_events(),
         "skill" => print_skill(),
+        "mcp" => print_mcp(),
         _ => return false,
     }
     true
@@ -113,9 +114,10 @@ Commands:
   net, route       Networks and guest forwarding
   dns, docker, port, debug
   doctor, diagnose, version, services, certs, oidc, events, status
+  mcp              MCP server access tokens and endpoint
   kubernetes       Pinned K3s clusters and manifest reconciliation
   controller       Service claims, bindings and reconciliation
-  skill            Print or install the agent skill
+  skill            Print or install the agent skills
 
 Most commands accept --format human|json.
 Run `vzctl <command> help` for flags. Exit codes: `vzctl help exit-codes`."
@@ -432,14 +434,33 @@ vzctl version
 fn print_services() {
     println!(
         "\
-vzctl services — host LaunchAgents (vz-net, vz-edge, vz-supervisor)
+vzctl services — host LaunchAgents (vz-net, vz-edge, vz-supervisor, vzctl-mcp)
 
   status [--format human|json]
-  start|stop|restart [all|net|edge|supervisor] [--format human|json]
+  start|stop|restart [all|core|net|edge|supervisor|mcp] [--format human|json]
 
-Default target is all. Start order: net → edge → supervisor.
-Stop all/net: helpers graceful, then supervisor → edge → net (no SIGKILL on vz-net).
+Default target is all (core + mcp when installed); core = net, edge, supervisor.
+Start order: net → edge → supervisor → mcp.
+Stop all/core/net: helpers graceful, then mcp → supervisor → edge → net (no SIGKILL on vz-net).
 dns-bind (root) is `vzctl dns install-bind-helper`, not this command."
+    );
+}
+
+fn print_mcp() {
+    println!(
+        "\
+vzctl mcp — MCP server (vzctl-mcp) endpoint and access tokens
+
+  status [--format human|json]
+  token list [--format human|json]
+  token create --name <name> [--scope read|control|admin] [--format human|json]
+  token revoke <id> [--format human|json]
+
+Scopes: read = status/logs, control = lifecycle/apply/exec,
+admin = host services, delete/purge, generic vzctl. Default scope: read.
+The secret is printed once; only its SHA-256 is stored (0600).
+HTTP agent: com.vzctl.mcp on 127.0.0.1:7319 (vzctl services start mcp).
+stdio clients run `vzctl-mcp` directly and need no token."
     );
 }
 
@@ -489,8 +510,8 @@ fn print_skill() {
 vzctl skill — agent skill for hypercontainers
 
   (no flags)          Print SKILL.md and attachments to stdout
-  --install-local     Write/update ./.agents/skills/vzctl
-  --install-global    Write/update ~/.agents/skills/vzctl"
+  --install-local     Write/update ./.agents/skills/<skill> for every bundled skill
+  --install-global    Write/update ~/.agents/skills/<skill> for every bundled skill"
     );
 }
 

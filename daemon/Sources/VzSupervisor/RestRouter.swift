@@ -114,6 +114,9 @@ final class RestRouter: @unchecked Sendable {
         if rest == ["services", "edge", "restart"], method == "POST" {
             return try workerJSON(["services", "restart", "edge", "--format", "json"])
         }
+        if rest.first == "mcp" {
+            return try routeMCP(request: request, method: method, rest: rest)
+        }
         if rest.first == "certs" {
             return try routeCerts(method: method, rest: rest)
         }

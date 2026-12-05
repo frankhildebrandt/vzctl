@@ -29,7 +29,7 @@ ALLOWED = {
 }
 LICENSE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE|COPYRIGHT)([-._].*)?$", re.I)
 RUST_TARGET = "aarch64-apple-darwin"
-OWN_PACKAGES = {"vzctl", "vzctl-mcp", "vzctl-oidc-simple"}
+OWN_PACKAGES = {"vzctl", "vzctl-mcp", "vzctl-mcp-auth", "vzctl-oidc-simple", "vzctl-skills"}
 
 
 def run(argv, cwd=None, env=None):
@@ -215,7 +215,7 @@ def main():
         parser.error("--output or --check required")
     root = args.root
     sections = [
-        ("Rust crates (vzctl, vzctl-mcp, vzctl-oidc-simple)", rust_packages(root / "Cargo.toml")),
+        ("Rust crates (vzctl, vzctl-mcp, vzctl-mcp-auth, vzctl-oidc-simple, vzctl-skills)", rust_packages(root / "Cargo.toml")),
         ("Go modules (guest agent vzctl-agent)", go_packages(root / "guest-agent")),
     ]
     if args.native:

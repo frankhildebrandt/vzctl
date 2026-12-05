@@ -137,7 +137,7 @@ fn apply_reuses_pinned_sealed_image_with_old_or_missing_guest_toolkit() {
         config::ImageConfig {
             from: "test-base".into(),
             role: config::ImageRole::Base,
-            tag: "pinned".into(),
+            tag: Some("pinned".into()),
         },
     )]);
     let directory = std::env::temp_dir().join(format!(
@@ -176,6 +176,61 @@ fn apply_reuses_pinned_sealed_image_with_old_or_missing_guest_toolkit() {
         assert_eq!(fs::read(&raw).unwrap(), b"immutable sealed bytes");
         assert_eq!(fs::read(&alias).unwrap(), original);
     }
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn apply_pulls_untagged_images_without_bake_or_seal() {
+    let mut environment = scoped_network_environment();
+    environment.spec.images = BTreeMap::from([(
+        "base".into(),
+        config::ImageConfig {
+            from: "ubuntu-24.04".into(),
+            role: config::ImageRole::Base,
+            tag: None,
+        },
+    )]);
+    let directory = std::env::temp_dir().join(format!(
+        "vzctl-upstream-image-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(directory.join("aliases")).unwrap();
+    let mut steps = Vec::new();
+    vm::ensure_images_from_cache(
+        &environment,
+        &directory,
+        &mut ProgressReporter::new(ProgressMode::Off, None, &[]),
+        |args, _| {
+            steps.push(args.join(" "));
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(steps, ["image pull ubuntu-24.04 --format json"]);
+
+    fs::create_dir_all(directory.join("objects")).unwrap();
+    fs::write(directory.join("objects/up.raw"), b"upstream").unwrap();
+    fs::write(
+        directory.join("aliases/ubuntu-24.04.json"),
+        json!({
+            "apiVersion":"vzctl.dev/image-alias/v1",
+            "canonical_alias":"ubuntu-24.04",
+            "image":{"path":"objects/up.raw","format":"raw"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    vm::ensure_images_from_cache(
+        &environment,
+        &directory,
+        &mut ProgressReporter::new(ProgressMode::Off, None, &[]),
+        |_, _| panic!("pulled upstream image must not trigger pull, bake, or seal"),
+    )
+    .unwrap();
     fs::remove_dir_all(directory).unwrap();
 }
 

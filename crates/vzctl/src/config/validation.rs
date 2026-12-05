@@ -119,12 +119,8 @@ fn validate_references(
 
     validate_name_keys("$.spec.images", environment.spec.images.keys(), &mut issues);
     for (name, image) in &environment.spec.images {
-        if !valid_image_tag(&image.tag) {
-            issues.push(ValidationIssue::new(
-                format!("{}.tag", json_path_key("$.spec.images", name)),
-                "image tag must be 1-64 ASCII characters: alphanumeric, dot, dash, or underscore",
-                "semantic",
-            ));
+        if let Some(issue) = image_tag_issue(name, image) {
+            issues.push(issue);
         }
     }
     validate_name_keys(
@@ -1008,6 +1004,27 @@ pub(super) fn valid_dns_label(name: &str) -> bool {
             .as_bytes()
             .last()
             .is_some_and(u8::is_ascii_alphanumeric)
+}
+
+/// A set tag must be valid; without a tag the upstream alias must be clone-safe.
+fn image_tag_issue(name: &str, image: &ImageConfig) -> Option<ValidationIssue> {
+    let path = format!("{}.tag", json_path_key("$.spec.images", name));
+    match &image.tag {
+        Some(tag) if !valid_image_tag(tag) => Some(ValidationIssue::new(
+            path,
+            "image tag must be 1-64 ASCII characters: alphanumeric, dot, dash, or underscore",
+            "semantic",
+        )),
+        None if !crate::image::is_clone_safe(&image.from) => Some(ValidationIssue::new(
+            path,
+            format!(
+                "image {} is not clone-safe; set tag to bake and seal it",
+                image.from
+            ),
+            "semantic",
+        )),
+        _ => None,
+    }
 }
 
 pub(crate) fn valid_image_tag(tag: &str) -> bool {
