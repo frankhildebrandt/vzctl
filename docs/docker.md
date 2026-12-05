@@ -201,6 +201,10 @@ neutral übersprungen und nie gestartet. Bei laufender VM, alles per Guest-Agent
    länger als `idleStop` her ist und der Gast ruhig ist (CPU ≤ 10 %, load1 ≤ 0,5;
    unbekannte Last zählt als beschäftigt).
 
+Der Supervisor ruft `maintain` alle 60 s auf; ist die VM abgeschaltet,
+erst wieder, wenn sich die Einstellungsdatei ändert. Ergebnisänderungen
+meldet das Event `docker.default.status.changed`; REST: `GET
+/v1/docker/default`, `POST /v1/docker/default/{ensure,maintain,stop}` (Jobs).
 `--dry-run` zeigt nur den Plan. Das Ergebnis steht in
 `projects/default/docker/maintenance.json` (`lastPrune`, `lastTrim`, `lastRun`
 mit Aktionen, `keptBecause` und freigegebenen Bytes) und in `status`.

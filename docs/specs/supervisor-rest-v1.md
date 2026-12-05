@@ -264,6 +264,8 @@ gestartet wurden, bekommen `builtFrom` erst beim nächsten Recreate.
 | `POST` | `/v1/dns/resolver` | Install macOS `/etc/resolver` (`config` and/or `project`) |
 | `DELETE` | `/v1/dns/resolver` | Uninstall resolver (query/body: `config` and/or `project`) |
 | `GET`/`PUT` | `/v1/oidc/uplink` | Host OIDC uplink |
+| `GET` | `/v1/docker/default` | Envelope von `vzctl docker default status`; zusätzlich `summary.controller` = `{lastStatus, lastAttemptAt}` des periodischen Wartungslaufs (`null` vor dem ersten Lauf; s. Event `docker.default.status.changed`) |
+| `POST` | `/v1/docker/default/{ensure,maintain,stop}` | Job `docker.default.{action}` → `202 {jobId}`; nur ein Default-VM-Job gleichzeitig (sonst `409`). `maintain` nimmt optional `{"now": true, "dryRun": true}` |
 | `GET`/`PUT` | `/v1/docker/default/config` | Einstellungen der Default-Docker-VM. `GET` = Envelope von `vzctl docker default config show`, `PUT` = JSON- oder YAML-Body an `… config replace --stdin`; ungültig → Envelope mit `exit_code` 3, Datei unverändert |
 | `GET` | `/v1/oidc/status` | OIDC status |
 | `PUT` | `/v1/projects/{project}/oidc/secret` | Project OIDC secret (`{project}`: `[A-Za-z0-9][A-Za-z0-9._-]{0,62}`, kein `..`; sonst `400`) |

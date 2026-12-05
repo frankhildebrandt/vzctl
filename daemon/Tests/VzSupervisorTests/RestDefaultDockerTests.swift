@@ -27,9 +27,63 @@ struct RestDefaultDockerTests {
         return cli.path
     }
 
-    private func call(_ router: RestRouter, _ method: String, _ body: String = "") -> RestHTTPResponse {
-        router.handle(RestHTTPRequest(method: method, path: "/v1/docker/default/config",
+    private func call(_ router: RestRouter, _ method: String, _ body: String = "",
+                      path: String = "/v1/docker/default/config") -> RestHTTPResponse {
+        router.handle(RestHTTPRequest(method: method, path: path,
                                       query: [:], headers: [:], body: Data(body.utf8)))
+    }
+
+    private func object(_ response: RestHTTPResponse) throws -> [String: Any] {
+        try #require(JSONSerialization.jsonObject(with: response.body) as? [String: Any])
+    }
+
+    /// Waits until the fake CLI has recorded `argv` (jobs run in the background).
+    private func awaitArgv(_ root: URL, _ expected: String) throws {
+        let file = root.appendingPathComponent("argv")
+        let until = Date().addingTimeInterval(5)
+        while (try? String(contentsOf: file, encoding: .utf8)) != expected && Date() < until {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        #expect((try? String(contentsOf: file, encoding: .utf8)) == expected)
+    }
+
+    private func awaitFinished(_ router: RestRouter, _ job: String) throws {
+        let until = Date().addingTimeInterval(5)
+        func done() -> Bool { [.succeeded, .failed].contains(router.jobs.get(job)?.status) }
+        while !done() && Date() < until { Thread.sleep(forTimeInterval: 0.01) }
+        #expect(done())
+    }
+
+    @Test func statusAddsTheControllersLastRun() throws {
+        try withRouter { router, root in
+            let path = "/v1/docker/default"
+            let first = try object(call(router, "GET", path: path))
+            #expect((first["summary"] as? [String: Any])?["controller"] is NSNull)
+            try awaitArgv(root, "docker\ndefault\nstatus\n--format\njson\n")
+            try Data(#"{"lastStatus":{"state":"stopped"}}"#.utf8)
+                .write(to: root.appendingPathComponent(DefaultDockerController.statusFile))
+            let second = try object(call(router, "GET", path: path))
+            let controller = (second["summary"] as? [String: Any])?["controller"] as? [String: Any]
+            #expect((controller?["lastStatus"] as? [String: Any])?["state"] as? String == "stopped")
+            #expect(call(router, "DELETE", path: path).status == 405)
+        }
+    }
+
+    @Test func lifecycleActionsStartJobs() throws {
+        try withRouter { router, root in
+            let ensure = call(router, "POST", path: "/v1/docker/default/ensure")
+            #expect(ensure.status == 202)
+            let job = try #require(try object(ensure)["jobId"] as? String)
+            #expect(call(router, "POST", path: "/v1/docker/default/stop").status == 409,
+                     "one default VM job at a time")
+            try awaitArgv(root, "docker\ndefault\nensure\n--format\njson\n")
+            try awaitFinished(router, job)
+            #expect(call(router, "POST", #"{"now":true,"dryRun":true}"#,
+                         path: "/v1/docker/default/maintain").status == 202)
+            try awaitArgv(root, "docker\ndefault\nmaintain\n--now\n--dry-run\n--format\njson\n")
+            #expect(call(router, "GET", path: "/v1/docker/default/stop").status == 405)
+            #expect(call(router, "POST", path: "/v1/docker/default/delete").status == 404)
+        }
     }
 
     @Test func configRoutesRunTheCLIWithTheBodyOnStdin() throws {

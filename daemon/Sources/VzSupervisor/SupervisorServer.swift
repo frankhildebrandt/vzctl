@@ -64,6 +64,7 @@ final class SupervisorServer: @unchecked Sendable {
     private var networkResilience: NetworkResilienceController?
     private var systemdEvents: SystemdEventBridge?
     private(set) var controllerReconciler: ControllerReconciler!
+    private(set) var defaultDocker: DefaultDockerController!
     var lastIngressWatchdogReconcile = Date.distantPast
     private let restJobs: RestJobRunner
     private let restRouter: RestRouter
@@ -98,6 +99,7 @@ final class SupervisorServer: @unchecked Sendable {
             stateDirectory: stateDirectory
         )
         controllerReconciler = ControllerReconciler(stateDirectory: stateDirectory) { [weak self] type, data in self?.emit(type: type, data: data) }
+        defaultDocker = DefaultDockerController(stateDirectory: stateDirectory) { [weak self] type, data in self?.emit(type: type, data: data) }
     }
 
     func run() throws {
@@ -163,6 +165,7 @@ final class SupervisorServer: @unchecked Sendable {
             resilience.start()
             systemdBridge.start()
             controllerReconciler.start()
+            defaultDocker.start()
 
             try server.serve()
         } catch is CancellationError {
@@ -191,6 +194,7 @@ final class SupervisorServer: @unchecked Sendable {
         }
         guard let (rpc, rest, resilience, systemd) = components else { return }
         controllerReconciler.stop()
+        defaultDocker.stop()
         resilience?.stop()
         systemd?.stop()
         rpc?.stop()

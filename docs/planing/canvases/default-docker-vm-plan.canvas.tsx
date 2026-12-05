@@ -21,7 +21,7 @@ export default function DefaultDockerVMPlan() {
           <Pill tone="success">Entscheidungen bestätigt</Pill>
           <Pill>Branch t3/default-docker-vm</Pill>
           <Pill tone="info">Epic #274</Pill>
-          <Pill tone="success">D0–D4 fertig</Pill>
+          <Pill tone="success">D0–D5 fertig</Pill>
           <Pill>baut auf PR #273 auf</Pill>
         </Row>
       </Stack>
@@ -135,7 +135,7 @@ trim: afterPrune            # afterPrune | never`}</pre>
           { id: "d2", label: "#277 D2 · Host-Settings: config/default-docker.yaml (nur gesetzte Schlüssel), Validierung je Schlüssel, atomisch unter Lock; vzctl docker default config show|set|unset|replace; REST GET/PUT /v1/docker/default/config", done: true },
           { id: "d3", label: "#278 D3 · Lifecycle: vzctl docker default ensure|start|stop|status, vzctl docker ohne Stack ruft ensure (frischer Host: angelegt + bereit in 17 s, Neustart 5 s), lastUsed in activity.json, enabled:false → Exit 12", done: true },
           { id: "d4", label: "#279 D4 · Wartung: vzctl docker default maintain [--now] [--dry-run] per Agent-exec: Prune (nie Volumes/-a), fstrim, Idle-Stop (keine Container, lastUsed > idleStop, CPU ruhig); maintenance.json. Live: 1,57 GB Docker / 2,54 GB Host frei, Idle-Stop in 1 s", done: true },
-          { id: "d5", label: "#280 D5 · Supervisor-Controller: Timer 60 s → maintain, Status-Event, REST /v1/docker/default (status, ensure, maintain, stop)", done: false },
+          { id: "d5", label: "#280 D5 · Supervisor-Controller: DefaultDockerController (60 s, ein Lauf, disabled → Pause bis Settings-Änderung), default-docker-status.json, Event docker.default.status.changed; REST GET /v1/docker/default + POST ensure|maintain|stop als Jobs (einer gleichzeitig). Live-Lauf nach make install offen", done: true },
           { id: "d6", label: "#282 D6 · App: Host-Seite „Default-Docker“ (Container-Liste, Status, Start/Stop, „Jetzt aufräumen“ mit Bestätigungs-Modal) + Settings-Abschnitt", done: false },
           { id: "d8", label: "#281 D8 · Autosizing: Stats sammeln, Empfehlung (p95 × 1,25, Grenzen, OOM-Stufe), beim nächsten Start anwenden; Disk nur wachsen", done: false },
           { id: "d7", label: "#283 D7 · Doku (docker.md, Starlight, Skill, cli-contract, supervisor-rest); MCP später mit dem MCP-Thread", done: false },
@@ -164,7 +164,7 @@ trim: afterPrune            # afterPrune | never`}</pre>
       </Callout>
 
       <Divider />
-      <Text tone="secondary">Issues: Epic #274, Slices #275–#283 (Sub-Issues). D0 #275 bis D4 #279 fertig. Nächster Schritt: D5 #280 (Supervisor-Controller + REST).</Text>
+      <Text tone="secondary">Issues: Epic #274, Slices #275–#283 (Sub-Issues). D0 #275 bis D5 #280 fertig. Nächster Schritt: D8 #281 (Autosizing), danach D6 #282 (App).</Text>
     </Stack>
   );
 }
