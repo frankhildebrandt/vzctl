@@ -31,6 +31,11 @@ vzctl stack volume add <name> <path>
 vzctl stack volume remove <name>
 vzctl stack mount add <vm> --source <volume> --target <path> [--read-only]
 vzctl stack mount remove <vm> --target <path>
+vzctl stack container add <vm> <name> (--image IMG | --build CTX [--dockerfile F] [--build-arg K=V]… [--target T])
+  [-p SPEC]… [-e K=V]… [-v SPEC]… [--restart POLICY]   # docker-role VMs only
+vzctl stack container remove <vm> <name>
+vzctl stack compose add <vm> <file> [--profile P]… [--env-file F]… [--build missing|always|never]
+vzctl stack compose remove <vm> <file>
 
 vzctl stack status [-C dir] [--format human|json] [--verbose]
 vzctl stack watch [-C dir] [--filter glob] [--interval sec]

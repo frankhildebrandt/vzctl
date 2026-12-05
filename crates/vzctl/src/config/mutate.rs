@@ -6,6 +6,11 @@ use ipnet::Ipv4Net;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
+mod workloads;
+pub(crate) use workloads::{
+    add_compose_file, add_container, remove_compose_file, remove_container,
+};
+
 /// Normalize a project name like the UI scaffold (lowercase, safe chars, max 63).
 pub(crate) fn normalize_project_name(raw: &str) -> Option<String> {
     let trimmed = raw.trim();

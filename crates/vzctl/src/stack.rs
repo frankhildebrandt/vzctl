@@ -1,4 +1,5 @@
 mod vm_config;
+mod workloads;
 
 use crate::config::{
     add_mount, add_network, add_vm, add_volume, config_path, remove_mount, remove_network,
@@ -67,7 +68,18 @@ pub(crate) fn command(args: impl Iterator<Item = String>, socket_path: &Path) ->
             crate::help::print_topic("stack");
             ExitCode::SUCCESS
         }
+        Some("container" | "compose")
+            if args
+                .get(1)
+                .map(String::as_str)
+                .is_some_and(crate::help::is_help) =>
+        {
+            crate::help::print_topic("stack");
+            ExitCode::SUCCESS
+        }
         Some("vm") => vm_command(&args[1..], requested_format),
+        Some("container") => workloads::container_command(&args[1..], requested_format),
+        Some("compose") => workloads::compose_command(&args[1..], requested_format),
         Some("net") => net_command(&args[1..], requested_format),
         Some("volume") => volume_command(&args[1..], requested_format),
         Some("mount") => mount_command(&args[1..], requested_format),
@@ -1180,7 +1192,7 @@ fn emit_failure(format: Format, command: &str, failure: &Failure) {
 }
 
 fn usage() -> &'static str {
-    "usage: vzctl stack init|status|watch|vm|net|volume|mount …"
+    "usage: vzctl stack init|status|watch|vm|net|volume|mount|container|compose …"
 }
 
 fn vm_usage() -> &'static str {

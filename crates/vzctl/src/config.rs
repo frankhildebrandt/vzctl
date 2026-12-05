@@ -25,10 +25,13 @@ pub(crate) fn config_path(path: &Path) -> PathBuf {
 }
 
 pub(crate) use cli::command;
-pub(crate) use containers::{ComposeBuild, ComposeFile, ContainerBuild, ContainerConfig};
+pub(crate) use containers::{
+    ComposeBuild, ComposeFile, ComposeFileOptions, ContainerBuild, ContainerConfig,
+};
 pub(crate) use mutate::{
-    add_mount, add_network, add_vm, add_volume, remove_mount, remove_network, remove_vm,
-    remove_volume, scaffold_environment, AddNetworkOptions, AddVmOptions,
+    add_compose_file, add_container, add_mount, add_network, add_vm, add_volume,
+    remove_compose_file, remove_container, remove_mount, remove_network, remove_vm, remove_volume,
+    scaffold_environment, AddNetworkOptions, AddVmOptions,
 };
 pub(crate) use schema::{
     json_schema, CloneMode, ConfigApiVersion, ConfigKind, DataSourcesConfig, DnsConfig, DnsForward,

@@ -40,7 +40,7 @@ vzctl apply -C ./my-lab
 ```
 
 `vzctl stack` mutiert nur `hypernetwork.config.yaml` (kein `.vzctl/diagram.json`).
-Details: [CLI Contract v1](cli-contract-v1.md#vzctl-stack-initvmnetvolumemount).
+Details: [CLI Contract v1](cli-contract-v1.md#vzctl-stack-initvmnetvolumemountcontainercompose).
 
 ## Pflichtstruktur
 
