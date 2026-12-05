@@ -12,7 +12,7 @@ name = "vzctl-oidc-simple"
 path = "src/main.rs"
 
 [dependencies]
-axum = { version = "0.7", features = ["form"] }
+axum = { version = "0.8", features = ["form"] }
 base64 = "0.22"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
