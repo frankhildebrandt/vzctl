@@ -707,6 +707,7 @@ pub(crate) fn prepare_vm_disks(
             root_password: options.root_password.as_deref(),
             cloud_init: options.cloud_init.as_deref(),
             project: options.project.as_deref(),
+            agent_payload: None,
         },
     )?;
 
