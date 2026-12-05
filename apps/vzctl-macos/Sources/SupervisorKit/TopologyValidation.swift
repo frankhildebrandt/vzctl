@@ -21,6 +21,11 @@ public extension TopologyDocument {
             issues.append(.init(id: code + ":" + key, severity: severity, code: code,
                                 message: NativeMessage(german, english), element: element))
         }
+        if project == DefaultDocker.project {
+            add("PROJECT_RESERVED", .error, nil, project,
+                "Projektname \(project) ist für die Default-Docker-VM reserviert",
+                "Project name \(project) is reserved for the default Docker VM")
+        }
         validateNetworks(add)
         validateVMs(add)
         validateRoutes(add)

@@ -371,9 +371,9 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
         Some("debug") => help::with_help("debug", args, |args| {
             debug::command(args, &supervisor_socket_path())
         }),
-        Some("docker") => help::with_help("docker", args, |args| {
-            docker::command(args, &state_dir(), &supervisor_socket_path())
-        }),
+        Some("docker") => {
+            help::with_help("docker", args, |args| docker::command(args, &state_dir()))
+        }
         Some("port") => help::with_help("port", args, |args| {
             port::command(args, &supervisor_socket_path())
         }),

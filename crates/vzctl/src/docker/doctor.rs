@@ -1,5 +1,6 @@
 //! `vzctl doctor` check for managed Docker contexts.
 use super::context::{context_name, context_ping};
+use super::default_vm;
 use super::exec::docker_binary_available;
 use super::transport;
 use serde_json::{json, Value as JsonValue};
@@ -74,6 +75,39 @@ pub(crate) fn doctor_check(state_dir: &Path) -> DoctorDockerCheck {
             message: format!("{} docker context(s) unreachable", failed.len()),
             details,
         }
+    }
+}
+
+/// Warns when the reserved project `default` holds VMs besides
+/// `default/docker`. They break nothing, but belong to the default Docker VM's
+/// namespace and should move to their own project.
+pub(crate) fn default_project_check(state_dir: &Path) -> DoctorDockerCheck {
+    let socket = state_dir.join("vz.sock");
+    let Ok(inventory) = crate::vm::supervisor_rpc_deadline(&socket, "vm.list", json!({}), 3) else {
+        return DoctorDockerCheck {
+            id: "docker.default_project",
+            ok: true,
+            message: "skipped (supervisor unavailable)".into(),
+            details: json!({ "foreign": [] }),
+        };
+    };
+    let foreign = default_vm::foreign_vms(&inventory);
+    DoctorDockerCheck {
+        id: "docker.default_project",
+        ok: foreign.is_empty(),
+        message: if foreign.is_empty() {
+            format!(
+                "project `{}` holds only the default Docker VM",
+                default_vm::PROJECT
+            )
+        } else {
+            format!(
+                "project `{}` is reserved for the default Docker VM; move {} VM(s) to another project",
+                default_vm::PROJECT,
+                foreign.len()
+            )
+        },
+        details: json!({ "foreign": foreign }),
     }
 }
 

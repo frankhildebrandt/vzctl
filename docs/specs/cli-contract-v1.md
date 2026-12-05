@@ -820,7 +820,9 @@ Hinweis auf Auth Code + PKCE und liefert Exit `2`.
 `docker [--project P] [--format human|json] ps|inspect|start|stop|restart|run`
 verwendet den verwalteten SSH-Kontext. Strukturierte Verben liefern den
 Standard-Envelope mit kanonischem `command=docker.<verb>` und ihrem Payload.
-Exitcodes: `0`, `2` (Usage), `3` (Projekt nicht ermittelbar), `24` (Docker-/Kontextfehler). Startet Docker erfolgreich, wird dessen Prozess-Exitcode
+Ohne `--project` gilt `spec.project` aus `./hypernetwork.config.yaml`, sonst das reservierte Projekt
+`default` (Default-Docker-VM `default/docker` im globalen Default-Netz).
+Exitcodes: `0`, `2` (Usage), `24` (Docker-/Kontextfehler). Startet Docker erfolgreich, wird dessen Prozess-Exitcode
 auch bei strukturierten Verben unverändert in Prozess und Envelope übernommen;
 der Payload dieser Verben liegt unter `summary`.
 Der ausdrücklich gewählte Passthrough `docker [--project P] -- <docker-args...>`

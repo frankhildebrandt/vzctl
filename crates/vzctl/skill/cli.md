@@ -134,8 +134,9 @@ DNS resolver and bind-helper need privileges (`Permission denied` otherwise).
 `apply`/UI elevate via the admin dialog. Guest DNS is `.0:53` via `vz-dns-bind`.
 
 Start order: `vz-net` → `vz-edge` → `vz-supervisor`.
-`docker` uses SSH context `vzctl-{project}` (not TCP 2375). Host forwards listen
-on `127.0.0.1`.
+`docker` uses SSH context `vzctl-{project}` (not TCP 2375). Without `--project` it
+uses `spec.project` of `./hypernetwork.config.yaml`, else the default Docker VM
+`default/docker` (project `default` is reserved). Host forwards listen on `127.0.0.1`.
 
 ## Agent skill
 

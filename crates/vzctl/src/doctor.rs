@@ -111,17 +111,21 @@ pub(crate) fn doctor(options: DoctorOptions) -> ExitCode {
         bind_helper.message,
         bind_helper.details,
     ));
-    let docker_check = docker::doctor_check(&state_dir);
-    checks.push(Check::new(
-        docker_check.id,
-        if docker_check.ok {
-            CheckStatus::Ok
-        } else {
-            CheckStatus::Warn
-        },
-        docker_check.message,
-        docker_check.details,
-    ));
+    for docker_check in [
+        docker::doctor_check(&state_dir),
+        docker::default_project_check(&state_dir),
+    ] {
+        checks.push(Check::new(
+            docker_check.id,
+            if docker_check.ok {
+                CheckStatus::Ok
+            } else {
+                CheckStatus::Warn
+            },
+            docker_check.message,
+            docker_check.details,
+        ));
+    }
     checks.push(check_certs_host_trust(&state_dir));
     if let Some(stack) = &options.stack {
         checks.extend(observability::doctor_stack_checks(

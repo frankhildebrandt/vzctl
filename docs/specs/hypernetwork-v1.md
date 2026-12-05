@@ -46,7 +46,7 @@ Details: [CLI Contract v1](cli-contract-v1.md#vzctl-stack-initvmnetvolumemountco
 
 - `apiVersion: hypernetwork/v1`, `kind: Environment`
 - `metadata.name`
-- `spec.project`, `spec.domain` mit Suffix `.vz.test`
+- `spec.project` (nicht `default`: reserviert für die Default-Docker-VM `default/docker`), `spec.domain` mit Suffix `.vz.test`
 - `spec.dns`, `images`, `networks`, `routes`, `policies`, `vms`
 - Image: `from` (pull alias), `role: base`, `tag` (Artifact-Pin für sealed Bake/Seal,
   1–64 `[A-Za-z0-9][A-Za-z0-9._-]*`)

@@ -2,10 +2,9 @@
 //! (`ps|inspect|start|stop|restart|run`) operations with JSON envelopes.
 use super::context::{ensure_context, ssh_command};
 use super::exec::{docker_command, docker_output};
-use super::ps;
 use super::API_VERSION;
-use crate::exit::{EXIT_INVALID_INPUT, EXIT_OPERATION, EXIT_USAGE};
-use crate::supervisor_rpc::{self, CallOptions, RpcError, Timeouts};
+use super::{project, ps};
+use crate::exit::{EXIT_OPERATION, EXIT_USAGE};
 use serde_json::{json, Value as JsonValue};
 use std::path::Path;
 use std::process::ExitCode;
@@ -288,11 +287,7 @@ fn parse_structured_op(verb: &str, args: &[String]) -> Result<DockerOp, String> 
     }
 }
 
-pub(crate) fn command(
-    args: impl Iterator<Item = String>,
-    state_dir: &Path,
-    socket_path: &Path,
-) -> ExitCode {
+pub(crate) fn command(args: impl Iterator<Item = String>, state_dir: &Path) -> ExitCode {
     let args = args.collect::<Vec<_>>();
     let requested = if args
         .windows(2)
@@ -330,21 +325,8 @@ pub(crate) fn command(
         OutputFormat::Human
     };
 
-    let project = match parsed
-        .project
-        .clone()
-        .or_else(|| infer_project(socket_path))
-    {
-        Some(project) => project,
-        None => {
-            return docker_failure(
-                error_format,
-                command_name.unwrap_or("docker"),
-                EXIT_INVALID_INPUT,
-                "cannot determine project; pass --project".into(),
-            );
-        }
-    };
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let project = project::resolve(parsed.project.clone(), &cwd);
 
     let context = match ensure_context(&project, state_dir, None) {
         Ok(name) => name,
@@ -646,26 +628,6 @@ fn run_structured_op(
             })
         }
     }
-}
-
-fn infer_project(socket_path: &Path) -> Option<String> {
-    let response = rpc(socket_path, "net.list", json!({})).ok()?;
-    response["attachments"]
-        .as_array()?
-        .iter()
-        .find_map(|attachment| {
-            let labels = attachment.get("labels")?.as_object()?;
-            if labels.get("managed-by")?.as_str()? == "vzctl" {
-                attachment.get("project")?.as_str().map(str::to_string)
-            } else {
-                None
-            }
-        })
-}
-
-fn rpc(socket_path: &Path, method: &str, params: JsonValue) -> Result<JsonValue, RpcError> {
-    let options = CallOptions::new(Timeouts::secs(5)).nullable();
-    supervisor_rpc::call_with(socket_path, method, params, options)
 }
 
 pub(super) fn envelope(command: &str, status: &str, exit_code: u8, summary: JsonValue) -> String {

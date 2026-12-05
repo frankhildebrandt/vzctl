@@ -42,6 +42,12 @@ private func difference(_ old: String, _ new: String) -> (removed: [String], add
         #expect(document.diagram == nil)
     }
 
+    @Test func reservesTheDefaultDockerProject() throws {
+        let yaml = "apiVersion: hypernetwork/v1\nkind: Environment\nmetadata: { name: d }\nspec:\n  project: default\n"
+        #expect(try TopologyDocument(yaml: yaml, diagram: nil).validate().contains { $0.code == "PROJECT_RESERVED" })
+        #expect(try small("networks: {}").validate().allSatisfy { $0.code != "PROJECT_RESERVED" })
+    }
+
     @Test func readsTheReferenceProject() throws {
         let document = try edgeDMZ()
         #expect(document.project == "edge-dmz")

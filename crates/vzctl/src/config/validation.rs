@@ -106,6 +106,7 @@ fn validate_references(
 ) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
     let mut networks = BTreeMap::new();
+    validate_project_name(&environment.spec.project, &mut issues);
 
     let probe = &environment.spec.resilience.network.egress_probe;
     if probe.enabled && !valid_probe_url(&probe.url) {
@@ -844,6 +845,19 @@ fn detect_dependency_cycles(vms: &BTreeMap<String, VmConfig>, issues: &mut Vec<V
     let mut visited = BTreeSet::new();
     for vm in vms.keys() {
         visit(vm, vms, &mut Vec::new(), &mut visited, issues);
+    }
+}
+
+/// The project `default` belongs to the host default Docker VM.
+fn validate_project_name(project: &str, issues: &mut Vec<ValidationIssue>) {
+    if crate::docker::default_vm::is_default_project(project) {
+        issues.push(ValidationIssue::new(
+            "$.spec.project",
+            format!(
+                "project name `{project}` is reserved for the default Docker VM; choose another name"
+            ),
+            "semantic",
+        ));
     }
 }
 

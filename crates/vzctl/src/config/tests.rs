@@ -1130,6 +1130,15 @@ fn resilience_defaults_safe_and_validates_probe_url() {
 }
 
 #[test]
+fn project_default_is_reserved_for_the_default_docker_vm() {
+    let environment = scaffold_environment("default", "10.80.0.0/24").unwrap();
+    let issues = validate_source(&serialize_environment_yaml(&environment)).unwrap_err();
+    assert!(issues
+        .iter()
+        .any(|issue| issue.path == "$.spec.project" && issue.message.contains("reserved")));
+}
+
+#[test]
 fn scaffold_environment_matches_ui_defaults() {
     let environment = scaffold_environment("My Lab", "10.80.0.0/24").unwrap();
     assert_eq!(environment.metadata.name, "my-lab");

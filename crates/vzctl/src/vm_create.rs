@@ -367,7 +367,7 @@ pub(crate) fn parse_vm_create_options(
     let disk_gib =
         disk_gib.ok_or_else(|| Failure::new(EXIT_USAGE, "vm create requires --disk <GiB>"))?;
     if roles.iter().any(|role| role == "docker") && project.is_none() {
-        project = Some("default".to_string());
+        project = Some(crate::docker::default_vm::PROJECT.to_string());
     }
     let id = resolve_create_vm_id(&id, project.as_deref())
         .map_err(|message| Failure::new(EXIT_INVALID_INPUT, message))?;

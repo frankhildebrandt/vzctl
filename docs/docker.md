@@ -156,6 +156,12 @@ vzctl docker -- ps
 vzctl docker --project edge-dmz -- compose version
 ```
 
+Ohne `--project` nimmt `vzctl docker` das Projekt aus `./hypernetwork.config.yaml`
+(`spec.project`). Gibt es dort keinen Stack, geht der Befehl an die
+Default-Docker-VM `default/docker` im globalen Default-Netz. Der Projektname
+`default` ist dafür reserviert; `vzctl validate` lehnt ihn ab und `vzctl doctor`
+warnt vor anderen VMs unter `default/`.
+
 Strukturierte Verben (`ps`, `inspect`, `start`, `stop`, `restart`, `run`) liefern
 mit `--format json` ein Envelope für CLI/UI. `run` ist immer detached (`-d`).
 `ps` zeigt pro Container die Herkunft (`SOURCE`): `stack` (aus
