@@ -15,6 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod catalog;
 mod signature;
 mod store;
+mod upstream;
 
 use catalog::{
     catalog_entry, CatalogEntry, Checksum, HashAlgorithm, Resolver, SourceFormat, CATALOG,
@@ -28,6 +29,7 @@ pub(crate) use store::{
     resolve_alias_pulled, resolve_alias_tag, tagged_seal_ready, valid_image_tag, BakeResult,
 };
 use store::{is_safe_alias, safe_object_path, safe_relative_image_path, state_error};
+pub(crate) use upstream::{make_object_read_only, pulled_base_for_object, UpstreamBase};
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct PullResult {
@@ -346,6 +348,9 @@ fn pull_with_verification(
         } else {
             fs::rename(&normalized, &image_path).map_err(state_error)?;
         }
+        // Pulled objects are shared read-only bases for linked clones.
+        make_object_read_only(&image_path)
+            .map_err(|error| Failure::new(EXIT_IMAGE_STATE, error))?;
 
         let release = source
             .release
@@ -396,6 +401,12 @@ fn pull_with_verification(
     })
 }
 
+/// True when the catalog marks `alias` as bootable without `image seal`.
+/// Unknown aliases are never clone-safe.
+pub fn is_clone_safe(alias: &str) -> bool {
+    catalog_entry(alias).is_some_and(|entry| entry.clone_safe)
+}
+
 pub fn aliases() -> Vec<&'static str> {
     CATALOG
         .iter()
@@ -428,6 +439,7 @@ pub struct ListImage {
     pub baked: bool,
     pub sealed: bool,
     pub agent_version: Option<String>,
+    pub clone_safe: bool,
     pub tags: Vec<ListImageTag>,
 }
 
@@ -437,6 +449,7 @@ pub struct CatalogAlias {
     pub aliases: Vec<String>,
     pub distribution: String,
     pub release: String,
+    pub clone_safe: bool,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -458,6 +471,7 @@ pub fn catalog() -> Vec<CatalogAlias> {
                 .collect(),
             distribution: entry.distribution.to_string(),
             release: entry.release.to_string(),
+            clone_safe: entry.clone_safe,
         })
         .collect()
 }
@@ -560,12 +574,14 @@ fn list_image_from_manifest(
                 .collect()
         })
         .unwrap_or_default();
+    let canonical_alias = manifest["canonical_alias"]
+        .as_str()
+        .unwrap_or(alias)
+        .to_string();
     Ok(ListImage {
         alias: alias.to_string(),
-        canonical_alias: manifest["canonical_alias"]
-            .as_str()
-            .unwrap_or(alias)
-            .to_string(),
+        clone_safe: is_clone_safe(&canonical_alias),
+        canonical_alias,
         aliases,
         distribution: manifest["distribution"].as_str().unwrap_or("").to_string(),
         release: manifest["release"].as_str().unwrap_or("").to_string(),
@@ -1607,6 +1623,7 @@ mod tests {
     #[test]
     fn raw_pull_is_idempotent_and_resolves_alias_without_network_download() {
         static TEST_ENTRY: CatalogEntry = CatalogEntry {
+            clone_safe: true,
             canonical: "test-latest",
             aliases: &["test-latest"],
             distribution: "Test",
@@ -1683,6 +1700,7 @@ mod tests {
             release: None,
         };
         let entry = CatalogEntry {
+            clone_safe: true,
             canonical: "test-latest",
             aliases: &["test-latest", "test-short"],
             distribution: "Test",

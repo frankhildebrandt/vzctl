@@ -175,7 +175,7 @@ impl CloneMode {
 struct VmCreateResult {
     id: String,
     bundle_path: PathBuf,
-    source: ImageSealResult,
+    source: vm_create::BaseImage,
     root_disk_path: PathBuf,
     cidata_path: PathBuf,
     agent_token_path: PathBuf,
@@ -235,6 +235,8 @@ trait VmDiskBackend {
         seed_directory: &Path,
         destination: &Path,
     ) -> Result<(), io::Error>;
+    /// Directory with the guest-agent payload for first-boot installs.
+    fn agent_payload_dir(&self) -> Result<PathBuf, io::Error>;
 }
 
 struct LibguestfsBackend;

@@ -125,7 +125,7 @@ pub fn tagged_seal_ready(images_dir: &Path, alias: &str, tag: &str) -> Result<bo
     Ok(marker.is_some())
 }
 
-fn read_alias_manifest(images_dir: &Path, alias: &str) -> Result<Option<Value>, String> {
+pub(super) fn read_alias_manifest(images_dir: &Path, alias: &str) -> Result<Option<Value>, String> {
     if !is_safe_alias(alias) {
         return Ok(None);
     }
