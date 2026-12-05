@@ -1,6 +1,8 @@
 //! `vzctl docker`: argument parsing, docker CLI passthrough and the structured
 //! (`ps|inspect|start|stop|restart|run`) operations with JSON envelopes.
-use super::*;
+use super::context::{ensure_context, ssh_command};
+use super::exec::{docker_command, docker_output};
+use super::API_VERSION;
 use crate::exit::{EXIT_INVALID_INPUT, EXIT_OPERATION, EXIT_USAGE};
 use crate::supervisor_rpc::{self, CallOptions, RpcError, Timeouts};
 use serde_json::{json, Value as JsonValue};
@@ -355,13 +357,7 @@ pub(crate) fn command(
         }
     };
 
-    let private_key = project_docker_dir(state_dir, &project).join("id_ed25519");
-    let ssh_config = ssh_config_path(state_dir, &project);
-    let ssh_command = format!(
-        "ssh -F \"{}\" -i \"{}\" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new",
-        ssh_config.display(),
-        private_key.display()
-    );
+    let ssh_command = ssh_command(state_dir, &project);
 
     match parsed.op {
         DockerOp::Passthrough(passthrough) => {
@@ -799,3 +795,6 @@ pub(super) fn envelope(command: &str, status: &str, exit_code: u8, summary: Json
     }))
     .expect("envelope serializes")
 }
+
+#[cfg(test)]
+mod tests;

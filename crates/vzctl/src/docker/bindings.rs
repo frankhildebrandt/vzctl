@@ -1,5 +1,8 @@
-use super::*;
 use crate::controllers::{ClaimConfig, Consumer};
+use serde_json::{json, Value as JsonValue};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
 
 pub(crate) type ContainerBindings = BTreeMap<String, Vec<String>>;
 
@@ -88,6 +91,8 @@ pub(super) fn compose_override(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::ContainerConfig;
+    use crate::docker::containers::container_config_hash;
     #[test]
     fn bindings_are_read_only_and_change_the_container_hash() {
         let container: ContainerConfig = serde_yaml::from_str("image: app:1\n").unwrap();
