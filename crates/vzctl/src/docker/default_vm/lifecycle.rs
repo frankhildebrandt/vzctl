@@ -9,6 +9,8 @@ use std::time::Duration;
 /// A new VM installs the Docker engine on first boot.
 pub(super) const CREATE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 pub(super) const START_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// A graceful guest shutdown, e.g. from idle-stop.
+pub(super) const STOP_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
 /// State of `default/docker`; stopped is a normal state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +58,7 @@ pub(super) enum Step {
     Create(Size),
     Start,
     WaitReady(Duration),
+    WaitStopped(Duration),
 }
 
 impl Step {
@@ -64,6 +67,7 @@ impl Step {
             Self::Create(_) => "create",
             Self::Start => "start",
             Self::WaitReady(_) => "wait",
+            Self::WaitStopped(_) => "waitStopped",
         }
     }
 }
@@ -82,6 +86,8 @@ pub(super) trait Host {
     fn start(&self) -> Result<(), Failure>;
     /// Waits until the guest agent answers and `docker info` succeeds.
     fn wait_ready(&self, timeout: Duration) -> Result<(), Failure>;
+    /// Waits until a stopping VM is down.
+    fn wait_stopped(&self, timeout: Duration) -> Result<(), Failure>;
 }
 
 /// The steps that bring the VM from `presence` to running and ready. A
@@ -105,10 +111,11 @@ pub(super) fn plan(
         (Presence::Stopped, _) => Ok(vec![Step::Start, Step::WaitReady(START_TIMEOUT)]),
         (Presence::Starting, _) => Ok(vec![Step::WaitReady(START_TIMEOUT)]),
         (Presence::Running, _) => Ok(Vec::new()),
-        (Presence::Stopping, _) => Err(Failure::new(
-            EXIT_OPERATION,
-            "the default Docker VM is stopping; retry once it has stopped",
-        )),
+        (Presence::Stopping, _) => Ok(vec![
+            Step::WaitStopped(STOP_TIMEOUT),
+            Step::Start,
+            Step::WaitReady(START_TIMEOUT),
+        ]),
     }
 }
 
@@ -139,6 +146,7 @@ pub(super) fn bring_up(
             Step::Create(size) => host.create(&settings.image, size)?,
             Step::Start => host.start()?,
             Step::WaitReady(timeout) => host.wait_ready(timeout)?,
+            Step::WaitStopped(timeout) => host.wait_stopped(timeout)?,
         }
     }
     Ok((presence, steps))

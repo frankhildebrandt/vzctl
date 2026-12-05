@@ -1,6 +1,7 @@
 //! `vzctl docker default status`: state, sizes and activity in one document.
 use super::activity::Activity;
 use super::lifecycle::Presence;
+use super::maintain::{self, Record};
 use super::settings::Settings;
 use super::units::{format_gib, format_mib};
 use serde_json::{json, Value};
@@ -12,6 +13,7 @@ pub(super) fn document(
     settings: &Settings,
     manifest: Option<&Value>,
     activity: &Activity,
+    maintenance: &Record,
 ) -> Value {
     let configured = settings.to_json();
     json!({
@@ -28,6 +30,7 @@ pub(super) fn document(
             "active": manifest.map(active),
         },
         "activity": activity,
+        "maintenance": maintenance,
     })
 }
 
@@ -60,13 +63,19 @@ pub(super) fn print_human(status: &Value) {
             text(&resources["configured"][key])
         );
     }
-    let activity = &status["activity"];
-    for (label, key) in [
-        ("last used:", "lastUsed"),
-        ("last prune:", "lastPrune"),
-        ("last trim:", "lastTrim"),
+    let maintenance = &status["maintenance"];
+    for (label, value) in [
+        ("last used:", &status["activity"]["lastUsed"]),
+        ("last prune:", &maintenance["lastPrune"]),
+        ("last trim:", &maintenance["lastTrim"]),
     ] {
-        println!("  {label:<11} {}", text(&activity[key]));
+        println!("  {label:<11} {}", text(value));
+    }
+    if maintenance["lastRun"].is_object() {
+        println!(
+            "  last run:   {}",
+            maintain::message(&maintenance["lastRun"])
+        );
     }
 }
 

@@ -2,7 +2,9 @@
 use super::activity::{self, Activity};
 use super::lifecycle::{
     bring_up, presence_from, Host, Missing, Presence, Step, CREATE_TIMEOUT, START_TIMEOUT,
+    STOP_TIMEOUT,
 };
+use super::maintain::Record;
 use super::settings::{Bounds, Settings, Size, Sizing};
 use super::status;
 use super::tests::State;
@@ -64,6 +66,11 @@ impl Host for FakeHost {
         self.record(format!("wait {}", timeout.as_secs()));
         Ok(())
     }
+
+    fn wait_stopped(&self, timeout: Duration) -> Result<(), Failure> {
+        self.record(format!("waitStopped {}", timeout.as_secs()));
+        Ok(())
+    }
 }
 
 fn run(host: &FakeHost, settings: &Settings, missing: Missing) -> Result<Vec<Step>, Failure> {
@@ -115,11 +122,12 @@ fn a_running_vm_needs_nothing() {
 }
 
 #[test]
-fn a_stopping_vm_is_an_error() {
+fn a_stopping_vm_is_awaited_then_started() {
     let host = FakeHost::new(Presence::Stopping);
-    let failure = run(&host, &Settings::default(), Missing::Create).unwrap_err();
-    assert_eq!(failure.code, EXIT_OPERATION);
-    assert_eq!(host.calls(), ["presence"]);
+    run(&host, &Settings::default(), Missing::Fail).unwrap();
+    let stopped = format!("waitStopped {}", STOP_TIMEOUT.as_secs());
+    let ready = format!("wait {}", START_TIMEOUT.as_secs());
+    assert_eq!(host.calls(), ["presence", &stopped, "start", &ready]);
 }
 
 #[test]
@@ -186,16 +194,14 @@ fn auto_sizes_start_small_within_bounds_and_fixed_sizes_win() {
 }
 
 #[test]
-fn touch_records_use_and_keeps_other_activity() {
+fn touch_records_use_even_over_a_broken_file() {
     let state = State::new();
     assert_eq!(activity::load(&state.0), Activity::default());
     let path = activity::path(&state.0);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, r#"{"lastPrune":"2026-12-01T00:00:00Z"}"#).unwrap();
+    std::fs::write(&path, "not json").unwrap();
     activity::touch(&state.0).unwrap();
-    let recorded = activity::load(&state.0);
-    assert!(recorded.last_used.is_some());
-    assert_eq!(recorded.last_prune.as_deref(), Some("2026-12-01T00:00:00Z"));
+    assert!(activity::load(&state.0).last_used.is_some());
 }
 
 #[test]
@@ -209,6 +215,7 @@ fn status_shows_configured_and_active_sizes() {
         &Settings::default(),
         Some(&manifest),
         &Activity::default(),
+        &Record::default(),
     );
     assert_eq!(document["state"], "stopped");
     assert_eq!(document["resources"]["configured"]["memory"], "auto");
@@ -217,12 +224,17 @@ fn status_shows_configured_and_active_sizes() {
         json!({ "cpus": 2, "memory": "4GiB", "disk": "60G" })
     );
     assert_eq!(document["activity"]["lastUsed"], serde_json::Value::Null);
+    assert_eq!(
+        document["maintenance"]["lastPrune"],
+        serde_json::Value::Null
+    );
 
     let missing = status::document(
         Presence::Missing,
         &Settings::default(),
         None,
         &Activity::default(),
+        &Record::default(),
     );
     assert_eq!(missing["resources"]["active"], serde_json::Value::Null);
 }

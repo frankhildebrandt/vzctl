@@ -113,6 +113,14 @@ impl Host for SupervisorHost {
         progress(&format!("{} is ready", vm_id()));
         Ok(())
     }
+
+    fn wait_stopped(&self, timeout: Duration) -> Result<(), Failure> {
+        progress(&format!("waiting for {} to stop", vm_id()));
+        let deadline = Instant::now() + timeout;
+        poll(deadline, "the VM to stop", || {
+            matches!(self.presence(), Ok(Presence::Stopped | Presence::Missing)).then_some(())
+        })
+    }
 }
 
 pub(super) fn vm_id() -> String {

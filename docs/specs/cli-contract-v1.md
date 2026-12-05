@@ -845,11 +845,21 @@ Default-Docker-VM; Kommandos `docker.default.{ensure,start,stop,status}`.
 steps}` (`was`: `missing|stopped|starting|running`, `steps` aus
 `create|start|wait`). `stop` ist graceful und idempotent (`{message, vmId, was}`).
 `status` liefert `{vmId, state, enabled, image, resources: {configured, active},
-activity: {lastUsed, lastPrune, lastTrim}}`; `active` ist `null`, solange die VM
-fehlt. Fortschritt steht auf stderr. Strukturierte `docker`-Verben ohne Stack
+activity: {lastUsed}, maintenance: {lastPrune, lastTrim, lastRun}}`; `active` ist
+`null`, solange die VM fehlt; `lastRun` ist der letzte `maintain`-Payload. Fortschritt steht auf stderr. Strukturierte `docker`-Verben ohne Stack
 rufen vorher `ensure` auf und übernehmen dessen Exitcode. Exitcodes: `0`, `2`
 (Usage), `3` (ungültige Einstellungen), `10` (Supervisor), `12` (`enabled:
-false`), `24` (Lifecycle, Timeout, VM stoppt gerade, `start` ohne VM).
+false`), `24` (Lifecycle, Timeout, `start` ohne VM). Eine VM, die gerade stoppt,
+wird abgewartet und dann gestartet.
+
+`docker default maintain [--now] [--dry-run] [--format json]` (Kommando
+`docker.default.maintain`) prunt fällig oder mit `--now`, trimmt danach und
+stoppt eine idle VM. Payload `{message, vmId, at, dryRun, skipped, actions,
+keptBecause, reclaimed: {dockerBytes, hostBytes}}`; `skipped` ist
+`stopped|missing|starting|stopping|disabled` oder `null`, `actions` aus
+`prune|trim|stop`. Übersprungen ist Erfolg. `--dry-run` schreibt nichts.
+Exitcodes: `0`, `2` (Usage), `3` (ungültige Einstellungen), `10` (Supervisor),
+`18` (Gast-Befehl gescheitert), `24` (Lifecycle/IO).
 
 ### `vzctl debug`
 

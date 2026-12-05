@@ -11,17 +11,23 @@ use std::path::Path;
 
 mod activity;
 pub(super) mod cli;
+mod guest;
 mod host;
 mod lifecycle;
 mod lifecycle_cli;
+mod maintain;
+mod maintenance;
 mod parse;
 mod settings;
+mod state_file;
 mod status;
 mod store;
 mod units;
 
 #[cfg(test)]
 mod lifecycle_tests;
+#[cfg(test)]
+mod maintenance_tests;
 #[cfg(test)]
 mod tests;
 

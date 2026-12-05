@@ -1,6 +1,7 @@
-//! `vzctl docker default ensure|start|stop|status`.
+//! `vzctl docker default ensure|start|stop|status|maintain`.
 use super::host::{vm_id, SupervisorHost};
 use super::lifecycle::{bring_up, Host, Missing, Presence};
+use super::maintain::{self, Options};
 use super::{activity, load_settings, status};
 use crate::docker::cli::{docker_failure, print_envelope_or_human, OutputFormat};
 use crate::failure::Failure;
@@ -14,15 +15,28 @@ pub(super) enum Verb {
     Start,
     Stop,
     Status,
+    Maintain(Options),
 }
 
 impl Verb {
-    pub(super) fn parse(word: &str) -> Option<Self> {
-        match word {
-            "ensure" => Some(Self::Ensure),
-            "start" => Some(Self::Start),
-            "stop" => Some(Self::Stop),
-            "status" => Some(Self::Status),
+    /// `args` after `docker default`; only `maintain` takes flags.
+    pub(super) fn parse(args: &[&str]) -> Option<Self> {
+        match args {
+            ["ensure"] => Some(Self::Ensure),
+            ["start"] => Some(Self::Start),
+            ["stop"] => Some(Self::Stop),
+            ["status"] => Some(Self::Status),
+            ["maintain", flags @ ..] => {
+                let mut options = Options::default();
+                for flag in flags {
+                    match *flag {
+                        "--now" => options.force_prune = true,
+                        "--dry-run" => options.dry_run = true,
+                        _ => return None,
+                    }
+                }
+                Some(Self::Maintain(options))
+            }
             _ => None,
         }
     }
@@ -33,6 +47,7 @@ impl Verb {
             Self::Start => "start",
             Self::Stop => "stop",
             Self::Status => "status",
+            Self::Maintain(_) => "maintain",
         }
     }
 }
@@ -46,6 +61,8 @@ pub(super) fn command(verb: Verb, format: OutputFormat, state_dir: &Path) -> Exi
         Verb::Start => up(&host, state_dir, Missing::Fail),
         Verb::Stop => stop(&host),
         Verb::Status => current_status(&host, state_dir),
+        Verb::Maintain(options) => load_settings(state_dir)
+            .and_then(|settings| maintain::run(state_dir, &settings, options)),
     };
     match result {
         Ok(summary) => print_envelope_or_human(format, &command, 0, summary.clone(), || {
@@ -94,10 +111,12 @@ fn current_status(host: &SupervisorHost, state_dir: &Path) -> Result<Value, Fail
     let presence = host.presence()?;
     let manifest = host.manifest();
     let activity = activity::load(state_dir);
+    let maintenance = maintain::load(state_dir);
     Ok(status::document(
         presence,
         &settings,
         manifest.as_ref(),
         &activity,
+        &maintenance,
     ))
 }

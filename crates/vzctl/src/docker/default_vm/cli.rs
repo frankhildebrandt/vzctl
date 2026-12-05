@@ -9,7 +9,7 @@ use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: vzctl docker default ensure|start|stop|status [--format human|json]\n\
+const USAGE: &str = "usage: vzctl docker default ensure|start|stop|status|maintain [--now] [--dry-run] [--format human|json]\n\
 \x20      vzctl docker default config show|set <key> <value>|unset <key>|replace --stdin [--format human|json]";
 
 /// Runs `args` (everything after `docker default`).
@@ -19,10 +19,8 @@ pub(in crate::docker) fn command(
     state_dir: &Path,
 ) -> ExitCode {
     let args = args.iter().map(String::as_str).collect::<Vec<_>>();
-    if let [word] = args.as_slice() {
-        if let Some(verb) = Verb::parse(word) {
-            return lifecycle_cli::command(verb, format, state_dir);
-        }
+    if let Some(verb) = Verb::parse(&args) {
+        return lifecycle_cli::command(verb, format, state_dir);
     }
     let (verb, result) = match args.as_slice() {
         ["config", "show"] => ("show", store::load(state_dir)),

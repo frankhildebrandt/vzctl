@@ -1,0 +1,192 @@
+//! `vzctl docker default maintain`: gathers the facts of the running VM,
+//! performs the [`maintenance::plan`] and records the run in
+//! `projects/default/docker/maintenance.json`.
+use super::host::{vm_id, SupervisorHost};
+use super::lifecycle::{Host, Presence};
+use super::maintenance::{self, Action, Facts};
+use super::settings::Settings;
+use super::{activity, guest, state_file};
+use crate::exit::EXIT_OPERATION;
+use crate::failure::Failure;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use time::OffsetDateTime;
+
+/// RFC 3339 times of the last prune and trim, and the last run's report.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Record {
+    pub(crate) last_prune: Option<String>,
+    pub(crate) last_trim: Option<String>,
+    pub(crate) last_run: Option<Value>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Options {
+    /// Prune now, even when `prune.every` has not passed.
+    pub(super) force_prune: bool,
+    /// Report the plan without changing anything.
+    pub(super) dry_run: bool,
+}
+
+pub(super) fn path(state_dir: &Path) -> PathBuf {
+    state_file::path(state_dir, "maintenance.json")
+}
+
+pub(crate) fn load(state_dir: &Path) -> Record {
+    state_file::read(&path(state_dir))
+}
+
+/// One maintenance run. A stopped, missing or disabled VM is skipped
+/// neutrally: maintenance never starts it.
+pub(super) fn run(
+    state_dir: &Path,
+    settings: &Settings,
+    options: Options,
+) -> Result<Value, Failure> {
+    let now = OffsetDateTime::now_utc();
+    let at = state_file::timestamp(now).map_err(operation)?;
+    let host = SupervisorHost::new(state_dir);
+    let skipped = if settings.enabled {
+        Some(host.presence()?)
+            .filter(|presence| *presence != Presence::Running)
+            .map(Presence::as_str)
+    } else {
+        Some("disabled")
+    };
+    let mut report = json!({
+        "vmId": vm_id(), "at": at, "dryRun": options.dry_run, "skipped": skipped,
+        "actions": [], "keptBecause": null,
+        "reclaimed": { "dockerBytes": 0, "hostBytes": 0 },
+    });
+    if skipped.is_none() {
+        let plan = maintenance::plan(settings, &facts(state_dir, now)?, options.force_prune);
+        report["actions"] = json!(plan.actions.iter().map(|a| a.as_str()).collect::<Vec<_>>());
+        report["keptBecause"] = json!(plan.kept_because);
+        if !options.dry_run {
+            report["reclaimed"] = perform(&host, state_dir, settings, &plan.actions)?;
+        }
+    }
+    if !options.dry_run {
+        save(state_dir, &report).map_err(operation)?;
+    }
+    report["message"] = json!(message(&report));
+    Ok(report)
+}
+
+fn facts(state_dir: &Path, now: OffsetDateTime) -> Result<Facts, Failure> {
+    let record = load(state_dir);
+    let activity = activity::load(state_dir);
+    Ok(Facts {
+        now,
+        last_prune: state_file::parse_timestamp(record.last_prune.as_deref()),
+        last_used: state_file::parse_timestamp(activity.last_used.as_deref()),
+        running_containers: guest::running_containers(state_dir)?,
+        load: guest::load(state_dir),
+    })
+}
+
+/// Runs `actions` in order; returns the bytes Docker and the host got back.
+/// Host bytes span prune and trim, since online discard frees space during
+/// the prune already.
+fn perform(
+    host: &SupervisorHost,
+    state_dir: &Path,
+    settings: &Settings,
+    actions: &[Action],
+) -> Result<Value, Failure> {
+    let before = guest::allocated_bytes(state_dir);
+    let mut docker_bytes = 0;
+    for action in actions {
+        match action {
+            Action::Prune => {
+                for cmd in maintenance::prune_commands(settings) {
+                    docker_bytes += maintenance::reclaimed_bytes(&guest::run(state_dir, &cmd)?);
+                }
+            }
+            Action::Trim => {
+                guest::run(
+                    state_dir,
+                    &["sudo", "-n", "fstrim", "-av"].map(String::from),
+                )?;
+            }
+            Action::Stop => {}
+        }
+    }
+    let host_bytes = before.saturating_sub(guest::allocated_bytes(state_dir));
+    if actions.contains(&Action::Stop) {
+        host.stop()?;
+    }
+    Ok(json!({ "dockerBytes": docker_bytes, "hostBytes": host_bytes }))
+}
+
+/// Stores the report; prune and trim times only when they ran.
+fn save(state_dir: &Path, report: &Value) -> Result<(), String> {
+    let at = report["at"].as_str().map(String::from);
+    let ran = |action: &str| {
+        report["actions"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|x| x == action))
+    };
+    let (pruned, trimmed) = (ran("prune"), ran("trim"));
+    state_file::update(&path(state_dir), |record: &mut Record| {
+        if pruned {
+            record.last_prune = at.clone();
+        }
+        if trimmed {
+            record.last_trim = at;
+        }
+        record.last_run = Some(report.clone());
+    })
+}
+
+/// One line, e.g. `prune, trim: 1.2 GB from Docker, 0.9 GB on the host; kept running: used recently`.
+pub(super) fn message(report: &Value) -> String {
+    if let Some(reason) = report["skipped"].as_str() {
+        return format!("{} skipped: {reason}", vm_id());
+    }
+    let actions = report["actions"]
+        .as_array()
+        .map(|actions| {
+            actions
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .filter(|joined| !joined.is_empty())
+        .unwrap_or_else(|| "nothing due".into());
+    let planned = if report["dryRun"] == true {
+        " (dry run)"
+    } else {
+        ""
+    };
+    let reclaimed = &report["reclaimed"];
+    let freed = match (
+        reclaimed["dockerBytes"].as_u64(),
+        reclaimed["hostBytes"].as_u64(),
+    ) {
+        (Some(docker), Some(host)) if docker + host > 0 => {
+            format!(
+                ": {} from Docker, {} on the host",
+                gigabytes(docker),
+                gigabytes(host)
+            )
+        }
+        _ => String::new(),
+    };
+    let kept = report["keptBecause"]
+        .as_str()
+        .map(|reason| format!("; kept running: {reason}"))
+        .unwrap_or_default();
+    format!("{}: {actions}{planned}{freed}{kept}", vm_id())
+}
+
+fn gigabytes(bytes: u64) -> String {
+    format!("{:.2} GB", bytes as f64 / 1e9)
+}
+
+fn operation(message: String) -> Failure {
+    Failure::new(EXIT_OPERATION, message)
+}

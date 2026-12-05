@@ -137,7 +137,8 @@ Start order: `vz-net` → `vz-edge` → `vz-supervisor`.
 `docker` uses SSH context `vzctl-{project}` (not TCP 2375). Without `--project` it
 uses `spec.project` of `./hypernetwork.config.yaml`, else the default Docker VM
 `default/docker` (project `default` is reserved), created/started on demand and
-awaited until `docker info` works; lifecycle `vzctl docker default ensure|start|stop|status`.
+awaited until `docker info` works; lifecycle `vzctl docker default ensure|start|stop|status`;
+`maintain [--now] [--dry-run]` prunes (never volumes or used images), trims and idle-stops.
 Its host settings:
 `vzctl docker default config show|set <key> <value>|unset <key>|replace --stdin`
 (`config/default-docker.yaml`, invalid → exit 3, file unchanged). Host forwards listen on `127.0.0.1`.

@@ -175,6 +175,7 @@ vzctl docker default ensure   # anlegen falls nötig, starten, warten
 vzctl docker default start    # nur starten (fehlt sie: Fehler)
 vzctl docker default stop     # graceful; fehlt oder gestoppt: ok
 vzctl docker default status   # Zustand, Größen, letzte Nutzung/Prune/Trim
+vzctl docker default maintain [--now] [--dry-run]   # Wartung, s. u.
 ```
 
 Gestoppt ist ein normaler Zustand: `status` meldet ihn neutral, gestartet wird
@@ -182,6 +183,27 @@ nur über `ensure`/`start` oder einen `vzctl docker`-Aufruf. Ein direktes
 `docker --context vzctl-default` startet die VM nicht. Jede Nutzung schreibt
 `lastUsed` nach `projects/default/docker/activity.json` (Grundlage für
 Idle-Stop). Mit `enabled: false` scheitern alle diese Wege mit Exit 12.
+
+### Wartung: Prune, Trim, Idle-Stop
+
+`vzctl docker default maintain` ist ein idempotenter Wartungsschritt (später
+periodisch vom Supervisor). Eine gestoppte, fehlende oder abgeschaltete VM wird
+neutral übersprungen und nie gestartet. Bei laufender VM, alles per Guest-Agent
+(kein SSH):
+
+1. **Prune**, wenn `prune.every` seit dem letzten Prune vergangen ist (oder
+   `--now`): gestoppte Container älter als `prune.stoppedContainersAfter`,
+   dangling Images, Build-Cache älter als `prune.buildCacheAfter`. Nie Volumes,
+   nie benutzte Images (kein `--volumes`, kein `-a`).
+2. **Trim** nach dem Prune (`trim: afterPrune`): `fstrim -av` im Gast gibt die
+   freien Blöcke an macOS zurück; gemessen wird der belegte Platz des Bundles.
+3. **Idle-Stop** (graceful), wenn keine Container laufen, die letzte Nutzung
+   länger als `idleStop` her ist und der Gast ruhig ist (CPU ≤ 10 %, load1 ≤ 0,5;
+   unbekannte Last zählt als beschäftigt).
+
+`--dry-run` zeigt nur den Plan. Das Ergebnis steht in
+`projects/default/docker/maintenance.json` (`lastPrune`, `lastTrim`, `lastRun`
+mit Aktionen, `keptBecause` und freigegebenen Bytes) und in `status`.
 
 ### Einstellungen der Default-Docker-VM
 

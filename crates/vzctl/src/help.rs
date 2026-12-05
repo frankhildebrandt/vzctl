@@ -388,6 +388,7 @@ vzctl docker — Docker via SSH context vzctl-{{project}} (not TCP 2375)
        [-e K=V]... [-p host:guest]... [-- <cmd>...]
   vzctl docker [--project P] [--] <docker-args...>
   vzctl docker default ensure|start|stop|status
+  vzctl docker default maintain [--now] [--dry-run]
   vzctl docker default config show|set <key> <value>|unset <key>|replace --stdin
 
 Structured verbs return a JSON envelope. Unknown args pass through to docker.
