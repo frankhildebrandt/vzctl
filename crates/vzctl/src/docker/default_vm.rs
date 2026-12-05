@@ -3,14 +3,25 @@
 //! The project name `default` is reserved for it: stacks cannot use it, and
 //! the VM attaches to the global default network, so its attachments carry no
 //! project.
+use crate::exit::{EXIT_INVALID_INPUT, EXIT_OPERATION};
+use crate::failure::Failure;
 use serde_json::Value;
+use settings::Settings;
+use std::path::Path;
 
+mod activity;
 pub(super) mod cli;
+mod host;
+mod lifecycle;
+mod lifecycle_cli;
 mod parse;
 mod settings;
+mod status;
 mod store;
 mod units;
 
+#[cfg(test)]
+mod lifecycle_tests;
 #[cfg(test)]
 mod tests;
 
@@ -45,4 +56,36 @@ pub(crate) fn foreign_vms(inventory: &Value) -> Vec<String> {
         .filter(|id| id.starts_with(&prefix) && *id != own)
         .map(str::to_string)
         .collect()
+}
+
+/// Brings the default Docker VM up before `vzctl docker` uses it (created,
+/// started and ready) and records the use for idle-stop.
+pub(crate) fn ensure_for_use(state_dir: &Path) -> Result<(), Failure> {
+    let settings = load_settings(state_dir)?;
+    let host = host::SupervisorHost::new(state_dir);
+    lifecycle::bring_up(&host, &settings, lifecycle::Missing::Create)?;
+    record_use(state_dir);
+    Ok(())
+}
+
+fn load_settings(state_dir: &Path) -> Result<Settings, Failure> {
+    match store::load(state_dir) {
+        Ok((settings, _)) => Ok(settings),
+        Err(store::StoreError::Invalid(issues)) => Err(Failure::new(
+            EXIT_INVALID_INPUT,
+            format!(
+                "invalid {}: {}",
+                store::path(state_dir).display(),
+                issues.join("; ")
+            ),
+        )),
+        Err(store::StoreError::Io(message)) => Err(Failure::new(EXIT_OPERATION, message)),
+    }
+}
+
+/// A failed write only costs idle-stop accuracy, so it warns instead of failing.
+fn record_use(state_dir: &Path) {
+    if let Err(error) = activity::touch(state_dir) {
+        eprintln!("warning: cannot record default Docker VM use: {error}");
+    }
 }

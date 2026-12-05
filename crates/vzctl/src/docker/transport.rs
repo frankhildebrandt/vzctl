@@ -58,6 +58,9 @@ fn select_vm(
     inventory: &Value,
 ) -> Result<String, String> {
     let candidates = docker_vms(project, state, requested, inventory)?;
+    if candidates.is_empty() {
+        return Err(not_running_message(project, state, requested));
+    }
     if candidates.len() != 1 {
         return Err(
             "Docker management requires exactly one selected Docker VM in this project".into(),
@@ -67,6 +70,36 @@ fn select_vm(
         return Err("selected Docker management VM is not running".into());
     }
     Ok(candidates[0].0.into())
+}
+
+/// `vm.list` only lists running VMs, so the bundles tell a stopped Docker VM
+/// from a missing one.
+fn not_running_message(project: &str, state: &Path, requested: Option<&str>) -> String {
+    let stopped = fs::read_dir(state.join("vms").join(project))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|key| requested.is_none_or(|wanted| wanted == key))
+        .map(|key| format!("{project}/{key}"))
+        .filter(|id| has_docker_role(&state.join("vms").join(id).join("vm.json")))
+        .collect::<Vec<_>>();
+    match stopped.as_slice() {
+        [] => format!("project {project} has no Docker VM"),
+        [id] => format!("Docker VM {id} is stopped; start it with `vzctl vm start {id}`"),
+        _ => format!(
+            "Docker VMs of project {project} are stopped: {}",
+            stopped.join(", ")
+        ),
+    }
+}
+
+fn has_docker_role(manifest: &Path) -> bool {
+    fs::read(manifest)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|manifest| manifest["roles"].as_array().cloned())
+        .is_some_and(|roles| roles.iter().any(|role| role == "docker"))
 }
 
 /// Docker-role VMs of `project` (optionally only `requested`) with their state.

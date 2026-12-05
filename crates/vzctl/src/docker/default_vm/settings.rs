@@ -67,7 +67,22 @@ pub(crate) struct Settings {
     pub(crate) trim: Trim,
 }
 
+/// Resources of the VM: what it is created with, or what it runs with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Size {
+    pub(crate) cpus: u32,
+    pub(crate) memory_mib: u64,
+    pub(crate) disk_gib: u64,
+}
+
 const HOUR: u64 = 3600;
+
+/// Size of a new VM whose sizes are `auto`, before autosizing learned any.
+const START: Size = Size {
+    cpus: 2,
+    memory_mib: 4096,
+    disk_gib: 60,
+};
 
 /// Hard limits for any configured size.
 pub(super) const CPU_LIMITS: Bounds<u32> = Bounds { min: 1, max: 64 };
@@ -107,6 +122,16 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Size of a new VM: fixed sizes as set, `auto` ones start at [`START`]
+    /// kept within the autosize bounds.
+    pub(crate) fn start_size(&self) -> Size {
+        Size {
+            cpus: pick(self.cpus, START.cpus, self.autosize.cpus),
+            memory_mib: pick(self.memory_mib, START.memory_mib, self.autosize.memory_mib),
+            disk_gib: pick(self.disk_gib, START.disk_gib, self.autosize.disk_gib),
+        }
+    }
+
     /// Canonical form, the same shape and spelling as the YAML file.
     pub(crate) fn to_json(&self) -> JsonValue {
         json!({
@@ -128,6 +153,13 @@ impl Settings {
             },
             "trim": self.trim.as_str(),
         })
+    }
+}
+
+fn pick<T: Ord + Copy>(sizing: Sizing<T>, start: T, bounds: Bounds<T>) -> T {
+    match sizing {
+        Sizing::Auto => start.clamp(bounds.min, bounds.max),
+        Sizing::Fixed(value) => value,
     }
 }
 

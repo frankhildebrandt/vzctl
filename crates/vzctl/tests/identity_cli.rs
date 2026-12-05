@@ -100,9 +100,9 @@ fn docker_json_errors_work_before_a_context_or_engine_exists() {
     let state = State::new();
     for (args, command, code) in [
         (vec!["docker", "ps", "--unknown"], "docker", 2),
-        // No --project and no stack here: the default Docker VM is asked,
-        // and the missing supervisor is an operation failure.
-        (vec!["docker", "ps"], "docker.ps", 24),
+        // No --project and no stack here: the default Docker VM is ensured
+        // first, which needs the (missing) supervisor.
+        (vec!["docker", "ps"], "docker.ps", 10),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_vzctl"))
             .args(args)

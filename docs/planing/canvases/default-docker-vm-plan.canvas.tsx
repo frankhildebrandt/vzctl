@@ -21,7 +21,7 @@ export default function DefaultDockerVMPlan() {
           <Pill tone="success">Entscheidungen bestätigt</Pill>
           <Pill>Branch t3/default-docker-vm</Pill>
           <Pill tone="info">Epic #274</Pill>
-          <Pill tone="success">D0–D2 fertig</Pill>
+          <Pill tone="success">D0–D3 fertig</Pill>
           <Pill>baut auf PR #273 auf</Pill>
         </Row>
       </Stack>
@@ -60,7 +60,7 @@ export default function DefaultDockerVMPlan() {
           ["D-B5", "Host-Settings nur für OIDC-Uplink (config/oidc-uplink.yaml, GET/PUT /v1/oidc/uplink)", "crates/vzctl/src/oidc.rs#L158", "config/default-docker.yaml + GET/PUT /v1/docker/default/config"],
           ["D-B6", "Agent-exec mit sudo NOPASSWD, max 600 s; vm.agent.stats liefert CPU/IO", "guest-agent/cmd/vzctl-agent/main.go#L65", "Prune/fstrim/Idle-Messung ohne neue Agent-Capability"],
           ["D-B7", "Disks: raw clonefile auf virtio-blk. D0 (#275): Discard wird angeboten, Ubuntu mountet / mit discard, fstrim.timer aktiv; 2 GiB löschen → Host bekommt 2046 MiB zurück", "daemon/Sources/VzHelper/VirtualMachineRuntime.swift#L389", "Trim klappt: fstrim nach Prune als Sicherheitsnetz, kein Plan B"],
-          ["D-B10", "Supervisor-RPC vm.list liefert nur laufende VMs; gestoppte Docker-VM → Meldung „exactly one … VM“ statt „gestoppt“", "crates/vzctl/src/docker/transport.rs#L56", "D3: Status aus Bundle (vms/default/docker) statt vm.list; klare Meldung"],
+          ["D-B10", "Supervisor-RPC vm.list liefert nur laufende VMs; gestoppte Docker-VM → Meldung „exactly one … VM“ statt „gestoppt“", "crates/vzctl/src/docker/transport.rs#L56", "Erledigt in D3: Zustand aus Bundle + vm.list; Stack-VM meldet „gestoppt, starte mit vzctl vm start …“"],
           ["D-B8", "vm.start blockiert nur ≤5 s (Helper-Claim); Agent-Ready separat", "daemon/Sources/VzSupervisor/SupervisorServer.swift#L59", "ensure wartet auf Agent + docker info"],
           ["D-B9", "App ContainerPage nur pro Projekt; gestoppt = nur Navigation, kein Start", "apps/vzctl-macos/Sources/VzctlMacApp/ContainerPage.swift#L32", "Host-Seite „Default-Docker“ mit Start/Stop/Aufräumen"],
         ]}
@@ -133,7 +133,7 @@ trim: afterPrune            # afterPrune | never`}</pre>
           { id: "d0", label: "#275 D0 · Spike TRIM: Online-Discard und fstrim geben Platz an den Host zurück (2 GiB → 2046 MiB); Empfehlung fstrim nach Prune", done: true },
           { id: "d1", label: "#276 D1 · Identität: Projekt „default“ reserviert (Rust + Swift), Transport für default/docker im Default-Netz, vzctl docker: --project → Stack im Ordner → default; doctor warnt vor fremden VMs unter default/", done: true },
           { id: "d2", label: "#277 D2 · Host-Settings: config/default-docker.yaml (nur gesetzte Schlüssel), Validierung je Schlüssel, atomisch unter Lock; vzctl docker default config show|set|unset|replace; REST GET/PUT /v1/docker/default/config", done: true },
-          { id: "d3", label: "#278 D3 · Lifecycle: vzctl docker default ensure|start|stop|status (anlegen, starten, auf Agent + docker info warten), last-used-Marker", done: false },
+          { id: "d3", label: "#278 D3 · Lifecycle: vzctl docker default ensure|start|stop|status, vzctl docker ohne Stack ruft ensure (frischer Host: angelegt + bereit in 17 s, Neustart 5 s), lastUsed in activity.json, enabled:false → Exit 12", done: true },
           { id: "d4", label: "#279 D4 · Wartung in Rust: vzctl docker default maintain [--now] [--dry-run]: Prune-Set, fstrim, Idle-Entscheidung, status.json mit freigegebenen Bytes", done: false },
           { id: "d5", label: "#280 D5 · Supervisor-Controller: Timer 60 s → maintain, Status-Event, REST /v1/docker/default (status, ensure, maintain, stop)", done: false },
           { id: "d6", label: "#282 D6 · App: Host-Seite „Default-Docker“ (Container-Liste, Status, Start/Stop, „Jetzt aufräumen“ mit Bestätigungs-Modal) + Settings-Abschnitt", done: false },
@@ -164,7 +164,7 @@ trim: afterPrune            # afterPrune | never`}</pre>
       </Callout>
 
       <Divider />
-      <Text tone="secondary">Issues: Epic #274, Slices #275–#283 (Sub-Issues). D0 #275, D1 #276 und D2 #277 fertig. Nächster Schritt: D3 #278 (Lifecycle inkl. D-B10).</Text>
+      <Text tone="secondary">Issues: Epic #274, Slices #275–#283 (Sub-Issues). D0 #275 bis D3 #278 fertig. Nächster Schritt: D4 #279 (Wartung: Prune, fstrim, Idle-Stop).</Text>
     </Stack>
   );
 }

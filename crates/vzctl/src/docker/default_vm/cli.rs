@@ -1,4 +1,5 @@
-//! `vzctl docker default config show|set|unset|replace`.
+//! `vzctl docker default …`: lifecycle verbs and `config show|set|unset|replace`.
+use super::lifecycle_cli::{self, Verb};
 use super::settings::Settings;
 use super::store::{self, StoreError};
 use crate::docker::cli::{docker_failure, print_envelope_or_human, OutputFormat};
@@ -8,7 +9,8 @@ use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: vzctl docker default config show|set <key> <value>|unset <key>|replace --stdin [--format human|json]";
+const USAGE: &str = "usage: vzctl docker default ensure|start|stop|status [--format human|json]\n\
+\x20      vzctl docker default config show|set <key> <value>|unset <key>|replace --stdin [--format human|json]";
 
 /// Runs `args` (everything after `docker default`).
 pub(in crate::docker) fn command(
@@ -17,6 +19,11 @@ pub(in crate::docker) fn command(
     state_dir: &Path,
 ) -> ExitCode {
     let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+    if let [word] = args.as_slice() {
+        if let Some(verb) = Verb::parse(word) {
+            return lifecycle_cli::command(verb, format, state_dir);
+        }
+    }
     let (verb, result) = match args.as_slice() {
         ["config", "show"] => ("show", store::load(state_dir)),
         ["config", "set", key, value] => ("set", store::set(state_dir, key, value).map(saved)),

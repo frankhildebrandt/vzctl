@@ -11,10 +11,10 @@ use std::time::Duration;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// A fresh state dir; removed when dropped.
-struct State(PathBuf);
+pub(super) struct State(pub(super) PathBuf);
 
 impl State {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = std::env::temp_dir().join(format!(
             "vzctl-default-docker-{}-{}",
             std::process::id(),

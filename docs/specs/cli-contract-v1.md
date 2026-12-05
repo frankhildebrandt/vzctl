@@ -838,6 +838,19 @@ liest und ändert die Host-Einstellungen der Default-Docker-VM
 (`auto`, `4`, `[2GiB, 12GiB]`). Exitcodes: `0`, `2` (Usage), `3` (ungültig;
 `summary.issues` je `key: Meldung`, Datei unverändert), `24` (IO).
 
+`docker default ensure|start|stop|status [--format json]` steuert die
+Default-Docker-VM; Kommandos `docker.default.{ensure,start,stop,status}`.
+`ensure` legt die VM bei Bedarf an, startet sie und wartet auf Guest-Agent und
+`docker info`; `start` tut dasselbe ohne Anlegen. Payload `{message, vmId, was,
+steps}` (`was`: `missing|stopped|starting|running`, `steps` aus
+`create|start|wait`). `stop` ist graceful und idempotent (`{message, vmId, was}`).
+`status` liefert `{vmId, state, enabled, image, resources: {configured, active},
+activity: {lastUsed, lastPrune, lastTrim}}`; `active` ist `null`, solange die VM
+fehlt. Fortschritt steht auf stderr. Strukturierte `docker`-Verben ohne Stack
+rufen vorher `ensure` auf und übernehmen dessen Exitcode. Exitcodes: `0`, `2`
+(Usage), `3` (ungültige Einstellungen), `10` (Supervisor), `12` (`enabled:
+false`), `24` (Lifecycle, Timeout, VM stoppt gerade, `start` ohne VM).
+
 ### `vzctl debug`
 
 `sources list`, `doctor`, `postgres query`, `mysql query` und

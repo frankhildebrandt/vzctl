@@ -58,59 +58,49 @@ pub(crate) fn vm_command(mut args: impl Iterator<Item = String>) -> ExitCode {
 
 pub(crate) fn vm_create_command(args: Vec<String>) -> ExitCode {
     let requested_format = requested_output_format(&args);
-    let mut options = match parse_vm_create_options(args.into_iter()) {
+    let options = match parse_vm_create_options(args.into_iter()) {
         Ok(options) => options,
         Err(failure) => {
             emit_vm_create_failure(requested_format, &failure);
             return ExitCode::from(failure.code);
         }
     };
-
-    let _mutation = match crate::vm::lock_bundle(&options.id) {
-        Ok(lock) => lock,
-        Err(failure) => {
-            emit_vm_create_failure(options.format, &failure);
-            return ExitCode::from(failure.code);
-        }
-    };
-    let socket_path = supervisor_socket_path();
-    let selection = match network::ensure_vm_network(
-        &socket_path,
-        &options.id,
-        options.requested_network.as_deref(),
-    ) {
-        Ok(selection) => selection,
-        Err(failure) => {
-            emit_vm_create_failure(options.format, &failure);
-            return ExitCode::from(failure.code);
-        }
-    };
-    options.network = Some(selection.clone());
-    // Prefer all DB attachments (attach_nets runs before create) so routers get
-    // every NIC; fall back to the ensure selection for single-homed VMs.
-    options.networks = match network::list_vm_attachments(&socket_path, &options.id) {
-        Ok(list) if !list.is_empty() => list,
-        Ok(_) => vec![selection.clone()],
-        Err(failure) => {
-            emit_vm_create_failure(options.format, &failure);
-            return ExitCode::from(failure.code);
-        }
-    };
-
-    match create_vm_bundle(&options, &NativeVmDiskBackend) {
+    let format = options.format;
+    match create_vm(options) {
         Ok(result) => {
-            match options.format {
+            match format {
                 OutputFormat::Human => print_vm_create_human(&result),
                 OutputFormat::Json => println!("{}", vm_create_json(&result)),
             }
             ExitCode::SUCCESS
         }
         Err(failure) => {
-            network::rollback_vm_network(&socket_path, &selection, &options.id);
-            emit_vm_create_failure(options.format, &failure);
+            emit_vm_create_failure(format, &failure);
             ExitCode::from(failure.code)
         }
     }
+}
+
+/// Locks the bundle, attaches the VM to its networks and writes the bundle;
+/// the network attachment is rolled back when the bundle cannot be created.
+pub(crate) fn create_vm(mut options: VmCreateOptions) -> Result<VmCreateResult, Failure> {
+    let _mutation = crate::vm::lock_bundle(&options.id)?;
+    let socket_path = supervisor_socket_path();
+    let selection = network::ensure_vm_network(
+        &socket_path,
+        &options.id,
+        options.requested_network.as_deref(),
+    )?;
+    options.network = Some(selection.clone());
+    // Prefer all DB attachments (attach_nets runs before create) so routers get
+    // every NIC; fall back to the ensure selection for single-homed VMs.
+    options.networks = match network::list_vm_attachments(&socket_path, &options.id)? {
+        list if !list.is_empty() => list,
+        _ => vec![selection.clone()],
+    };
+    create_vm_bundle(&options, &NativeVmDiskBackend).inspect_err(|_| {
+        network::rollback_vm_network(&socket_path, &selection, &options.id);
+    })
 }
 
 fn set_root_password(slot: &mut Option<String>, value: String) -> Result<(), Failure> {

@@ -332,6 +332,16 @@ pub(crate) fn command(args: impl Iterator<Item = String>, state_dir: &Path) -> E
 
     let cwd = std::env::current_dir().unwrap_or_default();
     let project = project::resolve(parsed.project.clone(), &cwd);
+    if default_vm::is_default_project(&project) {
+        if let Err(failure) = default_vm::ensure_for_use(state_dir) {
+            return docker_failure(
+                error_format,
+                command_name.unwrap_or("docker"),
+                failure.code,
+                failure.message,
+            );
+        }
+    }
 
     let context = match ensure_context(&project, state_dir, None) {
         Ok(name) => name,

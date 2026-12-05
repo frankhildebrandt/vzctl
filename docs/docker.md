@@ -162,6 +162,27 @@ Default-Docker-VM `default/docker` im globalen Default-Netz. Der Projektname
 `default` ist dafür reserviert; `vzctl validate` lehnt ihn ab und `vzctl doctor`
 warnt vor anderen VMs unter `default/`.
 
+### Lifecycle der Default-Docker-VM
+
+`vzctl docker …` ohne Stack bringt die Default-VM vorher selbst hoch: fehlt sie,
+wird sie aus den Einstellungen angelegt (bei `auto` mit 2 vCPU, 4 GiB, 60G,
+innerhalb der `autosize`-Grenzen), dann gestartet. Der Befehl wartet, bis
+Guest-Agent und `docker info` antworten. Läuft die VM schon, kostet das nur
+eine Supervisor-Abfrage. Fortschritt steht auf stderr.
+
+```bash
+vzctl docker default ensure   # anlegen falls nötig, starten, warten
+vzctl docker default start    # nur starten (fehlt sie: Fehler)
+vzctl docker default stop     # graceful; fehlt oder gestoppt: ok
+vzctl docker default status   # Zustand, Größen, letzte Nutzung/Prune/Trim
+```
+
+Gestoppt ist ein normaler Zustand: `status` meldet ihn neutral, gestartet wird
+nur über `ensure`/`start` oder einen `vzctl docker`-Aufruf. Ein direktes
+`docker --context vzctl-default` startet die VM nicht. Jede Nutzung schreibt
+`lastUsed` nach `projects/default/docker/activity.json` (Grundlage für
+Idle-Stop). Mit `enabled: false` scheitern alle diese Wege mit Exit 12.
+
 ### Einstellungen der Default-Docker-VM
 
 Host-Setting unter `~/Library/Application Support/vzctl/config/default-docker.yaml`
