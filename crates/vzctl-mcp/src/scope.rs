@@ -67,13 +67,18 @@ mod tests {
             ("vm_list", Scope::Read),
             ("services_status", Scope::Read),
             ("job_status", Scope::Read),
+            ("docker_ps", Scope::Read),
             ("vm_start", Scope::Control),
             ("stack_apply", Scope::Control),
+            ("stack_container_add", Scope::Control),
+            ("stack_compose_add", Scope::Control),
             ("vm_exec", Scope::Control),
             ("services_start", Scope::Admin),
             ("services_restart", Scope::Admin),
             ("vm_delete", Scope::Admin),
             ("stack_purge", Scope::Admin),
+            ("stack_container_remove", Scope::Admin),
+            ("stack_compose_remove", Scope::Admin),
             ("vzctl_run", Scope::Admin),
         ] {
             assert_eq!(scope_of(name), scope, "{name}");

@@ -5,7 +5,7 @@ import {
 
 /**
  * Implementation plan: Dockerfile builds and extended Compose support for
- * stacks (hypernetwork config, CLI, native app, later MCP).
+ * stacks through the config, CLI, native app and MCP.
  */
 export default function DockerBuildComposePlan() {
   return (
@@ -13,14 +13,14 @@ export default function DockerBuildComposePlan() {
       <Stack gap={8}>
         <H1>Docker ausbauen · Dockerfile-Builds & Compose im Stack</H1>
         <Text tone="secondary">
-          Container aus Dockerfiles und Compose-Umgebungen über hypernetwork.config.yaml,
-          CLI und App verwalten. MCP folgt, sobald der Thread „Systemdienste über MCP“ gelandet ist.
+          Dockerfile-Builds und Compose-Umgebungen lassen sich über die Stack-Konfiguration,
+          die CLI, die native App und vier MCP-Tools verwalten.
         </Text>
         <Row gap={8}>
-          <Pill>Branch t3/dockerfile-compose-stack-integration</Pill>
+          <Pill>Docker-Integration in PR #273</Pill>
           <Pill tone="info">Stand 2026-12-05</Pill>
           <Pill tone="info">Epic #257</Pill>
-          <Pill tone="success">S0–S6 fertig</Pill>
+          <Pill tone="success">S0–S7 umgesetzt</Pill>
         </Row>
       </Stack>
 
@@ -116,15 +116,15 @@ export default function DockerBuildComposePlan() {
 
       <H2>Slices</H2>
       <TodoList
-        items={[
-          { id: "s0", label: "#258 S0 · docker.rs aufteilen: docker/{exec,context,cloud_init,containers,compose,dns,doctor}.rs + cli/tests.rs — kein Verhaltenswechsel; 25/25 Docker-Tests, Clippy sauber", done: true },
-          { id: "s1", label: "#259 S1 · Schema + Validierung: build, Compose-Langform (profiles/envFiles/build), image XOR build, eindeutige Compose-Projekte; Compose-Flags schon im Apply; Swift-Parität → S5", done: true },
-          { id: "s2", label: "#260 S2 · Reconciler: docker_container/compose_project, Legacy-State-Migration, docker build + Recreate nach Image-ID, Entfernen über Plan-Deletes (nicht breaking); Live-Abnahme offen (Docker-VMs gestoppt)", done: true },
-          { id: "s3", label: "#261 S3 · CLI: stack container add|remove (--image | --build …), stack compose add|remove (Kurz-/Langform automatisch); validiert, atomisch, Kommentare bleiben; Help, Skill, cli-contract; 5 CLI-Tests + Fehler-Contract", done: true },
-          { id: "s4", label: "#262 S4 · Herkunft: docker ps/REST liefern source (stack|compose|manual), composeProject, service, builtFrom; Spalte SOURCE; Swift-Modell ContainerSource (unbekannt → manual) + Wire-Test", done: true },
-          { id: "s5", label: "#263 S5 · App: Swift-Modell + Validierung (TopologyWorkloads*), Docker-Abschnitte im VM-Inspector mit Sheets (Image|Dockerfile, Compose-Optionen, Dateiauswahl relativ zum Stack), Entfernen per Bestätigungs-Modal, ContainerPage nach Herkunft gruppiert; YAML aus der App besteht vzctl validate; Apply-Abnahme offen", done: true },
-          { id: "s6", label: "#264 S6 · Doku + Beispiel: docker.md (Dockerfile-Builds, .dockerignore, arm64), hypernetwork-v1, Starlight-Guide (Builds, CLI/App), skill/yaml.md; examples/edge-dmz mit hello (Dockerfile) + whoami (Compose-Langform), edge-dmz-Test prüft docker_container/compose_project im Plan; validate + Docs-Build grün", done: true },
-          { id: "s7", label: "#265 S7 · MCP (nach Thread „Systemdienste über MCP“): stack_container_*, stack_compose_*, docker_ps mit source; Skill ergänzen", done: false },
+        todos={[
+          { id: "s0", content: "#258 S0 · docker.rs aufteilen: docker/{exec,context,cloud_init,containers,compose,dns,doctor}.rs + cli/tests.rs — kein Verhaltenswechsel; 25/25 Docker-Tests, Clippy sauber", status: "completed" },
+          { id: "s1", content: "#259 S1 · Schema + Validierung: build, Compose-Langform (profiles/envFiles/build), image XOR build, eindeutige Compose-Projekte; Compose-Flags schon im Apply; Swift-Parität → S5", status: "completed" },
+          { id: "s2", content: "#260 S2 · Reconciler: docker_container/compose_project, Legacy-State-Migration, docker build + Recreate nach Image-ID, Entfernen über Plan-Deletes (nicht breaking); Live-Abnahme offen (Docker-VMs gestoppt)", status: "completed" },
+          { id: "s3", content: "#261 S3 · CLI: stack container add|remove (--image | --build …), stack compose add|remove (Kurz-/Langform automatisch); validiert, atomisch, Kommentare bleiben; Help, Skill, cli-contract; 5 CLI-Tests + Fehler-Contract", status: "completed" },
+          { id: "s4", content: "#262 S4 · Herkunft: docker ps/REST liefern source (stack|compose|manual), composeProject, service, builtFrom; Spalte SOURCE; Swift-Modell ContainerSource (unbekannt → manual) + Wire-Test", status: "completed" },
+          { id: "s5", content: "#263 S5 · App: Swift-Modell + Validierung (TopologyWorkloads*), Docker-Abschnitte im VM-Inspector mit Sheets (Image|Dockerfile, Compose-Optionen, Dateiauswahl relativ zum Stack), Entfernen per Bestätigungs-Modal, ContainerPage nach Herkunft gruppiert; YAML aus der App besteht vzctl validate; Apply-Abnahme offen", status: "completed" },
+          { id: "s6", content: "#264 S6 · Doku + Beispiel: docker.md (Dockerfile-Builds, .dockerignore, arm64), hypernetwork-v1, Starlight-Guide (Builds, CLI/App), skill/yaml.md; examples/edge-dmz mit hello (Dockerfile) + whoami (Compose-Langform), edge-dmz-Test prüft docker_container/compose_project im Plan; validate + Docs-Build grün", status: "completed" },
+          { id: "s7", content: "#265 S7 · MCP kann Container und Compose-Dateien in der Stack-Konfiguration hinzufügen und entfernen. Der Stdio-Test prüft die gespeicherte YAML und die Herkunft in docker_ps. Der Skill vzctl-stacks enthält Beispiele.", status: "completed" },
         ]}
       />
 
@@ -134,7 +134,7 @@ export default function DockerBuildComposePlan() {
           <pre style={{ margin: 0, fontSize: 12 }}>{`vzctl stack container add docker api --build ./api [--dockerfile F] [--build-arg K=V] [--target T] -p 8080:8080 -e K=V
 vzctl stack container add docker redis --image redis:7-alpine
 vzctl stack container remove docker api
-vzctl stack compose add docker apps/api/compose.yaml [--profile dev] [--env-file .env] [--build auto|never]
+vzctl stack compose add docker apps/api/compose.yaml [--profile dev] [--env-file .env] [--build missing|always|never]
 vzctl stack compose remove docker apps/api/compose.yaml
 # danach wie gewohnt: vzctl plan | vzctl apply`}</pre>
         </CardBody>
@@ -150,6 +150,7 @@ vzctl stack compose remove docker apps/api/compose.yaml
           ["Compose-Eintrag entfernt → apply", "compose down für genau dieses Projekt"],
           ["Docker-VM gestoppt", "Plan zeigt Container-Schritte neutral; kein Auto-Start"],
           ["App: Container hinzufügen", "hypernetwork.config.yaml geändert, vzctl validate grün, Apply aus der App"],
+          ["MCP-Aufruf über stdio", "Dockerfile, Image und Compose werden über die echte CLI eingetragen und entfernt. Bei einem Validierungsfehler bleibt die Datei bytegleich."],
           ["Builds", "cargo + swift ohne Warnings"],
         ]}
       />
@@ -161,7 +162,7 @@ vzctl stack compose remove docker apps/api/compose.yaml
       </Callout>
 
       <Divider />
-      <Text tone="secondary">Issues: Epic #257, Slices #258–#265 (Sub-Issues). Nächster Schritt: S7 #265 (nach MCP-Thread). Offen: Live-Abnahme S2/S4/S5 (Apply) auf einer laufenden Docker-VM.</Text>
+      <Text tone="secondary">S0–S6 aus PR #273 sind auf main. S7 gehört zu #265. Die manuelle Apply-Abnahme auf iq-store steht noch aus.</Text>
     </Stack>
   );
 }

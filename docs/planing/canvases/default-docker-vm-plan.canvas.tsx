@@ -19,10 +19,9 @@ export default function DefaultDockerVMPlan() {
         <Row gap={8}>
           <Pill tone="info">Stand 2026-12-05</Pill>
           <Pill tone="success">Entscheidungen bestätigt</Pill>
-          <Pill>Branch t3/default-docker-vm</Pill>
+          <Pill>PR #284 auf main</Pill>
           <Pill tone="info">Epic #274</Pill>
           <Pill tone="success">D0–D8 fertig</Pill>
-          <Pill>baut auf PR #273 auf</Pill>
         </Row>
       </Stack>
 
@@ -129,16 +128,16 @@ trim: afterPrune            # afterPrune | never`}</pre>
 
       <H2>Slices</H2>
       <TodoList
-        items={[
-          { id: "d0", label: "#275 D0 · Spike TRIM: Online-Discard und fstrim geben Platz an den Host zurück (2 GiB → 2046 MiB); Empfehlung fstrim nach Prune", done: true },
-          { id: "d1", label: "#276 D1 · Identität: Projekt „default“ reserviert (Rust + Swift), Transport für default/docker im Default-Netz, vzctl docker: --project → Stack im Ordner → default; doctor warnt vor fremden VMs unter default/", done: true },
-          { id: "d2", label: "#277 D2 · Host-Settings: config/default-docker.yaml (nur gesetzte Schlüssel), Validierung je Schlüssel, atomisch unter Lock; vzctl docker default config show|set|unset|replace; REST GET/PUT /v1/docker/default/config", done: true },
-          { id: "d3", label: "#278 D3 · Lifecycle: vzctl docker default ensure|start|stop|status, vzctl docker ohne Stack ruft ensure (frischer Host: angelegt + bereit in 17 s, Neustart 5 s), lastUsed in activity.json, enabled:false → Exit 12", done: true },
-          { id: "d4", label: "#279 D4 · Wartung: vzctl docker default maintain [--now] [--dry-run] per Agent-exec: Prune (nie Volumes/-a), fstrim, Idle-Stop (keine Container, lastUsed > idleStop, CPU ruhig); maintenance.json. Live: 1,57 GB Docker / 2,54 GB Host frei, Idle-Stop in 1 s", done: true },
-          { id: "d5", label: "#280 D5 · Supervisor-Controller: DefaultDockerController (60 s, ein Lauf, disabled → Pause bis Settings-Änderung), default-docker-status.json, Event docker.default.status.changed; REST GET /v1/docker/default + POST ensure|maintain|stop als Jobs (einer gleichzeitig). Live-Lauf nach make install offen", done: true },
-          { id: "d6", label: "#282 D6 · App: Host-Seite „Default-Docker“ (Container-Liste, Status, Start/Stop, „Jetzt aufräumen“ mit Bestätigungs-Modal) + Settings-Abschnitt", done: true },
-          { id: "d8", label: "#281 D8 · Autosizing: maintain sammelt Tagesspitzen (7 Tage, sizing.json), p95 × 1,25 in Grenzen, OOM-Tag zählt als voller RAM + Stufe, Disk >75 % → +25 % (growpart verifiziert); resize vor dem nächsten Start. Live: OOM → 4→5 GiB, Disk 60→70G", done: true },
-          { id: "d7", label: "#283 D7 · Doku (docker.md, Starlight, Skill, cli-contract, supervisor-rest); MCP später mit dem MCP-Thread", done: true },
+        todos={[
+          { id: "d0", content: "#275 D0 · Spike TRIM: Online-Discard und fstrim geben Platz an den Host zurück (2 GiB → 2046 MiB); Empfehlung fstrim nach Prune", status: "completed" },
+          { id: "d1", content: "#276 D1 · Identität: Projekt „default“ reserviert (Rust + Swift), Transport für default/docker im Default-Netz, vzctl docker: --project → Stack im Ordner → default; doctor warnt vor fremden VMs unter default/", status: "completed" },
+          { id: "d2", content: "#277 D2 · Host-Settings: config/default-docker.yaml (nur gesetzte Schlüssel), Validierung je Schlüssel, atomisch unter Lock; vzctl docker default config show|set|unset|replace; REST GET/PUT /v1/docker/default/config", status: "completed" },
+          { id: "d3", content: "#278 D3 · Lifecycle: vzctl docker default ensure|start|stop|status, vzctl docker ohne Stack ruft ensure (frischer Host: angelegt + bereit in 17 s, Neustart 5 s), lastUsed in activity.json, enabled:false → Exit 12", status: "completed" },
+          { id: "d4", content: "#279 D4 · Wartung: vzctl docker default maintain [--now] [--dry-run] per Agent-exec: Prune (nie Volumes/-a), fstrim, Idle-Stop (keine Container, lastUsed > idleStop, CPU ruhig); maintenance.json. Live: 1,57 GB Docker / 2,54 GB Host frei, Idle-Stop in 1 s", status: "completed" },
+          { id: "d5", content: "#280 D5 · Supervisor-Controller: DefaultDockerController (60 s, ein Lauf, disabled → Pause bis Settings-Änderung), default-docker-status.json, Event docker.default.status.changed; REST GET /v1/docker/default + POST ensure|maintain|stop als Jobs (einer gleichzeitig). Live-Lauf nach make install offen", status: "completed" },
+          { id: "d6", content: "#282 D6 · App: Host-Seite „Default-Docker“ (Container-Liste, Status, Start/Stop, „Jetzt aufräumen“ mit Bestätigungs-Modal) + Settings-Abschnitt", status: "completed" },
+          { id: "d8", content: "#281 D8 · Autosizing: maintain sammelt Tagesspitzen (7 Tage, sizing.json), p95 × 1,25 in Grenzen, OOM-Tag zählt als voller RAM + Stufe, Disk >75 % → +25 % (growpart verifiziert); resize vor dem nächsten Start. Live: OOM → 4→5 GiB, Disk 60→70G", status: "completed" },
+          { id: "d7", content: "#283 D7 · Doku (docker.md, Starlight, Skill, cli-contract, supervisor-rest); MCP später mit dem MCP-Thread", status: "completed" },
         ]}
       />
 
@@ -164,7 +163,7 @@ trim: afterPrune            # afterPrune | never`}</pre>
       </Callout>
 
       <Divider />
-      <Text tone="secondary">Issues: Epic #274, Slices #275–#283 (Sub-Issues). Alle Slices D0 #275 bis D8 #281 fertig. PR #284 (gestapelt auf #273). Offen: Klick-Test der App-Seite, Merge nach #273; MCP folgt mit #265.</Text>
+      <Text tone="secondary">Epic #274 ist mit PR #284 abgeschlossen. Die Container der Default-VM sind über docker_ps mit dem Projekt default lesbar. Die vier Werkzeuge aus #265 bearbeiten Docker-Einträge in Stacks. Der Klick-Test der App-Seite steht noch aus.</Text>
     </Stack>
   );
 }
