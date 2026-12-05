@@ -235,6 +235,21 @@ destruktive Aktionen gesperrt.
 | `POST` | `…/start\|stop\|restart` | Lifecycle |
 | `POST` | `/v1/projects/{project}/containers` | Run with required `image`, optional `name`, and string arrays `env`, `ports`, `cmd`. Each command element is a separate guest argument. |
 
+`GET /v1/projects/{project}/containers` liefert das Envelope von
+`vzctl docker ps --all --format json`; jede Zeile in `summary.containers` trägt
+zusätzlich ihre Herkunft (aus den Container-Labels):
+
+| Feld | Wann | Bedeutung |
+|---|---|---|
+| `source` | immer | `stack` (`vzctl.dev/managed=true`, aus `vms.*.containers`), `compose` (`com.docker.compose.project` gesetzt) oder `manual` |
+| `composeProject` | `compose` | Compose-Projektname; für Stack-Compose-Dateien `{vm}-{Dateiname ohne Endung}` |
+| `service` | `compose` | Compose-Service |
+| `builtFrom` | `stack` mit `build` | Build-Kontext relativ zur Config (`vzctl.dev/build-context`) |
+
+Die Felder sind additiv: Clients ignorieren unbekannte `source`-Werte bzw.
+behandeln sie wie `manual`. Container, die vor diesem Feld ohne Build-Label
+gestartet wurden, bekommen `builtFrom` erst beim nächsten Recreate.
+
 ### Host / Doctor / MCP / Certs / DNS / OIDC
 
 | Method | Path | Beschreibung |

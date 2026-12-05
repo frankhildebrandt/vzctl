@@ -1,5 +1,6 @@
 // Apply orchestration; domain operations live in the modules below.
 mod adopt;
+mod containers;
 mod deadline;
 mod guest;
 mod inputs;
@@ -9,8 +10,10 @@ mod network;
 mod plan;
 mod services;
 mod vm;
+mod workloads;
 
 use adopt::*;
+use containers::*;
 use guest::*;
 use inputs::*;
 use io::*;
@@ -19,6 +22,7 @@ use network::*;
 use plan::*;
 use services::*;
 use vm::*;
+use workloads::*;
 
 use crate::config::{self, Environment, VmConfig};
 use crate::exit::{
@@ -555,7 +559,9 @@ fn execute_step(
         "ensure_ca_rollout" => ensure_ca_rollout(environment, socket_path),
         "ensure_oidc_inject" => ensure_oidc_inject(environment, socket_path),
         "ensure_docker_context" => ensure_docker_context(environment),
-        "ensure_containers" => ensure_containers(environment, &options.config, socket_path),
+        "ensure_containers" => {
+            ensure_containers(environment, plan, &options.config, socket_path, progress)
+        }
         "ensure_service_claims" => {
             ensure_service_claims(environment, &options.config, socket_path, progress)
         }

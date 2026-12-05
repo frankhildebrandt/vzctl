@@ -40,7 +40,7 @@ vzctl apply -C ./my-lab
 ```
 
 `vzctl stack` mutiert nur `hypernetwork.config.yaml` (kein `.vzctl/diagram.json`).
-Details: [CLI Contract v1](cli-contract-v1.md#vzctl-stack-initvmnetvolumemount).
+Details: [CLI Contract v1](cli-contract-v1.md#vzctl-stack-initvmnetvolumemountcontainercompose).
 
 ## Pflichtstruktur
 
@@ -146,8 +146,11 @@ vms:
   docker:
     roles: [docker]
     composeFiles:
-      - compose.yaml              # relativ zur Config; mehrere erlaubt
-      - apps/api/compose.yaml
+      - compose.yaml              # Kurzform: Pfad relativ zur Config
+      - file: apps/api/compose.yaml   # Langform
+        profiles: [dev]           # --profile
+        envFiles: [apps/api/.env] # --env-file, relativ zur Config
+        build: always             # missing (Default) | always (--build) | never (--no-build)
     containers:
       redis:
         image: redis:7-alpine
@@ -156,11 +159,32 @@ vms:
         volumes: ["./data/redis:/data"]
         restart: unless-stopped
         command: ["redis-server", "--appendonly", "yes"]
+      api:
+        build:                    # statt image: Image aus Dockerfile
+          context: apps/api       # relativ zur Config
+          dockerfile: Dockerfile  # relativ zu context (Default Dockerfile)
+          args: { NODE_ENV: dev } # --build-arg
+          target: runtime         # Multi-Stage-Target
+        ports: ["8080:8080"]
 ```
 
-- `composeFiles`: Apply ruft pro File `docker compose -f … -p {vm}-{stem} up -d`
-- `containers`: Ensure-only (Label `vzctl.dev/managed`); fehlende/geänderte recreaten,
-  manuell gestartete Container bleiben unberührt (kein Prune)
+- `composeFiles`: Apply ruft pro Eintrag
+  `docker compose -f … -p {vm}-{stem} [--env-file …] [--profile …] up -d [--build|--no-build]`.
+  Kurz- und Langform sind mischbar; der Projektname `{vm}-{stem}` muss pro VM
+  eindeutig sein.
+- `containers`: Label `vzctl.dev/managed`; fehlende/geänderte recreaten,
+  aus der Config entfernte löschen (`docker rm -f`). Manuell gestartete Container
+  bleiben unberührt.
+- Plan/Diff führen Container als `docker_container` `{vm}/{name}` und Compose-Einträge
+  als `compose_project` `{vm}/{project}`. Änderungen daran berühren die VM nicht und
+  sind nicht breaking; entfernte Compose-Einträge enden mit `compose down` (Volumes
+  bleiben).
+- `containers.*.build`: Das Image heißt `vzctl.local/{vm}/{container}:latest`
+  und wird über den Docker-Context gebaut (Build-Kontext geht per SSH an die
+  Docker-VM, Plattform `linux/arm64`). Jedes Apply baut; der BuildKit-Cache
+  hält unveränderte Builds billig, und nur eine neue Image-ID recreatet den
+  Container. Eine `.dockerignore` im Kontext begrenzt den Upload;
+  Basis-Images müssen `linux/arm64` anbieten.
 - Volume-Hostpfade relativ zur Config (gleicher Abs-Pfad im Guest via Project-Mount)
 
 Host-Port-Forwards:
@@ -301,8 +325,10 @@ read-only Debug-Queries via Via-VM — siehe [debug-sources-v1.md](debug-sources
 - `composeFiles` / `containers` nur auf VMs mit `roles` inkl. `docker`.
   Compose-Pfade müssen relativ zur Config existieren. DNS-sichtbare VM-, Netz-
   und Container-Namen sind kleingeschriebene DNS-Labels (1–63 Zeichen,
-  `[a-z0-9-]`, alphanumerischer Anfang/Ende) und niemals `svc`; `image` ist
-  Pflicht. Compose-/Container-VMs müssen an genau dem deklarierten
+  `[a-z0-9-]`, alphanumerischer Anfang/Ende) und niemals `svc`. Jeder Container
+  setzt genau eins von `image` oder `build`; `build.context` besteht dieselbe
+  Host-Pfad-Prüfung wie `spec.volumes` und enthält das Dockerfile. Env-Files
+  müssen existieren, Profile folgen `[a-zA-Z0-9][a-zA-Z0-9_.-]*`. Compose-/Container-VMs müssen an genau dem deklarierten
   `backend: docker` hängen, dessen Name im Container-FQDN verwendet wird.
 
 DNS verwendet `spec.project` als Stack-Label:

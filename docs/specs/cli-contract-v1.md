@@ -219,7 +219,7 @@ Ein Helper mit `state=failed` beendet `await_agents` sofort; dessen
 `last_error` wird auf eine Zeile und 160 Zeichen begrenzt sowie um mögliche
 Secrets bereinigt ausgegeben.
 
-### `vzctl stack init|vm|net|volume|mount`
+### `vzctl stack init|vm|net|volume|mount|container|compose`
 
 ```bash
 vzctl stack init [DIR] --name <project> [--cidr CIDR] [--force] [-C path] [--format human|json]
@@ -233,6 +233,12 @@ vzctl stack volume add <name> <path> [-C path] [--format human|json]
 vzctl stack volume remove <name> [-C path] [--format human|json]
 vzctl stack mount add <vm> --source <volume> --target <path> [--read-only] [-C path] [--format human|json]
 vzctl stack mount remove <vm> --target <path> [-C path] [--format human|json]
+vzctl stack container add <vm> <name> (--image IMG | --build CTX [--dockerfile F] [--build-arg K=V]… [--target T])
+  [-p SPEC]… [-e K=V]… [-v SPEC]… [--restart POLICY] [-C path] [--format human|json]
+vzctl stack container remove <vm> <name> [-C path] [--format human|json]
+vzctl stack compose add <vm> <file> [--profile P]… [--env-file F]… [--build missing|always|never]
+  [-C path] [--format human|json]
+vzctl stack compose remove <vm> <file> [-C path] [--format human|json]
 ```
 
 `stack init` schreibt nur `hypernetwork.config.yaml` (UI-Scaffold-Parität, kein
@@ -253,10 +259,23 @@ Repo (`.gitignore`-Eintrag `.hypernetwork.config.yaml.lock`). `stack vm add` ver
 Volume-Pfade müssen existierende Verzeichnisse sein (relativ zur Config oder
 absolut).
 
+`stack container|compose` ändern `vms.<vm>.containers` bzw.
+`vms.<vm>.composeFiles` einer VM mit `roles: [docker]`. `container add` braucht
+genau eine Quelle (`--image` oder `--build`); `--dockerfile`, `--target` und
+`--build-arg` nur mit `--build`. Build-Kontext, Dockerfile, Compose- und
+Env-Dateien müssen existieren (relativ zur Config). `compose add` schreibt die
+Kurzform (nur Pfad), solange keine Option gesetzt ist, sonst die Langform
+(`file`, `profiles`, `envFiles`, `build`); dieselbe Datei zweimal ist ein
+Fehler. Container und Compose-Projekte laufen erst mit `vzctl apply` an bzw.
+werden dort entfernt.
+
 JSON-Payloads: `stack.init` → `path`, `name`, `project`; `stack.vm.add` →
 `path`, `vm`, `ip`; Remove-Commands → `path` plus entfernter Key (`vm`,
 `network`, `volume`); Mount-Commands → `path`, `vm`, `source`, `target`,
-optional `readOnly`. Exitcodes: `0`, `2`, `3`.
+optional `readOnly`; `stack.container.add` → `path`, `vm`, `container`, `spec`;
+`stack.container.remove` → `path`, `vm`, `container`; `stack.compose.add` →
+`path`, `vm`, `composeFile` (String oder Objekt); `stack.compose.remove` →
+`path`, `vm`, `composeFile`. Exitcodes: `0`, `2`, `3`.
 
 ### `vzctl stack status|watch`
 
@@ -683,7 +702,11 @@ vzctl port list [--project <name>] [--stack <name>] [--format human|json]
 Strukturierte Verben (`ps`, `inspect`, `start`, `stop`, `restart`, `run`) liefern
 bei `--format json` ein CLI-v1-Envelope (`command`: `docker.*`, Container-Liste
 unter `summary.containers`, Inspect unter `summary.inspect`, Run unter
-`summary.container_id`). `run` startet immer detached (`-d`).
+`summary.container_id`). `run` startet immer detached (`-d`). Jede
+`ps`-Zeile trägt `source` (`stack` | `compose` | `manual`) und je nach Herkunft
+`composeProject`, `service` oder `builtFrom`; die menschliche Ausgabe zeigt das
+als Spalte `SOURCE` (`compose:{project}`). Details:
+[Supervisor REST v1](supervisor-rest-v1.md#docker).
 
 Passthrough (`--` oder unbekannte Args) bleibt: lokales `docker`-Binary mit Context
 `vzctl-{project}` (SSH). Exitcode folgt dem docker-Prozess; Setup-Fehler vor

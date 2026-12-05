@@ -28,7 +28,8 @@ Data-Disk unter `/var/lib/docker` und legt Apt-Caches dorthin. User `vzctl`
    `Include` auf die vzctl-`ssh_config` (Docker Desktop ignoriert oft
    `DOCKER_SSH_COMMAND`). Bei VM-Recreate werden stale Host-Keys entfernt.
 5. Apply-Step `ensure_containers` (danach): pro Docker-VM `composeFiles` via
-   `docker compose up -d` und deklarative `containers` ensure-only
+   `docker compose up -d` und deklarative `containers`; vorher entfernt Apply,
+   was der Plan als `delete` führt
    (Labels `vzctl.dev/managed`, `vzctl.dev/vm`, `vzctl.dev/hash`).
 6. Danach veröffentlicht vzctl laufende, stack-eigene Container als
    `{container}.{docker-net}.{project}.vz.test` (A, Wildcard-A und PTR).
@@ -44,8 +45,11 @@ vms:
   docker:
     roles: [docker]
     composeFiles:
-      - compose.yaml
-      - apps/api/compose.yaml
+      - compose.yaml                  # Kurzform
+      - file: apps/api/compose.yaml   # Langform
+        profiles: [dev]
+        envFiles: [apps/api/.env]
+        build: always                 # missing (Default) | always | never
     containers:
       redis:
         image: redis:7-alpine
@@ -53,11 +57,18 @@ vms:
         env: { REDIS_PASSWORD: dev }
         volumes: ["./data/redis:/data"]
         restart: unless-stopped
+      api:
+        build:                        # statt image
+          context: apps/api
+          target: runtime
+          args: { NODE_ENV: dev }
 ```
 
 - Mehrere Compose-Files sind erlaubt (je eigenes Compose-Projekt `{vm}-{stem}`).
-- Ensure-only: fehlende/geänderte managed Container anlegen/recreaten; manuell
-  gestartete Container bleiben. Kein Prune.
+- Fehlende/geänderte managed Container anlegen/recreaten, aus der Config entfernte
+  löschen; Compose-Einträge, die wegfallen, enden mit `compose down` (ohne `-v`).
+  Manuell gestartete Container bleiben. Container-Änderungen berühren die
+  Docker-VM nicht.
 - DNS berücksichtigt nur laufende deklarative Container und Container aus den
   konfigurierten Compose-Projekten. Manuelle Container werden nicht als Teil
   des Stacks veröffentlicht. Namen müssen kleingeschriebene DNS-Labels sein;
@@ -67,6 +78,29 @@ vms:
   deklarierten `backend: docker`-CIDR; die Compose-interne Verbindung bleibt
   erhalten.
 - Bind-Mounts nutzen den Project-Mount (Host-Pfad = Guest-Pfad).
+
+### Dockerfile-Builds
+
+- `docker build` läuft auf dem Host gegen den Context `vzctl-{project}`; der
+  Build-Kontext geht bei **jedem** Apply per SSH an die Docker-VM. Eine
+  `.dockerignore` im Kontext hält den Upload klein.
+- Image-Tag `vzctl.local/{vm}/{container}:latest`. BuildKit cached Layer;
+  recreatet wird nur, wenn sich die Image-ID ändert.
+- Die Docker-VM ist `linux/arm64`: Basis-Images brauchen eine arm64-Variante.
+- `vzctl docker ps` zeigt die Herkunft (`SOURCE`); gebaute Container tragen
+  das Label `vzctl.dev/build-context`.
+- Beispiel: `examples/edge-dmz` (`services/hello/Dockerfile`,
+  `services/compose.yaml`).
+
+Bearbeiten ohne Texteditor:
+
+- CLI: `vzctl stack container add|remove`, `vzctl stack compose add|remove`
+  (siehe [CLI Contract](specs/cli-contract-v1.md)).
+- App: Topologie → VM mit Rolle `docker` → Abschnitte „Docker Compose“ und
+  „Container“. Dateien und Build-Kontext lassen sich auswählen (relativ zum
+  Stack-Ordner), Entfernen fragt nach. Speichern schreibt
+  `hypernetwork.config.yaml`, danach wie gewohnt Apply. Die Container-Seite
+  gruppiert nach Herkunft (Stack, Compose-Projekt, manuell).
 
 ## `backend: docker` (Hypernetwork)
 
@@ -124,6 +158,8 @@ vzctl docker --project edge-dmz -- compose version
 
 Strukturierte Verben (`ps`, `inspect`, `start`, `stop`, `restart`, `run`) liefern
 mit `--format json` ein Envelope für CLI/UI. `run` ist immer detached (`-d`).
+`ps` zeigt pro Container die Herkunft (`SOURCE`): `stack` (aus
+`vms.*.containers`), `compose:{project}` oder `manual`.
 
 Passthrough (`--` oder unbekannte Args) setzt den Context und reicht Args an das
 lokale `docker`-Binary durch. `DOCKER_SSH_COMMAND` nutzt die vzctl-SSH-Config

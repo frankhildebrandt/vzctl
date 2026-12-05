@@ -56,9 +56,12 @@ pub(super) fn desired_resources(environment: &Environment) -> Result<Vec<Resourc
         add(
             "vm",
             &vm_runtime_id(environment, name),
-            json!(vm),
+            vm_core_spec(vm),
             "running",
         )?;
+        for (kind, workload, spec) in vm_workloads(name, vm) {
+            add(kind, &workload, spec, "running")?;
+        }
     }
     for route in &environment.spec.routes {
         add("route", &route.name, json!(route), "active")?;
@@ -153,65 +156,8 @@ pub(super) fn journal_context(state: &Value) -> Result<(Mode, bool), Failure> {
     Ok((mode, payload["purge"].as_bool().unwrap_or(false)))
 }
 
-fn only_new_containers_added(current: &Resource, wanted: &Resource) -> bool {
-    let read = |resource: &Resource| {
-        resource
-            .labels
-            .get("spec")
-            .and_then(|spec| serde_json::from_str::<VmConfig>(spec).ok())
-    };
-    let (Some(mut before), Some(mut after)) = (read(current), read(wanted)) else {
-        // Incomplete or unknown historical state must not authorize a mutable update.
-        return false;
-    };
-    if after.containers.len() <= before.containers.len()
-        || !before
-            .containers
-            .iter()
-            .all(|(name, config)| after.containers.get(name) == Some(config))
-    {
-        return false;
-    }
-    before.containers.clear();
-    after.containers.clear();
-    match (serde_json::to_value(before), serde_json::to_value(after)) {
-        (Ok(before), Ok(after)) => before == after,
-        _ => false,
-    }
-}
-
-fn binding_consumer_may_exist(binding: &Resource, actual: &[Resource]) -> bool {
-    let (Some((vm, container)), Some(project)) =
-        (binding.name.split_once('/'), binding.labels.get("project"))
-    else {
-        return actual.iter().any(|resource| resource.kind == "vm");
-    };
-    let runtime_id = format!("{project}/{vm}");
-    let previous_vm = actual.iter().find(|resource| {
-        resource.kind == "vm"
-            && (resource.name == runtime_id
-                || (resource.name == vm
-                    && resource
-                        .labels
-                        .get("project")
-                        .is_none_or(|owner| owner == project)))
-    });
-    let Some(previous_vm) = previous_vm else {
-        return false;
-    };
-    let Some(previous) = previous_vm
-        .labels
-        .get("spec")
-        .and_then(|spec| serde_json::from_str::<VmConfig>(spec).ok())
-    else {
-        return true;
-    };
-    // Historical state stores Compose paths, not their service inventory. A service
-    // may already exist there, so adding bindings still requires confirmation.
-    previous.containers.contains_key(container) || !previous.compose_files.is_empty()
-}
-
 pub(super) fn build_plan(mode: Mode, desired: Vec<Resource>, actual: Vec<Resource>) -> Plan {
+    let actual = with_legacy_workloads(actual);
     let desired_map = desired
         .iter()
         .map(|resource| ((resource.kind.clone(), resource.name.clone()), resource))
@@ -240,9 +186,7 @@ pub(super) fn build_plan(mode: Mode, desired: Vec<Resource>, actual: Vec<Resourc
                 });
             }
             Some(current) => {
-                if current.labels.get("spec") != wanted.labels.get("spec") && mode != Mode::Up {
-                    let added_containers =
-                        wanted.kind == "vm" && only_new_containers_added(current, wanted);
+                if spec_changed(current, wanted) && mode != Mode::Up {
                     actions.push(PlanAction {
                         action: if wanted.kind == "container_binding" {
                             "recreate"
@@ -251,16 +195,11 @@ pub(super) fn build_plan(mode: Mode, desired: Vec<Resource>, actual: Vec<Resourc
                         },
                         kind: wanted.kind.clone(),
                         name: wanted.name.clone(),
-                        breaking: matches!(wanted.kind.as_str(), "network" | "container_binding")
-                            || (wanted.kind == "vm" && !added_containers),
-                        reason: if wanted.kind == "container_binding" {
-                            "binding mounts changed; consumer container must be recreated"
-                        } else if added_containers {
-                            "new containers added; existing containers and VM configuration are unchanged"
-                        } else {
-                            "desired spec differs from actual state"
-                        }
-                        .to_string(),
+                        breaking: matches!(
+                            wanted.kind.as_str(),
+                            "network" | "container_binding" | "vm"
+                        ),
+                        reason: update_reason(&wanted.kind).to_string(),
                     });
                 } else if wanted.kind == "vm" && current.state == "stopped" && mode != Mode::Down {
                     actions.push(PlanAction {
@@ -277,15 +216,7 @@ pub(super) fn build_plan(mode: Mode, desired: Vec<Resource>, actual: Vec<Resourc
     if !matches!(mode, Mode::Up | Mode::Down) {
         for (key, current) in &actual_map {
             if !desired_map.contains_key(key) {
-                actions.push(PlanAction {
-                    action: if matches!(current.kind.as_str(), "kubernetes" | "service_claim" | "service_provider") { "retain" } else if current.kind == "container_binding" { "recreate" } else { "delete" },
-                    kind: current.kind.clone(),
-                    name: current.name.clone(),
-                    breaking: !matches!(current.kind.as_str(), "kubernetes" | "service_claim" | "service_provider"),
-                    reason: if current.kind == "kubernetes" {
-                        "Kubernetes declaration removed; existing cluster and objects are retained (no implicit prune)"
-                    } else if current.kind == "container_binding" { "binding mounts removed; consumer container must be recreated" } else if matches!(current.kind.as_str(), "service_claim" | "service_provider") { "service declaration removed; external service resources are retained" } else { "managed resource absent from desired state" }.to_string(),
-                });
+                actions.push(removal(current));
             }
         }
     }
@@ -304,6 +235,49 @@ pub(super) fn build_plan(mode: Mode, desired: Vec<Resource>, actual: Vec<Resourc
         (&left.kind, &left.name, left.action).cmp(&(&right.kind, &right.name, right.action))
     });
     Plan { actions, desired }
+}
+
+/// Whether the stored spec differs; VMs compare without their Docker workloads.
+fn spec_changed(current: &Resource, wanted: &Resource) -> bool {
+    let (current_spec, wanted_spec) = (current.labels.get("spec"), wanted.labels.get("spec"));
+    if wanted.kind == "vm" {
+        vm_core_differs(current_spec, wanted_spec)
+    } else {
+        current_spec != wanted_spec
+    }
+}
+
+fn update_reason(kind: &str) -> &'static str {
+    match kind {
+        "container_binding" => "binding mounts changed; consumer container must be recreated",
+        CONTAINER_KIND => "container config changed; apply recreates the container",
+        COMPOSE_KIND => "Compose entry changed; apply brings the project up again",
+        _ => "desired spec differs from actual state",
+    }
+}
+
+/// Plan action for a resource that left the desired state.
+fn removal(current: &Resource) -> PlanAction {
+    let retained = matches!(
+        current.kind.as_str(),
+        "kubernetes" | "service_claim" | "service_provider"
+    );
+    let (action, reason) = match current.kind.as_str() {
+        "kubernetes" => ("retain", "Kubernetes declaration removed; existing cluster and objects are retained (no implicit prune)"),
+        "service_claim" | "service_provider" => ("retain", "service declaration removed; external service resources are retained"),
+        "container_binding" => ("recreate", "binding mounts removed; consumer container must be recreated"),
+        CONTAINER_KIND => ("delete", "container removed from config; apply removes it (volumes are kept)"),
+        COMPOSE_KIND => ("delete", "Compose entry removed from config; apply runs compose down (volumes are kept)"),
+        _ => ("delete", "managed resource absent from desired state"),
+    };
+    PlanAction {
+        action,
+        kind: current.kind.clone(),
+        name: current.name.clone(),
+        // Workload removal is routine like their recreation on change.
+        breaking: !retained && !is_workload(&current.kind),
+        reason: reason.to_string(),
+    }
 }
 
 pub(super) fn dependency_order(vms: &BTreeMap<String, VmConfig>) -> Result<Vec<String>, Failure> {

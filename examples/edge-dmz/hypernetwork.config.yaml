@@ -172,6 +172,19 @@ spec:
       requires: []
       ports: []
       mounts: []
+      # Compose stays the source of truth for its services; options sit here.
+      composeFiles:
+        - file: services/compose.yaml
+          profiles:
+            - demo
+          envFiles:
+            - services/demo.env
+      # Built on the host against the vzctl-edge-dmz context on every apply.
+      containers:
+        hello:
+          build:
+            context: services/hello
+          restart: unless-stopped
     host:
       from: ubuntu-base
       clone: linked

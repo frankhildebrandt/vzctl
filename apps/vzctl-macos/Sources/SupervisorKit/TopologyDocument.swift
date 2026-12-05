@@ -48,8 +48,12 @@ public struct TopologyDocument: Sendable, Equatable {
         public var roles: [String] = []
         public var dependsOn: [String] = []
         public var ports: [String] = []
+        public var containers: [Container] = []
+        public var composeFiles: [ComposeFile] = []
         public var id: String { name }
         public var isRouter: Bool { roles.contains("router") }
+        public var isDocker: Bool { roles.contains("docker") }
+        public var hasWorkloads: Bool { !containers.isEmpty || !composeFiles.isEmpty }
         public func ip(on network: String) -> String? { nics.first { $0.network == network }?.ip }
     }
 
@@ -224,12 +228,14 @@ public struct TopologyDocument: Sendable, Equatable {
                 NIC(network: try reader.text(nic, "name", "\(path).networks.\(index)"),
                     ip: try reader.text(nic, "ip", "\(path).networks.\(index)"))
             }
+            let workloads = try Self.decodeWorkloads(field.value, path)
             return VM(name: field.key, from: try reader.text(field.value, "from", path),
                       disk: try reader.text(field.value, field.value["dataDisk"] == nil ? "disk" : "dataDisk", path),
                       cpus: try reader.number(field.value, "cpus", path), memory: try reader.size(field.value, "memory", path),
                       nics: nics, roles: try reader.strings(field.value, "roles", path),
                       dependsOn: try reader.strings(field.value, "dependsOn", path),
-                      ports: try reader.strings(field.value, "ports", path))
+                      ports: try reader.strings(field.value, "ports", path),
+                      containers: workloads.containers, composeFiles: workloads.compose)
         }
         routes = try reader.list(spec, "routes", "spec").enumerated().map { index, item in
             let path = "spec.routes.\(index)"

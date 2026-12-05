@@ -178,8 +178,15 @@ vzctl stack — write hypernetwork.config.yaml (source of truth)
   volume remove <name> [-C path]
   mount add <vm> --source <volume> --target <path> [--read-only] [-C path]
   mount remove <vm> --target <path> [-C path]
+  container add <vm> <name> (--image IMG | --build CTX [--dockerfile F] [--build-arg K=V]
+       [--target T]) [-p SPEC] [-e K=V] [-v SPEC] [--restart POLICY] [-C path]
+  container remove <vm> <name> [-C path]
+  compose add <vm> <file> [--profile P] [--env-file F] [--build missing|always|never] [-C path]
+  compose remove <vm> <file> [-C path]
 
 Mutations validate then write atomically. Default directory is `.`.
+`container`/`compose` need a VM with the docker role; repeat -p/-e/-v/--build-arg,
+--profile and --env-file. `vzctl apply` builds, (re)creates and removes them.
 `status` aggregates VM/agent/DNS/route health (exit 0 ok, 1 degraded, 2 critical).
 `watch` emits NDJSON from status ticks plus event-like probe codes.
 `--format human|json` is accepted except on `watch`, which always emits NDJSON."
