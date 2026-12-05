@@ -1,0 +1,122 @@
+#!/bin/sh
+# Install vzctl-agent from a staged payload into a root filesystem.
+#
+# Usage: install-agent --src DIR [--root DIR] [--start] [--force]
+#   --src DIR   payload directory (vzctl-agent, units, image-metadata.json, ...)
+#   --root DIR  target root; default "/". Other roots are handled offline
+#               via chroot and `systemctl --root` (image bake).
+#   --start     start the agent in the running system (first boot).
+#   --force     reinstall although the agent is already installed (bake).
+#
+# Shared by image bake (builder VM, virt-customize) and the NoCloud first-boot
+# path. Without --force it is a no-op once image-metadata.json exists, so a
+# per-VM seed never downgrades an agent upgraded later by `vm agent upgrade`.
+set -eu
+
+usage() {
+  echo "usage: install-agent --src DIR [--root DIR] [--start] [--force]" >&2
+  exit 2
+}
+
+src=""
+root=/
+start=false
+force=false
+while [ $# -gt 0 ]; do
+  case $1 in
+    --src) [ $# -ge 2 ] || usage; src=$2; shift 2 ;;
+    --root) [ $# -ge 2 ] || usage; root=$2; shift 2 ;;
+    --start) start=true; shift ;;
+    --force) force=true; shift ;;
+    *) usage ;;
+  esac
+done
+[ -n "$src" ] || usage
+target=${root%/}
+
+fail() {
+  echo "install-agent: $*" >&2
+  exit 1
+}
+
+# in_root runs a shell snippet inside the target root.
+in_root() {
+  if [ -z "$target" ]; then
+    /bin/sh -c "$1"
+  else
+    chroot "$target" /bin/sh -c "$1"
+  fi
+}
+
+# copy_file installs one payload file with an explicit mode.
+copy_file() {
+  cp "$src/$1" "$target$2"
+  chmod "$3" "$target$2"
+}
+
+# ensure_agent_user creates the unprivileged vzctl-agent system user.
+ensure_agent_user() {
+  in_root 'id -u vzctl-agent' >/dev/null 2>&1 && return 0
+  if in_root 'command -v useradd' >/dev/null 2>&1; then
+    in_root 'useradd --system --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin vzctl-agent'
+  elif in_root 'command -v adduser' >/dev/null 2>&1; then
+    in_root 'adduser -S -D -H -s /sbin/nologin vzctl-agent'
+  else
+    fail "cannot create vzctl-agent user"
+  fi
+}
+
+# install_openrc registers the agent in the OpenRC default runlevel.
+install_openrc() {
+  copy_file vzctl-agent.openrc /etc/init.d/vzctl-agent 0755
+  ln -sfn /etc/init.d/vzctl-agent "$target/etc/runlevels/default/vzctl-agent"
+  in_root 'command -v rc-update >/dev/null 2>&1 && rc-update add vzctl-agent default' >/dev/null 2>&1 || true
+  if $start; then
+    # The token arrives via write_files after bootcmd; start_pre waits for it.
+    nohup rc-service vzctl-agent start >/dev/null 2>&1 &
+  fi
+}
+
+# install_systemd enables the agent units; the path unit gates on the token.
+install_systemd() {
+  mkdir -p "$target/usr/lib/tmpfiles.d"
+  copy_file vzctl-agent.service /etc/systemd/system/vzctl-agent.service 0644
+  copy_file vzctl-agent.path /etc/systemd/system/vzctl-agent.path 0644
+  copy_file vzctl-agent-tmpfiles.conf /usr/lib/tmpfiles.d/vzctl-agent-tmpfiles.conf 0644
+  if [ -z "$target" ]; then
+    systemctl enable vzctl-agent.service vzctl-agent.path
+  else
+    systemctl enable --root="$target" vzctl-agent.service vzctl-agent.path
+  fi
+  if $start; then
+    systemd-tmpfiles --create /usr/lib/tmpfiles.d/vzctl-agent-tmpfiles.conf
+    systemctl daemon-reload
+    # --no-block: the service orders after cloud-config, which waits for us.
+    systemctl start --no-block vzctl-agent.path
+  fi
+}
+
+if ! $force && [ -f "$target/usr/lib/vzctl-agent/image-metadata.json" ]; then
+  echo "install-agent: vzctl-agent already installed"
+  exit 0
+fi
+[ -f "$src/vzctl-agent" ] || fail "payload misses vzctl-agent"
+
+mkdir -p "$target/usr/lib/vzctl-agent" "$target/usr/local/sbin" "$target/usr/local/bin" "$target/var/lib/vzctl"
+copy_file vzctl-agent /usr/local/sbin/vzctl-agent 0755
+if [ -f "$src/iwatch" ]; then
+  copy_file iwatch /usr/local/bin/iwatch 0755
+fi
+ensure_agent_user
+
+if [ -d "$target/etc/init.d" ] && [ -d "$target/etc/runlevels/default" ]; then
+  install_openrc
+elif [ -d "$target/etc/systemd/system" ] && in_root 'command -v systemctl' >/dev/null 2>&1; then
+  install_systemd
+else
+  fail "target has neither systemd nor OpenRC"
+fi
+
+# Written last: marks a complete install for the idempotency check above.
+copy_file image-metadata.json /usr/lib/vzctl-agent/image-metadata.json 0644
+echo "install-agent: vzctl-agent installed"

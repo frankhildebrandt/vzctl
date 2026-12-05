@@ -307,6 +307,9 @@ pub fn find_builder_result(serial_log: &Path) -> Option<BuilderResult> {
     last
 }
 
+/// Builder-VM directory that receives the agent staging via write_files.
+const BUILDER_STAGING_DIR: &str = "/var/lib/vzctl-builder/staging";
+
 pub struct SealRunbook {
     pub op: &'static str,
     pub commands: Vec<String>,
@@ -354,61 +357,28 @@ pub fn seal_runbook() -> SealRunbook {
     }
 }
 
+/// Builder runbook that installs the staged agent into the mounted target root.
+///
+/// Staging files land on cidata via cloud-init write_files; the shared
+/// `install-agent` script copies them into `/mnt/target` (offline, via chroot).
+/// Nested virt-customize/qemu is avoided because Apple Virtualization does not
+/// support nested KVM reliably.
 pub fn bake_runbook(staging_mount_hint: &str) -> SealRunbook {
-    // Staging files land on cidata via cloud-init write_files, then are copied
-    // into the mounted target root. Nested virt-customize/qemu is avoided
-    // because Apple Virtualization does not support nested KVM reliably.
     let _ = staging_mount_hint;
     let bake = format!(
-        "set -e; \
-lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,MOUNTPOINTS >/dev/hvc0 || true; \
-test -f /var/lib/vzctl-builder/staging/vzctl-agent; \
-test -f /var/lib/vzctl-builder/staging/iwatch; \
+        "set -e; lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,MOUNTPOINTS >/dev/hvc0 || true; \
+test -f {staging}/vzctl-agent; \
+test -f {staging}/install-agent; \
 {mount}; \
-mkdir -p /mnt/target/usr/lib/vzctl-agent /mnt/target/usr/local/sbin /mnt/target/usr/local/bin /mnt/target/etc/systemd/system /mnt/target/usr/lib/tmpfiles.d /mnt/target/etc/init.d /mnt/target/var/lib/vzctl; \
-cp /var/lib/vzctl-builder/staging/vzctl-agent /mnt/target/usr/local/sbin/vzctl-agent; \
-cp /var/lib/vzctl-builder/staging/iwatch /mnt/target/usr/local/bin/iwatch; \
-cp /var/lib/vzctl-builder/staging/image-metadata.json /mnt/target/usr/lib/vzctl-agent/image-metadata.json; \
-chmod 0755 /mnt/target/usr/local/sbin/vzctl-agent; \
-chmod 0755 /mnt/target/usr/local/bin/iwatch; \
-chmod 0644 /mnt/target/usr/lib/vzctl-agent/image-metadata.json; \
-if ! chroot /mnt/target /bin/sh -c 'id -u vzctl-agent >/dev/null 2>&1'; then \
-  if chroot /mnt/target /bin/sh -c 'command -v useradd >/dev/null 2>&1'; then \
-    chroot /mnt/target /bin/sh -c 'useradd --system --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin vzctl-agent'; \
-  elif chroot /mnt/target /bin/sh -c 'command -v adduser >/dev/null 2>&1'; then \
-    chroot /mnt/target /bin/sh -c 'adduser -S -D -H -s /sbin/nologin vzctl-agent'; \
-  else \
-    printf '\\nVZCTL_BUILDER_RESULT {{\"ok\":false,\"phase\":\"bake\",\"exit\":13,\"message\":\"cannot create vzctl-agent user\"}}\\n' > /dev/hvc0; sync; poweroff; exit 1; \
-  fi; \
-fi; \
-if [ -d /mnt/target/etc/init.d ] && [ -d /mnt/target/etc/runlevels/default ]; then \
-  cp /var/lib/vzctl-builder/staging/vzctl-agent.openrc /mnt/target/etc/init.d/vzctl-agent; \
-  chmod 0755 /mnt/target/etc/init.d/vzctl-agent; \
-  ln -sfn /etc/init.d/vzctl-agent /mnt/target/etc/runlevels/default/vzctl-agent; \
-  chroot /mnt/target /bin/sh -c 'command -v rc-update >/dev/null 2>&1 && rc-update add vzctl-agent default' || true; \
-elif [ -d /mnt/target/etc/systemd/system ] && chroot /mnt/target /bin/sh -c 'command -v systemctl >/dev/null 2>&1'; then \
-  cp /var/lib/vzctl-builder/staging/vzctl-agent.service /mnt/target/etc/systemd/system/vzctl-agent.service; \
-  cp /var/lib/vzctl-builder/staging/vzctl-agent.path /mnt/target/etc/systemd/system/vzctl-agent.path; \
-  cp /var/lib/vzctl-builder/staging/vzctl-agent-tmpfiles.conf /mnt/target/usr/lib/tmpfiles.d/vzctl-agent-tmpfiles.conf; \
-  chmod 0644 /mnt/target/etc/systemd/system/vzctl-agent.service /mnt/target/etc/systemd/system/vzctl-agent.path /mnt/target/usr/lib/tmpfiles.d/vzctl-agent-tmpfiles.conf; \
-  systemctl enable --root=/mnt/target vzctl-agent.service vzctl-agent.path; \
-else \
-  printf '\\nVZCTL_BUILDER_RESULT {{\"ok\":false,\"phase\":\"bake\",\"exit\":13,\"message\":\"target has neither systemd nor OpenRC\"}}\\n' > /dev/hvc0; sync; poweroff; exit 1; \
-fi; \
+sh {staging}/install-agent --src {staging} --root /mnt/target --force >/dev/hvc0 2>&1; \
 {unmount}; \
 printf '\\nVZCTL_BUILDER_RESULT {{\"ok\":true,\"phase\":\"done\",\"exit\":0,\"op\":\"bake\"}}\\n' > /dev/hvc0; \
 sync; \
 poweroff",
+        staging = BUILDER_STAGING_DIR,
         mount = mount_target_script(),
         unmount = unmount_target_script(),
     );
-    // Flatten Rust string continuations to one shell line without leaving `\` tokens.
-    let bake = bake
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
 
     SealRunbook {
         op: "bake",
@@ -977,16 +947,11 @@ fn write_seed(
 
     let mut write_files = String::new();
     if let Some(staging) = staging {
-        for name in [
-            "vzctl-agent",
-            "vzctl-agent.service",
-            "vzctl-agent.path",
-            "vzctl-agent-tmpfiles.conf",
-            "vzctl-agent.openrc",
-            "image-metadata.json",
-            "iwatch",
-        ] {
+        for (name, mode) in crate::guest_utils::AGENT_PAYLOAD_FILES {
             let path = staging.join(name);
+            if *name == "iwatch" && !path.is_file() {
+                continue;
+            }
             let bytes = fs::read(&path).map_err(|error| {
                 Failure::new(
                     12,
@@ -994,13 +959,8 @@ fn write_seed(
                 )
             })?;
             let b64 = base64_encode(&bytes);
-            let mode = if name == "vzctl-agent" || name == "iwatch" {
-                "0755"
-            } else {
-                "0644"
-            };
             write_files.push_str(&format!(
-                "  - path: /var/lib/vzctl-builder/staging/{name}\n    permissions: '{mode}'\n    encoding: b64\n    content: {b64}\n"
+                "  - path: {BUILDER_STAGING_DIR}/{name}\n    permissions: '{mode}'\n    encoding: b64\n    content: {b64}\n"
             ));
         }
     }
@@ -1355,16 +1315,10 @@ mod tests {
             "seal must be a single runcmd to avoid false-success markers"
         );
         assert!(
-            bake.commands
-                .iter()
-                .any(|c| c.contains("vzctl-agent.openrc")),
-            "bake must install OpenRC unit for Alpine"
-        );
-        assert!(
             bake.commands.iter().any(|c| c.contains(
-                "cp /var/lib/vzctl-builder/staging/iwatch /mnt/target/usr/local/bin/iwatch"
+                "install-agent --src /var/lib/vzctl-builder/staging --root /mnt/target --force"
             )),
-            "bake must install iwatch into /usr/local/bin"
+            "bake must delegate to the shared install-agent script"
         );
     }
 }

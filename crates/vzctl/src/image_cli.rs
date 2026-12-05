@@ -712,40 +712,25 @@ pub(crate) fn bake_image(options: &ImageBakeOptions) -> Result<image::BakeResult
     })
 }
 
+/// Bake the agent into `target` with local virt-customize.
+///
+/// The staging directory is copied into the image and installed by the shared
+/// `install-agent` script (same steps as the builder VM, incl. OpenRC).
 pub(crate) fn bake_with_virt_customize(target: &Path, staging: &Path) -> Result<(), Failure> {
+    let name = staging
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| Failure::new(EXIT_INVALID_INPUT, "invalid bake staging directory"))?;
+    let guest_staging = format!("/tmp/{name}");
     let output = Command::new("virt-customize")
         .args(["--format", "raw", "-a"])
         .arg(target)
-        .arg("--mkdir")
-        .arg("/usr/lib/vzctl-agent")
         .arg("--copy-in")
-        .arg(format!("{}:/usr/local/sbin", staging.join("vzctl-agent").display()))
-        .arg("--copy-in")
-        .arg(format!(
-            "{}:/etc/systemd/system",
-            staging.join("vzctl-agent.service").display()
-        ))
-        .arg("--copy-in")
-        .arg(format!(
-            "{}:/etc/systemd/system",
-            staging.join("vzctl-agent.path").display()
-        ))
-        .arg("--copy-in")
-        .arg(format!(
-            "{}:/usr/lib/tmpfiles.d",
-            staging.join("vzctl-agent-tmpfiles.conf").display()
-        ))
-        .arg("--copy-in")
-        .arg(format!(
-            "{}:/usr/lib/vzctl-agent",
-            staging.join("image-metadata.json").display()
-        ))
+        .arg(format!("{}:/tmp", staging.display()))
         .arg("--run-command")
-        .arg("id -u vzctl-agent >/dev/null 2>&1 || useradd --system --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin vzctl-agent")
-        .arg("--run-command")
-        .arg("chmod 0755 /usr/local/sbin/vzctl-agent && chmod 0644 /etc/systemd/system/vzctl-agent.service /etc/systemd/system/vzctl-agent.path /usr/lib/tmpfiles.d/vzctl-agent-tmpfiles.conf /usr/lib/vzctl-agent/image-metadata.json")
-        .arg("--run-command")
-        .arg("systemctl enable vzctl-agent.service vzctl-agent.path")
+        .arg(format!(
+            "sh {guest_staging}/install-agent --src {guest_staging} --force && rm -rf {guest_staging}"
+        ))
         .output()
         .map_err(|error| {
             Failure::new(

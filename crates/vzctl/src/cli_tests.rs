@@ -720,6 +720,42 @@ fn vm_create_persists_mounts_in_manifest() {
     );
     let user_data = &backend.seeds()[0].2;
     assert!(user_data.contains("/usr/local/lib/vzctl/virtiofs-bind"));
+    assert!(
+        !user_data.contains("install-agent"),
+        "sealed bases must not get the first-boot agent install"
+    );
+    assert_eq!(backend.payloads(), vec![Vec::<String>::new()]);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn cloud_init_seed_ships_agent_payload_as_iso_files() {
+    let directory = test_directory("cidata-agent-payload");
+    let bundle = directory.join("bundle");
+    let seed = directory.join("seed");
+    fs::create_dir_all(&bundle).unwrap();
+    fs::create_dir_all(&seed).unwrap();
+    for (name, _) in crate::guest_utils::AGENT_PAYLOAD_FILES {
+        fs::write(bundle.join(name), format!("payload {name}")).unwrap();
+    }
+    let backend = RecordingVmDiskBackend::new("apfs");
+    cloud_init::write_cloud_init_iso(
+        &backend,
+        &seed,
+        &directory.join("cidata.iso"),
+        "instance-id: test\n",
+        "version: 2\n",
+        "#cloud-config\n",
+        Some(&bundle),
+    )
+    .unwrap();
+    let mut expected = crate::guest_utils::AGENT_PAYLOAD_FILES
+        .iter()
+        .map(|(name, _)| name.to_string())
+        .collect::<Vec<_>>();
+    expected.sort();
+    assert_eq!(backend.payloads(), vec![expected]);
+    assert!(!seed.exists(), "staging directory must be removed");
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -1431,6 +1467,7 @@ struct RecordingVmDiskBackend {
     fail_clone: bool,
     calls: RefCell<Vec<&'static str>>,
     seeds: RefCell<Vec<(String, String, String)>>,
+    payloads: RefCell<Vec<Vec<String>>>,
 }
 
 impl RecordingVmDiskBackend {
@@ -1440,6 +1477,7 @@ impl RecordingVmDiskBackend {
             fail_clone: false,
             calls: RefCell::new(Vec::new()),
             seeds: RefCell::new(Vec::new()),
+            payloads: RefCell::new(Vec::new()),
         }
     }
 
@@ -1449,6 +1487,7 @@ impl RecordingVmDiskBackend {
             fail_clone: true,
             calls: RefCell::new(Vec::new()),
             seeds: RefCell::new(Vec::new()),
+            payloads: RefCell::new(Vec::new()),
         }
     }
 
@@ -1458,6 +1497,10 @@ impl RecordingVmDiskBackend {
 
     fn seeds(&self) -> Vec<(String, String, String)> {
         self.seeds.borrow().clone()
+    }
+
+    fn payloads(&self) -> Vec<Vec<String>> {
+        self.payloads.borrow().clone()
     }
 }
 
@@ -1488,6 +1531,15 @@ impl VmDiskBackend for RecordingVmDiskBackend {
             fs::read_to_string(seed_directory.join("network-config"))?,
             fs::read_to_string(seed_directory.join("user-data"))?,
         ));
+        let payload = seed_directory.join("vzctl");
+        let mut names = Vec::new();
+        if payload.is_dir() {
+            for entry in fs::read_dir(payload)? {
+                names.push(entry?.file_name().to_string_lossy().into_owned());
+            }
+        }
+        names.sort();
+        self.payloads.borrow_mut().push(names);
         fs::write(destination, b"test NoCloud ISO")
     }
 }
