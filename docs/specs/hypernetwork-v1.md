@@ -170,7 +170,10 @@ vms:
   bleiben).
 - `containers.*.build`: Das Image heißt `vzctl.local/{vm}/{container}:latest`
   und wird über den Docker-Context gebaut (Build-Kontext geht per SSH an die
-  Docker-VM, Plattform `linux/arm64`).
+  Docker-VM, Plattform `linux/arm64`). Jedes Apply baut; der BuildKit-Cache
+  hält unveränderte Builds billig, und nur eine neue Image-ID recreatet den
+  Container. Eine `.dockerignore` im Kontext begrenzt den Upload;
+  Basis-Images müssen `linux/arm64` anbieten.
 - Volume-Hostpfade relativ zur Config (gleicher Abs-Pfad im Guest via Project-Mount)
 
 Host-Port-Forwards:

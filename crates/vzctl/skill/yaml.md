@@ -110,7 +110,12 @@ Targets are absolute and unique per VM.
 vms:
   docker:
     roles: [docker]
-    composeFiles: [compose.yaml]
+    composeFiles:
+      - compose.yaml            # short form
+      - file: apps/compose.yaml # long form
+        profiles: [dev]         # --profile
+        envFiles: [apps/.env]   # --env-file
+        build: always           # missing (default) | always | never
     containers:
       redis:
         image: redis:7-alpine
@@ -119,11 +124,23 @@ vms:
         volumes: ["./data/redis:/data"]
         restart: unless-stopped
         command: ["redis-server", "--appendonly", "yes"]
+      api:
+        build:                  # instead of image (exactly one of both)
+          context: apps/api     # relative to the YAML
+          dockerfile: Dockerfile
+          target: runtime
+          args: { NODE_ENV: dev }
 ```
 
 `containers` are managed (label `vzctl.dev/managed`). Missing/changed
 containers are (re)created, removed ones are deleted; manually started ones stay.
-Workload changes never touch the Docker VM.
+Workload changes never touch the Docker VM. Plan kinds: `docker_container`
+`{vm}/{name}`, `compose_project` `{vm}/{project}` (project = `{vm}-{file stem}`,
+unique per VM); removed Compose entries are taken down without volumes.
+Builds run on the host via context `vzctl-{project}` on every apply (image
+`vzctl.local/{vm}/{name}:latest`, recreate only on a new image ID); keep the
+context small with `.dockerignore` and use arm64 base images. Edit without a
+text editor: `vzctl stack container|compose add|remove`.
 
 Docker-role also creates SSH user `vzctl` and DNS name
 `docker.svc.{project}.vz.test`.

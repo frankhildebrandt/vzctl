@@ -45,8 +45,11 @@ vms:
   docker:
     roles: [docker]
     composeFiles:
-      - compose.yaml
-      - apps/api/compose.yaml
+      - compose.yaml                  # Kurzform
+      - file: apps/api/compose.yaml   # Langform
+        profiles: [dev]
+        envFiles: [apps/api/.env]
+        build: always                 # missing (Default) | always | never
     containers:
       redis:
         image: redis:7-alpine
@@ -54,6 +57,11 @@ vms:
         env: { REDIS_PASSWORD: dev }
         volumes: ["./data/redis:/data"]
         restart: unless-stopped
+      api:
+        build:                        # statt image
+          context: apps/api
+          target: runtime
+          args: { NODE_ENV: dev }
 ```
 
 - Mehrere Compose-Files sind erlaubt (je eigenes Compose-Projekt `{vm}-{stem}`).
@@ -70,6 +78,19 @@ vms:
   deklarierten `backend: docker`-CIDR; die Compose-interne Verbindung bleibt
   erhalten.
 - Bind-Mounts nutzen den Project-Mount (Host-Pfad = Guest-Pfad).
+
+### Dockerfile-Builds
+
+- `docker build` läuft auf dem Host gegen den Context `vzctl-{project}`; der
+  Build-Kontext geht bei **jedem** Apply per SSH an die Docker-VM. Eine
+  `.dockerignore` im Kontext hält den Upload klein.
+- Image-Tag `vzctl.local/{vm}/{container}:latest`. BuildKit cached Layer;
+  recreatet wird nur, wenn sich die Image-ID ändert.
+- Die Docker-VM ist `linux/arm64`: Basis-Images brauchen eine arm64-Variante.
+- `vzctl docker ps` zeigt die Herkunft (`SOURCE`); gebaute Container tragen
+  das Label `vzctl.dev/build-context`.
+- Beispiel: `examples/edge-dmz` (`services/hello/Dockerfile`,
+  `services/compose.yaml`).
 
 Bearbeiten ohne Texteditor:
 

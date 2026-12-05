@@ -20,7 +20,7 @@ export default function DockerBuildComposePlan() {
           <Pill>Branch t3/dockerfile-compose-stack-integration</Pill>
           <Pill tone="info">Stand 2026-12-05</Pill>
           <Pill tone="info">Epic #257</Pill>
-          <Pill tone="success">S0–S5 fertig</Pill>
+          <Pill tone="success">S0–S6 fertig</Pill>
         </Row>
       </Stack>
 
@@ -123,7 +123,7 @@ export default function DockerBuildComposePlan() {
           { id: "s3", label: "#261 S3 · CLI: stack container add|remove (--image | --build …), stack compose add|remove (Kurz-/Langform automatisch); validiert, atomisch, Kommentare bleiben; Help, Skill, cli-contract; 5 CLI-Tests + Fehler-Contract", done: true },
           { id: "s4", label: "#262 S4 · Herkunft: docker ps/REST liefern source (stack|compose|manual), composeProject, service, builtFrom; Spalte SOURCE; Swift-Modell ContainerSource (unbekannt → manual) + Wire-Test", done: true },
           { id: "s5", label: "#263 S5 · App: Swift-Modell + Validierung (TopologyWorkloads*), Docker-Abschnitte im VM-Inspector mit Sheets (Image|Dockerfile, Compose-Optionen, Dateiauswahl relativ zum Stack), Entfernen per Bestätigungs-Modal, ContainerPage nach Herkunft gruppiert; YAML aus der App besteht vzctl validate; Apply-Abnahme offen", done: true },
-          { id: "s6", label: "#264 S6 · Doku + Beispiel: hypernetwork-v1, docker.md, Starlight-Guide, skill/yaml.md, examples/edge-dmz mit Dockerfile-Service", done: false },
+          { id: "s6", label: "#264 S6 · Doku + Beispiel: docker.md (Dockerfile-Builds, .dockerignore, arm64), hypernetwork-v1, Starlight-Guide (Builds, CLI/App), skill/yaml.md; examples/edge-dmz mit hello (Dockerfile) + whoami (Compose-Langform), edge-dmz-Test prüft docker_container/compose_project im Plan; validate + Docs-Build grün", done: true },
           { id: "s7", label: "#265 S7 · MCP (nach Thread „Systemdienste über MCP“): stack_container_*, stack_compose_*, docker_ps mit source; Skill ergänzen", done: false },
         ]}
       />
@@ -161,7 +161,7 @@ vzctl stack compose remove docker apps/api/compose.yaml
       </Callout>
 
       <Divider />
-      <Text tone="secondary">Issues: Epic #257, Slices #258–#265 (Sub-Issues). Nächster Schritt: S6 #264. Offen: Live-Abnahme S2/S4/S5 (Apply) auf einer laufenden Docker-VM.</Text>
+      <Text tone="secondary">Issues: Epic #257, Slices #258–#265 (Sub-Issues). Nächster Schritt: S7 #265 (nach MCP-Thread). Offen: Live-Abnahme S2/S4/S5 (Apply) auf einer laufenden Docker-VM.</Text>
     </Stack>
   );
 }
