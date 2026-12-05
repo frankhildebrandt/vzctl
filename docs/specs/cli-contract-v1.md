@@ -850,11 +850,13 @@ Vor dem Start einer gestoppten VM wendet `ensure`/`start` die gelernte Größe a
 `docker info`; `start` tut dasselbe ohne Anlegen. Payload `{message, vmId, was,
 steps}` (`was`: `missing|stopped|starting|running`, `steps` aus
 `create|resize|start|wait|waitStopped`). `stop` ist graceful und idempotent (`{message, vmId, was}`).
-`status` liefert `{vmId, state, enabled, image, resources: {configured, active,
-learned}, activity: {lastUsed}, maintenance: {lastPrune, lastTrim, lastRun}}`;
+`status` liefert `{vmId, state, enabled, image, idleStop, idleStopAt, resources:
+{configured, active, learned}, activity: {lastUsed}, maintenance: {lastPrune,
+lastTrim, lastRun}}`; `idleStopAt` ist der früheste Idle-Stop (letzte Nutzung
++ `idleStop`) einer laufenden VM, sonst `null`;
 `active` und `learned` (`{cpus, memory, disk, reasons}`, die Größe beim nächsten
 Start) sind `null`, solange die VM fehlt; `lastRun` ist der letzte `maintain`-Payload. Fortschritt steht auf stderr. Strukturierte `docker`-Verben ohne Stack
-rufen vorher `ensure` auf und übernehmen dessen Exitcode. Exitcodes: `0`, `2`
+rufen vorher `ensure` auf (außer mit `--no-start`) und übernehmen dessen Exitcode. Exitcodes: `0`, `2`
 (Usage), `3` (ungültige Einstellungen), `10` (Supervisor), `12` (`enabled:
 false`), `24` (Lifecycle, Timeout, `start` ohne VM). Eine VM, die gerade stoppt,
 wird abgewartet und dann gestartet.

@@ -180,7 +180,10 @@ vzctl docker default maintain [--now] [--dry-run]   # Wartung, s. u.
 
 Gestoppt ist ein normaler Zustand: `status` meldet ihn neutral, gestartet wird
 nur über `ensure`/`start` oder einen `vzctl docker`-Aufruf. Ein direktes
-`docker --context vzctl-default` startet die VM nicht. Jede Nutzung schreibt
+`docker --context vzctl-default` startet die VM nicht und zählt nicht als
+Nutzung: Laufen dabei keine Container und ist der Gast ruhig, kann Idle-Stop
+die VM nach `idleStop` stoppen. Wer länger direkt mit dem Context arbeitet,
+ruft vorher `vzctl docker default ensure` auf oder setzt `idleStop: 0`. Jede Nutzung schreibt
 `lastUsed` nach `projects/default/docker/activity.json` (Grundlage für
 Idle-Stop). Mit `enabled: false` scheitern alle diese Wege mit Exit 12.
 `--no-start` (z. B. `vzctl docker ps --no-start`) nutzt die VM nur, wenn sie
@@ -199,6 +202,12 @@ neutral übersprungen und nie gestartet. Bei laufender VM, alles per Guest-Agent
    nie benutzte Images (kein `--volumes`, kein `-a`).
 2. **Trim** nach dem Prune (`trim: afterPrune`): `fstrim -av` im Gast gibt die
    freien Blöcke an macOS zurück; gemessen wird der belegte Platz des Bundles.
+   Virtualization.framework setzt Discards als Löcher in die sparse
+   `disk.raw` um (geprüft im Spike #275). Ubuntu mountet schon mit `discard`,
+   gelöschte Daten kommen also meist sofort zurück; `fstrim` ist das
+   Sicherheitsnetz für alles ohne Discard. Das erste `fstrim` eines Clones
+   meldet zusätzlich Blöcke, die er mit dem Base-Image teilt; auf dem Host
+   bringt das kaum Platz.
 3. **Idle-Stop** (graceful), wenn keine Container laufen, die letzte Nutzung
    länger als `idleStop` her ist und der Gast ruhig ist (CPU ≤ 10 %, load1 ≤ 0,5;
    unbekannte Last zählt als beschäftigt).

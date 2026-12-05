@@ -162,6 +162,9 @@ when the client requests it); transport is stdio, not Streamable HTTP.
 - **Destructive:** `down --purge` SIGKILLs VMs and deletes managed resources.
   Normal `down` is graceful.
 - **Multi-router:** set `policies.*.via` when more than one router could apply.
+- **Project `default`:** reserved for the host's default Docker VM
+  `default/docker`; stacks must not use it. Without a stack, `vzctl docker`
+  uses that VM, so a stack needs no Docker VM just to run a few containers.
 
 ## Output
 

@@ -21,7 +21,7 @@ export default function DefaultDockerVMPlan() {
           <Pill tone="success">Entscheidungen bestätigt</Pill>
           <Pill>Branch t3/default-docker-vm</Pill>
           <Pill tone="info">Epic #274</Pill>
-          <Pill tone="success">D0–D6 + D8 fertig</Pill>
+          <Pill tone="success">D0–D8 fertig</Pill>
           <Pill>baut auf PR #273 auf</Pill>
         </Row>
       </Stack>
@@ -138,7 +138,7 @@ trim: afterPrune            # afterPrune | never`}</pre>
           { id: "d5", label: "#280 D5 · Supervisor-Controller: DefaultDockerController (60 s, ein Lauf, disabled → Pause bis Settings-Änderung), default-docker-status.json, Event docker.default.status.changed; REST GET /v1/docker/default + POST ensure|maintain|stop als Jobs (einer gleichzeitig). Live-Lauf nach make install offen", done: true },
           { id: "d6", label: "#282 D6 · App: Host-Seite „Default-Docker“ (Container-Liste, Status, Start/Stop, „Jetzt aufräumen“ mit Bestätigungs-Modal) + Settings-Abschnitt", done: true },
           { id: "d8", label: "#281 D8 · Autosizing: maintain sammelt Tagesspitzen (7 Tage, sizing.json), p95 × 1,25 in Grenzen, OOM-Tag zählt als voller RAM + Stufe, Disk >75 % → +25 % (growpart verifiziert); resize vor dem nächsten Start. Live: OOM → 4→5 GiB, Disk 60→70G", done: true },
-          { id: "d7", label: "#283 D7 · Doku (docker.md, Starlight, Skill, cli-contract, supervisor-rest); MCP später mit dem MCP-Thread", done: false },
+          { id: "d7", label: "#283 D7 · Doku (docker.md, Starlight, Skill, cli-contract, supervisor-rest); MCP später mit dem MCP-Thread", done: true },
         ]}
       />
 
@@ -164,7 +164,7 @@ trim: afterPrune            # afterPrune | never`}</pre>
       </Callout>
 
       <Divider />
-      <Text tone="secondary">Issues: Epic #274, Slices #275–#283 (Sub-Issues). D0 #275 bis D6 #282 und D8 #281 fertig. Nächster Schritt: D7 #283 (Doku inkl. Starlight), danach PR für den Branch.</Text>
+      <Text tone="secondary">Issues: Epic #274, Slices #275–#283 (Sub-Issues). Alle Slices D0 #275 bis D8 #281 fertig. Nächster Schritt: PR für den Branch (Basis #273), Klick-Test der App-Seite; MCP folgt mit #265.</Text>
     </Stack>
   );
 }
