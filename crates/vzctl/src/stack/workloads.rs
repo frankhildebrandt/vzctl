@@ -135,6 +135,10 @@ fn scan(
             value
         };
         match argument {
+            "--" => {
+                positionals.extend_from_slice(&args[index..]);
+                break;
+            }
             "-C" | "--config" => common.config = value()?.into(),
             "--format" => {
                 let raw = value()?;

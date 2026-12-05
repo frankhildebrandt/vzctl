@@ -71,11 +71,33 @@ Ausnahme-Liste für nicht destruktive Host-Eingriffe: `services_start` → `admi
 | Gast | `vm_logs`, `guest_services_list` · `vm_exec`, `guest_service_request` | read · control |
 | systemd | `systemd_status`, `systemd_list_units` · `systemd_start_unit`, `systemd_stop_unit`, `systemd_restart_unit` | read · control |
 | Stacks | `stack_list`, `stack_status`, `stack_validate`, `stack_diff` · `stack_register`, `stack_apply`, `stack_down` · `stack_purge` | read · control · admin |
+| Docker im Stack | `stack_container_add`, `stack_compose_add` · `stack_container_remove`, `stack_compose_remove` | control · admin |
 | Jobs | `job_status` · `job_cancel` | read · control |
 | Images | `image_list` · `image_pull`, `image_bake`, `image_seal` | read · control |
 | Docker | `docker_ps`, `container_inspect` · `container_start`, `container_stop`, `container_restart` | read · control |
 | Debug-Quellen | `debug_sources_list`, `debug_doctor`, `debug_postgres_query`, `debug_mysql_query`, `debug_nats_streams`, `debug_nats_subscribe`, `debug_nats_kv_get`, `debug_nats_kv_watch` | read |
 | Generisch | `vzctl_run` | admin |
+
+### Docker im Stack
+
+Die vier Tools erwarten den absoluten Stack-Ordner auf dem MCP-Host in
+`stack_path` und den kurzen Schlüssel der Docker-VM in `vm`. Sie verwenden
+`vzctl stack container|compose add|remove`. Die CLI validiert die Änderung und
+ersetzt `hypernetwork.config.yaml` unter derselben Dateisperre wie der Editor.
+Ein Fehler liefert `isError`. Das CLI-Envelope enthält bei Validierungsfehlern
+den Exitcode und die betroffenen YAML-Pfade. Der Laufzeitabgleich erfolgt mit
+`stack_apply`.
+
+| Tool | Weitere Parameter |
+|---|---|
+| `stack_container_add` | `name`, genau eines von `image` oder `build: {context, dockerfile?, target?, args?}`, optional `ports`, `env`, `volumes`, `restart` |
+| `stack_container_remove` | `name` |
+| `stack_compose_add` | `file`, optional `profiles`, `env_files` und `build` (`missing`, `always`, `never`) |
+| `stack_compose_remove` | `file` wie im YAML eingetragen |
+
+`docker_ps` reicht die Zeilen unter `summary.containers` aus der Supervisor-API
+durch. `source` kennzeichnet `stack`, `compose` oder `manual`. Compose-Labels
+liefern `composeProject` und `service`, das Build-Label liefert `builtFrom`.
 
 ### Systemdienste
 
@@ -135,7 +157,7 @@ gültigen Token sichtbar (keine Geheimnisse).
 |---|---|---|
 | `VZCTL_API_LISTEN` | `unix:$VZCTL_STATE_DIR/api.sock` | Supervisor REST |
 | `VZCTL_STATE_DIR` | `~/Library/Application Support/vzctl` | State, Token-Store, Skills |
-| `VZCTL_BIN` | `vzctl` | CLI für Services, Exec, Logs, Diagnose, `vzctl_run` |
+| `VZCTL_BIN` | `vzctl` | CLI für Docker-Konfiguration im Stack, Services, Exec, Logs, Diagnose und `vzctl_run` |
 | `VZCTL_MCP_LISTEN` | `127.0.0.1:7319` | HTTP-Listen-Adresse (nur Loopback) |
 
 Client-Beispiele: `examples/mcp/http-mcp.json` (HTTP + Token),

@@ -37,7 +37,7 @@ impl VzctlMcp {
 #[tool_router(router = containers_router, vis = "pub(crate)")]
 impl VzctlMcp {
     #[tool(
-        description = "List Docker containers on the project's docker-role VM.",
+        description = "List project containers with their source (stack, compose or manual). Compose rows include composeProject and service; Dockerfile builds include builtFrom.",
         annotations(read_only_hint = true)
     )]
     fn docker_ps(

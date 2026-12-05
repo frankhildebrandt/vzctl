@@ -76,6 +76,9 @@ Pick the smallest scope that does the job.
   `systemd_start_unit`, `systemd_stop_unit`, `systemd_restart_unit`
 - **Stacks:** `stack_list`, `stack_status`, `stack_validate`, `stack_diff`,
   `stack_register`, `stack_apply`, `stack_down`, `stack_purge`
+- **Stack Docker declarations:** `stack_container_add`, `stack_compose_add`
+  (control), `stack_container_remove`, `stack_compose_remove` (admin).
+  These take `stack_path` and the short VM key. See the `vzctl-stacks` skill.
 - **Jobs:** `job_status`, `job_cancel`
 - **Images:** `image_list`, `image_pull`, `image_bake`, `image_seal`
 - **Docker:** `docker_ps`, `container_inspect`, `container_start`,

@@ -3,7 +3,8 @@ SHELL := /bin/sh
 CARGO ?= cargo
 SWIFT ?= swift
 SWIFT_FLAGS ?=
-VZCTL_TEST_CLI ?= $(abspath $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR),target))/debug/vzctl
+CARGO_DEBUG_BIN := $(abspath $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR),target))/debug
+VZCTL_TEST_CLI ?= $(CARGO_DEBUG_BIN)/vzctl
 GO ?= go
 GO_TEST_FLAGS ?=
 NPM ?= npm
@@ -135,8 +136,9 @@ install: release package-ui ## CLI, Daemons und native App installieren/aktualis
 
 test: test-cli test-daemon test-native test-agent test-packaging ## Alle Tests ausführen
 
-test-cli: ## Rust-Tests ausführen
+test-cli: build-cli ## Rust-Tests und MCP-CLI-Vertrag ausführen
 	$(CARGO) test --workspace
+	python3 crates/vzctl-mcp/tests/stack_workloads.py "$(CARGO_DEBUG_BIN)/vzctl-mcp" "$(VZCTL_TEST_CLI)"
 
 test-daemon: build-cli ## Swift- und Daemon-Script-Tests mit echtem CLI-Vertrag ausführen
 	VZCTL_TEST_CLI="$(VZCTL_TEST_CLI)" $(SWIFT) test $(SWIFT_FLAGS) --disable-xctest --enable-swift-testing --package-path daemon
