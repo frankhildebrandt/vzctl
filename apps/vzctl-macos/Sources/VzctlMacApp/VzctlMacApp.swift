@@ -337,7 +337,7 @@ private struct ProjectWindow: View {
             }
         case .recent:
             RecentProjectsView { item in open(URL(fileURLWithPath: item.path, isDirectory: true), model: model) }
-        case .settings: HostSettingsView()
+        case .settings: HostSettingsView(client: client)
         case .errors: ErrorHistoryView()
         case .doctor: DoctorView(client: client, project: model.selectedProject)
         case .debug:

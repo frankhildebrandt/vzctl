@@ -1,0 +1,10 @@
+[package]
+name = "vzctl-skills"
+version = "0.3.0-alpha5"
+edition = "2021"
+rust-version = "1.96"
+description = "Bundled agent skills for vzctl (CLI install and MCP skills extension)"
+license-file = "../../LICENSE"
+publish = false
+
+[dependencies]
