@@ -162,6 +162,41 @@ Default-Docker-VM `default/docker` im globalen Default-Netz. Der Projektname
 `default` ist dafür reserviert; `vzctl validate` lehnt ihn ab und `vzctl doctor`
 warnt vor anderen VMs unter `default/`.
 
+### Einstellungen der Default-Docker-VM
+
+Host-Setting unter `~/Library/Application Support/vzctl/config/default-docker.yaml`
+(nicht im Stack, nicht in Git). Die Datei enthält nur gesetzte Schlüssel; alles
+andere hat diese Defaults:
+
+```yaml
+enabled: true
+image: ubuntu-latest        # versiegeltes Image wie bei vm create --from
+cpus: auto                  # oder Zahl (schaltet Autosizing für CPUs ab)
+memory: auto                # oder z. B. 6GiB
+disk: auto                  # oder z. B. 80G
+autosize:
+  cpus: [2, 6]
+  memory: [2GiB, 12GiB]
+  disk: [40G, 200G]
+idleStop: 30m               # 0 = nie
+prune:
+  every: 24h
+  stoppedContainersAfter: 24h
+  buildCacheAfter: 168h
+trim: afterPrune            # afterPrune | never
+```
+
+```bash
+vzctl docker default config show
+vzctl docker default config set memory 8GiB
+vzctl docker default config set autosize.memory '[2GiB, 16GiB]'
+vzctl docker default config unset memory          # zurück auf auto
+vzctl docker default config replace --stdin < settings.yaml
+```
+
+Ungültige Werte (Grenzen, `min > max`, `idleStop` unter 5 min, `prune.every`
+unter 1 h, unbekannte Schlüssel) enden mit Exit 3; die Datei bleibt unverändert.
+
 Strukturierte Verben (`ps`, `inspect`, `start`, `stop`, `restart`, `run`) liefern
 mit `--format json` ein Envelope für CLI/UI. `run` ist immer detached (`-d`).
 `ps` zeigt pro Container die Herkunft (`SOURCE`): `stack` (aus

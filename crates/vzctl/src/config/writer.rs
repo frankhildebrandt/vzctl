@@ -124,6 +124,25 @@ where
     validate_and_write(&target, &yaml)
 }
 
+/// `read → change → write` of any small host file under the same exclusive
+/// lock and durable rename as the stack config. `change` gets the current
+/// content (`None` when the file is missing) and returns the new content; an
+/// error leaves the file untouched.
+pub(crate) fn update_file_locked<T, E: From<String>>(
+    path: &Path,
+    change: impl FnOnce(Option<String>) -> Result<(String, T), E>,
+) -> Result<T, E> {
+    let _lock = ConfigLock::acquire(path)?;
+    let current = match fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("cannot read {}: {error}", path.display()).into()),
+    };
+    let (contents, result) = change(current)?;
+    write_durable(path, contents.as_bytes())?;
+    Ok(result)
+}
+
 fn validate_and_write(target: &Path, yaml: &str) -> Result<Environment, Vec<ValidationIssue>> {
     let validated = validate_source_with_base(yaml, target.parent())?;
     write_durable(target, yaml.as_bytes()).map_err(io_issue)?;

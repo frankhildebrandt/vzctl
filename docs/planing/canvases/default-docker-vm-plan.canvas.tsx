@@ -21,7 +21,7 @@ export default function DefaultDockerVMPlan() {
           <Pill tone="success">Entscheidungen bestätigt</Pill>
           <Pill>Branch t3/default-docker-vm</Pill>
           <Pill tone="info">Epic #274</Pill>
-          <Pill tone="success">D0 + D1 fertig</Pill>
+          <Pill tone="success">D0–D2 fertig</Pill>
           <Pill>baut auf PR #273 auf</Pill>
         </Row>
       </Stack>
@@ -42,7 +42,7 @@ export default function DefaultDockerVMPlan() {
         headers={["Frage", "Entscheidung", "Hinweis"]}
         rows={[
           ["Identität", "Projekt-Name „default“ reservieren, VM default/docker (Code erzwingt „default“ bei --role docker ohne Projekt schon heute)", "Eigener Bezeichner außerhalb der Projekt-Namen (mehr Umbau in REST/Pfaden)"],
-          ["Defaults", "Idle-Stop 30 min · Prune täglich · gestoppte Container nach 24 h · Build-Cache älter 7 Tage · fstrim nach jedem Prune · Start mit 2 vCPU / 4 GiB / 60G", "anpassbar in config/default-docker.yaml"],
+          ["Defaults", "Idle-Stop 30 min · Prune täglich · gestoppte Container nach 24 h · Build-Cache älter 7 Tage · fstrim nach jedem Prune · Start mit 2 vCPU / 4 GiB / 60G", "anpassbar: vzctl docker default config set … / REST PUT /v1/docker/default/config"],
           ["Autosizing", "VM lernt CPU/RAM/Disk aus vm.agent.stats; angewendet beim nächsten Start (CPU/RAM sind ab Start fest), Disk wächst nur", "Grenzen in config; feste Zahl schaltet Autosizing pro Ressource ab"],
           ["Branch", "Neuer Branch auf Basis von PR #273 (nutzt docker/-Module)", "Erst nach Merge von #273 starten"],
           ["docker CLI direkt", "Auto-Start nur über vzctl docker und App; docker --context vzctl-default bei gestoppter VM scheitert mit Hinweis", "SSH-Wrapper, der vorher startet (komplex)"],
@@ -105,12 +105,12 @@ export default function DefaultDockerVMPlan() {
         </CardBody>
       </Card>
 
-      <H2>Host-Settings (Entwurf)</H2>
+      <H2>Host-Settings (D2 umgesetzt)</H2>
       <Card>
         <CardBody>
           <pre style={{ margin: 0, fontSize: 12 }}>{`# ~/Library/Application Support/vzctl/config/default-docker.yaml
 enabled: true
-image: ubuntu-base          # sealed Image wie bei vm create
+image: ubuntu-latest        # sealed Alias wie bei vm create --from
 memory: auto              # Start 4GiB, lernt mit
 disk: auto                # Start 60G, wächst nur
 cpus: auto                # Start 2
@@ -132,7 +132,7 @@ trim: afterPrune            # afterPrune | never`}</pre>
         items={[
           { id: "d0", label: "#275 D0 · Spike TRIM: Online-Discard und fstrim geben Platz an den Host zurück (2 GiB → 2046 MiB); Empfehlung fstrim nach Prune", done: true },
           { id: "d1", label: "#276 D1 · Identität: Projekt „default“ reserviert (Rust + Swift), Transport für default/docker im Default-Netz, vzctl docker: --project → Stack im Ordner → default; doctor warnt vor fremden VMs unter default/", done: true },
-          { id: "d2", label: "#277 D2 · Host-Settings: config/default-docker.yaml (Modell, Validierung, atomisch), vzctl docker default config show|set, REST GET/PUT", done: false },
+          { id: "d2", label: "#277 D2 · Host-Settings: config/default-docker.yaml (nur gesetzte Schlüssel), Validierung je Schlüssel, atomisch unter Lock; vzctl docker default config show|set|unset|replace; REST GET/PUT /v1/docker/default/config", done: true },
           { id: "d3", label: "#278 D3 · Lifecycle: vzctl docker default ensure|start|stop|status (anlegen, starten, auf Agent + docker info warten), last-used-Marker", done: false },
           { id: "d4", label: "#279 D4 · Wartung in Rust: vzctl docker default maintain [--now] [--dry-run]: Prune-Set, fstrim, Idle-Entscheidung, status.json mit freigegebenen Bytes", done: false },
           { id: "d5", label: "#280 D5 · Supervisor-Controller: Timer 60 s → maintain, Status-Event, REST /v1/docker/default (status, ensure, maintain, stop)", done: false },
@@ -164,7 +164,7 @@ trim: afterPrune            # afterPrune | never`}</pre>
       </Callout>
 
       <Divider />
-      <Text tone="secondary">Issues: Epic #274, Slices #275–#283 (Sub-Issues). D0 #275 und D1 #276 fertig. Nächster Schritt: D2 #277 (Host-Settings), dann D3 #278.</Text>
+      <Text tone="secondary">Issues: Epic #274, Slices #275–#283 (Sub-Issues). D0 #275, D1 #276 und D2 #277 fertig. Nächster Schritt: D3 #278 (Lifecycle inkl. D-B10).</Text>
     </Stack>
   );
 }

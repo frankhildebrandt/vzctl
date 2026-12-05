@@ -5,6 +5,15 @@
 //! project.
 use serde_json::Value;
 
+pub(super) mod cli;
+mod parse;
+mod settings;
+mod store;
+mod units;
+
+#[cfg(test)]
+mod tests;
+
 /// Reserved project of the default Docker VM.
 pub(crate) const PROJECT: &str = "default";
 
@@ -36,20 +45,4 @@ pub(crate) fn foreign_vms(inventory: &Value) -> Vec<String> {
         .filter(|id| id.starts_with(&prefix) && *id != own)
         .map(str::to_string)
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn only_other_vms_of_the_default_project_are_foreign() {
-        let inventory = json!([{"vm_id":"default/docker"},{"vm_id":"default/old"},
-            {"vm_id":"lab/docker"},{"vm_id":"defaults/x"},{"vm_id":"flat"}]);
-        assert_eq!(foreign_vms(&inventory), ["default/old"]);
-        assert_eq!(implied_vm_key(PROJECT, None), Some(VM));
-        assert_eq!(implied_vm_key(PROJECT, Some("old")), Some("old"));
-        assert_eq!(implied_vm_key("lab", None), None);
-    }
 }

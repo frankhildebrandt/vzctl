@@ -828,6 +828,16 @@ der Payload dieser Verben liegt unter `summary`.
 Der ausdrücklich gewählte Passthrough `docker [--project P] -- <docker-args...>`
 übernimmt Ausgabe und Exitcode der Docker-CLI; dafür gilt kein vzctl-JSON-Envelope.
 
+`docker default config show|set <key> <value>|unset <key>|replace --stdin [--format json]`
+liest und ändert die Host-Einstellungen der Default-Docker-VM
+(`$VZCTL_STATE_DIR/config/default-docker.yaml`). Kommandos
+`docker.default.config.{show,set,unset,replace}`; Payload unter `summary`:
+`{path, exists, settings}`. `settings` ist die vollständige, kanonische Form
+(fehlende Schlüssel = Defaults) und wird von `replace` unverändert angenommen.
+`set` nimmt Punkt-Schlüssel (`autosize.memory`) und liest den Wert als YAML
+(`auto`, `4`, `[2GiB, 12GiB]`). Exitcodes: `0`, `2` (Usage), `3` (ungültig;
+`summary.issues` je `key: Meldung`, Datei unverändert), `24` (IO).
+
 ### `vzctl debug`
 
 `sources list`, `doctor`, `postgres query`, `mysql query` und

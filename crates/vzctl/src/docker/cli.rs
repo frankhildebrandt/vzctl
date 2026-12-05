@@ -3,7 +3,7 @@
 use super::context::{ensure_context, ssh_command};
 use super::exec::{docker_command, docker_output};
 use super::API_VERSION;
-use super::{project, ps};
+use super::{default_vm, project, ps};
 use crate::exit::{EXIT_OPERATION, EXIT_USAGE};
 use serde_json::{json, Value as JsonValue};
 use std::path::Path;
@@ -289,6 +289,11 @@ fn parse_structured_op(verb: &str, args: &[String]) -> Result<DockerOp, String> 
 
 pub(crate) fn command(args: impl Iterator<Item = String>, state_dir: &Path) -> ExitCode {
     let args = args.collect::<Vec<_>>();
+    if let Ok((format, rest)) = extract_format_flag(args.clone()) {
+        if rest.first().map(String::as_str) == Some(default_vm::PROJECT) {
+            return default_vm::cli::command(&rest[1..], format, state_dir);
+        }
+    }
     let requested = if args
         .windows(2)
         .any(|pair| pair[0] == "--format" && pair[1] == "json")
@@ -397,7 +402,7 @@ fn print_ps_table(containers: &[JsonValue]) {
     }
 }
 
-fn print_envelope_or_human(
+pub(super) fn print_envelope_or_human(
     format: OutputFormat,
     command: &str,
     exit_code: u8,
@@ -427,7 +432,12 @@ fn structured_command(op: &DockerOp) -> Option<&'static str> {
     }
 }
 
-fn docker_failure(format: OutputFormat, command: &str, code: u8, message: String) -> ExitCode {
+pub(super) fn docker_failure(
+    format: OutputFormat,
+    command: &str,
+    code: u8,
+    message: String,
+) -> ExitCode {
     eprintln!("{message}");
     if format == OutputFormat::Json {
         println!(

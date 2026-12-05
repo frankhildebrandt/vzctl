@@ -136,7 +136,9 @@ DNS resolver and bind-helper need privileges (`Permission denied` otherwise).
 Start order: `vz-net` → `vz-edge` → `vz-supervisor`.
 `docker` uses SSH context `vzctl-{project}` (not TCP 2375). Without `--project` it
 uses `spec.project` of `./hypernetwork.config.yaml`, else the default Docker VM
-`default/docker` (project `default` is reserved). Host forwards listen on `127.0.0.1`.
+`default/docker` (project `default` is reserved). Its host settings:
+`vzctl docker default config show|set <key> <value>|unset <key>|replace --stdin`
+(`config/default-docker.yaml`, invalid → exit 3, file unchanged). Host forwards listen on `127.0.0.1`.
 
 ## Agent skill
 

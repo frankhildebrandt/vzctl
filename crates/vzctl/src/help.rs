@@ -387,6 +387,7 @@ vzctl docker — Docker via SSH context vzctl-{{project}} (not TCP 2375)
   vzctl docker [--project P] [--format human|json] run --image <img> [--name N]
        [-e K=V]... [-p host:guest]... [-- <cmd>...]
   vzctl docker [--project P] [--] <docker-args...>
+  vzctl docker default config show|set <key> <value>|unset <key>|replace --stdin
 
 Structured verbs return a JSON envelope. Unknown args pass through to docker.
 VM needs roles: [docker]. Without --project: spec.project of ./hypernetwork.config.yaml,\nelse the default Docker VM default/docker."
