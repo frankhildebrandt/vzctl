@@ -3,7 +3,7 @@ use super::bindings;
 use super::compose::ensure_compose_file;
 use super::context::{docker_session, project_docker_dir};
 use super::exec::docker_output;
-use crate::config::ContainerConfig;
+use crate::config::{ComposeFile, ContainerConfig};
 use serde_json::{json, Value as JsonValue};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,7 +19,7 @@ pub(crate) fn ensure_vm_containers(
     state_dir: &Path,
     config_dir: &Path,
     vm_key: &str,
-    compose_files: &[String],
+    compose_files: &[ComposeFile],
     containers: &BTreeMap<String, ContainerConfig>,
     claims: &BTreeMap<String, crate::controllers::ClaimConfig>,
 ) -> Result<(), String> {
@@ -30,7 +30,7 @@ pub(crate) fn ensure_vm_containers(
     let mut known = containers.keys().cloned().collect::<BTreeSet<_>>();
     if !bindings.is_empty() {
         for file in compose_files {
-            known.extend(bindings::compose_services(&config_dir.join(file))?);
+            known.extend(bindings::compose_services(&config_dir.join(file.file()))?);
         }
         for container in bindings.keys() {
             if !known.contains(container) {
@@ -40,13 +40,13 @@ pub(crate) fn ensure_vm_containers(
     }
     let (context, ssh_command) = docker_session(project, state_dir, vm_key)?;
     let override_dir = project_docker_dir(state_dir, project).join("compose-bindings");
-    for compose_file in compose_files {
+    for compose in compose_files {
         ensure_compose_file(
             &context,
             &ssh_command,
             config_dir,
             vm_key,
-            compose_file,
+            compose,
             &bindings,
             &override_dir,
         )?;
@@ -232,7 +232,7 @@ pub(crate) fn build_run_args(
             args.push(volume.clone());
         }
     }
-    args.push(container.image.clone());
+    args.push(container.image_ref(vm_key, name));
     args.extend(container.command.iter().cloned());
     args
 }
@@ -267,7 +267,7 @@ pub(crate) fn container_config_hash(
     container: &ContainerConfig,
     resolved_volumes: &[String],
 ) -> String {
-    let payload = json!({
+    let mut payload = json!({
         "image": container.image,
         "ports": container.ports,
         "env": container.env,
@@ -277,6 +277,10 @@ pub(crate) fn container_config_hash(
         "workdir": container.workdir,
         "user": container.user,
     });
+    // Only built containers carry `build`: hashes of image containers stay stable.
+    if let Some(build) = &container.build {
+        payload["build"] = json!(build);
+    }
     let bytes = serde_json::to_vec(&payload).unwrap_or_default();
     let digest = Sha256::digest(&bytes);
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -291,7 +295,8 @@ mod tests {
         let mut env = BTreeMap::new();
         env.insert("FOO".into(), "bar".into());
         let container = ContainerConfig {
-            image: "redis:7".into(),
+            image: Some("redis:7".into()),
+            build: None,
             ports: vec!["6379:6379".into()],
             env,
             volumes: vec!["./data:/data".into()],
@@ -303,7 +308,11 @@ mod tests {
         let volumes = resolve_container_volumes(&container.volumes, Path::new("/stack")).unwrap();
         assert_eq!(volumes, vec!["/stack/./data:/data".to_string()]);
         let hash = container_config_hash(&container, &volumes);
-        assert_eq!(hash.len(), 64);
+        // Pinned pre-build hash: image containers must not be recreated by the upgrade.
+        assert_eq!(
+            hash,
+            "12a39523b21b82aa7635e95a368256d76aa5f6639f207bd93255345cfe7ab2dd"
+        );
         assert_eq!(hash, container_config_hash(&container, &volumes));
 
         let args = build_run_args("docker", "redis", &container, &volumes, &hash);

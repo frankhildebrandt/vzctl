@@ -168,8 +168,14 @@ fn docker_containers_fixture_validates_with_base() {
         .join("tests/fixtures/validate/valid-docker-containers.yaml");
     let environment = validate_path(&path).unwrap();
     let docker = &environment.spec.vms["docker"];
-    assert_eq!(docker.compose_files, vec!["compose.yaml".to_string()]);
-    assert_eq!(docker.containers["redis"].image, "redis:7-alpine");
+    assert_eq!(
+        docker.compose_files,
+        vec![ComposeFile::from("compose.yaml")]
+    );
+    assert_eq!(
+        docker.containers["redis"].image.as_deref(),
+        Some("redis:7-alpine")
+    );
     assert_eq!(
         docker.containers["redis"].restart.as_deref(),
         Some("unless-stopped")

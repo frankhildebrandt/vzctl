@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 mod cli;
+mod containers;
 mod mutate;
 mod schema;
 mod validation;
@@ -24,17 +25,18 @@ pub(crate) fn config_path(path: &Path) -> PathBuf {
 }
 
 pub(crate) use cli::command;
+pub(crate) use containers::{ComposeBuild, ComposeFile, ContainerBuild, ContainerConfig};
 pub(crate) use mutate::{
     add_mount, add_network, add_vm, add_volume, remove_mount, remove_network, remove_vm,
     remove_volume, scaffold_environment, AddNetworkOptions, AddVmOptions,
 };
 pub(crate) use schema::{
-    json_schema, CloneMode, ConfigApiVersion, ConfigKind, ContainerConfig, DataSourcesConfig,
-    DnsConfig, DnsForward, Environment, ImageConfig, ImageRole, IngressRoute, IngressUpstream,
-    Metadata, NatsDataSourceTypeConfig, NetworkBackend, NetworkConfig, NetworkMode,
-    NetworkResilienceConfig, ObservabilityConfig, ObservabilityProbe, OidcMode, OidcSimpleUser,
-    OidcUplink, OidcUplinkType, PortForward, ProbeExpect, Protocol, ResilienceConfig, Spec,
-    SqlDataSourceTypeConfig, VmConfig, VmLogsConfig, VmMount, VmNetwork, VIRTIOFS_DEVICE_TAG,
+    json_schema, CloneMode, ConfigApiVersion, ConfigKind, DataSourcesConfig, DnsConfig, DnsForward,
+    Environment, ImageConfig, ImageRole, IngressRoute, IngressUpstream, Metadata,
+    NatsDataSourceTypeConfig, NetworkBackend, NetworkConfig, NetworkMode, NetworkResilienceConfig,
+    ObservabilityConfig, ObservabilityProbe, OidcMode, OidcSimpleUser, OidcUplink, OidcUplinkType,
+    PortForward, ProbeExpect, Protocol, ResilienceConfig, Spec, SqlDataSourceTypeConfig, VmConfig,
+    VmLogsConfig, VmMount, VmNetwork, VIRTIOFS_DEVICE_TAG,
 };
 #[cfg(test)]
 pub(crate) use validation::validate_source;

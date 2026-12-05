@@ -1,8 +1,8 @@
 //! DNS records for running, stack-owned containers inside the managed Docker CIDR.
-use super::compose::compose_project_name;
 use super::containers::LABEL_VM;
 use super::context::docker_session;
 use super::exec::docker_output;
+use crate::config::ComposeFile;
 use serde_json::Value as JsonValue;
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
@@ -20,7 +20,7 @@ pub(crate) fn collect_vm_container_dns(
     project: &str,
     state_dir: &Path,
     vm_key: &str,
-    compose_files: &[String],
+    compose_files: &[ComposeFile],
     docker_cidr: ipnet::Ipv4Net,
 ) -> Result<Vec<ContainerDNSAddress>, String> {
     let (context, ssh_command) = docker_session(project, state_dir, vm_key)?;
@@ -48,7 +48,7 @@ pub(crate) fn collect_vm_container_dns(
         .map_err(|error| format!("docker inspect DNS parse failed: {error}"))?;
     let compose_projects = compose_files
         .iter()
-        .map(|path| compose_project_name(vm_key, path))
+        .map(|compose| compose.project_name(vm_key))
         .collect::<BTreeSet<_>>();
     validate_container_dns_names(&inspected, vm_key, &compose_projects)?;
     let missing =

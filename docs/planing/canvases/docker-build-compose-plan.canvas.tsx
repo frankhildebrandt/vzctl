@@ -20,7 +20,7 @@ export default function DockerBuildComposePlan() {
           <Pill>Branch t3/dockerfile-compose-stack-integration</Pill>
           <Pill tone="info">Stand 2026-12-05</Pill>
           <Pill tone="info">Epic #257</Pill>
-          <Pill tone="success">S0 fertig</Pill>
+          <Pill tone="success">S0 + S1 fertig</Pill>
         </Row>
       </Stack>
 
@@ -59,7 +59,7 @@ export default function DockerBuildComposePlan() {
       - file: apps/api/compose.yaml  # Langform
         profiles: [dev]
         envFiles: [apps/api/.env]
-        build: auto                  # auto (--build) | never
+        build: always                # missing (Default) | always | never
     containers:
       redis:
         image: redis:7-alpine        # entweder image …
@@ -77,11 +77,12 @@ export default function DockerBuildComposePlan() {
         headers={["Regel", "Detail"]}
         rows={[
           ["image XOR build", "Validierung in Rust (validation.rs) und Swift (TopologyValidation.swift)"],
-          ["Image-Tag für Builds", "vzctl.local/{project}/{vm}-{container}:latest; Recreate nur wenn Image-ID ≠ Image des laufenden Containers"],
+          ["Image-Tag für Builds", "vzctl.local/{vm}/{container}:latest (Docker-VM gehört genau einem Projekt); Recreate nur wenn Image-ID ≠ Image des laufenden Containers"],
           ["Build-Plattform", "linux/arm64 (Docker-VM); amd64-only Basisimages schlagen mit klarer Meldung fehl"],
-          ["Compose-Projektname", "unverändert {vm}-{stem}; Label vzctl.dev/compose-owner={vm} für Prune"],
-          ["Resume-Inputs", "Dockerfile, envFiles und Build-Kontext-Root in collect_inputs aufnehmen (inputs.rs)"],
-          ["JSON-Schema", "schemars neu erzeugen; Kurz-/Langform als untagged enum"],
+          ["Compose-Projektname", "unverändert {vm}-{stem}, jetzt ComposeFile::project_name; Duplikate pro VM werden abgelehnt (vorher überschrieben sich apps/a/compose.yaml und apps/b/compose.yaml); Label vzctl.dev/compose-owner={vm} für Prune"],
+          ["Resume-Inputs", "Dockerfile und envFiles in collect_inputs (inputs.rs) — erledigt"],
+          ["Kompatibilität", "Alte Configs serialisieren byte-gleich (VM-Spec-Vergleich im State); Container-Hash von Image-Containern gepinnt — kein Recreate durchs Update"],
+          ["JSON-Schema", "zur Laufzeit erzeugt (vzctl validate --schema); ComposeFile = anyOf string | ComposeFileOptions"],
         ]}
       />
 
@@ -116,11 +117,11 @@ export default function DockerBuildComposePlan() {
       <TodoList
         items={[
           { id: "s0", label: "#258 S0 · docker.rs aufteilen: docker/{exec,context,cloud_init,containers,compose,dns,doctor}.rs + cli/tests.rs — kein Verhaltenswechsel; 25/25 Docker-Tests, Clippy sauber", done: true },
-          { id: "s1", label: "#259 S1 · Schema + Validierung: build, Compose-Langform, image XOR build; JSON-Schema; Rust- und Swift-Tests", done: false },
-          { id: "s2", label: "#260 S2 · Reconciler: Resource-Kinds, docker build über Context, compose --build/profiles/envFiles, Prune", done: false },
+          { id: "s1", label: "#259 S1 · Schema + Validierung: build, Compose-Langform (profiles/envFiles/build), image XOR build, eindeutige Compose-Projekte; Compose-Flags schon im Apply; Swift-Parität → S5", done: true },
+          { id: "s2", label: "#260 S2 · Reconciler: Resource-Kinds, docker build über Context, Prune (Compose-Flags kamen mit S1)", done: false },
           { id: "s3", label: "#261 S3 · CLI: stack container add|remove, stack compose add|remove (validiert, atomisch); Help + cli-contract", done: false },
           { id: "s4", label: "#262 S4 · REST: Container-Liste mit source (stack|compose|manual), composeProject, service, builtFrom", done: false },
-          { id: "s5", label: "#263 S5 · App: Docker-Bereich im VM-Inspector (Compose-Files + Container, Dateiauswahl, Lösch-Modal) schreibt YAML; ContainerPage gruppiert nach Herkunft", done: false },
+          { id: "s5", label: "#263 S5 · App (inkl. Swift-Parität des Schemas): Docker-Bereich im VM-Inspector (Compose-Files + Container, Dateiauswahl, Lösch-Modal) schreibt YAML; ContainerPage gruppiert nach Herkunft", done: false },
           { id: "s6", label: "#264 S6 · Doku + Beispiel: hypernetwork-v1, docker.md, Starlight-Guide, skill/yaml.md, examples/edge-dmz mit Dockerfile-Service", done: false },
           { id: "s7", label: "#265 S7 · MCP (nach Thread „Systemdienste über MCP“): stack_container_*, stack_compose_*, docker_ps mit source; Skill ergänzen", done: false },
         ]}
@@ -159,7 +160,7 @@ vzctl stack compose remove docker apps/api/compose.yaml
       </Callout>
 
       <Divider />
-      <Text tone="secondary">Issues: Epic #257, Slices #258–#265 (Sub-Issues). Nächster Schritt: S1 #259.</Text>
+      <Text tone="secondary">Issues: Epic #257, Slices #258–#265 (Sub-Issues). Nächster Schritt: S2 #260.</Text>
     </Stack>
   );
 }
