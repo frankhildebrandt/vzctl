@@ -156,6 +156,139 @@ vzctl docker -- ps
 vzctl docker --project edge-dmz -- compose version
 ```
 
+Ohne `--project` nimmt `vzctl docker` das Projekt aus `./hypernetwork.config.yaml`
+(`spec.project`). Gibt es dort keinen Stack, geht der Befehl an die
+Default-Docker-VM `default/docker` im globalen Default-Netz. Der Projektname
+`default` ist dafür reserviert; `vzctl validate` lehnt ihn ab und `vzctl doctor`
+warnt vor anderen VMs unter `default/`.
+
+### Lifecycle der Default-Docker-VM
+
+`vzctl docker …` ohne Stack bringt die Default-VM vorher selbst hoch: fehlt sie,
+wird sie aus den Einstellungen angelegt (bei `auto` mit 2 vCPU, 4 GiB, 60G,
+innerhalb der `autosize`-Grenzen), dann gestartet. Der Befehl wartet, bis
+Guest-Agent und `docker info` antworten. Läuft die VM schon, kostet das nur
+eine Supervisor-Abfrage. Fortschritt steht auf stderr.
+
+```bash
+vzctl docker default ensure   # anlegen falls nötig, starten, warten
+vzctl docker default start    # nur starten (fehlt sie: Fehler)
+vzctl docker default stop     # graceful; fehlt oder gestoppt: ok
+vzctl docker default status   # Zustand, Größen, letzte Nutzung/Prune/Trim
+vzctl docker default maintain [--now] [--dry-run]   # Wartung, s. u.
+```
+
+Gestoppt ist ein normaler Zustand: `status` meldet ihn neutral, gestartet wird
+nur über `ensure`/`start` oder einen `vzctl docker`-Aufruf. Ein direktes
+`docker --context vzctl-default` startet die VM nicht und zählt nicht als
+Nutzung: Laufen dabei keine Container und ist der Gast ruhig, kann Idle-Stop
+die VM nach `idleStop` stoppen. Wer länger direkt mit dem Context arbeitet,
+ruft vorher `vzctl docker default ensure` auf oder setzt `idleStop: 0`. Jede Nutzung schreibt
+`lastUsed` nach `projects/default/docker/activity.json` (Grundlage für
+Idle-Stop). Mit `enabled: false` scheitern alle diese Wege mit Exit 12.
+`--no-start` (z. B. `vzctl docker ps --no-start`) nutzt die VM nur, wenn sie
+läuft, und zählt nicht als Nutzung; so liest die App, ohne die VM zu wecken.
+
+### Wartung: Prune, Trim, Idle-Stop
+
+`vzctl docker default maintain` ist ein idempotenter Wartungsschritt (später
+periodisch vom Supervisor). Eine gestoppte, fehlende oder abgeschaltete VM wird
+neutral übersprungen und nie gestartet. Bei laufender VM, alles per Guest-Agent
+(kein SSH):
+
+1. **Prune**, wenn `prune.every` seit dem letzten Prune vergangen ist (oder
+   `--now`): gestoppte Container älter als `prune.stoppedContainersAfter`,
+   dangling Images, Build-Cache älter als `prune.buildCacheAfter`. Nie Volumes,
+   nie benutzte Images (kein `--volumes`, kein `-a`).
+2. **Trim** nach dem Prune (`trim: afterPrune`): `fstrim -av` im Gast gibt die
+   freien Blöcke an macOS zurück; gemessen wird der belegte Platz des Bundles.
+   Virtualization.framework setzt Discards als Löcher in die sparse
+   `disk.raw` um (geprüft im Spike #275). Ubuntu mountet schon mit `discard`,
+   gelöschte Daten kommen also meist sofort zurück; `fstrim` ist das
+   Sicherheitsnetz für alles ohne Discard. Das erste `fstrim` eines Clones
+   meldet zusätzlich Blöcke, die er mit dem Base-Image teilt; auf dem Host
+   bringt das kaum Platz.
+3. **Idle-Stop** (graceful), wenn keine Container laufen, die letzte Nutzung
+   länger als `idleStop` her ist und der Gast ruhig ist (CPU ≤ 10 %, load1 ≤ 0,5;
+   unbekannte Last zählt als beschäftigt).
+
+Der Supervisor ruft `maintain` alle 60 s auf; ist die VM abgeschaltet,
+erst wieder, wenn sich die Einstellungsdatei ändert. Ergebnisänderungen
+meldet das Event `docker.default.status.changed`; REST: `GET
+/v1/docker/default`, `POST /v1/docker/default/{ensure,maintain,stop}` (Jobs).
+`--dry-run` zeigt nur den Plan. Das Ergebnis steht in
+`projects/default/docker/maintenance.json` (`lastPrune`, `lastTrim`, `lastRun`
+mit Aktionen, `keptBecause` und freigegebenen Bytes) und in `status`.
+
+### Autosizing
+
+Größen auf `auto` lernt die VM aus ihrer Nutzung. Jeder Wartungslauf bei
+laufender VM nimmt ein Sample: RAM ohne Page-Cache, belegte CPU-Kerne,
+Füllstand des Docker-Dateisystems und OOM-Kills seit dem Boot. Gespeichert
+werden die Tagesspitzen der letzten 7 Tage (`projects/default/docker/sizing.json`).
+
+- **CPUs/RAM:** p95 der Tagesspitzen × 1,25, CPUs aufgerundet, RAM in
+  512-MiB-Stufen, innerhalb `autosize`. Ein Tag mit OOM-Kill zählt als voll
+  ausgelasteter RAM (die Spitze wurde abgeschnitten), und ein OOM seit dem
+  letzten Start hebt den RAM eine Stufe über die aktive Größe (× 1,25).
+- **Disk:** über 75 % Füllstand wächst die (sparse) Disk um 25 %, nie kleiner;
+  der Gast vergrößert das Dateisystem beim Boot (cloud-init growpart).
+- **Angewendet** wird nur bei gestoppter VM direkt vor dem nächsten Start,
+  also nach einem Idle-Stop beim nächsten `vzctl docker`-Aufruf. Eine feste
+  Größe in den Einstellungen schaltet das Lernen für diese Ressource ab.
+
+`vzctl docker default status` zeigt je Ressource aktiv, gelernt und
+konfiguriert, dazu die Gründe, und bei laufender VM den frühesten Idle-Stop
+(`idleStopAt` = letzte Nutzung + `idleStop`).
+
+### Einstellungen der Default-Docker-VM
+
+Host-Setting unter `~/Library/Application Support/vzctl/config/default-docker.yaml`
+(nicht im Stack, nicht in Git). Die Datei enthält nur gesetzte Schlüssel; alles
+andere hat diese Defaults:
+
+```yaml
+enabled: true
+image: ubuntu-latest        # versiegeltes Image wie bei vm create --from
+cpus: auto                  # oder Zahl (schaltet Autosizing für CPUs ab)
+memory: auto                # oder z. B. 6GiB
+disk: auto                  # oder z. B. 80G
+autosize:
+  cpus: [2, 6]
+  memory: [2GiB, 12GiB]
+  disk: [40G, 200G]
+idleStop: 30m               # 0 = nie
+prune:
+  every: 24h
+  stoppedContainersAfter: 24h
+  buildCacheAfter: 168h
+trim: afterPrune            # afterPrune | never
+```
+
+```bash
+vzctl docker default config show
+vzctl docker default config set memory 8GiB
+vzctl docker default config set autosize.memory '[2GiB, 16GiB]'
+vzctl docker default config unset memory          # zurück auf auto
+vzctl docker default config replace --stdin < settings.yaml
+```
+
+Ungültige Werte (Grenzen, `min > max`, `idleStop` unter 5 min, `prune.every`
+unter 1 h, unbekannte Schlüssel) enden mit Exit 3; die Datei bleibt unverändert.
+`config show --format json` liefert neben den wirksamen `settings` die in der
+Datei gesetzten `overrides`; Editoren (die App) schreiben nur diese zurück,
+damit Defaults nicht festgeschrieben werden.
+
+### In der App
+
+Die Host-Seite **Default-Docker** zeigt Zustand, Größen (aktiv, beim nächsten
+Start, eingestellt), letzte Nutzung, Idle-Stop, Prune/Trim und freigegebenen
+Platz, dazu die Container gruppiert nach Herkunft. Starten legt die VM bei
+Bedarf an; Stoppen und „Jetzt aufräumen“ fragen vorher nach. „Container
+erstellen“ startet eine gestoppte VM zuerst. Die Einstellungen stehen unter
+**Einstellungen → Default-Docker-VM**. Die Seite aktualisiert sich über die
+Events `docker.default.status.changed` und `vm.state`.
+
 Strukturierte Verben (`ps`, `inspect`, `start`, `stop`, `restart`, `run`) liefern
 mit `--format json` ein Envelope für CLI/UI. `run` ist immer detached (`-d`).
 `ps` zeigt pro Container die Herkunft (`SOURCE`): `stack` (aus

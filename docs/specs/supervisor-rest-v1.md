@@ -235,8 +235,12 @@ destruktive Aktionen gesperrt.
 | `POST` | `…/start\|stop\|restart` | Lifecycle |
 | `POST` | `/v1/projects/{project}/containers` | Run with required `image`, optional `name`, and string arrays `env`, `ports`, `cmd`. Each command element is a separate guest argument. |
 
+Die `GET`-Routen lesen mit `--no-start`: Die Default-Docker-VM (Projekt
+`default`) wird dafür weder gestartet noch als benutzt gezählt; ist sie
+gestoppt, kommt `exit_code` 24. Run und Lifecycle bringen sie wie die CLI hoch.
+
 `GET /v1/projects/{project}/containers` liefert das Envelope von
-`vzctl docker ps --all --format json`; jede Zeile in `summary.containers` trägt
+`vzctl docker ps --all --no-start --format json`; jede Zeile in `summary.containers` trägt
 zusätzlich ihre Herkunft (aus den Container-Labels):
 
 | Feld | Wann | Bedeutung |
@@ -268,6 +272,9 @@ gestartet wurden, bekommen `builtFrom` erst beim nächsten Recreate.
 | `POST` | `/v1/dns/resolver` | Install macOS `/etc/resolver` (`config` and/or `project`) |
 | `DELETE` | `/v1/dns/resolver` | Uninstall resolver (query/body: `config` and/or `project`) |
 | `GET`/`PUT` | `/v1/oidc/uplink` | Host OIDC uplink |
+| `GET` | `/v1/docker/default` | Envelope von `vzctl docker default status`; zusätzlich `summary.controller` = `{lastStatus, lastAttemptAt}` des periodischen Wartungslaufs (`null` vor dem ersten Lauf; s. Event `docker.default.status.changed`) |
+| `POST` | `/v1/docker/default/{ensure,maintain,stop}` | Job `docker.default.{action}` → `202 {jobId}`; nur ein Default-VM-Job gleichzeitig (sonst `409`). `maintain` nimmt optional `{"now": true, "dryRun": true}` |
+| `GET`/`PUT` | `/v1/docker/default/config` | Einstellungen der Default-Docker-VM. `GET` = Envelope von `vzctl docker default config show` (`settings` wirksam, `overrides` = in der Datei gesetzte Schlüssel), `PUT` = JSON- oder YAML-Body an `… config replace --stdin`; ungültig → Envelope mit `exit_code` 3, Datei unverändert |
 | `GET` | `/v1/oidc/status` | OIDC status |
 | `PUT` | `/v1/projects/{project}/oidc/secret` | Project OIDC secret (`{project}`: `[A-Za-z0-9][A-Za-z0-9._-]{0,62}`, kein `..`; sonst `400`) |
 | `GET` | `/v1/projects/{project}/oidc/secret/capabilities` | Read-only. Antwort `{"staging":1}` für die gemeinsame Speicherung mit der Projekt-YAML. |

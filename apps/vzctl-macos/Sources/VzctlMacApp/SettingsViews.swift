@@ -3,7 +3,8 @@ import SupervisorKit
 import SwiftUI
 
 /// App-wide settings: appearance, shell, migration of old Tauri profiles,
-/// updates, the host OIDC defaults and MCP access tokens (only when the supervisor is reachable).
+/// updates, the host OIDC defaults and, when the supervisor is reachable, MCP
+/// access tokens and the default Docker VM.
 struct HostSettingsView: View {
     var client: SupervisorClient? = nil
     @Environment(NativePreferences.self) private var preferences
@@ -44,7 +45,10 @@ struct HostSettingsView: View {
                     }
                 }
                 UplinkEditor(scope: .host)
-                if let client { MCPAccessSection(client: client) }
+                if let client {
+                    MCPAccessSection(client: client)
+                    DefaultDockerSettingsSection(client: client)
+                }
             }
             .workspaceForm()
             .pageColumn()

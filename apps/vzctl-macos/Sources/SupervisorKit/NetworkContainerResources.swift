@@ -240,6 +240,12 @@ extension SupervisorClient {
     }
 
     public func containerResources(project: SupervisorProject) async throws -> ContainerResources {
+        try await containerResources(scope: runtimeProject(for: project))
+    }
+
+    /// Containers of the one Docker VM of runtime project `scope`; a Docker
+    /// VM that is not running is reported, never started.
+    func containerResources(scope: String) async throws -> ContainerResources {
         struct VM: Decodable {
             let id: String?
             let vm_id: String?
@@ -247,7 +253,6 @@ extension SupervisorClient {
             let state: String?
         }
         struct Inventory: Decodable { let vms: [VM] }
-        let scope = try await runtimeProject(for: project)
         guard case let .json(data) = try await request(path: "/v1/vms") else { throw SupervisorProtocolError.unexpectedResponse }
         let decoder = JSONDecoder()
         let rows: [VM]

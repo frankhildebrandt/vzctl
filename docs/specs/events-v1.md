@@ -165,6 +165,32 @@ Probe-URL werden nie aufgenommen.
 Ein Event ist Diagnose, kein Config-Write. Insbesondere führt
 `network.cidr_conflict` niemals zu einer automatischen CIDR-Änderung.
 
+### `docker.default.status.changed`
+
+Der Supervisor ruft alle 60 s `vzctl docker default maintain` auf (ein Lauf
+gleichzeitig; bei `enabled: false` erst wieder nach einer Änderung der
+Einstellungsdatei). Das Event kommt nur, wenn sich `state`, `actions`,
+`keptBecause` oder `reason` ändern; eine neue Uhrzeit oder Byte-Zahl allein
+reicht nicht.
+
+```json
+{
+  "status": {
+    "state": "running",
+    "actions": ["prune", "trim"],
+    "keptBecause": "used recently",
+    "reclaimed": { "dockerBytes": 1573000000, "hostBytes": 2544750592 },
+    "at": "2026-12-05T16:00:53Z",
+    "message": "default/docker: prune, trim: …"
+  }
+}
+```
+
+`state` ist der Zustand nach dem Lauf: `running`, `stopped` (auch nach
+Idle-Stop), `missing`, `starting`, `stopping`, `disabled`; ein gescheiterter
+Lauf meldet `Degraded` mit `reason` (`MaintainFailed`,
+`MaintainDeadlineExceeded`, `MaintainCancelled`).
+
 ## Reservierte v1-Namen
 
 `vm.net_orphaned`, `vm.agent_ready` und `net.changed` bleiben

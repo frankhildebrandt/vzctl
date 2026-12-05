@@ -38,10 +38,11 @@ final class ResourceFeed<Value: Sendable> {
     var busy = false
     private var revision = 0
 
-    func poll(_ read: () async throws -> Value) async {
+    /// Reads, then `wait`s, until cancelled; `wait` defaults to five seconds.
+    func poll(_ read: () async throws -> Value, wait: () async -> Void = { try? await Task.sleep(for: .seconds(5)) }) async {
         while !Task.isCancelled {
             if !busy { await reload(read) }
-            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            await wait()
         }
     }
 

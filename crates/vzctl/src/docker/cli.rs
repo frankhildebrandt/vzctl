@@ -2,10 +2,9 @@
 //! (`ps|inspect|start|stop|restart|run`) operations with JSON envelopes.
 use super::context::{ensure_context, ssh_command};
 use super::exec::{docker_command, docker_output};
-use super::ps;
 use super::API_VERSION;
-use crate::exit::{EXIT_INVALID_INPUT, EXIT_OPERATION, EXIT_USAGE};
-use crate::supervisor_rpc::{self, CallOptions, RpcError, Timeouts};
+use super::{default_vm, project, ps};
+use crate::exit::{EXIT_OPERATION, EXIT_USAGE};
 use serde_json::{json, Value as JsonValue};
 use std::path::Path;
 use std::process::ExitCode;
@@ -49,6 +48,9 @@ pub(super) enum DockerOp {
 pub(super) struct ParsedDockerArgs {
     pub(super) project: Option<String>,
     pub(super) format: OutputFormat,
+    /// `--no-start`: use the default Docker VM only if it already runs, and
+    /// leave its idle clock alone (read-only callers such as the app).
+    pub(super) no_start: bool,
     pub(super) op: DockerOp,
 }
 
@@ -57,6 +59,7 @@ pub(super) fn parse_docker_args(args: Vec<String>) -> Result<ParsedDockerArgs, S
     // UI-appended `--format json` / `--project P` work after the verb.
     let (format, args) = extract_format_flag(args)?;
     let (project, args) = extract_project_flag(args)?;
+    let (no_start, args) = extract_switch(args, "--no-start");
 
     let mut rest = Vec::new();
     let mut iter = args.into_iter();
@@ -71,6 +74,7 @@ pub(super) fn parse_docker_args(args: Vec<String>) -> Result<ParsedDockerArgs, S
                 return Ok(ParsedDockerArgs {
                     project,
                     format,
+                    no_start,
                     op: DockerOp::Passthrough(rest),
                 });
             }
@@ -82,6 +86,7 @@ pub(super) fn parse_docker_args(args: Vec<String>) -> Result<ParsedDockerArgs, S
                 return Ok(ParsedDockerArgs {
                     project,
                     format,
+                    no_start,
                     op: DockerOp::Passthrough(rest),
                 });
             }
@@ -101,6 +106,7 @@ pub(super) fn parse_docker_args(args: Vec<String>) -> Result<ParsedDockerArgs, S
         return Ok(ParsedDockerArgs {
             project,
             format,
+            no_start,
             op: DockerOp::Passthrough(rest),
         });
     }
@@ -109,6 +115,7 @@ pub(super) fn parse_docker_args(args: Vec<String>) -> Result<ParsedDockerArgs, S
     Ok(ParsedDockerArgs {
         project,
         format,
+        no_start,
         op,
     })
 }
@@ -136,6 +143,22 @@ fn extract_format_flag(args: Vec<String>) -> Result<(OutputFormat, Vec<String>),
         out.push(arg);
     }
     Ok((format, out))
+}
+
+/// Removes `flag` before an explicit `--` boundary; reports whether it was given.
+fn extract_switch(args: Vec<String>, flag: &str) -> (bool, Vec<String>) {
+    let boundary = args
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(args.len());
+    let given = args[..boundary].iter().any(|arg| arg == flag);
+    let kept = args
+        .iter()
+        .enumerate()
+        .filter(|(index, arg)| *index >= boundary || *arg != flag)
+        .map(|(_, arg)| arg.clone())
+        .collect();
+    (given, kept)
 }
 
 fn extract_project_flag(args: Vec<String>) -> Result<(Option<String>, Vec<String>), String> {
@@ -288,12 +311,13 @@ fn parse_structured_op(verb: &str, args: &[String]) -> Result<DockerOp, String> 
     }
 }
 
-pub(crate) fn command(
-    args: impl Iterator<Item = String>,
-    state_dir: &Path,
-    socket_path: &Path,
-) -> ExitCode {
+pub(crate) fn command(args: impl Iterator<Item = String>, state_dir: &Path) -> ExitCode {
     let args = args.collect::<Vec<_>>();
+    if let Ok((format, rest)) = extract_format_flag(args.clone()) {
+        if rest.first().map(String::as_str) == Some(default_vm::PROJECT) {
+            return default_vm::cli::command(&rest[1..], format, state_dir);
+        }
+    }
     let requested = if args
         .windows(2)
         .any(|pair| pair[0] == "--format" && pair[1] == "json")
@@ -310,7 +334,7 @@ pub(crate) fn command(
         }
         Err(error) if error == "usage" => {
             eprintln!(
-                "usage: vzctl docker [--project P] [--format human|json] <ps|inspect|start|stop|restart|run> ...\n\
+                "usage: vzctl docker [--project P] [--format human|json] [--no-start] <ps|inspect|start|stop|restart|run> ...\n\
                  \x20      vzctl docker [--project P] [--] <docker-args...>"
             );
             return docker_failure(
@@ -330,21 +354,18 @@ pub(crate) fn command(
         OutputFormat::Human
     };
 
-    let project = match parsed
-        .project
-        .clone()
-        .or_else(|| infer_project(socket_path))
-    {
-        Some(project) => project,
-        None => {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let project = project::resolve(parsed.project.clone(), &cwd);
+    if default_vm::is_default_project(&project) && !parsed.no_start {
+        if let Err(failure) = default_vm::ensure_for_use(state_dir) {
             return docker_failure(
                 error_format,
                 command_name.unwrap_or("docker"),
-                EXIT_INVALID_INPUT,
-                "cannot determine project; pass --project".into(),
+                failure.code,
+                failure.message,
             );
         }
-    };
+    }
 
     let context = match ensure_context(&project, state_dir, None) {
         Ok(name) => name,
@@ -415,7 +436,7 @@ fn print_ps_table(containers: &[JsonValue]) {
     }
 }
 
-fn print_envelope_or_human(
+pub(super) fn print_envelope_or_human(
     format: OutputFormat,
     command: &str,
     exit_code: u8,
@@ -445,7 +466,12 @@ fn structured_command(op: &DockerOp) -> Option<&'static str> {
     }
 }
 
-fn docker_failure(format: OutputFormat, command: &str, code: u8, message: String) -> ExitCode {
+pub(super) fn docker_failure(
+    format: OutputFormat,
+    command: &str,
+    code: u8,
+    message: String,
+) -> ExitCode {
     eprintln!("{message}");
     if format == OutputFormat::Json {
         println!(
@@ -646,26 +672,6 @@ fn run_structured_op(
             })
         }
     }
-}
-
-fn infer_project(socket_path: &Path) -> Option<String> {
-    let response = rpc(socket_path, "net.list", json!({})).ok()?;
-    response["attachments"]
-        .as_array()?
-        .iter()
-        .find_map(|attachment| {
-            let labels = attachment.get("labels")?.as_object()?;
-            if labels.get("managed-by")?.as_str()? == "vzctl" {
-                attachment.get("project")?.as_str().map(str::to_string)
-            } else {
-                None
-            }
-        })
-}
-
-fn rpc(socket_path: &Path, method: &str, params: JsonValue) -> Result<JsonValue, RpcError> {
-    let options = CallOptions::new(Timeouts::secs(5)).nullable();
-    supervisor_rpc::call_with(socket_path, method, params, options)
 }
 
 pub(super) fn envelope(command: &str, status: &str, exit_code: u8, summary: JsonValue) -> String {

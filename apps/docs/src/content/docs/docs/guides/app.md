@@ -105,6 +105,16 @@ unbekannte Felder bleiben erhalten. Laufende VMs ändern sich erst mit Plan/Appl
 **Netze** zeigt das Default-Netz und alle Projektnetze mit CIDR und Backend.
 Neue Netze entstehen in der Topologie eines Projekts.
 
+## Default-Docker
+
+**Host → Default-Docker** zeigt die [Default-Docker-VM](/vzctl/docs/guides/docker/#default-docker-vm):
+Zustand, Größe (aktiv, beim nächsten Start, eingestellt), letzte Nutzung,
+Idle-Stop, Prune und Trim mit freigegebenem Platz, darunter ihre Container
+nach Herkunft. Gestoppt ist ein normaler Zustand. **Starten** legt die VM bei
+Bedarf an, **Container erstellen** startet sie vorher. **Stoppen** und **Jetzt
+aufräumen** fragen nach. Die Einstellungen stehen unter **Einstellungen →
+Default-Docker-VM**; gespeichert werden nur geänderte Werte.
+
 ## Schnellzugriff und Kürzel
 
 ![Schnellzugriff mit Aktionen und VMs](../../../../assets/app/schnellzugriff.webp)

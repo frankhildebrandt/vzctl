@@ -8,6 +8,7 @@ public struct SupervisorChange: Decodable, Sendable {
         case applyStep = "apply.step"
         case applyFailed = "apply.failed"
         case applyFinished = "apply.finished"
+        case defaultDockerStatus = "docker.default.status.changed"
     }
 
     public let type: Kind
@@ -103,7 +104,7 @@ extension SupervisorClient {
             while !Task.isCancelled {
                 var retryInterval: Duration = .seconds(2)
                 do {
-                    try await client.subscribe(path: "/v1/events?filter=apply.*,vm.state", onSnapshot: {
+                    try await client.subscribe(path: "/v1/events?filter=apply.*,vm.state,docker.default.*", onSnapshot: {
                         await self.connected()
                     }, onEvent: { event in
                         guard event.type == "message",

@@ -29,6 +29,7 @@ struct WorkspaceSidebar: View {
                         row(l("Netze", "Networks"), "network", "workspace.networks", .networks)
                     }
                     row("Images", "externaldrive", "workspace.images", .images, model.selectedProject)
+                    row("Default-Docker", WorkspaceSymbol.container, "workspace.default-docker", .defaultDocker, model.selectedProject)
                 } header: { header("Host") }
                 Section {
                     row("Doctor", "stethoscope", "nav.doctor", .doctor, model.selectedProject)

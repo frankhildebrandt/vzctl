@@ -858,11 +858,55 @@ Hinweis auf Auth Code + PKCE und liefert Exit `2`.
 `docker [--project P] [--format human|json] ps|inspect|start|stop|restart|run`
 verwendet den verwalteten SSH-Kontext. Strukturierte Verben liefern den
 Standard-Envelope mit kanonischem `command=docker.<verb>` und ihrem Payload.
-Exitcodes: `0`, `2` (Usage), `3` (Projekt nicht ermittelbar), `24` (Docker-/Kontextfehler). Startet Docker erfolgreich, wird dessen Prozess-Exitcode
+Ohne `--project` gilt `spec.project` aus `./hypernetwork.config.yaml`, sonst das reservierte Projekt
+`default` (Default-Docker-VM `default/docker` im globalen Default-Netz).
+`--no-start` nutzt die Default-Docker-VM nur, wenn sie läuft (sonst Exit `24`),
+und zählt nicht als Nutzung für Idle-Stop; vor einem `--` wirkt es wie die
+anderen globalen Flags.
+Exitcodes: `0`, `2` (Usage), `24` (Docker-/Kontextfehler). Startet Docker erfolgreich, wird dessen Prozess-Exitcode
 auch bei strukturierten Verben unverändert in Prozess und Envelope übernommen;
 der Payload dieser Verben liegt unter `summary`.
 Der ausdrücklich gewählte Passthrough `docker [--project P] -- <docker-args...>`
 übernimmt Ausgabe und Exitcode der Docker-CLI; dafür gilt kein vzctl-JSON-Envelope.
+
+`docker default config show|set <key> <value>|unset <key>|replace --stdin [--format json]`
+liest und ändert die Host-Einstellungen der Default-Docker-VM
+(`$VZCTL_STATE_DIR/config/default-docker.yaml`). Kommandos
+`docker.default.config.{show,set,unset,replace}`; Payload unter `summary`:
+`{path, exists, settings, overrides}` (`overrides` = die in der Datei gesetzten
+Schlüssel, `{}` ohne Datei). `settings` ist die vollständige, kanonische Form
+(fehlende Schlüssel = Defaults) und wird von `replace` unverändert angenommen.
+`set` nimmt Punkt-Schlüssel (`autosize.memory`) und liest den Wert als YAML
+(`auto`, `4`, `[2GiB, 12GiB]`). Exitcodes: `0`, `2` (Usage), `3` (ungültig;
+`summary.issues` je `key: Meldung`, Datei unverändert), `24` (IO).
+
+`docker default ensure|start|stop|status [--format json]` steuert die
+Default-Docker-VM; Kommandos `docker.default.{ensure,start,stop,status}`.
+Vor dem Start einer gestoppten VM wendet `ensure`/`start` die gelernte Größe an
+(Schritt `resize`).
+`ensure` legt die VM bei Bedarf an, startet sie und wartet auf Guest-Agent und
+`docker info`; `start` tut dasselbe ohne Anlegen. Payload `{message, vmId, was,
+steps}` (`was`: `missing|stopped|starting|running`, `steps` aus
+`create|resize|start|wait|waitStopped`). `stop` ist graceful und idempotent (`{message, vmId, was}`).
+`status` liefert `{vmId, state, enabled, image, idleStop, idleStopAt, resources:
+{configured, active, learned}, activity: {lastUsed}, maintenance: {lastPrune,
+lastTrim, lastRun}}`; `idleStopAt` ist der früheste Idle-Stop (letzte Nutzung
++ `idleStop`) einer laufenden VM, sonst `null`;
+`active` und `learned` (`{cpus, memory, disk, reasons}`, die Größe beim nächsten
+Start) sind `null`, solange die VM fehlt; `lastRun` ist der letzte `maintain`-Payload. Fortschritt steht auf stderr. Strukturierte `docker`-Verben ohne Stack
+rufen vorher `ensure` auf (außer mit `--no-start`) und übernehmen dessen Exitcode. Exitcodes: `0`, `2`
+(Usage), `3` (ungültige Einstellungen), `10` (Supervisor), `12` (`enabled:
+false`), `24` (Lifecycle, Timeout, `start` ohne VM). Eine VM, die gerade stoppt,
+wird abgewartet und dann gestartet.
+
+`docker default maintain [--now] [--dry-run] [--format json]` (Kommando
+`docker.default.maintain`) prunt fällig oder mit `--now`, trimmt danach und
+stoppt eine idle VM. Payload `{message, vmId, at, dryRun, skipped, actions,
+keptBecause, reclaimed: {dockerBytes, hostBytes}}`; `skipped` ist
+`stopped|missing|starting|stopping|disabled` oder `null`, `actions` aus
+`prune|trim|stop`. Übersprungen ist Erfolg. `--dry-run` schreibt nichts.
+Exitcodes: `0`, `2` (Usage), `3` (ungültige Einstellungen), `10` (Supervisor),
+`18` (Gast-Befehl gescheitert), `24` (Lifecycle/IO).
 
 ### `vzctl debug`
 

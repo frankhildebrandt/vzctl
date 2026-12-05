@@ -325,8 +325,8 @@ struct VMManagement: View {
     }
 }
 
-/// Aligned label column for the facts of one VM.
-private struct FactStyle: LabeledContentStyle {
+/// Aligned label column for facts, e.g. of one VM.
+struct FactStyle: LabeledContentStyle {
     @Environment(\.workspacePalette) private var palette
 
     func makeBody(configuration: Configuration) -> some View {
