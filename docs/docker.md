@@ -183,6 +183,8 @@ nur über `ensure`/`start` oder einen `vzctl docker`-Aufruf. Ein direktes
 `docker --context vzctl-default` startet die VM nicht. Jede Nutzung schreibt
 `lastUsed` nach `projects/default/docker/activity.json` (Grundlage für
 Idle-Stop). Mit `enabled: false` scheitern alle diese Wege mit Exit 12.
+`--no-start` (z. B. `vzctl docker ps --no-start`) nutzt die VM nur, wenn sie
+läuft, und zählt nicht als Nutzung; so liest die App, ohne die VM zu wecken.
 
 ### Wartung: Prune, Trim, Idle-Stop
 
@@ -227,7 +229,8 @@ werden die Tagesspitzen der letzten 7 Tage (`projects/default/docker/sizing.json
   Größe in den Einstellungen schaltet das Lernen für diese Ressource ab.
 
 `vzctl docker default status` zeigt je Ressource aktiv, gelernt und
-konfiguriert, dazu die Gründe.
+konfiguriert, dazu die Gründe, und bei laufender VM den frühesten Idle-Stop
+(`idleStopAt` = letzte Nutzung + `idleStop`).
 
 ### Einstellungen der Default-Docker-VM
 
@@ -263,6 +266,19 @@ vzctl docker default config replace --stdin < settings.yaml
 
 Ungültige Werte (Grenzen, `min > max`, `idleStop` unter 5 min, `prune.every`
 unter 1 h, unbekannte Schlüssel) enden mit Exit 3; die Datei bleibt unverändert.
+`config show --format json` liefert neben den wirksamen `settings` die in der
+Datei gesetzten `overrides`; Editoren (die App) schreiben nur diese zurück,
+damit Defaults nicht festgeschrieben werden.
+
+### In der App
+
+Die Host-Seite **Default-Docker** zeigt Zustand, Größen (aktiv, beim nächsten
+Start, eingestellt), letzte Nutzung, Idle-Stop, Prune/Trim und freigegebenen
+Platz, dazu die Container gruppiert nach Herkunft. Starten legt die VM bei
+Bedarf an; Stoppen und „Jetzt aufräumen“ fragen vorher nach. „Container
+erstellen“ startet eine gestoppte VM zuerst. Die Einstellungen stehen unter
+**Einstellungen → Default-Docker-VM**. Die Seite aktualisiert sich über die
+Events `docker.default.status.changed` und `vm.state`.
 
 Strukturierte Verben (`ps`, `inspect`, `start`, `stop`, `restart`, `run`) liefern
 mit `--format json` ein Envelope für CLI/UI. `run` ist immer detached (`-d`).

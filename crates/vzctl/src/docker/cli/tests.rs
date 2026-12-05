@@ -149,3 +149,18 @@ fn envelope_shape_for_ps() {
     assert_eq!(value["status"], "ok");
     assert_eq!(value["summary"]["containers"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn parse_no_start_before_the_passthrough_boundary() {
+    let args = |raw: &[&str]| raw.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+    let read = parse_docker_args(args(&["ps", "--all", "--no-start", "--format", "json"])).unwrap();
+    assert!(read.no_start);
+    assert_eq!(read.op, DockerOp::Ps { all: true });
+
+    let passthrough = parse_docker_args(args(&["--", "run", "--no-start"])).unwrap();
+    assert!(!passthrough.no_start);
+    assert_eq!(
+        passthrough.op,
+        DockerOp::Passthrough(args(&["run", "--no-start"]))
+    );
+}

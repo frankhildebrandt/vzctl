@@ -3,7 +3,7 @@ import Synchronization
 import Testing
 @testable import SupervisorKit
 
-private let events = "/v1/events?filter=apply.*,vm.state"
+private let events = "/v1/events?filter=apply.*,vm.state,docker.default.*"
 private let project = SupervisorProject(id: "registry-id", path: "/fixture/lab", name: "Example")
 private let statusPath = "/v1/stacks/registry-id/status"
 private let jobPath = "/v1/jobs/accepted"

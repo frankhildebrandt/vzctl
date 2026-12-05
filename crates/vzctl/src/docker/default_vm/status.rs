@@ -5,6 +5,7 @@ use super::lifecycle::Presence;
 use super::maintain::{self, Record};
 use super::settings::{Settings, Size};
 use super::sizing;
+use super::state_file;
 use super::units::{format_gib, format_mib};
 use serde_json::{json, Value};
 
@@ -38,6 +39,10 @@ pub(super) fn document(inputs: &Inputs) -> Value {
         "state": presence.as_str(),
         "enabled": settings.enabled,
         "image": settings.image,
+        "idleStop": configured["idleStop"],
+        "idleStopAt": (presence == Presence::Running)
+            .then(|| idle_stop_at(settings, activity))
+            .flatten(),
         "resources": {
             "configured": {
                 "cpus": configured["cpus"],
@@ -54,6 +59,17 @@ pub(super) fn document(inputs: &Inputs) -> Value {
         "activity": activity,
         "maintenance": maintenance,
     })
+}
+
+/// The earliest time idle-stop may stop the running VM: the last use plus
+/// `idleStop`. Running containers or load keep it up longer; `None` when
+/// idle-stop is off or the VM was never used.
+fn idle_stop_at(settings: &Settings, activity: &Activity) -> Option<String> {
+    if settings.idle_stop.is_zero() {
+        return None;
+    }
+    let last_used = state_file::parse_timestamp(activity.last_used.as_deref())?;
+    state_file::timestamp(last_used + settings.idle_stop).ok()
 }
 
 fn size_json(size: Size) -> Value {
@@ -95,6 +111,7 @@ pub(super) fn print_human(status: &Value) {
     let maintenance = &status["maintenance"];
     for (label, value) in [
         ("last used:", &status["activity"]["lastUsed"]),
+        ("idle-stop:", &status["idleStopAt"]),
         ("last prune:", &maintenance["lastPrune"]),
         ("last trim:", &maintenance["lastTrim"]),
     ] {

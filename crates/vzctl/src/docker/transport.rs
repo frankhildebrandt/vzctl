@@ -86,11 +86,23 @@ fn not_running_message(project: &str, state: &Path, requested: Option<&str>) -> 
         .collect::<Vec<_>>();
     match stopped.as_slice() {
         [] => format!("project {project} has no Docker VM"),
-        [id] => format!("Docker VM {id} is stopped; start it with `vzctl vm start {id}`"),
+        [id] => format!(
+            "Docker VM {id} is stopped; start it with `{}`",
+            start_hint(project, id)
+        ),
         _ => format!(
             "Docker VMs of project {project} are stopped: {}",
             stopped.join(", ")
         ),
+    }
+}
+
+/// The command that starts a stopped Docker VM; the default VM has its own.
+fn start_hint(project: &str, id: &str) -> String {
+    if default_vm::is_default_project(project) {
+        "vzctl docker default start".into()
+    } else {
+        format!("vzctl vm start {id}")
     }
 }
 

@@ -63,6 +63,8 @@ fn read_stdin() -> Result<String, StoreError> {
     Ok(source)
 }
 
+/// Prints the effective settings and the `overrides` set in the file;
+/// editors write back only the overrides, so defaults stay unpinned.
 fn report(
     format: OutputFormat,
     command: &str,
@@ -72,7 +74,10 @@ fn report(
 ) -> ExitCode {
     let path = store::path(state_dir);
     let settings = settings.to_json();
-    let summary = json!({ "path": path, "exists": exists, "settings": settings });
+    let overrides = store::overrides(state_dir).unwrap_or_else(|_| json!({}));
+    let summary = json!({
+        "path": path, "exists": exists, "settings": settings, "overrides": overrides,
+    });
     print_envelope_or_human(format, command, 0, summary, || {
         let origin = if exists {
             ""
@@ -88,7 +93,10 @@ fn invalid(format: OutputFormat, command: &str, issues: Vec<String>) -> ExitCode
     for issue in &issues {
         eprintln!("{issue}");
     }
-    let summary =
-        json!({ "message": "invalid default Docker settings; nothing written", "issues": issues });
+    let message = format!(
+        "invalid default Docker settings; nothing written: {}",
+        issues.join("; ")
+    );
+    let summary = json!({ "message": message, "issues": issues });
     print_envelope_or_human(format, command, EXIT_INVALID_INPUT, summary, || {})
 }

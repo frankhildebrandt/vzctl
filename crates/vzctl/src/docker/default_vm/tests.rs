@@ -169,6 +169,18 @@ fn replace_accepts_the_json_that_show_prints() {
 }
 
 #[test]
+fn overrides_hold_only_the_keys_in_the_file() {
+    let state = State::new();
+    assert_eq!(store::overrides(&state.0).unwrap(), serde_json::json!({}));
+    store::set(&state.0, "prune.every", "12h").unwrap();
+    store::set(&state.0, "cpus", "4").unwrap();
+    assert_eq!(
+        store::overrides(&state.0).unwrap(),
+        serde_json::json!({ "prune": { "every": "12h" }, "cpus": 4 })
+    );
+}
+
+#[test]
 fn only_other_vms_of_the_default_project_are_foreign() {
     let inventory = json!([{"vm_id":"default/docker"},{"vm_id":"default/old"},
         {"vm_id":"lab/docker"},{"vm_id":"defaults/x"},{"vm_id":"flat"}]);

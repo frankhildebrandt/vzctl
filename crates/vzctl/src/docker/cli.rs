@@ -48,6 +48,9 @@ pub(super) enum DockerOp {
 pub(super) struct ParsedDockerArgs {
     pub(super) project: Option<String>,
     pub(super) format: OutputFormat,
+    /// `--no-start`: use the default Docker VM only if it already runs, and
+    /// leave its idle clock alone (read-only callers such as the app).
+    pub(super) no_start: bool,
     pub(super) op: DockerOp,
 }
 
@@ -56,6 +59,7 @@ pub(super) fn parse_docker_args(args: Vec<String>) -> Result<ParsedDockerArgs, S
     // UI-appended `--format json` / `--project P` work after the verb.
     let (format, args) = extract_format_flag(args)?;
     let (project, args) = extract_project_flag(args)?;
+    let (no_start, args) = extract_switch(args, "--no-start");
 
     let mut rest = Vec::new();
     let mut iter = args.into_iter();
@@ -70,6 +74,7 @@ pub(super) fn parse_docker_args(args: Vec<String>) -> Result<ParsedDockerArgs, S
                 return Ok(ParsedDockerArgs {
                     project,
                     format,
+                    no_start,
                     op: DockerOp::Passthrough(rest),
                 });
             }
@@ -81,6 +86,7 @@ pub(super) fn parse_docker_args(args: Vec<String>) -> Result<ParsedDockerArgs, S
                 return Ok(ParsedDockerArgs {
                     project,
                     format,
+                    no_start,
                     op: DockerOp::Passthrough(rest),
                 });
             }
@@ -100,6 +106,7 @@ pub(super) fn parse_docker_args(args: Vec<String>) -> Result<ParsedDockerArgs, S
         return Ok(ParsedDockerArgs {
             project,
             format,
+            no_start,
             op: DockerOp::Passthrough(rest),
         });
     }
@@ -108,6 +115,7 @@ pub(super) fn parse_docker_args(args: Vec<String>) -> Result<ParsedDockerArgs, S
     Ok(ParsedDockerArgs {
         project,
         format,
+        no_start,
         op,
     })
 }
@@ -135,6 +143,22 @@ fn extract_format_flag(args: Vec<String>) -> Result<(OutputFormat, Vec<String>),
         out.push(arg);
     }
     Ok((format, out))
+}
+
+/// Removes `flag` before an explicit `--` boundary; reports whether it was given.
+fn extract_switch(args: Vec<String>, flag: &str) -> (bool, Vec<String>) {
+    let boundary = args
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(args.len());
+    let given = args[..boundary].iter().any(|arg| arg == flag);
+    let kept = args
+        .iter()
+        .enumerate()
+        .filter(|(index, arg)| *index >= boundary || *arg != flag)
+        .map(|(_, arg)| arg.clone())
+        .collect();
+    (given, kept)
 }
 
 fn extract_project_flag(args: Vec<String>) -> Result<(Option<String>, Vec<String>), String> {
@@ -310,7 +334,7 @@ pub(crate) fn command(args: impl Iterator<Item = String>, state_dir: &Path) -> E
         }
         Err(error) if error == "usage" => {
             eprintln!(
-                "usage: vzctl docker [--project P] [--format human|json] <ps|inspect|start|stop|restart|run> ...\n\
+                "usage: vzctl docker [--project P] [--format human|json] [--no-start] <ps|inspect|start|stop|restart|run> ...\n\
                  \x20      vzctl docker [--project P] [--] <docker-args...>"
             );
             return docker_failure(
@@ -332,7 +356,7 @@ pub(crate) fn command(args: impl Iterator<Item = String>, state_dir: &Path) -> E
 
     let cwd = std::env::current_dir().unwrap_or_default();
     let project = project::resolve(parsed.project.clone(), &cwd);
-    if default_vm::is_default_project(&project) {
+    if default_vm::is_default_project(&project) && !parsed.no_start {
         if let Err(failure) = default_vm::ensure_for_use(state_dir) {
             return docker_failure(
                 error_format,

@@ -3,8 +3,9 @@ import SupervisorKit
 import SwiftUI
 
 /// App-wide settings: appearance, shell, migration of old Tauri profiles,
-/// updates and the host OIDC defaults.
+/// updates, the host OIDC defaults and, with a supervisor, the default Docker VM.
 struct HostSettingsView: View {
+    var client: SupervisorClient?
     @Environment(NativePreferences.self) private var preferences
     @EnvironmentObject private var updates: AppUpdates
     @Environment(\.language) private var l
@@ -43,6 +44,7 @@ struct HostSettingsView: View {
                     }
                 }
                 UplinkEditor(scope: .host)
+                if let client { DefaultDockerSettingsSection(client: client) }
             }
             .workspaceForm()
             .pageColumn()

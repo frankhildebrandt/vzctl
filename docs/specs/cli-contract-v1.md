@@ -822,6 +822,9 @@ verwendet den verwalteten SSH-Kontext. Strukturierte Verben liefern den
 Standard-Envelope mit kanonischem `command=docker.<verb>` und ihrem Payload.
 Ohne `--project` gilt `spec.project` aus `./hypernetwork.config.yaml`, sonst das reservierte Projekt
 `default` (Default-Docker-VM `default/docker` im globalen Default-Netz).
+`--no-start` nutzt die Default-Docker-VM nur, wenn sie läuft (sonst Exit `24`),
+und zählt nicht als Nutzung für Idle-Stop; vor einem `--` wirkt es wie die
+anderen globalen Flags.
 Exitcodes: `0`, `2` (Usage), `24` (Docker-/Kontextfehler). Startet Docker erfolgreich, wird dessen Prozess-Exitcode
 auch bei strukturierten Verben unverändert in Prozess und Envelope übernommen;
 der Payload dieser Verben liegt unter `summary`.
@@ -832,7 +835,8 @@ Der ausdrücklich gewählte Passthrough `docker [--project P] -- <docker-args...
 liest und ändert die Host-Einstellungen der Default-Docker-VM
 (`$VZCTL_STATE_DIR/config/default-docker.yaml`). Kommandos
 `docker.default.config.{show,set,unset,replace}`; Payload unter `summary`:
-`{path, exists, settings}`. `settings` ist die vollständige, kanonische Form
+`{path, exists, settings, overrides}` (`overrides` = die in der Datei gesetzten
+Schlüssel, `{}` ohne Datei). `settings` ist die vollständige, kanonische Form
 (fehlende Schlüssel = Defaults) und wird von `replace` unverändert angenommen.
 `set` nimmt Punkt-Schlüssel (`autosize.memory`) und liest den Wert als YAML
 (`auto`, `4`, `[2GiB, 12GiB]`). Exitcodes: `0`, `2` (Usage), `3` (ungültig;

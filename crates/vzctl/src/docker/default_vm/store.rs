@@ -45,6 +45,19 @@ pub(crate) fn load(state_dir: &Path) -> Result<(Settings, bool), StoreError> {
     }
 }
 
+/// The keys the user set in the file, as JSON; `{}` without a file.
+pub(crate) fn overrides(state_dir: &Path) -> Result<serde_json::Value, StoreError> {
+    let text = match fs::read_to_string(path(state_dir)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(StoreError::Io(format!("cannot read settings: {error}"))),
+    };
+    match document(&text)? {
+        Value::Null => Ok(serde_json::json!({})),
+        value => serde_json::to_value(value).map_err(|error| StoreError::Io(error.to_string())),
+    }
+}
+
 /// Sets the dotted `key` (e.g. `autosize.memory`) to `value`, read as YAML
 /// (`auto`, `4`, `[2GiB, 12GiB]`).
 pub(crate) fn set(state_dir: &Path, key: &str, value: &str) -> Result<Settings, StoreError> {
