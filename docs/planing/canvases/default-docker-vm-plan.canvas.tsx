@@ -164,7 +164,7 @@ trim: afterPrune            # afterPrune | never`}</pre>
       </Callout>
 
       <Divider />
-      <Text tone="secondary">Issues: Epic #274, Slices #275–#283 (Sub-Issues). Alle Slices D0 #275 bis D8 #281 fertig. Nächster Schritt: PR für den Branch (Basis #273), Klick-Test der App-Seite; MCP folgt mit #265.</Text>
+      <Text tone="secondary">Issues: Epic #274, Slices #275–#283 (Sub-Issues). Alle Slices D0 #275 bis D8 #281 fertig. PR #284 (gestapelt auf #273). Offen: Klick-Test der App-Seite, Merge nach #273; MCP folgt mit #265.</Text>
     </Stack>
   );
 }
