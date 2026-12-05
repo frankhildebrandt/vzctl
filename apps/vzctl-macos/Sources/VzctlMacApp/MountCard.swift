@@ -110,16 +110,11 @@ private struct MountConnector: View {
     let flowing: Bool
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: !flowing || reduceMotion)) { context in
-            let phase = flowing && !reduceMotion ? -context.date.timeIntervalSinceReferenceDate * 18 : 0
-            ZStack {
-                ConnectorLine()
-                    .stroke(color.opacity(0.8), style: StrokeStyle(lineWidth: 1.5, lineCap: .round,
-                                                                  dash: flowing ? [5, 4] : [2, 4], dashPhase: phase))
-                ArrowHeads(towardHost: !readOnly)
-                    .stroke(color, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-                badge
-            }
+        ZStack {
+            FlowLine(color: color.opacity(0.8), flowing: flowing, animated: flowing && !reduceMotion)
+            ArrowHeads(towardHost: !readOnly)
+                .stroke(color, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+            badge
         }
         .frame(height: 24)
     }
@@ -133,6 +128,30 @@ private struct MountConnector: View {
             .background(.background, in: Capsule())
             .overlay { Capsule().strokeBorder(color.opacity(0.5)) }
             .fixedSize()
+    }
+}
+
+/// Dashed connector whose dashes march toward the guest. The motion is a
+/// repeating animation of the dash phase, so SwiftUI renders it without
+/// re-evaluating views or layout on every frame.
+private struct FlowLine: View {
+    private static let period: CGFloat = 9
+    let color: Color
+    let flowing: Bool
+    let animated: Bool
+    @State private var phase: CGFloat = 0
+
+    var body: some View {
+        ConnectorLine()
+            .stroke(color, style: StrokeStyle(lineWidth: 1.5, lineCap: .round,
+                                              dash: flowing ? [5, 4] : [2, 4], dashPhase: phase))
+            .onChange(of: animated, initial: true) { _, animated in
+                if animated {
+                    withAnimation(.linear(duration: 0.5).repeatForever(autoreverses: false)) { phase = -Self.period }
+                } else {
+                    withTransaction(Transaction(animation: nil)) { phase = 0 }
+                }
+            }
     }
 }
 
