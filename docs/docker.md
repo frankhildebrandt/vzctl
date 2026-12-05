@@ -127,6 +127,8 @@ vzctl docker --project edge-dmz -- compose version
 
 Strukturierte Verben (`ps`, `inspect`, `start`, `stop`, `restart`, `run`) liefern
 mit `--format json` ein Envelope für CLI/UI. `run` ist immer detached (`-d`).
+`ps` zeigt pro Container die Herkunft (`SOURCE`): `stack` (aus
+`vms.*.containers`), `compose:{project}` oder `manual`.
 
 Passthrough (`--` oder unbekannte Args) setzt den Context und reicht Args an das
 lokale `docker`-Binary durch. `DOCKER_SSH_COMMAND` nutzt die vzctl-SSH-Config

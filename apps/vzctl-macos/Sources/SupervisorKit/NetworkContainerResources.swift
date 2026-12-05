@@ -33,8 +33,23 @@ public struct ProjectContainer: Decodable, Identifiable, Sendable {
     public let state: String?
     public let ports: String?
     public let ip: String?
+    /// Origin from the container's labels; nil from CLIs older than this field.
+    public let source: ContainerSource?
+    public let composeProject: String?
+    public let service: String?
+    /// Config-relative build context of a stack container built from a Dockerfile.
+    public let builtFrom: String?
     public var running: Bool {
         [state, status].compactMap { $0?.lowercased() }.contains { $0 == "running" || $0.hasPrefix("up") }
+    }
+}
+
+/// Where a container comes from. Values a newer CLI adds read as `.manual`.
+public enum ContainerSource: String, Decodable, Sendable {
+    case stack, compose, manual
+
+    public init(from decoder: any Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .manual
     }
 }
 

@@ -20,7 +20,7 @@ export default function DockerBuildComposePlan() {
           <Pill>Branch t3/dockerfile-compose-stack-integration</Pill>
           <Pill tone="info">Stand 2026-12-05</Pill>
           <Pill tone="info">Epic #257</Pill>
-          <Pill tone="success">S0–S3 fertig</Pill>
+          <Pill tone="success">S0–S4 fertig</Pill>
         </Row>
       </Stack>
 
@@ -79,9 +79,10 @@ export default function DockerBuildComposePlan() {
           ["image XOR build", "Validierung in Rust (validation.rs) und Swift (TopologyValidation.swift)"],
           ["Image-Tag für Builds", "vzctl.local/{vm}/{container}:latest (Docker-VM gehört genau einem Projekt); Recreate nur wenn Image-ID ≠ Image des laufenden Containers"],
           ["Build-Plattform", "linux/arm64 (Docker-VM); amd64-only Basisimages schlagen mit klarer Meldung fehl"],
-          ["Compose-Projektname", "unverändert {vm}-{stem}, jetzt ComposeFile::project_name; Duplikate pro VM werden abgelehnt (vorher überschrieben sich apps/a/compose.yaml und apps/b/compose.yaml); Label vzctl.dev/compose-owner={vm} für Prune"],
+          ["Compose-Projektname", "unverändert {vm}-{stem}, jetzt ComposeFile::project_name; Duplikate pro VM werden abgelehnt (vorher überschrieben sich apps/a/compose.yaml und apps/b/compose.yaml); Prune über Plan-Deletes (compose_project) — kein Owner-Label nötig"],
           ["Resume-Inputs", "Dockerfile und envFiles in collect_inputs (inputs.rs) — erledigt"],
           ["Kompatibilität", "Alte Configs serialisieren byte-gleich (VM-Spec-Vergleich im State); Container-Hash von Image-Containern gepinnt — kein Recreate durchs Update"],
+          ["Container-Herkunft", "aus Labels in vzctl docker ps (docker/origin.rs + ps.rs): vzctl.dev/managed → stack, com.docker.compose.project → compose, sonst manual; builtFrom aus neuem Label vzctl.dev/build-context; REST reicht durch"],
           ["JSON-Schema", "zur Laufzeit erzeugt (vzctl validate --schema); ComposeFile = anyOf string | ComposeFileOptions"],
         ]}
       />
@@ -120,7 +121,7 @@ export default function DockerBuildComposePlan() {
           { id: "s1", label: "#259 S1 · Schema + Validierung: build, Compose-Langform (profiles/envFiles/build), image XOR build, eindeutige Compose-Projekte; Compose-Flags schon im Apply; Swift-Parität → S5", done: true },
           { id: "s2", label: "#260 S2 · Reconciler: docker_container/compose_project, Legacy-State-Migration, docker build + Recreate nach Image-ID, Entfernen über Plan-Deletes (nicht breaking); Live-Abnahme offen (Docker-VMs gestoppt)", done: true },
           { id: "s3", label: "#261 S3 · CLI: stack container add|remove (--image | --build …), stack compose add|remove (Kurz-/Langform automatisch); validiert, atomisch, Kommentare bleiben; Help, Skill, cli-contract; 5 CLI-Tests + Fehler-Contract", done: true },
-          { id: "s4", label: "#262 S4 · REST: Container-Liste mit source (stack|compose|manual), composeProject, service, builtFrom", done: false },
+          { id: "s4", label: "#262 S4 · Herkunft: docker ps/REST liefern source (stack|compose|manual), composeProject, service, builtFrom; Spalte SOURCE; Swift-Modell ContainerSource (unbekannt → manual) + Wire-Test", done: true },
           { id: "s5", label: "#263 S5 · App (inkl. Swift-Parität des Schemas): Docker-Bereich im VM-Inspector (Compose-Files + Container, Dateiauswahl, Lösch-Modal) schreibt YAML; ContainerPage gruppiert nach Herkunft", done: false },
           { id: "s6", label: "#264 S6 · Doku + Beispiel: hypernetwork-v1, docker.md, Starlight-Guide, skill/yaml.md, examples/edge-dmz mit Dockerfile-Service", done: false },
           { id: "s7", label: "#265 S7 · MCP (nach Thread „Systemdienste über MCP“): stack_container_*, stack_compose_*, docker_ps mit source; Skill ergänzen", done: false },
@@ -160,7 +161,7 @@ vzctl stack compose remove docker apps/api/compose.yaml
       </Callout>
 
       <Divider />
-      <Text tone="secondary">Issues: Epic #257, Slices #258–#265 (Sub-Issues). Nächster Schritt: S4 #262. Offen: Live-Abnahme S2 auf einer laufenden Docker-VM.</Text>
+      <Text tone="secondary">Issues: Epic #257, Slices #258–#265 (Sub-Issues). Nächster Schritt: S5 #263. Offen: Live-Abnahme S2 auf einer laufenden Docker-VM.</Text>
     </Stack>
   );
 }

@@ -8,9 +8,11 @@ use serde_json::{json, Value as JsonValue};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
-const LABEL_MANAGED: &str = "vzctl.dev/managed";
+pub(super) const LABEL_MANAGED: &str = "vzctl.dev/managed";
 pub(super) const LABEL_VM: &str = "vzctl.dev/vm";
 const LABEL_HASH: &str = "vzctl.dev/hash";
+/// Config-relative build context of a container built from a Dockerfile.
+pub(super) const LABEL_BUILD_CONTEXT: &str = "vzctl.dev/build-context";
 
 /// What ensuring one container did.
 #[derive(Debug, Eq, PartialEq)]
@@ -146,6 +148,10 @@ pub(crate) fn build_run_args(
     args.push(format!("{LABEL_VM}={vm_key}"));
     args.push("--label".into());
     args.push(format!("{LABEL_HASH}={hash}"));
+    if let Some(build) = &container.build {
+        args.push("--label".into());
+        args.push(format!("{LABEL_BUILD_CONTEXT}={}", build.context));
+    }
     if let Some(restart) = &container.restart {
         args.push("--restart".into());
         args.push(restart.clone());
@@ -299,5 +305,8 @@ mod tests {
         );
         let args = build_run_args("docker", "api", &container, &[], &old);
         assert_eq!(args.last().unwrap(), "vzctl.local/docker/api:latest");
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "--label" && w[1] == "vzctl.dev/build-context=api"));
     }
 }

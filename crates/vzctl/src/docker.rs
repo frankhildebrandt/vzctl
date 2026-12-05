@@ -11,6 +11,8 @@ mod context;
 mod dns;
 mod doctor;
 mod exec;
+mod origin;
+mod ps;
 mod transport;
 mod workloads;
 

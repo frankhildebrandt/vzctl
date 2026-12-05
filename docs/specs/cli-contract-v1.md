@@ -695,7 +695,11 @@ vzctl port list [--project <name>] [--stack <name>] [--format human|json]
 Strukturierte Verben (`ps`, `inspect`, `start`, `stop`, `restart`, `run`) liefern
 bei `--format json` ein CLI-v1-Envelope (`command`: `docker.*`, Container-Liste
 unter `summary.containers`, Inspect unter `summary.inspect`, Run unter
-`summary.container_id`). `run` startet immer detached (`-d`).
+`summary.container_id`). `run` startet immer detached (`-d`). Jede
+`ps`-Zeile trägt `source` (`stack` | `compose` | `manual`) und je nach Herkunft
+`composeProject`, `service` oder `builtFrom`; die menschliche Ausgabe zeigt das
+als Spalte `SOURCE` (`compose:{project}`). Details:
+[Supervisor REST v1](supervisor-rest-v1.md#docker).
 
 Passthrough (`--` oder unbekannte Args) bleibt: lokales `docker`-Binary mit Context
 `vzctl-{project}` (SSH). Exitcode folgt dem docker-Prozess; Setup-Fehler vor

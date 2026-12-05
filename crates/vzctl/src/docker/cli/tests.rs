@@ -132,20 +132,6 @@ fn parse_unknown_verb_is_passthrough() {
 }
 
 #[test]
-fn ndjson_containers_normalize_fields() {
-    let stdout = r#"{"ID":"abcd1234","Names":"web","Image":"nginx","Status":"Up 1s","State":"running","Ports":"80/tcp","Command":"\"nginx\"","NetworkSettings":{"Networks":{"bridge":{"IPAddress":"172.17.0.2"}}}}
-{"ID":"efgh5678","Names":"db","Image":"postgres","Status":"Exited","State":"exited","Ports":"","Command":"\"postgres\""}
-"#;
-    let containers = parse_ndjson_containers(stdout);
-    assert_eq!(containers.len(), 2);
-    assert_eq!(containers[0]["id"], "abcd1234");
-    assert_eq!(containers[0]["names"], "web");
-    assert_eq!(containers[0]["ip"], "172.17.0.2");
-    assert_eq!(containers[1]["state"], "exited");
-    assert_eq!(containers[1]["ip"], "");
-}
-
-#[test]
 fn envelope_shape_for_ps() {
     let body = envelope(
         "docker.ps",

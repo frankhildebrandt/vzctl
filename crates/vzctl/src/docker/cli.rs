@@ -2,6 +2,7 @@
 //! (`ps|inspect|start|stop|restart|run`) operations with JSON envelopes.
 use super::context::{ensure_context, ssh_command};
 use super::exec::{docker_command, docker_output};
+use super::ps;
 use super::API_VERSION;
 use crate::exit::{EXIT_INVALID_INPUT, EXIT_OPERATION, EXIT_USAGE};
 use crate::supervisor_rpc::{self, CallOptions, RpcError, Timeouts};
@@ -389,129 +390,29 @@ pub(crate) fn command(
     }
 }
 
-pub(super) fn parse_ndjson_containers(stdout: &str) -> Vec<JsonValue> {
-    stdout
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .filter_map(|line| serde_json::from_str::<JsonValue>(line).ok())
-        .map(normalize_container_row)
-        .collect()
-}
-
-fn normalize_container_row(raw: JsonValue) -> JsonValue {
-    let id = raw
-        .get("ID")
-        .or_else(|| raw.get("Id"))
-        .cloned()
-        .unwrap_or(JsonValue::Null);
-    let names = raw
-        .get("Names")
-        .or_else(|| raw.get("Name"))
-        .cloned()
-        .unwrap_or(JsonValue::Null);
-    let image = raw.get("Image").cloned().unwrap_or(JsonValue::Null);
-    let status = raw.get("Status").cloned().unwrap_or(JsonValue::Null);
-    let state = raw.get("State").cloned().unwrap_or(JsonValue::Null);
-    let ports = raw.get("Ports").cloned().unwrap_or(JsonValue::Null);
-    let command = raw.get("Command").cloned().unwrap_or(JsonValue::Null);
-    let ip = container_ip_from_raw(&raw);
-    json!({
-        "id": id,
-        "names": names,
-        "image": image,
-        "status": status,
-        "state": state,
-        "ports": ports,
-        "command": command,
-        "ip": ip,
-        "raw": raw,
-    })
-}
-
-fn container_ip_from_raw(raw: &JsonValue) -> JsonValue {
-    if let Some(ip) = raw.get("IPAddress").and_then(|v| v.as_str()) {
-        if !ip.is_empty() {
-            return JsonValue::String(ip.to_string());
-        }
-    }
-    if let Some(networks) = raw
-        .pointer("/NetworkSettings/Networks")
-        .and_then(|v| v.as_object())
-    {
-        let ips: Vec<String> = networks
-            .values()
-            .filter_map(|net| net.get("IPAddress").and_then(|v| v.as_str()))
-            .filter(|ip| !ip.is_empty())
-            .map(str::to_string)
-            .collect();
-        if !ips.is_empty() {
-            return JsonValue::String(ips.join(", "));
-        }
-    }
-    JsonValue::String(String::new())
-}
-
-fn enrich_containers_with_ips(
-    mut containers: Vec<JsonValue>,
-    context: &str,
-    ssh_command: &str,
-) -> Vec<JsonValue> {
-    let ids: Vec<String> = containers
-        .iter()
-        .filter_map(|c| c.get("id").and_then(|v| v.as_str()))
-        .filter(|id| !id.is_empty())
-        .map(str::to_string)
-        .collect();
-    if ids.is_empty() {
-        return containers;
-    }
-    let mut args = vec!["inspect".to_string()];
-    args.extend(ids.iter().cloned());
-    let Ok((0, stdout, _)) = docker_output(context, ssh_command, &args) else {
-        return containers;
-    };
-    let Ok(inspected) = serde_json::from_str::<JsonValue>(&stdout) else {
-        return containers;
-    };
-    let Some(list) = inspected.as_array() else {
-        return containers;
-    };
-    let mut by_id: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    for item in list {
-        let Some(id) = item.get("Id").and_then(|v| v.as_str()) else {
-            continue;
+/// Human `docker ps` table; SOURCE is `stack`, `compose:{project}` or `manual`.
+fn print_ps_table(containers: &[JsonValue]) {
+    println!(
+        "{:<14} {:<20} {:<24} {:<16} {:<20} STATUS",
+        "ID", "NAMES", "IMAGE", "IP", "SOURCE"
+    );
+    for c in containers {
+        let id = c["id"].as_str().unwrap_or("?");
+        let ip = c["ip"].as_str().filter(|ip| !ip.is_empty()).unwrap_or("-");
+        let source = match (c["source"].as_str(), c["composeProject"].as_str()) {
+            (Some("compose"), Some(project)) => format!("compose:{project}"),
+            (source, _) => source.unwrap_or("-").to_string(),
         };
-        let ip = container_ip_from_raw(item);
-        if let Some(ip) = ip.as_str() {
-            if !ip.is_empty() {
-                by_id.insert(id.to_string(), ip.to_string());
-                if id.len() > 12 {
-                    by_id.insert(id[..12].to_string(), ip.to_string());
-                }
-            }
-        }
+        println!(
+            "{:<14} {:<20} {:<24} {:<16} {:<20} {}",
+            id.get(..12).unwrap_or(id),
+            c["names"].as_str().unwrap_or("-"),
+            c["image"].as_str().unwrap_or("-"),
+            ip,
+            source,
+            c["status"].as_str().unwrap_or("-"),
+        );
     }
-    for container in &mut containers {
-        let Some(id) = container.get("id").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let ip = by_id
-            .get(id)
-            .or_else(|| {
-                if id.len() >= 12 {
-                    by_id.get(&id[..12])
-                } else {
-                    None
-                }
-            })
-            .cloned()
-            .unwrap_or_default();
-        if let Some(obj) = container.as_object_mut() {
-            obj.insert("ip".into(), JsonValue::String(ip));
-        }
-    }
-    containers
 }
 
 fn print_envelope_or_human(
@@ -591,8 +492,7 @@ fn run_structured_op(
                     eprint!("{stderr}");
                 });
             }
-            let containers =
-                enrich_containers_with_ips(parse_ndjson_containers(&stdout), context, ssh_command);
+            let containers = ps::enrich(ps::rows(&stdout), context, ssh_command);
             let summary = json!({
                 "message": format!("{} container(s)", containers.len()),
                 "project": project,
@@ -603,24 +503,7 @@ fn run_structured_op(
                     println!("no containers");
                     return;
                 }
-                println!(
-                    "{:<14} {:<20} {:<24} {:<16} STATUS",
-                    "ID", "NAMES", "IMAGE", "IP"
-                );
-                for c in &containers {
-                    let id = c["id"].as_str().unwrap_or("?");
-                    let short = if id.len() > 12 { &id[..12] } else { id };
-                    let ip = c["ip"].as_str().unwrap_or("-");
-                    let ip = if ip.is_empty() { "-" } else { ip };
-                    println!(
-                        "{:<14} {:<20} {:<24} {:<16} {}",
-                        short,
-                        c["names"].as_str().unwrap_or("-"),
-                        c["image"].as_str().unwrap_or("-"),
-                        ip,
-                        c["status"].as_str().unwrap_or("-"),
-                    );
-                }
+                print_ps_table(&containers);
             })
         }
         DockerOp::Inspect { id } => {

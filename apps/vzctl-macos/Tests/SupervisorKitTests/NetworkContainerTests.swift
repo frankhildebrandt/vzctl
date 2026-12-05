@@ -117,6 +117,30 @@ private func client(_ fixture: WireFixture) throws -> SupervisorClient {
     #expect(!fixture.requests.contains { $0.path == "/v1/projects/blue/containers" })
 }
 
+@Test func containerRowsCarryTheirOrigin() async throws {
+    let rows = #"""
+    {"summary":{"containers":[
+      {"id":"a","source":"stack","builtFrom":"build/api"},
+      {"id":"b","source":"compose","composeProject":"docker-compose","service":"web"},
+      {"id":"c","source":"manual"},
+      {"id":"d","source":"future"},
+      {"id":"e"}]}}
+    """#
+    let fixture = try WireFixture { request, _ in
+        switch request.path {
+        case "/v1/stacks/red-registry/status": .http(200, redStatus)
+        case "/v1/vms": .http(200, #"[{"vm_id":"red/c","roles":["docker"],"state":"running"}]"#)
+        case "/v1/projects/red/containers": .http(200, rows)
+        default: .http(404, "{}")
+        }
+    }
+    defer { fixture.close() }
+    let containers = try await client(fixture).containerResources(project: red).containers
+    #expect(containers.map(\.source) == [.stack, .compose, .manual, .manual, nil])
+    #expect(containers[0].builtFrom == "build/api")
+    #expect(containers[1].composeProject == "docker-compose" && containers[1].service == "web")
+}
+
 @Test func dockerMutationsAndInspectUseExactScopedIDAndRunOptions() async throws {
     let fixture = try WireFixture { request, _ in
         switch (request.method, request.path) {
