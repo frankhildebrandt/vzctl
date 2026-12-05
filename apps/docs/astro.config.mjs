@@ -50,6 +50,7 @@ export default defineConfig({
             { label: 'Kubernetes & Dienste', slug: 'docs/guides/kubernetes' },
             { label: 'Images', slug: 'docs/guides/images' },
             { label: 'CLI', slug: 'docs/guides/cli' },
+            { label: 'KI-Agents (MCP)', slug: 'docs/guides/mcp' },
           ],
         },
         {

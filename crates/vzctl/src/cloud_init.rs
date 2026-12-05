@@ -1,5 +1,7 @@
 //! Per-VM identity and cloud-init seed construction.
 
+mod agent_payload;
+
 use crate::vm_create::vm_id_basename;
 use crate::*;
 
@@ -86,6 +88,9 @@ pub(crate) struct CloudInitSeed<'a> {
     pub(crate) root_password: Option<&'a str>,
     pub(crate) cloud_init: Option<&'a Path>,
     pub(crate) project: Option<&'a str>,
+    /// Cached guest-utils bundle to ship on the seed for a first-boot agent
+    /// install (unbaked upstream bases). `None` for baked images.
+    pub(crate) agent_payload: Option<&'a Path>,
 }
 
 pub(crate) fn prepare_cloud_init_seed(
@@ -103,6 +108,7 @@ pub(crate) fn prepare_cloud_init_seed(
         root_password,
         cloud_init,
         project,
+        agent_payload,
     } = *seed;
     let mut token_bytes = [0_u8; 32];
     File::open("/dev/urandom")
@@ -338,6 +344,10 @@ pub(crate) fn prepare_cloud_init_seed(
         );
     }
 
+    if agent_payload.is_some() {
+        agent_payload::prepend_agent_bootcmd(&mut system);
+    }
+
     if roles.iter().any(|role| role == "docker") {
         let project = project.unwrap_or("default");
         let (_, pubkey) = docker::ensure_ssh_keypair(&state_dir(), project)
@@ -395,6 +405,7 @@ pub(crate) fn prepare_cloud_init_seed(
             &meta_data,
             &network_config,
             &user_data,
+            agent_payload,
         )?;
         return Ok(summary);
     }
@@ -425,6 +436,7 @@ pub(crate) fn prepare_cloud_init_seed(
         &meta_data,
         &network_config,
         &user_data,
+        agent_payload,
     )?;
     Ok(summary)
 }
@@ -494,8 +506,12 @@ pub(crate) fn write_cloud_init_iso(
     meta_data: &str,
     network_config: &str,
     user_data: &str,
+    agent_payload: Option<&Path>,
 ) -> Result<(), Failure> {
     let seed_result = (|| {
+        if let Some(bundle_dir) = agent_payload {
+            agent_payload::stage_agent_payload(seed_directory, bundle_dir)?;
+        }
         write_private_file(&seed_directory.join("meta-data"), meta_data.as_bytes())?;
         write_private_file(
             &seed_directory.join("network-config"),

@@ -10,6 +10,13 @@ vzctl image bake ubuntu-latest --tag v1
 vzctl image seal ubuntu-latest --tag v1
 ```
 
+Bake ist der **Fallback**. Standard für clone-safe Katalog-Aliase ist das
+unveränderte Pull-Objekt; der Guest-Agent installiert sich dann beim ersten Boot
+aus dem NoCloud-Seed (siehe [Pull Contract](pull-contract-v1.md) und
+[Guest-Agent v1](../specs/guest-agent-v1.md), „Agent install“). Bake braucht man
+für nicht clone-safe Images (z. B. `arch-latest`), eigene Images und
+eingebackene Anpassungen. Danach folgt [Seal](seal-contract-v1.md).
+
 `--tag` ist Pflicht (1–64 `[A-Za-z0-9][A-Za-z0-9._-]*`). Tags sind unabhängige
 Artifact-Pins; mehrere Tags dürfen parallel existieren.
 
@@ -32,7 +39,9 @@ Artifact-Pins; mehrere Tags dürfen parallel existieren.
 
 ## Backend
 
-Gleiches Backend wie Seal: lokales `virt-customize` oder Builder-VM.
+Gleiches Backend wie Seal: lokales `virt-customize` oder Builder-VM. Beide
+rufen das gemeinsame Skript `guest-agent/scripts/install-agent --force` auf,
+das auch der First-Boot-Pfad nutzt (systemd und OpenRC).
 Agent-Binary wird per Go cross-build (`GOOS=linux GOARCH=arm64`) aus
 `guest-agent/` erzeugt; Version aus `guest-agent/VERSION` bzw.
 `VZCTL_AGENT_VERSION`. `iwatch` kommt von GitHub Releases

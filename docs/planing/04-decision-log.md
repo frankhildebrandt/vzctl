@@ -31,12 +31,13 @@ Entscheidungen aus [Fable-Review](02-fable-review.md) und [GPT-SOL-Review](05-gp
 | 18 | Isolation | `routes` + **`policies`** (Forward allow/deny) |
 | 19 | Ownership ADR | VZ=Helper; vmnet+DNS+Journal=Supervisor; Reconnect spezifiziert |
 | 20 | Apply | **Journal + Resume/Abort** — [ADR 0003](../adr/0003-apply-state.md) |
-| 21 | Guest-Agent | **In sealed Base vorinstalliert** (nicht First-Boot-Install) |
+| 21 | Guest-Agent | ~~**In sealed Base vorinstalliert** (nicht First-Boot-Install)~~ → abgelöst durch #30 |
 | 25 | Image Customize Backend | **Builder-VM** mit gepinnter Appliance auf macOS; lokales `virt-customize` wenn vorhanden (CI/Linux). Seal und Bake teilen das Backend, bleiben getrennte Contracts. |
 | 26 | Docker-Netz | **`backend: docker`** als first-class Hypernetwork (Bridge/bip = CIDR, Firewall via Router-Rolle) |
 | 27 | Ingress Split-Horizon | Host → `127.0.0.1`; Guest → nur lokale `.1`; fremdes Projekt `NXDOMAIN`; PF erlaubt auf `.1` nur Ingress. Docker nutzt Primary-vmnet der owning VM. |
 | 28 | Guest-DNS Port-Isolation | `.0:53` bleibt der Guest-Contract; PF leitet auf `.0:15054` um, damit `mDNSResponder` nicht den Host-Horizont ausliefert. |
 | 29 | Stack-Maschinen-DNS | VM/Container: `{name}.{network}.{project}.vz.test` + Wildcard-A + IPv4-PTR; Kurzname nur im owning Netz; `svc` reserviert. macOS-PTR über gemeinsamen `in-addr.arpa`-Resolver; mDNS bleibt link-lokal. |
+| 30 | Guest-Agent-Auslieferung (Kurswechsel #244, 2026-12-05) | **First-Boot-Install über das NoCloud-Seed** für clone-safe Upstream-Images; Bake/Seal nur noch Fallback. Begründung: Bake kopiert nur Dateien und installiert keine Pakete; der Agent hängt für Token, CA, Helper und Sudoers schon heute an cloud-init. Offizielle Cloud-Images sind clone-safe. Ein CI-Bake mit Image-Registry entfällt damit. |
 | 22 | MVP Label | v0.1 = **Alpha**; virtiofs + Docker-Polish → **v0.1.x** |
 | 23 | Guest-DNS-IP | Host-Bridge **`.0`** (UDP gemessen); Host-Listener parallel `127.0.0.1` |
 | 24 | G0 Verdict | **Go**; ADR 0002+0003 accepted |
@@ -56,6 +57,11 @@ Protokoll: [g0-network.md](../spikes/g0-network.md)
 - Entscheidung 18: #33 rendert deklarative `policies:` als atomare nftables-
   Forward-Tabelle auf der Router-VM. Default bleibt `DROP`; Plan und JSON-Status
   laufen über den vorhandenen Helper→Guest-Agent-Pfad aus #32.
+- Entscheidung 30: #266 legt das Agent-Bundle als Dateien unter `vzctl/` auf
+  `cidata.iso`; ein `bootcmd` führt das gemeinsame Skript `install-agent` aus
+  (auch von Bake genutzt, no-op wenn der Agent schon da ist). #267 ergänzt
+  `clone_safe` im Katalog, `vm create` aus Pull-Objekten und optionales
+  `spec.images.*.tag` (ohne Tag kein Bake/Seal). Doku: #255.
 - Entscheidung 26: `networks.*.backend: docker` exponiert die Docker-Bridge als
   Hypernetwork-CIDR (kein vmnet; Owner `roles: [docker, router]`, bip `.2`;
   Peer-Router bekommen Static Routes; nftables steuert Forward).

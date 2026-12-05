@@ -134,6 +134,7 @@ pub(crate) fn image_list_json(result: &image::ListResult) -> Value {
             "baked": image.baked,
             "sealed": image.sealed,
             "agent_version": image.agent_version,
+            "clone_safe": image.clone_safe,
             "tags": image.tags.iter().map(|tag| json!({
                 "tag": tag.tag,
                 "path": tag.path,
@@ -149,6 +150,7 @@ pub(crate) fn image_list_json(result: &image::ListResult) -> Value {
             "aliases": entry.aliases,
             "distribution": entry.distribution,
             "release": entry.release,
+            "clone_safe": entry.clone_safe,
         })).collect::<Vec<_>>(),
     })
 }
@@ -712,40 +714,25 @@ pub(crate) fn bake_image(options: &ImageBakeOptions) -> Result<image::BakeResult
     })
 }
 
+/// Bake the agent into `target` with local virt-customize.
+///
+/// The staging directory is copied into the image and installed by the shared
+/// `install-agent` script (same steps as the builder VM, incl. OpenRC).
 pub(crate) fn bake_with_virt_customize(target: &Path, staging: &Path) -> Result<(), Failure> {
+    let name = staging
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| Failure::new(EXIT_INVALID_INPUT, "invalid bake staging directory"))?;
+    let guest_staging = format!("/tmp/{name}");
     let output = Command::new("virt-customize")
         .args(["--format", "raw", "-a"])
         .arg(target)
-        .arg("--mkdir")
-        .arg("/usr/lib/vzctl-agent")
         .arg("--copy-in")
-        .arg(format!("{}:/usr/local/sbin", staging.join("vzctl-agent").display()))
-        .arg("--copy-in")
-        .arg(format!(
-            "{}:/etc/systemd/system",
-            staging.join("vzctl-agent.service").display()
-        ))
-        .arg("--copy-in")
-        .arg(format!(
-            "{}:/etc/systemd/system",
-            staging.join("vzctl-agent.path").display()
-        ))
-        .arg("--copy-in")
-        .arg(format!(
-            "{}:/usr/lib/tmpfiles.d",
-            staging.join("vzctl-agent-tmpfiles.conf").display()
-        ))
-        .arg("--copy-in")
-        .arg(format!(
-            "{}:/usr/lib/vzctl-agent",
-            staging.join("image-metadata.json").display()
-        ))
+        .arg(format!("{}:/tmp", staging.display()))
         .arg("--run-command")
-        .arg("id -u vzctl-agent >/dev/null 2>&1 || useradd --system --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin vzctl-agent")
-        .arg("--run-command")
-        .arg("chmod 0755 /usr/local/sbin/vzctl-agent && chmod 0644 /etc/systemd/system/vzctl-agent.service /etc/systemd/system/vzctl-agent.path /usr/lib/tmpfiles.d/vzctl-agent-tmpfiles.conf /usr/lib/vzctl-agent/image-metadata.json")
-        .arg("--run-command")
-        .arg("systemctl enable vzctl-agent.service vzctl-agent.path")
+        .arg(format!(
+            "sh {guest_staging}/install-agent --src {guest_staging} --force && rm -rf {guest_staging}"
+        ))
         .output()
         .map_err(|error| {
             Failure::new(
@@ -1051,6 +1038,8 @@ pub(crate) fn images_dir() -> PathBuf {
         .unwrap_or_else(|| state_dir().join("images"))
 }
 
+/// Resolve `vm create --from`: paths as given, aliases to a sealed tag first,
+/// otherwise to the pulled object (clone-safety is checked by the caller).
 pub(crate) fn resolve_vm_image_input(input: &str, images_dir: &Path) -> Result<PathBuf, Failure> {
     let direct = PathBuf::from(input);
     if direct.is_absolute() || direct.components().count() > 1 {
@@ -1061,20 +1050,7 @@ pub(crate) fn resolve_vm_image_input(input: &str, images_dir: &Path) -> Result<P
     {
         return Ok(path);
     }
-    let resolved = resolve_image_input(input, images_dir)?;
-    if resolved
-        .parent()
-        .and_then(|parent| parent.file_name())
-        .is_some_and(|name| name == "objects")
-    {
-        return Err(Failure::new(
-            EXIT_IMAGE_STATE,
-            format!(
-                "image alias {input} is pulled but not sealed; run `vzctl image bake {input} --tag v1` and `vzctl image seal {input} --tag v1` first",
-            ),
-        ));
-    }
-    Ok(resolved)
+    resolve_image_input(input, images_dir)
 }
 
 pub(crate) fn resolve_image_input(input: &str, images_dir: &Path) -> Result<PathBuf, Failure> {

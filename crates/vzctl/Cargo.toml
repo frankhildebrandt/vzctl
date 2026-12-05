@@ -23,3 +23,5 @@ serde_yaml = "0.9"
 sha2 = "0.10"
 time = "0.3"
 x509-parser = { version = "0.16", features = ["verify"] }
+vzctl-mcp-auth = { path = "../vzctl-mcp-auth" }
+vzctl-skills = { path = "../vzctl-skills" }

@@ -21,6 +21,7 @@ LIBYAML_NOTICE = (
     "https://github.com/jpsim/Yams/tree/a27b21e0c81c5bf42049b897a62aaf387e80f279/Sources/CYaml"
 )
 RUST_BINARIES = ["vzctl", "vzctl-mcp", "vzctl-oidc-simple"]
+RUST_LIBRARIES = ["vzctl-mcp-auth", "vzctl-skills"]
 SWIFT_BINARIES = ["vz-net", "vz-edge", "vz-supervisor", "vz-helper", "vz-dns-bind"]
 
 FAKE_TOOL = r'''
@@ -68,7 +69,7 @@ elif tool == "launchctl":
         directory = root / "home with spaces/Library/Application Support/vzctl"
         directory.mkdir(parents=True, exist_ok=True)
         names = {"com.vzctl.net":["net.sock"],"com.vzctl.edge":["edge.sock"],
-                 "com.vzctl.supervisor":["vz.sock","api.sock"]}[label]
+                 "com.vzctl.supervisor":["vz.sock","api.sock"],"com.vzctl.mcp":[]}[label]
         for name in names:
             stream=socket.socket(socket.AF_UNIX)
             stream.bind(str(directory / name))
@@ -198,6 +199,10 @@ class PackagingTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(f'[package]\nname="{name}"\nversion="{version}"\n')
             self.executable(self.project / f"target/release/{name}", f"#!/bin/sh\necho '{name} {version}'\n")
+        for name in RUST_LIBRARIES:
+            path = self.project / f"crates/{name}/Cargo.toml"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f'[package]\nname="{name}"\nversion="{version}"\n')
         for name in SWIFT_BINARIES:
             self.executable(self.project / f"daemon/.build/release/{name}", f"#!/bin/sh\necho '{name} {version}'\n")
         swift = self.project / "daemon/Sources/VzDaemonKit/Types.swift"
@@ -759,7 +764,7 @@ exec /bin/mv "$@"
         (self.root / "payload/vzctl.app").mkdir()
         old = self.root / "home with spaces/Applications/vzctl.app/Contents/MacOS"
         self.executable(old / "previous-client", "#!/bin/sh\n")
-        (self.root / "loaded.json").write_text(json.dumps(["com.vzctl.supervisor", "com.vzctl.edge", "com.vzctl.net"]))
+        (self.root / "loaded.json").write_text(json.dumps(["com.vzctl.mcp", "com.vzctl.supervisor", "com.vzctl.edge", "com.vzctl.net"]))
         return directory
 
     def run_hook(self, directory, name, **extra):
@@ -778,14 +783,17 @@ exec /bin/mv "$@"
         meaningful = [call for call in calls if call[0] != "launchctl" or call[1] in ("bootout", "bootstrap")]
         self.assertEqual([call[:2] for call in meaningful], [
             ["stop-vz-helpers.sh", "501"],
-            ["launchctl", "bootout"], ["launchctl", "bootout"], ["launchctl", "bootout"],
+            ["launchctl", "bootout"], ["launchctl", "bootout"], ["launchctl", "bootout"], ["launchctl", "bootout"],
             ["payload-replacement"],
-            ["launchctl", "bootstrap"], ["launchctl", "bootstrap"], ["launchctl", "bootstrap"],
+            ["launchctl", "bootstrap"], ["launchctl", "bootstrap"], ["launchctl", "bootstrap"], ["launchctl", "bootstrap"],
         ])
         stops = [call[-1] for call in calls if call[:2] == ["launchctl", "bootout"]]
         starts = [pathlib.Path(call[-1]).name for call in calls if call[:2] == ["launchctl", "bootstrap"]]
-        self.assertEqual(stops, ["gui/501/com.vzctl.supervisor", "gui/501/com.vzctl.edge", "gui/501/com.vzctl.net"])
-        self.assertEqual(starts, ["com.vzctl.net.plist", "com.vzctl.edge.plist", "com.vzctl.supervisor.plist"])
+        self.assertEqual(stops, ["gui/501/com.vzctl.mcp", "gui/501/com.vzctl.supervisor", "gui/501/com.vzctl.edge", "gui/501/com.vzctl.net"])
+        self.assertEqual(starts, ["com.vzctl.net.plist", "com.vzctl.edge.plist", "com.vzctl.supervisor.plist", "com.vzctl.mcp.plist"])
+        mcp = plistlib.loads((self.root / "home with spaces/Library/LaunchAgents/com.vzctl.mcp.plist").read_bytes())
+        self.assertEqual(mcp["ProgramArguments"][1:], ["http"])
+        self.assertTrue(mcp["ProgramArguments"][0].endswith("/vzctl-mcp"))
         self.assertFalse(any("-k" in call or "-KILL" in call for call in calls))
         plist = self.root / "home with spaces/Library/LaunchAgents/com.vzctl.net.plist"
         self.assertIn("/opt/homebrew/bin", plistlib.loads(plist.read_bytes())["EnvironmentVariables"]["PATH"])

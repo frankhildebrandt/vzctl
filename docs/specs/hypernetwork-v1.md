@@ -48,8 +48,8 @@ Details: [CLI Contract v1](cli-contract-v1.md#vzctl-stack-initvmnetvolumemountco
 - `metadata.name`
 - `spec.project`, `spec.domain` mit Suffix `.vz.test`
 - `spec.dns`, `images`, `networks`, `routes`, `policies`, `vms`
-- Image: `from` (pull alias), `role: base`, `tag` (Artifact-Pin für sealed Bake/Seal,
-  1–64 `[A-Za-z0-9][A-Za-z0-9._-]*`)
+- Image: `from` (pull alias), `role: base`, optional `tag` (Artifact-Pin für
+  sealed Bake/Seal, 1–64 `[A-Za-z0-9][A-Za-z0-9._-]*`)
 - VM: `from`, `disk`, mindestens ein `networks[]` mit `name` und `ip`
 
 Ein Image-Tag pinnt das registrierte, versiegelte Artefakt. Apply verwendet es
@@ -58,6 +58,16 @@ mit vorhandenem Raw und Sealmarker unverändert, auch wenn dessen Guest-Toolkit
 Gäste nach dem Start; ein CLI-Update baut das gemeinsame Base-Image nicht neu.
 Ein ausdrücklich ausgeführtes `image bake … --tag …` bleibt möglich.
 Eine Raw-Datei ohne passenden registrierten Tag gilt nicht als vorhandener Pin.
+
+Ohne `tag` bootet die VM das gepullte Upstream-Image unverändert (kein Bake,
+kein Seal). Das ist nur für Katalog-Aliase mit `clone_safe: true` erlaubt;
+sonst meldet `validate` einen Fehler an `$.spec.images.<name>.tag` mit dem
+Hinweis, einen Tag zu setzen. Apply pullt fehlende Aliase, `plan` meldet den
+Image-Zustand `pulled` statt `sealed`, und `vm create` erhält den
+Pull-Objektpfad `objects/<sha256>.raw`. Der Guest-Agent kommt dann beim ersten
+Boot aus dem NoCloud-Seed (siehe [Guest-Agent v1](guest-agent-v1.md),
+„Agent install“). Mit `tag` gilt der Bake/Seal-Pfad oben unverändert; er bleibt
+für nicht clone-safe Images (z. B. `arch-latest`) und eigene Anpassungen nötig.
 
 Netzwerk-Namen in YAML bleiben projektlokale kurze Keys, etwa `lan`.
 Runtime-Antworten ergänzen eine stabile `NetworkRecord.id` und
@@ -68,7 +78,8 @@ Runtime-Antworten übernommen und nicht aus dem Anzeigenamen erraten.
 
 `disk` ist die nutzbare Root-Kapazität der VM; der APFS Linked Clone wird vor
 dem ersten Boot sparse auf diese Größe erweitert. Alle VMs teilen unveränderte
-Blöcke des sealed Base-Images, erhalten aber eine isolierte COW-Schreibschicht.
+Blöcke des read-only Base-Images (sealed oder Upstream), erhalten aber eine
+isolierte COW-Schreibschicht.
 `dataDisk` wird beim Einlesen alter v1-Configs als Alias für `disk` akzeptiert.
 `clone` ist optional und ausschließlich `linked`. `cpus` (positive Ganzzahl) und
 `memory` (mindestens 256 MiB; MiB als bare Integer oder Size wie

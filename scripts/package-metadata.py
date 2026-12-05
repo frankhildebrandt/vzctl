@@ -53,6 +53,8 @@ def source_versions(root, tag):
         for name, path in {
             "cli": "crates/vzctl/Cargo.toml",
             "mcp": "crates/vzctl-mcp/Cargo.toml",
+            "mcp_auth": "crates/vzctl-mcp-auth/Cargo.toml",
+            "skills": "crates/vzctl-skills/Cargo.toml",
             "oidc_simple": "crates/vzctl-oidc-simple/Cargo.toml",
         }.items()
     }

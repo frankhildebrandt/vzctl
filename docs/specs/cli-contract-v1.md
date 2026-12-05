@@ -368,11 +368,18 @@ Customize-Backend (lokal oder Builder-Appliance) `12` und die
 commandspezifischen Fehler `13`–`15`.
 Details stehen im [Image Seal Contract v1](../images/seal-contract-v1.md).
 
-### `vzctl vm create <id> --from <sealed> --disk <GiB> [--cpus N] [--memory <SIZE>] [--network <name>] [--project P] [--root-password-file <path>|--root-password-stdin] --format json`
+### `vzctl vm create <id> --from <image> --disk <GiB> [--cpus N] [--memory <SIZE>] [--network <name>] [--project P] [--root-password-file <path>|--root-password-stdin] --format json`
 
 `--disk` legt die nutzbare Root-Kapazität fest. vzctl erstellt auf APFS einen
 isolierten Linked Clone, dessen unveränderte Blöcke mit dem sealed Base geteilt
 bleiben, und erweitert Partition sowie Root-Dateisystem beim ersten Boot.
+`--from` akzeptiert ein sealed Image (Pfad oder Alias mit sealed Tag) oder
+einen gepullten, clone-safe Alias bzw. dessen Pull-Objekt. `image.source` ist
+`sealed` (mit `marker`) oder `upstream` (mit `alias`, `sha256`,
+`marker: null`); `vm.json` speichert dasselbe Objekt unter `base`. Bei
+`upstream` liegt das Agent-Payload als Dateien unter `vzctl/` auf
+`cidata.iso` und installiert sich beim ersten Boot. Ein gepullter, nicht
+clone-safe Alias endet mit Exit `15` und Hinweis auf `image bake`/`image seal`.
 `--data-disk` bleibt als veralteter CLI-Alias für `--disk` akzeptiert.
 
 Payloads: `vm`, `network`, `image`, `disks`, `identity`, `cloud_init` und `warnings`;
@@ -728,20 +735,22 @@ erkennt Manipulation/Austausch, ersetzt aber keine Developer-ID-Signatur.
 
 ```bash
 vzctl services status [--format human|json]
-vzctl services start  [all|net|edge|supervisor] [--format human|json]
-vzctl services stop   [all|net|edge|supervisor] [--format human|json]
-vzctl services restart [all|net|edge|supervisor] [--format human|json]
+vzctl services start  [all|core|net|edge|supervisor|mcp] [--format human|json]
+vzctl services stop   [all|core|net|edge|supervisor|mcp] [--format human|json]
+vzctl services restart [all|core|net|edge|supervisor|mcp] [--format human|json]
 ```
 
-Steuert die drei User-LaunchAgents `com.vzctl.net`, `com.vzctl.edge` und
-`com.vzctl.supervisor` (Plists unter `~/Library/LaunchAgents/`). Default-Ziel
-ist `all`. `dns-bind` (Root-LaunchDaemon) bleibt unter `vzctl dns
-install-bind-helper`.
+Steuert die User-LaunchAgents `com.vzctl.net`, `com.vzctl.edge`,
+`com.vzctl.supervisor` und `com.vzctl.mcp` (Plists unter
+`~/Library/LaunchAgents/`). Default-Ziel ist `all` = `core` plus `mcp`, sofern
+dessen Plist installiert ist; `core` = net, edge, supervisor. Der MCP-Server
+nutzt intern immer `core`, damit er sich nie selbst beendet. `dns-bind`
+(Root-LaunchDaemon) bleibt unter `vzctl dns install-bind-helper`.
 
-Start-Reihenfolge: `vz-net` → `vz-edge` → `vz-supervisor`. Stop bei `all`/`net`:
-VM-Helper graceful stoppen, dann `supervisor` → `edge` → `net` (`launchctl
-bootout`; **kein** `kickstart -k` auf `vz-net`). `restart net` recycelt danach
-auch `edge` und `supervisor`.
+Start-Reihenfolge: `vz-net` → `vz-edge` → `vz-supervisor` → `vzctl-mcp`. Stop bei
+`all`/`core`/`net`: VM-Helper graceful stoppen, dann `mcp` → `supervisor` →
+`edge` → `net` (`launchctl bootout`; **kein** `kickstart -k` auf `vz-net`).
+`restart net` recycelt danach auch `edge` und `supervisor`.
 
 Kanonische Commands: `services.status`, `services.start`, `services.stop`,
 `services.restart`. Payload `services[]` mit `id`, `label`, `loaded`,
@@ -751,13 +760,42 @@ Kanonische Commands: `services.status`, `services.start`, `services.stop`,
 Exitcodes: Usage `2`, unbekannter Service-Name `3`, fehlende LaunchAgents
 `12`, Lifecycle-Fehler `25`. Nicht-macOS: `12`.
 
+### `vzctl mcp status|token`
+
+```bash
+vzctl mcp status [--format human|json]
+vzctl mcp token list [--format human|json]
+vzctl mcp token create --name <name> [--scope read|control|admin] [--format human|json]
+vzctl mcp token revoke <id> [--format human|json]
+```
+
+Verwaltet die Zugriffstoken des MCP-HTTP-Dienstes (`com.vzctl.mcp`,
+Spec [vzctl-mcp-v1](vzctl-mcp-v1.md)). Einziger Schreiber des Token-Stores
+`$VZCTL_STATE_DIR/mcp/tokens.json` (0600, nur SHA-256 der Secrets); REST
+`/v1/mcp*` und die native App rufen diesen Command.
+
+Kanonische Commands und Payload:
+
+| Command | Payload |
+|---|---|
+| `mcp.status` | `mcp{url, listen, protocol_version, service{label, installed, loaded}, token_count}` |
+| `mcp.token.list` | `tokens[]{id, name, scope, created_unix}` |
+| `mcp.token.create` | `token{id, name, scope, created_unix, secret}` — `secret` erscheint nur hier, einmalig; `summary.changed=true` |
+| `mcp.token.revoke` | `token{id}`, `summary.changed=true` |
+
+Default-Scope bei `create` ist `read`. Namen sind 1–64 Zeichen (Buchstaben,
+Ziffern, Leerzeichen, `-`, `_`, `.`) und eindeutig. Exitcodes: Usage `2`,
+ungültiger Name/Scope, doppelter Name oder unbekannte ID `3`, Store-I/O `12`.
+
 ### `vzctl skill [--install-local|--install-global]`
 
-Kanonischer Command: `skill`. Ohne Flags schreibt stdout den gebündelten
-Agent-Skill inklusive aller Anhänge (`SKILL.md`, `yaml.md`, `cli.md`,
-`example.yaml`), jeweils mit einem Header `===== <datei> =====`.
-`--install-local` schreibt bzw. aktualisiert `./.agents/skills/vzctl/`,
-`--install-global` schreibt `~/.agents/skills/vzctl/` (`HOME`). Beide
+Kanonischer Command: `skill`. Ohne Flags schreibt stdout alle gebündelten
+Agent-Skills (`vzctl`, `vzctl-services`, `vzctl-stacks`, `vzctl-vm-debug`,
+`vzctl-images`) inklusive Anhänge, jeweils mit einem Header
+`===== <skill>/<datei> =====`. `--install-local` schreibt bzw. aktualisiert
+`./.agents/skills/<skill>/`, `--install-global` schreibt
+`~/.agents/skills/<skill>/` (`HOME`). Dieselben Dateien liefert `vzctl-mcp`
+über die MCP-Skills-Extension aus. Beide
 Install-Flags zusammen oder unbekannte Optionen liefern Exit `2`.
 `--help` druckt die Usage nach stdout, Exit `0`.
 Fehlendes `HOME` oder Schreibfehler beim Install liefern Exit `3`.
