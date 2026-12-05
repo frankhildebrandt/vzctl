@@ -161,8 +161,13 @@ vms:
   `docker compose -f … -p {vm}-{stem} [--env-file …] [--profile …] up -d [--build|--no-build]`.
   Kurz- und Langform sind mischbar; der Projektname `{vm}-{stem}` muss pro VM
   eindeutig sein.
-- `containers`: Ensure-only (Label `vzctl.dev/managed`); fehlende/geänderte recreaten,
-  manuell gestartete Container bleiben unberührt (kein Prune)
+- `containers`: Label `vzctl.dev/managed`; fehlende/geänderte recreaten,
+  aus der Config entfernte löschen (`docker rm -f`). Manuell gestartete Container
+  bleiben unberührt.
+- Plan/Diff führen Container als `docker_container` `{vm}/{name}` und Compose-Einträge
+  als `compose_project` `{vm}/{project}`. Änderungen daran berühren die VM nicht und
+  sind nicht breaking; entfernte Compose-Einträge enden mit `compose down` (Volumes
+  bleiben).
 - `containers.*.build`: Das Image heißt `vzctl.local/{vm}/{container}:latest`
   und wird über den Docker-Context gebaut (Build-Kontext geht per SSH an die
   Docker-VM, Plattform `linux/arm64`).

@@ -28,7 +28,8 @@ Data-Disk unter `/var/lib/docker` und legt Apt-Caches dorthin. User `vzctl`
    `Include` auf die vzctl-`ssh_config` (Docker Desktop ignoriert oft
    `DOCKER_SSH_COMMAND`). Bei VM-Recreate werden stale Host-Keys entfernt.
 5. Apply-Step `ensure_containers` (danach): pro Docker-VM `composeFiles` via
-   `docker compose up -d` und deklarative `containers` ensure-only
+   `docker compose up -d` und deklarative `containers`; vorher entfernt Apply,
+   was der Plan als `delete` führt
    (Labels `vzctl.dev/managed`, `vzctl.dev/vm`, `vzctl.dev/hash`).
 6. Danach veröffentlicht vzctl laufende, stack-eigene Container als
    `{container}.{docker-net}.{project}.vz.test` (A, Wildcard-A und PTR).
@@ -56,8 +57,10 @@ vms:
 ```
 
 - Mehrere Compose-Files sind erlaubt (je eigenes Compose-Projekt `{vm}-{stem}`).
-- Ensure-only: fehlende/geänderte managed Container anlegen/recreaten; manuell
-  gestartete Container bleiben. Kein Prune.
+- Fehlende/geänderte managed Container anlegen/recreaten, aus der Config entfernte
+  löschen; Compose-Einträge, die wegfallen, enden mit `compose down` (ohne `-v`).
+  Manuell gestartete Container bleiben. Container-Änderungen berühren die
+  Docker-VM nicht.
 - DNS berücksichtigt nur laufende deklarative Container und Container aus den
   konfigurierten Compose-Projekten. Manuelle Container werden nicht als Teil
   des Stacks veröffentlicht. Namen müssen kleingeschriebene DNS-Labels sein;

@@ -36,7 +36,7 @@ vms:
         ports: ["6379:6379"]
 ```
 
-Ensure-only: managed Container anlegen/recreaten; manuelle Container bleiben unberührt.
+Apply legt managed Container an, recreatet geänderte und entfernt gelöschte; manuelle Container bleiben unberührt. Container-Änderungen berühren die Docker-VM nicht.
 
 ## `backend: docker`
 

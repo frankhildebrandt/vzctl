@@ -1,5 +1,5 @@
 //! Per-project Docker context over SSH: keypair, ssh_config and context lifecycle.
-use super::exec::{docker_command, resolve_docker_bin};
+use super::exec::{docker_command, resolve_docker_bin, DockerSession};
 use super::transport;
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -238,13 +238,16 @@ pub(super) fn context_ping(project: &str) -> Result<(), String> {
     }
 }
 
+/// Ensure the project context points at `vm_key` and return a session on it.
 pub(super) fn docker_session(
     project: &str,
     state_dir: &Path,
     vm_key: &str,
-) -> Result<(String, String), String> {
-    let context = ensure_context(project, state_dir, Some(vm_key))?;
-    Ok((context, ssh_command(state_dir, project)))
+) -> Result<DockerSession, String> {
+    Ok(DockerSession {
+        context: ensure_context(project, state_dir, Some(vm_key))?,
+        ssh_command: ssh_command(state_dir, project),
+    })
 }
 
 /// `DOCKER_SSH_COMMAND` for the project's context: its ssh_config and key, host keys

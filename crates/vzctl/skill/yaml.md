@@ -72,7 +72,7 @@ base writable.
 | `ports` | no | `"8080:80"` or `"127.0.0.1:8080:80"` |
 | `mounts` | no | `{ source: <volume>, target: /abs, readOnly?: false }` |
 | `composeFiles` | docker role | compose files relative to the YAML |
-| `containers` | docker role | ensure-only map; see below |
+| `containers` | docker role | managed map (image or build); see below |
 
 Stack-level `spec.ports`: `"8080:web:80"` or `"127.0.0.1:8080:web:80"`.
 
@@ -121,8 +121,9 @@ vms:
         command: ["redis-server", "--appendonly", "yes"]
 ```
 
-`containers` is ensure-only (label `vzctl.dev/managed`). Missing/changed
-containers are recreated; manually started ones are not pruned.
+`containers` are managed (label `vzctl.dev/managed`). Missing/changed
+containers are (re)created, removed ones are deleted; manually started ones stay.
+Workload changes never touch the Docker VM.
 
 Docker-role also creates SSH user `vzctl` and DNS name
 `docker.svc.{project}.vz.test`.

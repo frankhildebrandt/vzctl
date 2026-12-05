@@ -20,7 +20,7 @@ export default function DockerBuildComposePlan() {
           <Pill>Branch t3/dockerfile-compose-stack-integration</Pill>
           <Pill tone="info">Stand 2026-12-05</Pill>
           <Pill tone="info">Epic #257</Pill>
-          <Pill tone="success">S0 + S1 fertig</Pill>
+          <Pill tone="success">S0–S2 fertig</Pill>
         </Row>
       </Stack>
 
@@ -105,8 +105,8 @@ export default function DockerBuildComposePlan() {
             <Stack gap={6}>
               <Text>• ensure_containers: build → create/recreate (Hash + Image-ID)</Text>
               <Text>• compose: up -d [--build] [--profile] [--env-file]</Text>
-              <Text>• prune: managed Container ohne Eintrag → docker rm -f</Text>
-              <Text>• prune: entfernte compose_project → compose -p … down (ohne -v)</Text>
+              <Text>• delete docker_container (aus dem Plan) → docker rm -f, nur eigene Container</Text>
+              <Text>• delete compose_project (aus dem Plan) → compose -p … down (ohne -v)</Text>
               <Text>• Fortschritt pro Container/Projekt im Job-Log</Text>
             </Stack>
           </CardBody>
@@ -118,7 +118,7 @@ export default function DockerBuildComposePlan() {
         items={[
           { id: "s0", label: "#258 S0 · docker.rs aufteilen: docker/{exec,context,cloud_init,containers,compose,dns,doctor}.rs + cli/tests.rs — kein Verhaltenswechsel; 25/25 Docker-Tests, Clippy sauber", done: true },
           { id: "s1", label: "#259 S1 · Schema + Validierung: build, Compose-Langform (profiles/envFiles/build), image XOR build, eindeutige Compose-Projekte; Compose-Flags schon im Apply; Swift-Parität → S5", done: true },
-          { id: "s2", label: "#260 S2 · Reconciler: Resource-Kinds, docker build über Context, Prune (Compose-Flags kamen mit S1)", done: false },
+          { id: "s2", label: "#260 S2 · Reconciler: docker_container/compose_project, Legacy-State-Migration, docker build + Recreate nach Image-ID, Entfernen über Plan-Deletes (nicht breaking); Live-Abnahme offen (Docker-VMs gestoppt)", done: true },
           { id: "s3", label: "#261 S3 · CLI: stack container add|remove, stack compose add|remove (validiert, atomisch); Help + cli-contract", done: false },
           { id: "s4", label: "#262 S4 · REST: Container-Liste mit source (stack|compose|manual), composeProject, service, builtFrom", done: false },
           { id: "s5", label: "#263 S5 · App (inkl. Swift-Parität des Schemas): Docker-Bereich im VM-Inspector (Compose-Files + Container, Dateiauswahl, Lösch-Modal) schreibt YAML; ContainerPage gruppiert nach Herkunft", done: false },
@@ -155,12 +155,12 @@ vzctl stack compose remove docker apps/api/compose.yaml
 
       <Callout tone="warning" title="Risiken">
         Build-Kontext wird bei jedem Apply per SSH hochgeladen (große Kontexte → .dockerignore empfehlen).
-        Prune braucht sauberes Ownership-Labeling: Container, die ältere vzctl-Versionen ohne Label
-        angelegt haben, werden nicht gelöscht, sondern im Plan als „unowned“ gemeldet.
+        Entfernen folgt dem Plan: Ressourcen aus altem State werden aus dem VM-Spec abgeleitet.
+        Container gleichen Namens, die nicht dieser VM gehören, bleiben stehen und werden im Job-Log gemeldet.
       </Callout>
 
       <Divider />
-      <Text tone="secondary">Issues: Epic #257, Slices #258–#265 (Sub-Issues). Nächster Schritt: S2 #260.</Text>
+      <Text tone="secondary">Issues: Epic #257, Slices #258–#265 (Sub-Issues). Nächster Schritt: S3 #261. Offen: Live-Abnahme S2 auf einer laufenden Docker-VM.</Text>
     </Stack>
   );
 }

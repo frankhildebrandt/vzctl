@@ -96,13 +96,13 @@ mod tests {
     #[test]
     fn bindings_are_read_only_and_change_the_container_hash() {
         let container: ContainerConfig = serde_yaml::from_str("image: app:1\n").unwrap();
-        let bare = container_config_hash(&container, &[]);
+        let bare = container_config_hash(&container, &[], None);
         let volumes = with_mounts(vec![], &["db".into()]).unwrap();
         assert_eq!(
             volumes,
             vec!["/var/lib/vzctl/bindings/db:/run/vzctl/bindings/db:ro"]
         );
-        assert_ne!(bare, container_config_hash(&container, &volumes));
+        assert_ne!(bare, container_config_hash(&container, &volumes, None));
         assert!(with_mounts(volumes, &["db".into()]).is_err());
     }
     #[test]

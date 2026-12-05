@@ -64,6 +64,29 @@ pub(super) fn docker_output(
     Ok((code, stdout, stderr))
 }
 
+/// A Docker context plus the SSH command that reaches its engine.
+pub(super) struct DockerSession {
+    pub(super) context: String,
+    pub(super) ssh_command: String,
+}
+
+impl DockerSession {
+    /// Run `docker --context … <args>`; returns exit code, stdout and stderr.
+    pub(super) fn output(&self, args: &[String]) -> Result<(u8, String, String), String> {
+        docker_output(&self.context, &self.ssh_command, args)
+    }
+
+    /// Run `docker --context … <args>` and fail with `{what} failed: <stderr>`
+    /// on a non-zero exit; returns stdout.
+    pub(super) fn run(&self, what: &str, args: &[String]) -> Result<String, String> {
+        let (code, stdout, stderr) = self.output(args)?;
+        if code != 0 {
+            return Err(format!("{what} failed: {}", stderr.trim()));
+        }
+        Ok(stdout)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

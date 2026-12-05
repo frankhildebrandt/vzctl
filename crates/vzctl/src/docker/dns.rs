@@ -1,12 +1,11 @@
 //! DNS records for running, stack-owned containers inside the managed Docker CIDR.
 use super::containers::LABEL_VM;
 use super::context::docker_session;
-use super::exec::docker_output;
+use super::workloads::DockerVm;
 use crate::config::ComposeFile;
 use serde_json::Value as JsonValue;
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
-use std::path::Path;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ContainerDNSAddress {
@@ -17,15 +16,13 @@ pub(crate) struct ContainerDNSAddress {
 /// Discover running containers owned by the declarative VM config or one of
 /// its generated Compose projects and return their actual Docker-CIDR address.
 pub(crate) fn collect_vm_container_dns(
-    project: &str,
-    state_dir: &Path,
-    vm_key: &str,
+    vm: &DockerVm,
     compose_files: &[ComposeFile],
     docker_cidr: ipnet::Ipv4Net,
 ) -> Result<Vec<ContainerDNSAddress>, String> {
-    let (context, ssh_command) = docker_session(project, state_dir, vm_key)?;
-    let (code, stdout, stderr) =
-        docker_output(&context, &ssh_command, &["ps".into(), "-q".into()])?;
+    let vm_key = vm.vm_key;
+    let session = docker_session(vm.project, vm.state_dir, vm_key)?;
+    let (code, stdout, stderr) = session.output(&["ps".into(), "-q".into()])?;
     if code != 0 {
         return Err(format!("docker ps for DNS failed: {}", stderr.trim()));
     }
@@ -40,7 +37,7 @@ pub(crate) fn collect_vm_container_dns(
     }
     let mut args = vec!["inspect".to_string()];
     args.extend(ids);
-    let (code, stdout, stderr) = docker_output(&context, &ssh_command, &args)?;
+    let (code, stdout, stderr) = session.output(&args)?;
     if code != 0 {
         return Err(format!("docker inspect for DNS failed: {}", stderr.trim()));
     }
@@ -54,16 +51,12 @@ pub(crate) fn collect_vm_container_dns(
     let missing =
         containers_missing_dns_bridge(&inspected, vm_key, &compose_projects, docker_cidr)?;
     for id in &missing {
-        let (code, _, stderr) = docker_output(
-            &context,
-            &ssh_command,
-            &[
-                "network".into(),
-                "connect".into(),
-                "bridge".into(),
-                id.clone(),
-            ],
-        )?;
+        let (code, _, stderr) = session.output(&[
+            "network".into(),
+            "connect".into(),
+            "bridge".into(),
+            id.clone(),
+        ])?;
         if code != 0 && !stderr.to_ascii_lowercase().contains("already exists") {
             return Err(format!(
                 "attach container {id} to managed Docker bridge for DNS failed: {}",
@@ -72,7 +65,7 @@ pub(crate) fn collect_vm_container_dns(
         }
     }
     if !missing.is_empty() {
-        let (code, stdout, stderr) = docker_output(&context, &ssh_command, &args)?;
+        let (code, stdout, stderr) = session.output(&args)?;
         if code != 0 {
             return Err(format!(
                 "docker re-inspect for DNS failed: {}",

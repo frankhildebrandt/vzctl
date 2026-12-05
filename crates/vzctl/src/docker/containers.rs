@@ -1,154 +1,122 @@
-//! Declarative containers (`spec.vms.*.containers`), ensure-only.
+//! One declared container (`spec.vms.*.containers.<name>`): ensure it runs
+//! the current config and image, or remove it.
 use super::bindings;
-use super::compose::ensure_compose_file;
-use super::context::{docker_session, project_docker_dir};
-use super::exec::docker_output;
-use crate::config::{ComposeFile, ContainerConfig};
+use super::build::build_image;
+use super::exec::DockerSession;
+use crate::config::ContainerConfig;
 use serde_json::{json, Value as JsonValue};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 const LABEL_MANAGED: &str = "vzctl.dev/managed";
 pub(super) const LABEL_VM: &str = "vzctl.dev/vm";
 const LABEL_HASH: &str = "vzctl.dev/hash";
 
-/// Ensure compose files + declarative containers for one docker-role VM (ensure-only).
-pub(crate) fn ensure_vm_containers(
-    project: &str,
-    state_dir: &Path,
-    config_dir: &Path,
-    vm_key: &str,
-    compose_files: &[ComposeFile],
-    containers: &BTreeMap<String, ContainerConfig>,
-    claims: &BTreeMap<String, crate::controllers::ClaimConfig>,
-) -> Result<(), String> {
-    if compose_files.is_empty() && containers.is_empty() {
-        return Ok(());
-    }
-    let bindings = bindings::for_vm(vm_key, claims);
-    let mut known = containers.keys().cloned().collect::<BTreeSet<_>>();
-    if !bindings.is_empty() {
-        for file in compose_files {
-            known.extend(bindings::compose_services(&config_dir.join(file.file()))?);
-        }
-        for container in bindings.keys() {
-            if !known.contains(container) {
-                return Err(format!("binding consumer {vm_key}/{container} does not name a declared container or Compose service"));
-            }
-        }
-    }
-    let (context, ssh_command) = docker_session(project, state_dir, vm_key)?;
-    let override_dir = project_docker_dir(state_dir, project).join("compose-bindings");
-    for compose in compose_files {
-        ensure_compose_file(
-            &context,
-            &ssh_command,
-            config_dir,
-            vm_key,
-            compose,
-            &bindings,
-            &override_dir,
-        )?;
-    }
-    for (name, container) in containers {
-        ensure_one_container(
-            &context,
-            &ssh_command,
-            config_dir,
-            vm_key,
-            name,
-            container,
-            bindings.get(name).map_or(&[], Vec::as_slice),
-        )?;
-    }
-    Ok(())
+/// What ensuring one container did.
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum EnsureOutcome {
+    Unchanged,
+    Started,
+    Created,
+    Recreated,
 }
 
-fn ensure_one_container(
-    context: &str,
-    ssh_command: &str,
+/// What removing one container did.
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum RemoveOutcome {
+    Removed,
+    Missing,
+    /// A container of that name exists but this VM does not manage it.
+    Foreign,
+}
+
+/// Build the image when declared, then create, start or recreate the
+/// container so it runs the current config and image (ensure-only).
+pub(super) fn ensure_container(
+    session: &DockerSession,
     config_dir: &Path,
     vm_key: &str,
     name: &str,
     container: &ContainerConfig,
     bindings: &[String],
-) -> Result<(), String> {
-    let resolved_volumes = bindings::with_mounts(
+) -> Result<EnsureOutcome, String> {
+    let volumes = bindings::with_mounts(
         resolve_container_volumes(&container.volumes, config_dir)?,
         bindings,
     )?;
-    let hash = container_config_hash(container, &resolved_volumes);
-    let inspect = inspect_container(context, ssh_command, name)?;
-    match inspect {
-        None => create_container(
-            context,
-            ssh_command,
-            vm_key,
-            name,
-            container,
-            &resolved_volumes,
-            &hash,
-        ),
-        Some(info) => {
-            let managed = info
-                .pointer("/Config/Labels")
-                .and_then(|labels| labels.get(LABEL_MANAGED))
-                .and_then(|v| v.as_str())
-                == Some("true");
-            if !managed {
-                return Err(format!(
-                    "container {name:?} exists but is not vzctl-managed; rename it or remove it"
-                ));
-            }
-            let existing_hash = info
-                .pointer("/Config/Labels")
-                .and_then(|labels| labels.get(LABEL_HASH))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let running = info
-                .pointer("/State/Running")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            if existing_hash == hash {
-                if running {
-                    return Ok(());
-                }
-                let (code, _stdout, stderr) =
-                    docker_output(context, ssh_command, &["start".into(), name.into()])?;
-                if code != 0 {
-                    return Err(format!("docker start {name:?} failed: {}", stderr.trim()));
-                }
-                return Ok(());
-            }
-            let (code, _stdout, stderr) = docker_output(
-                context,
-                ssh_command,
-                &["rm".into(), "-f".into(), name.into()],
-            )?;
-            if code != 0 {
-                return Err(format!("docker rm {name:?} failed: {}", stderr.trim()));
-            }
-            create_container(
-                context,
-                ssh_command,
-                vm_key,
-                name,
-                container,
-                &resolved_volumes,
-                &hash,
-            )
-        }
+    let image_id = match &container.build {
+        Some(build) => Some(build_image(
+            session,
+            config_dir,
+            &container.image_ref(vm_key, name),
+            build,
+        )?),
+        None => None,
+    };
+    let hash = container_config_hash(container, &volumes, image_id.as_deref());
+    let run = || {
+        session.run(
+            &format!("docker run {name:?}"),
+            &build_run_args(vm_key, name, container, &volumes, &hash),
+        )
+    };
+    let Some(info) = inspect_container(session, name)? else {
+        run()?;
+        return Ok(EnsureOutcome::Created);
+    };
+    if label(&info, LABEL_MANAGED) != Some("true") {
+        return Err(format!(
+            "container {name:?} exists but is not vzctl-managed; rename it or remove it"
+        ));
     }
+    if label(&info, LABEL_HASH) == Some(hash.as_str()) {
+        if info.pointer("/State/Running").and_then(JsonValue::as_bool) == Some(true) {
+            return Ok(EnsureOutcome::Unchanged);
+        }
+        session.run(
+            &format!("docker start {name:?}"),
+            &["start".into(), name.into()],
+        )?;
+        return Ok(EnsureOutcome::Started);
+    }
+    remove(session, name)?;
+    run()?;
+    Ok(EnsureOutcome::Recreated)
 }
 
-fn inspect_container(
-    context: &str,
-    ssh_command: &str,
+/// Remove `name` when this VM manages it; foreign containers stay in place.
+pub(super) fn remove_container(
+    session: &DockerSession,
+    vm_key: &str,
     name: &str,
-) -> Result<Option<JsonValue>, String> {
-    let (code, stdout, stderr) =
-        docker_output(context, ssh_command, &["inspect".into(), name.into()])?;
+) -> Result<RemoveOutcome, String> {
+    let Some(info) = inspect_container(session, name)? else {
+        return Ok(RemoveOutcome::Missing);
+    };
+    if label(&info, LABEL_MANAGED) != Some("true") || label(&info, LABEL_VM) != Some(vm_key) {
+        return Ok(RemoveOutcome::Foreign);
+    }
+    remove(session, name)?;
+    Ok(RemoveOutcome::Removed)
+}
+
+fn remove(session: &DockerSession, name: &str) -> Result<(), String> {
+    session
+        .run(
+            &format!("docker rm {name:?}"),
+            &["rm".into(), "-f".into(), name.into()],
+        )
+        .map(|_| ())
+}
+
+fn label<'a>(info: &'a JsonValue, key: &str) -> Option<&'a str> {
+    info.pointer("/Config/Labels")
+        .and_then(|labels| labels.get(key))
+        .and_then(JsonValue::as_str)
+}
+
+fn inspect_container(session: &DockerSession, name: &str) -> Result<Option<JsonValue>, String> {
+    let (code, stdout, stderr) = session.output(&["inspect".into(), name.into()])?;
     if code != 0 {
         let err = stderr.to_lowercase();
         if err.contains("no such object") || err.contains("no such container") {
@@ -162,23 +130,6 @@ fn inspect_container(
         .as_array()
         .and_then(|arr| arr.first().cloned())
         .or(Some(value)))
-}
-
-fn create_container(
-    context: &str,
-    ssh_command: &str,
-    vm_key: &str,
-    name: &str,
-    container: &ContainerConfig,
-    resolved_volumes: &[String],
-    hash: &str,
-) -> Result<(), String> {
-    let args = build_run_args(vm_key, name, container, resolved_volumes, hash);
-    let (code, _stdout, stderr) = docker_output(context, ssh_command, &args)?;
-    if code != 0 {
-        return Err(format!("docker run {name:?} failed: {}", stderr.trim()));
-    }
-    Ok(())
 }
 
 pub(crate) fn build_run_args(
@@ -263,9 +214,13 @@ pub(crate) fn resolve_container_volumes(
     Ok(out)
 }
 
+/// Hash of everything a running container is created from. Built containers
+/// add their build and resulting image ID, so a changed image recreates them;
+/// hashes of image containers stay as before builds existed.
 pub(crate) fn container_config_hash(
     container: &ContainerConfig,
     resolved_volumes: &[String],
+    image_id: Option<&str>,
 ) -> String {
     let mut payload = json!({
         "image": container.image,
@@ -277,9 +232,11 @@ pub(crate) fn container_config_hash(
         "workdir": container.workdir,
         "user": container.user,
     });
-    // Only built containers carry `build`: hashes of image containers stay stable.
     if let Some(build) = &container.build {
         payload["build"] = json!(build);
+    }
+    if let Some(image_id) = image_id {
+        payload["image_id"] = json!(image_id);
     }
     let bytes = serde_json::to_vec(&payload).unwrap_or_default();
     let digest = Sha256::digest(&bytes);
@@ -289,6 +246,7 @@ pub(crate) fn container_config_hash(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     #[test]
     fn container_hash_and_run_args_are_stable() {
@@ -307,13 +265,13 @@ mod tests {
         };
         let volumes = resolve_container_volumes(&container.volumes, Path::new("/stack")).unwrap();
         assert_eq!(volumes, vec!["/stack/./data:/data".to_string()]);
-        let hash = container_config_hash(&container, &volumes);
+        let hash = container_config_hash(&container, &volumes, None);
         // Pinned pre-build hash: image containers must not be recreated by the upgrade.
         assert_eq!(
             hash,
             "12a39523b21b82aa7635e95a368256d76aa5f6639f207bd93255345cfe7ab2dd"
         );
-        assert_eq!(hash, container_config_hash(&container, &volumes));
+        assert_eq!(hash, container_config_hash(&container, &volumes, None));
 
         let args = build_run_args("docker", "redis", &container, &volumes, &hash);
         assert!(args.windows(2).any(|w| w[0] == "--name" && w[1] == "redis"));
@@ -325,5 +283,21 @@ mod tests {
             .any(|w| w[0] == "--label" && w[1] == format!("vzctl.dev/hash={hash}")));
         assert!(args.windows(2).any(|w| w[0] == "-e" && w[1] == "FOO=bar"));
         assert!(args.ends_with(&["redis:7".into(), "redis-server".into()][..]));
+    }
+
+    #[test]
+    fn a_new_image_id_changes_the_hash_of_built_containers() {
+        let container: ContainerConfig = serde_yaml::from_str("build: {context: api}\n").unwrap();
+        let old = container_config_hash(&container, &[], Some("sha256:old"));
+        assert_eq!(
+            old,
+            container_config_hash(&container, &[], Some("sha256:old"))
+        );
+        assert_ne!(
+            old,
+            container_config_hash(&container, &[], Some("sha256:new"))
+        );
+        let args = build_run_args("docker", "api", &container, &[], &old);
+        assert_eq!(args.last().unwrap(), "vzctl.local/docker/api:latest");
     }
 }

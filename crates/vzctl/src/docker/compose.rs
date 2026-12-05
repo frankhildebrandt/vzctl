@@ -1,6 +1,6 @@
 //! Compose projects (`spec.vms.*.composeFiles`) brought up via the Docker context.
 use super::bindings;
-use super::exec::docker_output;
+use super::exec::DockerSession;
 use crate::config::{ComposeBuild, ComposeFile};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -10,8 +10,7 @@ use std::path::{Path, PathBuf};
 /// Bring one Compose project up (`docker compose … up -d`) with the entry's
 /// profiles, env files and build policy, plus a binding-mount override.
 pub(super) fn ensure_compose_file(
-    context: &str,
-    ssh_command: &str,
+    session: &DockerSession,
     config_dir: &Path,
     vm_key: &str,
     compose: &ComposeFile,
@@ -27,15 +26,26 @@ pub(super) fn ensure_compose_file(
         args.extend(["-f".into(), override_path.display().to_string()]);
     }
     args.extend(up_args(compose.build()));
-    let (code, _stdout, stderr) = docker_output(context, ssh_command, &args)?;
-    if code != 0 {
-        return Err(format!(
-            "docker compose up failed for {}: {}",
-            path.display(),
-            stderr.trim()
-        ));
-    }
-    Ok(())
+    session
+        .run(&format!("docker compose up for {}", path.display()), &args)
+        .map(|_| ())
+}
+
+/// Stop and remove a Compose project by name (`down` without `-v`: named
+/// volumes survive). Works without the Compose file, which may be gone.
+pub(super) fn compose_down(session: &DockerSession, project: &str) -> Result<(), String> {
+    session
+        .run(
+            &format!("docker compose down for {project}"),
+            &[
+                "compose".into(),
+                "-p".into(),
+                project.into(),
+                "down".into(),
+                "--remove-orphans".into(),
+            ],
+        )
+        .map(|_| ())
 }
 
 fn resolve(config_dir: &Path, raw: &str) -> PathBuf {
