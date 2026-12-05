@@ -51,6 +51,7 @@ mod image;
 mod ingress;
 mod iwatch_bin;
 mod kubernetes;
+mod mcp;
 mod mounts;
 mod network;
 mod observability;
@@ -378,6 +379,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
             port::command(args, &supervisor_socket_path())
         }),
         Some("services") => help::with_help("services", args, services::command),
+        Some("mcp") => help::with_help("mcp", args, mcp::command),
         Some("skill") => help::with_help("skill", args, skill::command),
         Some("certs") => help::with_help("certs", args, |args| certs::command(args, &state_dir())),
         Some("oidc") => help::with_help("oidc", args, |args| {

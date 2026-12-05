@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "vzctl": {
+      "type": "http",
+      "url": "http://127.0.0.1:7319/mcp",
+      "headers": {
+        "Authorization": "Bearer ${VZCTL_MCP_TOKEN}"
+      }
+    }
+  }
+}

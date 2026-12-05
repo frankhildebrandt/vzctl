@@ -107,7 +107,7 @@ install-qemu-img: ## Vendored qemu-img nach Application Support/vzctl/libexec/ k
 install: release package-ui ## CLI, Daemons und native App installieren/aktualisieren
 	PREFIX="$(PREFIX)" BINDIR="$(BINDIR)" \
 		LAUNCH_AGENTS_DIR="$(LAUNCH_AGENTS_DIR)" LOG_DIR="$(LOG_DIR)" \
-		ACTIVATE="$(ACTIVATE)" daemon/scripts/install.sh \
+		ACTIVATE="$(ACTIVATE)" MCP_SOURCE=target/release/vzctl-mcp daemon/scripts/install.sh \
 		target/release/vzctl \
 		daemon/.build/release/vz-net \
 		daemon/.build/release/vz-edge \
@@ -118,10 +118,6 @@ install: release package-ui ## CLI, Daemons und native App installieren/aktualis
 	@if [ -x target/release/vzctl-oidc-simple ]; then \
 		install -m 755 target/release/vzctl-oidc-simple "$(RUNTIME_BIN)/vzctl-oidc-simple"; \
 		echo "installed: $(RUNTIME_BIN)/vzctl-oidc-simple"; \
-	fi
-	@if [ -x target/release/vzctl-mcp ]; then \
-		install -m 755 target/release/vzctl-mcp "$(BINDIR)/vzctl-mcp"; \
-		echo "installed: $(BINDIR)/vzctl-mcp"; \
 	fi
 	@if [ -x "$(CADDY_VENDOR)" ] && [ -x "$(DEX_VENDOR)" ]; then \
 		$(MAKE) install-vendor; \

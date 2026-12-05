@@ -7,6 +7,23 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 
 ## [Unreleased]
 
+### MCP
+
+- Über MCP lässt sich jetzt alles steuern: neue Tools für Systemdienste
+  (`services_status|start|stop|restart`), Images, Container, VM anlegen/löschen,
+  Stack diff/down/purge, Jobs abbrechen und `vzctl_run` für jedes weitere
+  CLI-Kommando.
+- Neuer HTTP-Dienst `com.vzctl.mcp` (Streamable HTTP, `127.0.0.1:7319/mcp`,
+  MCP `2026-07-28`) mit Zugriffstoken und Scopes `read`/`control`/`admin`.
+  stdio bleibt ohne Token für lokale Clients.
+- Tokens verwaltet `vzctl mcp token create|list|revoke` oder die App
+  (Einstellungen → MCP); REST `/v1/mcp*`.
+- Fünf Agent-Skills (`vzctl`, `vzctl-services`, `vzctl-stacks`,
+  `vzctl-vm-debug`, `vzctl-images`), ausgeliefert über die MCP-Skills-Extension
+  und `vzctl skill --install-*`.
+- `vzctl services` kennt die Ziele `mcp` und `core`; `all` schließt den
+  MCP-Dienst ein, wenn er installiert ist.
+
 ### Native macOS-App
 
 - Auf macOS 26 wird die SwiftUI-App zum Standard. Sie öffnet die vorhandenen

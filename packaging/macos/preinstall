@@ -42,6 +42,7 @@ stop_agent() {
 if [ -n "$console_user" ]; then
   [ -x "$script_dir/stop-vz-helpers.sh" ] || fail "missing helper stop script"
   "$script_dir/stop-vz-helpers.sh" "$console_uid"
+  stop_agent vzctl-mcp mcp 100
   stop_agent vz-supervisor supervisor 100
   stop_agent vz-edge edge 100
   # vmnet references must be released through graceful process exit.
@@ -50,7 +51,7 @@ fi
 
 # Global binaries are shared. Refuse replacement if another login session (or
 # a newly started helper) still uses them; never terminate another user's VMs.
-for name in vz-helper vz-supervisor vz-edge vz-net; do
+for name in vz-helper vzctl-mcp vz-supervisor vz-edge vz-net; do
   if pgrep -x "$name" >/dev/null 2>&1; then
     fail "$name still running; stop all vzctl sessions before installing"
   else
