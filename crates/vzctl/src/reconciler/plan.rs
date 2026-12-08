@@ -323,7 +323,7 @@ pub(super) fn desired_hash(
     // are covered automatically, even before they gain a dedicated plan resource.
     let bytes = serde_json::to_vec(&(environment, resources))
         .map_err(|error| Failure::new(EXIT_OPERATION, format!("hash desired state: {error}")))?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    Ok(hex::encode(Sha256::digest(bytes)))
 }
 
 pub(super) fn plan_output(stack_id: &str, plan: &Plan) -> Value {

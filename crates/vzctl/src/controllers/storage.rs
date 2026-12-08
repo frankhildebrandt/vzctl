@@ -19,7 +19,7 @@ fn failure() -> ControllerError {
 }
 
 pub(super) fn digest(value: &str) -> String {
-    format!("{:x}", Sha256::digest(value.as_bytes()))
+    hex::encode(Sha256::digest(value.as_bytes()))
 }
 
 pub(super) fn read_private(path: &Path) -> ControllerResult<Vec<u8>> {
@@ -307,7 +307,7 @@ impl FileSecretStore {
         key: &str,
         existing: Option<&str>,
     ) -> ControllerResult<String> {
-        let filename = format!("{:x}.secret", Sha256::digest(key.as_bytes()));
+        let filename = format!("{}.secret", digest(key));
         self.directory.locked(|| {
             if let Some(bytes) = self.directory.read(&filename)? {
                 let secret = String::from_utf8(bytes).map_err(|_| failure())?;
@@ -358,7 +358,8 @@ mod tests {
             .collect();
         assert!(values.iter().all(|value| value == &values[0]));
         assert_eq!(values[0].len(), 64);
-        let file = path.join(format!("{:x}.secret", Sha256::digest(b"client/web")));
+        let file =
+            path.join("934a1b72d22a85bc8a845ef375e067908968b794914923fbcb77303f25f148cc.secret");
         assert_eq!(file.metadata().unwrap().mode() & 0o777, 0o600);
         std::fs::write(&file, b"").unwrap();
         assert!(FileSecretStore::new(path.clone())
