@@ -148,6 +148,56 @@ struct RestServerRobustnessTests {
         #expect(ok.hasPrefix("HTTP/1.1 404 "))
     }
 
+    @Test func projectSecretRoutesUsePrivateProjectSlotsAndAcceptTauriPlainText() throws {
+        let (server, path, state) = try makeServer()
+        defer { server.stop(); try? FileManager.default.removeItem(at: state) }
+        let route = "/v1/projects/demo/oidc/secret"
+        func send(_ method: String, _ url: String, _ body: String = "", mime: String = "application/json") throws -> String {
+            try roundTrip(path, "\(method) \(url) HTTP/1.1\r\nHost: local\r\nContent-Type: \(mime)\r\nContent-Length: \(body.utf8.count)\r\n\r\n" + body)
+        }
+        let capabilities = try send("GET", route + "/capabilities")
+        #expect(capabilities.contains(#""staging":1"#))
+        #expect(!FileManager.default.fileExists(atPath: state.appending(path: "projects").path))
+
+        let legacy = #"{"content":"literal Tauri secret"}"# + "\n"
+        let response = try send("PUT", route, legacy, mime: "text/plain; charset=utf-8")
+        #expect(response.hasPrefix("HTTP/1.1 200 "))
+        #expect(!response.contains("literal Tauri secret"))
+        let dir = try ScopedDirectory.projectSecrets(state: state, project: "demo", create: false)
+        #expect(try dir.read("uplink-secret") == legacy)
+        var info = stat()
+        #expect(fstatat(dir.fd, "uplink-secret", &info, AT_SYMLINK_NOFOLLOW) == 0 && info.st_mode & 0o777 == 0o600)
+        let busy = try dir.withLock(".uplink-secret.lock") {
+            try send("PUT", route, "racing", mime: "text/plain")
+        }
+        #expect(busy.hasPrefix("HTTP/1.1 409 "))
+
+        let upload = ProjectSecretUpload(slot: UUID(), content: "upload fixture")
+        let body = String(decoding: try JSONEncoder().encode(upload), as: UTF8.self)
+        do {
+            let slot = try dir.stage("", as: "uplink-secret", uploadSlot: upload.slot)
+            defer { withExtendedLifetime(slot) {} }
+            #expect(try send("POST", "/v1/projects/other/oidc/secret", body).hasPrefix("HTTP/1.1 400 "))
+            #expect(fstatat(dir.fd, slot.temp, &info, AT_SYMLINK_NOFOLLOW) == 0 && info.st_size == 0 && info.st_mode & 0o777 == 0o600)
+            let accepted = try send("POST", route, body)
+            #expect(accepted.hasPrefix("HTTP/1.1 200 ") && !accepted.contains(upload.content))
+            #expect(try dir.read(slot.temp) == upload.content)
+            #expect(try send("POST", route, body).hasPrefix("HTTP/1.1 400 "))
+            #expect(try dir.read("uplink-secret") == legacy)
+        }
+        let links = state.appending(path: "projects/demo/oidc").appending(path: ProjectSecretUpload.filename(upload.slot))
+        let outside = state.appending(path: "outside")
+        try Data().write(to: outside)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: outside.path)
+        try FileManager.default.createSymbolicLink(at: links, withDestinationURL: outside)
+        #expect(try send("POST", route, body).hasPrefix("HTTP/1.1 400 "))
+        try FileManager.default.removeItem(at: links)
+        try FileManager.default.linkItem(at: outside, to: links)
+        #expect(try send("POST", route, body).hasPrefix("HTTP/1.1 400 "))
+        #expect(try Data(contentsOf: outside).isEmpty)
+        #expect(try send("GET", route).hasPrefix("HTTP/1.1 404 "))
+    }
+
     @Test func slowClientIsCutOffByReadTimeout() throws {
         let (server, path, dir) = try makeServer()
         defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
@@ -293,7 +343,7 @@ struct StateDatabaseRobustnessTests {
         INSERT INTO networks(name, cidr, mode, updated_at) VALUES ('lan', '10.70.0.0/24', 'shared', 'x');
         """)
         let database = try StateDatabase(path: path)
-        #expect(try database.userVersion() == 2)
+        #expect(try database.userVersion() == StateDatabase.schemaVersion)
         let columns = try database.columns(of: "networks")
         for column in ["nat_egress", "backend", "logical_name"] { #expect(columns.contains(column)) }
         #expect(try database.columns(of: "edge_projects").contains("dns_records_json"))

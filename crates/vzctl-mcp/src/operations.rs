@@ -656,11 +656,11 @@ echo '{{"command":"diagnose","status":"warn","exit_code":0}}'
         });
         let server = crate::VzctlMcp {
             api: crate::ApiClient::for_test_tcp(address.to_string()),
-            cli: VzctlCli::for_test(PathBuf::from("unused")),
+            ..crate::VzctlMcp::for_test()
         };
         let output = server
             .stack_status(rmcp::handler::server::wrapper::Parameters(
-                crate::StackIdParams {
+                crate::tools::StackIdParams {
                     stack_id: "nested/demo".into(),
                 },
             ))

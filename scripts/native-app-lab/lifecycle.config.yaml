@@ -1,0 +1,16 @@
+apiVersion: hypernetwork/v1
+kind: Environment
+metadata: { name: cycle }
+spec:
+  project: cycle
+  domain: cycle.vz.test
+  dns: { enabled: false, hostResolver: false, hostListen: '127.0.0.1:15353', forward: { enabled: false, upstream: system } }
+  images: { base: { from: ubuntu-latest, role: base, tag: lab } }
+  networks: { lan: { cidr: 10.232.0.0/24, mode: shared } }
+  routes: []
+  policies: []
+  vms:
+    web:
+      from: base
+      disk: 1G
+      networks: [{ name: lan, ip: 10.232.0.10 }]

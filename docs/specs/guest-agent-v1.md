@@ -646,6 +646,34 @@ OpenRC). The control plane polls `version` until `agent_version` matches.
 Rollout failures abort `apply` (aggregated per VM, same semantics as CA
 rollout). There is no auto-rollout on `vm start` in v1.
 
+## Agent install (bake and first boot)
+
+All install paths share one POSIX script, `guest-agent/scripts/install-agent`
+(`--src DIR [--root DIR] [--start] [--force]`). It copies the payload
+(`vzctl-agent`, optional `iwatch`, systemd units + tmpfiles or the OpenRC unit,
+`image-metadata.json`), creates the system user `vzctl-agent`
+(`useradd`, fallback `adduser -S`), detects the init system (OpenRC when
+`/etc/init.d` and `/etc/runlevels/default` exist, otherwise systemd) and
+enables the agent. `image-metadata.json` is written last and marks a complete
+install; without `--force` the script is a no-op once it exists.
+
+- **Bake** (`vzctl image bake`): builder VM (`--root /mnt/target --force`,
+  offline via `chroot`/`systemctl --root`) or local `virt-customize`
+  (`--force` inside the appliance).
+- **First boot** (unbaked upstream bases): the payload ships as plain files
+  under `vzctl/` on the per-VM NoCloud seed (`cidata.iso`), never as base64 in
+  `user-data`. The first `bootcmd` entry skips when the marker exists,
+  otherwise mounts `LABEL=cidata` read-only, runs
+  `install-agent --src <mnt>/vzctl --start` and unmounts. `bootcmd` runs before
+  `write_files`, so the user exists when the token is written with owner
+  `vzctl-agent`. `--start` starts `vzctl-agent.path` with `--no-block`
+  (systemd) or the OpenRC service detached, because the token arrives after
+  `bootcmd`.
+
+The seed payload is fixed per VM. Because the script never reinstalls over an
+existing agent, a later reboot does not downgrade an agent updated by guest
+utils rollout.
+
 ## Security requirements
 
 - No shell-string `exec`; only array argv is accepted. Shell behavior requires

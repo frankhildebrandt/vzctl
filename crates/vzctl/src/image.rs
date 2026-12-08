@@ -15,6 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod catalog;
 mod signature;
 mod store;
+mod upstream;
 
 use catalog::{
     catalog_entry, CatalogEntry, Checksum, HashAlgorithm, Resolver, SourceFormat, CATALOG,
@@ -28,6 +29,7 @@ pub(crate) use store::{
     resolve_alias_pulled, resolve_alias_tag, tagged_seal_ready, valid_image_tag, BakeResult,
 };
 use store::{is_safe_alias, safe_object_path, safe_relative_image_path, state_error};
+pub(crate) use upstream::{make_object_read_only, pulled_base_for_object, UpstreamBase};
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct PullResult {
@@ -346,18 +348,26 @@ fn pull_with_verification(
         } else {
             fs::rename(&normalized, &image_path).map_err(state_error)?;
         }
+        // Pulled objects are shared read-only bases for linked clones.
+        make_object_read_only(&image_path)
+            .map_err(|error| Failure::new(EXIT_IMAGE_STATE, error))?;
 
         let release = source
             .release
             .as_deref()
             .unwrap_or(entry.release)
             .to_string();
-        let manifest = alias_manifest(
-            entry,
-            &source,
-            &normalized_digest,
-            &relative_object,
-            &release,
+        let previous = store::read_alias_manifest(images_dir, entry.canonical)
+            .map_err(|error| Failure::new(EXIT_IMAGE_STATE, error))?;
+        let manifest = keep_tagged_products(
+            alias_manifest(
+                entry,
+                &source,
+                &normalized_digest,
+                &relative_object,
+                &release,
+            ),
+            previous.as_ref(),
         );
         for registered_alias in entry.aliases {
             write_json_atomic(
@@ -396,6 +406,12 @@ fn pull_with_verification(
     })
 }
 
+/// True when the catalog marks `alias` as bootable without `image seal`.
+/// Unknown aliases are never clone-safe.
+pub fn is_clone_safe(alias: &str) -> bool {
+    catalog_entry(alias).is_some_and(|entry| entry.clone_safe)
+}
+
 pub fn aliases() -> Vec<&'static str> {
     CATALOG
         .iter()
@@ -428,6 +444,7 @@ pub struct ListImage {
     pub baked: bool,
     pub sealed: bool,
     pub agent_version: Option<String>,
+    pub clone_safe: bool,
     pub tags: Vec<ListImageTag>,
 }
 
@@ -437,6 +454,7 @@ pub struct CatalogAlias {
     pub aliases: Vec<String>,
     pub distribution: String,
     pub release: String,
+    pub clone_safe: bool,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -458,6 +476,7 @@ pub fn catalog() -> Vec<CatalogAlias> {
                 .collect(),
             distribution: entry.distribution.to_string(),
             release: entry.release.to_string(),
+            clone_safe: entry.clone_safe,
         })
         .collect()
 }
@@ -560,12 +579,14 @@ fn list_image_from_manifest(
                 .collect()
         })
         .unwrap_or_default();
+    let canonical_alias = manifest["canonical_alias"]
+        .as_str()
+        .unwrap_or(alias)
+        .to_string();
     Ok(ListImage {
         alias: alias.to_string(),
-        canonical_alias: manifest["canonical_alias"]
-            .as_str()
-            .unwrap_or(alias)
-            .to_string(),
+        clone_safe: is_clone_safe(&canonical_alias),
+        canonical_alias,
         aliases,
         distribution: manifest["distribution"].as_str().unwrap_or("").to_string(),
         release: manifest["release"].as_str().unwrap_or("").to_string(),
@@ -1231,6 +1252,21 @@ fn unchanged_result(
     }))
 }
 
+/// Tagged bakes and seals are artifacts of their own (configs pin them by
+/// tag). A new upstream object must not drop them, or their seal markers
+/// are orphaned and the next seal of the tag overwrites the sealed image.
+fn keep_tagged_products(mut manifest: Value, previous: Option<&Value>) -> Value {
+    let Some(previous) = previous else {
+        return manifest;
+    };
+    for key in ["tags", "baked", "baked_image", "sealed", "sealed_image"] {
+        if let Some(value) = previous.get(key) {
+            manifest[key] = value.clone();
+        }
+    }
+    manifest
+}
+
 fn alias_manifest(
     entry: &CatalogEntry,
     source: &ResolvedSource,
@@ -1607,6 +1643,7 @@ mod tests {
     #[test]
     fn raw_pull_is_idempotent_and_resolves_alias_without_network_download() {
         static TEST_ENTRY: CatalogEntry = CatalogEntry {
+            clone_safe: true,
             canonical: "test-latest",
             aliases: &["test-latest"],
             distribution: "Test",
@@ -1683,6 +1720,7 @@ mod tests {
             release: None,
         };
         let entry = CatalogEntry {
+            clone_safe: true,
             canonical: "test-latest",
             aliases: &["test-latest", "test-short"],
             distribution: "Test",
@@ -1708,7 +1746,8 @@ mod tests {
 
         let sealed = prepare_alias_for_seal(&directory, "test-short", "v1", false)
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .path;
         assert_eq!(fs::read(&sealed).unwrap(), b"pristine");
         assert_eq!(sealed, directory.join("sealed/test-latest@v1.raw"));
         fs::write(&sealed, b"sealed-and-cleaned").unwrap();
@@ -1745,6 +1784,22 @@ mod tests {
         assert!(unchanged.sealed);
         assert_eq!(unchanged.image_path, object_path);
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_new_pull_keeps_tagged_products() {
+        let previous = json!({
+            "image": {"path": "objects/old.raw"},
+            "sealed": true,
+            "sealed_image": {"path": "sealed/test@v1.raw"},
+            "tags": {"v1": {"sealed": true, "sealed_image": {"path": "sealed/test@v1.raw"}}},
+        });
+        let fresh = json!({"image": {"path": "objects/new.raw"}, "sealed": false, "tags": {}});
+        let merged = keep_tagged_products(fresh.clone(), Some(&previous));
+        assert_eq!(merged["image"]["path"], "objects/new.raw");
+        assert_eq!(merged["tags"]["v1"]["sealed"], true);
+        assert_eq!(merged["sealed"], true);
+        assert_eq!(keep_tagged_products(fresh.clone(), None), fresh);
     }
 
     #[test]

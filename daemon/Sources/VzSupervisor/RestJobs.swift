@@ -1,6 +1,14 @@
 import Foundation
 import VzDaemonKit
 
+struct RestStackJobScope: Sendable {
+    let projectID, projectPath, operation: String
+
+    func overlaps(_ other: Self) -> Bool {
+        projectID == other.projectID || projectPath == other.projectPath
+    }
+}
+
 struct RestJob: Sendable {
     enum Status: String, Codable, Sendable {
         case queued
@@ -12,6 +20,7 @@ struct RestJob: Sendable {
     var id: String
     var kind: String
     var status: Status
+    var stack: RestStackJobScope?
     var createdAt: String
     var updatedAt: String
     var result: JSONValue?
@@ -34,6 +43,7 @@ final class RestJobRunner: @unchecked Sendable {
     private let lock = NSLock()
     private var jobs: [String: RestJob] = [:]
     private var order: [String] = []
+    private var stackCommands: [RestStackJobScope] = []
     private var cancelledJobs = Set<String>()
     private var shuttingDown = false
     private let activeRuns = DispatchGroup()
@@ -51,18 +61,31 @@ final class RestJobRunner: @unchecked Sendable {
         lock.withLock { jobs[id] }
     }
 
+    func activeStackJob(projectID: String, path: String) -> JSONValue {
+        lock.withLock {
+            for job in jobs.values where job.status == .running || job.status == .queued {
+                guard let scope = job.stack, scope.projectID == projectID, scope.projectPath == path else { continue }
+                return .object(["jobId": .string(job.id), "projectId": .string(projectID), "projectPath": .string(path),
+                                "operation": .string(scope.operation), "status": .string(job.status.rawValue)])
+            }
+            return .null
+        }
+    }
+
     func logLines(_ id: String) -> [String] {
         lock.withLock { jobs[id]?.log ?? [] }
     }
 
     @discardableResult
-    func start(kind: String, arguments: [String], environment: [String: String] = [:]) throws -> String {
+    func start(kind: String, arguments: [String], environment: [String: String] = [:],
+               stack: RestStackJobScope? = nil) throws -> String {
         let id = UUID().uuidString.lowercased()
         let now = isoNow()
         let job = RestJob(
             id: id,
             kind: kind,
             status: .queued,
+            stack: stack,
             createdAt: now,
             updatedAt: now,
             result: nil,
@@ -75,8 +98,9 @@ final class RestJobRunner: @unchecked Sendable {
             guard !shuttingDown else {
                 throw RestRouteError(409, .failedPrecondition, "supervisor is shutting down")
             }
-            let active = jobs.values.filter { $0.status == .queued || $0.status == .running }.count
-            guard active < max(1, min(limits.activeJobs, limits.retainedJobs)) else {
+            let active = jobs.values.filter { $0.status == .queued || $0.status == .running }
+            if let stack { try requireAvailableStack(stack, activeJobs: active) }
+            guard active.count < max(1, min(limits.activeJobs, limits.retainedJobs)) else {
                 throw RestRouteError(429, .conflict, "too many active jobs; retry after a running job finishes")
             }
             jobs[id] = job
@@ -90,6 +114,34 @@ final class RestJobRunner: @unchecked Sendable {
             run(jobId: id, arguments: arguments, environment: environment)
         }
         return id
+    }
+
+    /// Reserves a stack while a synchronous command mutates its worktree.
+    func withStackCommand<T>(_ scope: RestStackJobScope, _ run: () throws -> T) throws -> T {
+        try lock.withLock {
+            guard !shuttingDown else {
+                throw RestRouteError(409, .failedPrecondition, "supervisor is shutting down")
+            }
+            let active = jobs.values.filter { $0.status == .queued || $0.status == .running }
+            do {
+                try requireAvailableStack(scope, activeJobs: active)
+            } catch let error as RestRouteError {
+                throw RestRouteError(error.status, .sourceBusy, error.message)
+            }
+            stackCommands.append(scope)
+        }
+        defer { lock.withLock { stackCommands.removeAll { scope.overlaps($0) } } }
+        return try run()
+    }
+
+    /// Requires the runner's lock.
+    private func requireAvailableStack(_ scope: RestStackJobScope, activeJobs: [RestJob]) throws {
+        if activeJobs.contains(where: { $0.stack.map(scope.overlaps) == true }) {
+            throw RestRouteError(409, .conflict, "a lifecycle job is already active for this project")
+        }
+        if stackCommands.contains(where: scope.overlaps) {
+            throw RestRouteError(409, .conflict, "the Git worktree is being changed for this project")
+        }
     }
 
     func runSync(

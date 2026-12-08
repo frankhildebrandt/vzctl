@@ -138,6 +138,7 @@ pub(super) fn inspect_vm(id: &str, socket_path: &Path) -> Result<Value, Failure>
     let mut warnings = Vec::new();
     let mut state = json!("stopped");
     let mut pid = Value::Null;
+    let mut helper_start_us = Value::Null;
     let mut updated_at = Value::Null;
     match rpc(socket_path, "vm.list", json!({})) {
         Ok(records) => {
@@ -153,6 +154,7 @@ pub(super) fn inspect_vm(id: &str, socket_path: &Path) -> Result<Value, Failure>
                 if let Some(value) = record.get("pid") {
                     pid = value.clone();
                 }
+                helper_start_us = record["helper_start_us"].clone();
                 if let Some(value) = record.get("updated_at") {
                     updated_at = value.clone();
                 }
@@ -225,6 +227,14 @@ pub(super) fn inspect_vm(id: &str, socket_path: &Path) -> Result<Value, Failure>
         }
     }
 
+    let journald = if agent["capabilities"]
+        .as_array()
+        .is_some_and(|caps| caps.iter().any(|cap| cap == "systemd"))
+    {
+        journald_units_for_vm(id, socket_path)
+    } else {
+        Vec::new()
+    };
     let status = if warnings.is_empty() { "ok" } else { "warn" };
     Ok(json!({
         "apiVersion": API_VERSION,
@@ -241,6 +251,7 @@ pub(super) fn inspect_vm(id: &str, socket_path: &Path) -> Result<Value, Failure>
             "id": id,
             "state": state,
             "pid": pid,
+            "helper_start_us": helper_start_us,
             "bundle": bundle,
             "managed-by": manifest.get("managed-by").cloned().unwrap_or(Value::Null),
             "roles": manifest.get("roles").cloned().unwrap_or_else(|| json!([])),
@@ -255,6 +266,7 @@ pub(super) fn inspect_vm(id: &str, socket_path: &Path) -> Result<Value, Failure>
         "agent": agent,
         "logs": {
             "serial": serial_log_path(id).display().to_string(),
+            "journald": journald,
         },
         "warnings": warnings,
     }))

@@ -12,5 +12,5 @@ npm run build
 npm run preview
 ```
 
-Deploy: GitHub Pages via [`.github/workflows/docs.yml`](../../.github/workflows/docs.yml)  
+Deploy: GitHub Pages via [`.github/workflows/dev.yml`](../../.github/workflows/dev.yml)  
 URL: https://frankhildebrandt.github.io/vzctl/

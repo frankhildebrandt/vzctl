@@ -21,7 +21,7 @@ test("renders the REST-loaded graph repeatedly after successful SQL queries", as
         const response = (body: unknown, status = 200) => ({ status, body: JSON.stringify(body), contentType: "application/json" });
         if (path === "/v1/stacks") return response(payload.args.method === "GET" ? { stacks: [stack] } : stack);
         if (path.endsWith("/config")) return { status: 200, body: yaml, contentType: "text/yaml" };
-        if (path.endsWith("/diagram")) return response({ error: { code: "not_found", message: "diagram not found" } }, 404);
+        if (path.endsWith("/diagram")) return response({ error: { code: "not_found", message: "not found: /fixture/rest-topology/.vzctl/diagram.json" } }, 404);
         if (path.endsWith("/debug/sources")) return response({ status: "ok", exit_code: 0, sources: { dataSources: { postgres: { default: "local", via: "web", entries: ["local"] } } } });
         if (path.endsWith("/debug/doctor")) return response({ status: "ok", exit_code: 0, doctor: { ok: true, checks: [{ type: "postgres", tool: "psql", vmId: "loopback/web", status: "ok" }] } });
         if (path.endsWith("/debug/postgres/query")) return response({ status: "ok", exit_code: 0, result: { columns: ["?column?"], rows: [["1"]], rowCount: 1 } });

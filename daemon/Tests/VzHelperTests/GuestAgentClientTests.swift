@@ -236,6 +236,40 @@ import Testing
     }
 }
 
+@Test(arguments: [true, false])
+func execBridgeReleasesIdleGuestOnDetachAndDeliversExitAfterStdinEOF(detach: Bool) throws {
+    let terminal = try SocketPair()
+    let agent = try SocketPair()
+    let guest = GuestAgentClient(fileDescriptor: agent.client, ownsFileDescriptor: false)
+    let finished = DispatchSemaphore(value: 0)
+    Thread.detachNewThread {
+        HelperExecTTYBridge.forward(clientFD: terminal.server, guest: guest)
+        finished.signal()
+    }
+    // A regression must time out instead of holding a CI worker indefinitely.
+    var timeout = timeval(tv_sec: 3, tv_usec: 0)
+    for fd in [agent.server, terminal.client] {
+        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout.size(ofValue: timeout)))
+    }
+    defer {
+        Darwin.shutdown(agent.server, SHUT_RDWR)
+        Darwin.shutdown(terminal.client, SHUT_RDWR)
+    }
+    let eof = try GuestAgentMux.encode(type: .stdinEOF)
+    try writeAll(eof, to: terminal.client)
+    #expect(try readExactly(eof.count, from: agent.server) == eof)
+    if detach {
+        Darwin.shutdown(terminal.client, SHUT_RDWR)
+        var byte: UInt8 = 0
+        #expect(Darwin.read(agent.server, &byte, 1) == 0)
+    } else {
+        let exit = try GuestAgentMux.encode(type: .exit, payload: Data([27, 0, 0, 0]))
+        try writeAll(exit, to: agent.server)
+        #expect(try readExactly(exit.count, from: terminal.client) == exit)
+    }
+    #expect(finished.wait(timeout: .now() + 2) == .success)
+}
+
 /// Runs `handler` on a dedicated thread that is parked in `read` before the client starts.
 /// Avoids DispatchQueue.global starvation under parallel Swift Testing on CI.
 private func withMockServer(

@@ -56,10 +56,12 @@ fn services_status_json_envelope() {
     assert_eq!(envelope["exit_code"], 0);
     assert!(envelope["services"].is_array());
     let services = envelope["services"].as_array().unwrap();
-    assert_eq!(services.len(), 3);
+    assert_eq!(services.len(), 4);
     assert_eq!(services[0]["id"], "net");
     assert_eq!(services[1]["id"], "edge");
     assert_eq!(services[2]["id"], "supervisor");
+    assert_eq!(services[3]["id"], "mcp");
+    assert_eq!(services[3]["label"], "com.vzctl.mcp");
 }
 
 #[test]

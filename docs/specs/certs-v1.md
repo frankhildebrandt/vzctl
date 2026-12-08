@@ -44,7 +44,12 @@ Operationen; beide liefern Exit `2`. Rollout erfolgt über `vzctl apply`,
 Verifikation über `vzctl vm exec` mit `curl --fail` gegen die Ziel-URL.
 
 `vzctl doctor` meldet `certs.host_trust` (WARN), wenn die CA existiert, aber
-noch nicht in der Login-Keychain vertrauenswürdig ist. Fix: `certs ca install`.
+die Keychain nicht genau den aktuellen SHA-256-Fingerprint enthält oder ihm
+nicht vertraut. Ein älterer Root mit demselben Schlüssel zählt nicht. Fix:
+`certs ca install`. Der Befehl entfernt vorher gezielt ältere vzctl-Roots mit
+demselben Schlüssel, aber anderem Fingerprint, aus der Login-Keychain. Andere
+Zertifikate mit demselben Namen bleiben unangetastet. Nach der Installation muss
+der aktuelle Fingerprint in der Keychain liegen.
 Firefox/Zen brauchen zusätzlich `security.enterprise_roots.enabled` oder einen
 manuellen CA-Import.
 
@@ -159,6 +164,9 @@ Die Promotion ist ein **separater, explizit freizugebender Betriebsablauf**:
 3. Nur die geprüften PEM-/Metadaten-/Fingerprint-Dateien mit vorbereiteter
    Rücksicherung promovieren; Root- und Leaf-Schlüssel niemals neu erzeugen.
    Trust an Host und allen inventarisierten Consumers gezielt aktualisieren.
+   Host: `vzctl certs ca install`. Der Kandidat trägt eine neue Root-Seriennummer.
+   Die Keychain behandelt alten und neuen Root deshalb als zwei Einträge, und der
+   Befehl ersetzt den alten anhand des Fingerprints.
 4. Caddy explizit neu laden beziehungsweise den freigegebenen Edge-Neustart
    durchführen. Identische `ingress.ensure`-Argumente garantieren nach bloßer
    PEM-Ersetzung **keinen** Reload. System-Trust allein aktualisiert keine explizit

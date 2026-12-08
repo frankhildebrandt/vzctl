@@ -5,6 +5,7 @@ import type {
   NetworkMode,
   Protocol,
 } from "@/domain/hypernetwork/schema";
+import { cloneEditorEnvironment as cloneEnv, renameYamlResource } from "@/application/services/yaml";
 import type { DiagramState } from "@/domain/diagram/types";
 import { networkCellId, vmCellId, attachmentEdgeId } from "@/domain/hypernetwork/ids";
 import { validateEnvironment, type ValidationIssue } from "@/application/validation/topology";
@@ -36,10 +37,6 @@ export type EditorUiState = {
 
 function mutationError(key: MessageKey, params?: MessageParams): never {
   throw new Error(getT()(key, params));
-}
-
-function cloneEnv(env: Environment): Environment {
-  return structuredClone(env);
 }
 
 function cloneDiagram(diagram: DiagramState): DiagramState {
@@ -478,6 +475,7 @@ export function applyRenameVm(
     mutationError("topo.mutation.vmExistsRename", { name: newName });
   }
 
+  renameYamlResource(env, "vms", oldName, newName);
   env.spec.vms[newName] = vm;
   delete env.spec.vms[oldName];
 
@@ -518,6 +516,7 @@ export function applyRenameNetwork(
     mutationError("topo.mutation.netExistsRename", { name: newName });
   }
 
+  renameYamlResource(env, "networks", oldName, newName);
   env.spec.networks[newName] = net;
   delete env.spec.networks[oldName];
 

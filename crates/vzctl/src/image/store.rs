@@ -125,7 +125,7 @@ pub fn tagged_seal_ready(images_dir: &Path, alias: &str, tag: &str) -> Result<bo
     Ok(marker.is_some())
 }
 
-fn read_alias_manifest(images_dir: &Path, alias: &str) -> Result<Option<Value>, String> {
+pub(super) fn read_alias_manifest(images_dir: &Path, alias: &str) -> Result<Option<Value>, String> {
     if !is_safe_alias(alias) {
         return Ok(None);
     }
@@ -150,12 +150,24 @@ fn read_alias_manifest(images_dir: &Path, alias: &str) -> Result<Option<Value>, 
     Ok(Some(manifest))
 }
 
+/// Seal input materialized for an alias tag.
+#[derive(Debug, Eq, PartialEq)]
+pub struct SealTarget {
+    pub path: PathBuf,
+    /// A fresh copy of the baked or pulled image: an older seal marker for
+    /// this path describes another file and is stale.
+    pub fresh: bool,
+}
+
+/// Returns the file `image seal` works on for `alias`/`tag`. A sealed
+/// (read-only) product is never overwritten without `force`, even when the
+/// alias manifest lost its tag entry; sealing then only repairs metadata.
 pub fn prepare_alias_for_seal(
     images_dir: &Path,
     alias: &str,
     tag: &str,
     force: bool,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<Option<SealTarget>, String> {
     if !valid_image_tag(tag) {
         return Err(format!("invalid image tag {tag}"));
     }
@@ -164,7 +176,8 @@ pub fn prepare_alias_for_seal(
     };
     if let Some(entry) = manifest.pointer(&format!("/tags/{tag}")) {
         if entry.get("sealed") == Some(&Value::Bool(true)) && !force {
-            return resolve_alias_tag(images_dir, alias, tag);
+            return Ok(resolve_alias_tag(images_dir, alias, tag)?
+                .map(|path| SealTarget { path, fresh: false }));
         }
     }
 
@@ -198,6 +211,12 @@ pub fn prepare_alias_for_seal(
         let mut permissions = fs::metadata(&destination)
             .map_err(|error| format!("cannot inspect {}: {error}", destination.display()))?
             .permissions();
+        if !force && permissions.mode() & 0o222 == 0 {
+            return Ok(Some(SealTarget {
+                path: destination,
+                fresh: false,
+            }));
+        }
         permissions.set_mode(0o600);
         fs::set_permissions(&destination, permissions)
             .map_err(|error| format!("cannot make {} writable: {error}", destination.display()))?;
@@ -215,7 +234,10 @@ pub fn prepare_alias_for_seal(
     permissions.set_mode(0o600);
     fs::set_permissions(&destination, permissions)
         .map_err(|error| format!("cannot make {} writable: {error}", destination.display()))?;
-    Ok(Some(destination))
+    Ok(Some(SealTarget {
+        path: destination,
+        fresh: true,
+    }))
 }
 
 #[derive(Debug, Eq, PartialEq)]

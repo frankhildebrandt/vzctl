@@ -1,7 +1,6 @@
-# cargo-deny policy for the Rust workspace and the Tauri crate
-# (cargo deny --manifest-path apps/vzctl-ui/src-tauri/Cargo.toml check --config deny.toml).
+# cargo-deny policy for the Rust workspace.
 [graph]
-# vzctl ships for Apple silicon only; Linux/Windows-only crates of Tauri are not built.
+# vzctl ships for Apple silicon only; Linux/Windows-only crates are not built.
 targets = ["aarch64-apple-darwin"]
 all-features = false
 
@@ -9,10 +8,8 @@ all-features = false
 # Vulnerabilities and unsound/yanked crates fail. cargo-deny only reports
 # unmaintained notices for direct dependencies; known transitive notices
 # (cargo audit warnings, not failures) as of 2026-11-28:
-#   RUSTSEC-2026-0543 chrono (via rmcp/schemars, tauri)
+#   RUSTSEC-2026-0543 chrono (via rmcp/schemars)
 #   RUSTSEC-2024-0449 unsafe-libyaml (via deprecated serde_yaml in vzctl)
-#   RUSTSEC-2024-0370 proc-macro-error, RUSTSEC-2025-0075/0080/0081/0098/0100
-#   unic-* (Tauri build/codegen dependencies)
 # Any ignore added here needs an id and a reason.
 ignore = []
 

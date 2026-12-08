@@ -9,6 +9,7 @@ use std::thread;
 use tauri::{AppHandle, Emitter};
 
 mod api_proxy;
+mod profile;
 mod terminal;
 
 static EVENTS_SUBSCRIBED: AtomicBool = AtomicBool::new(false);
@@ -299,6 +300,7 @@ fn maybe_elevate_privileged_dns(
                 status: 200,
                 body,
                 content_type: Some("application/json".into()),
+                etag: None,
             })
         }
         Err(error) => Err(format!(
@@ -619,6 +621,7 @@ pub fn run() {
         .manage(terminal::TerminalState::new())
         .invoke_handler(tauri::generate_handler![
             api_request,
+            profile::export_ui_profile,
             subscribe_events,
             subscribe_guest_logs,
             unsubscribe_guest_logs,

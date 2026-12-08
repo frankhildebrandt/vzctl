@@ -16,7 +16,7 @@ import {
   scopesToInput,
   type OidcUplinkConfig,
 } from "@/lib/oidcUplink";
-import { loadProjectFlexible, saveProjectFlexible } from "@/features/persistence/projectIo";
+import { loadProject, type LoadedProject } from "@/features/persistence/projectIo";
 import type { Environment } from "@/domain/hypernetwork/schema";
 import { Link } from "@tanstack/react-router";
 
@@ -55,11 +55,11 @@ export function ProjectOidcUplinkSection({ projectPath }: { projectPath: string 
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [env, setEnv] = useState<Environment | null>(null);
+  const [project, setProject] = useState<LoadedProject | null>(null);
 
   useEffect(() => {
     if (!projectPath) {
-      setEnv(null);
+      setProject(null);
       return;
     }
     let cancelled = false;
@@ -68,9 +68,9 @@ export function ProjectOidcUplinkSection({ projectPath }: { projectPath: string 
     setStatus(null);
     void (async () => {
       try {
-        const loaded = await loadProjectFlexible(projectPath);
+        const loaded = await loadProject(projectPath);
         if (cancelled) return;
-        setEnv(loaded.env);
+        setProject(loaded);
         const uplink = loaded.env.spec.oidc?.uplink;
         setIssuer(uplink?.issuer ?? "");
         setClientID(uplink?.clientID ?? "");
@@ -83,7 +83,7 @@ export function ProjectOidcUplinkSection({ projectPath }: { projectPath: string 
         setProjectSecret("");
       } catch (e) {
         if (!cancelled) {
-          setEnv(null);
+          setProject(null);
           setError(formatError(e, getT()));
         }
       } finally {
@@ -97,7 +97,8 @@ export function ProjectOidcUplinkSection({ projectPath }: { projectPath: string 
 
   async function onSave(event: FormEvent) {
     event.preventDefault();
-    if (!env) return;
+    if (!project) return;
+    const { env } = project;
     setError(null);
     setStatus(null);
     setSaving(true);
@@ -136,9 +137,8 @@ export function ProjectOidcUplinkSection({ projectPath }: { projectPath: string 
         nextEnv.spec.oidc.uplink = uplink;
       }
 
-      const diagram = (await loadProjectFlexible(projectPath)).diagram;
-      await saveProjectFlexible(projectPath, nextEnv, diagram);
-      setEnv(nextEnv);
+      await project.save(nextEnv, project.diagram);
+      setProject({ ...project, env: nextEnv });
       setProjectSecret("");
       setStatus(
         t(clearOverride ? "projectOidc.cleared" : "projectOidc.saved"),
@@ -182,7 +182,7 @@ export function ProjectOidcUplinkSection({ projectPath }: { projectPath: string 
                   onChange={(e) => setIssuer(e.target.value)}
                   placeholder={t("projectOidc.issuerPlaceholder")}
                   autoComplete="off"
-                  disabled={!env?.spec.oidc}
+                  disabled={!project?.env.spec.oidc}
                 />
               </FormField>
               <FormField label={t("projectOidc.clientIdOptional")}>
@@ -192,7 +192,7 @@ export function ProjectOidcUplinkSection({ projectPath }: { projectPath: string 
                   onChange={(e) => setClientID(e.target.value)}
                   placeholder={t("projectOidc.clientIdPlaceholder")}
                   autoComplete="off"
-                  disabled={!env?.spec.oidc}
+                  disabled={!project?.env.spec.oidc}
                 />
               </FormField>
               <FormField label={t("projectOidc.scopesOptional")} span={2}>
@@ -202,7 +202,7 @@ export function ProjectOidcUplinkSection({ projectPath }: { projectPath: string 
                   onChange={(e) => setScopes(e.target.value)}
                   placeholder={t("projectOidc.scopesPlaceholder")}
                   autoComplete="off"
-                  disabled={!env?.spec.oidc}
+                  disabled={!project?.env.spec.oidc}
                 />
               </FormField>
               <FormCheck>
@@ -210,7 +210,7 @@ export function ProjectOidcUplinkSection({ projectPath }: { projectPath: string 
                   type="checkbox"
                   checked={getUserInfo}
                   onChange={(e) => setGetUserInfo(e.target.checked)}
-                  disabled={!env?.spec.oidc}
+                  disabled={!project?.env.spec.oidc}
                 />
                 {t("settings.field.getUserInfo")}
               </FormCheck>
@@ -219,7 +219,7 @@ export function ProjectOidcUplinkSection({ projectPath }: { projectPath: string 
                   type="checkbox"
                   checked={useHostSecret}
                   onChange={(e) => setUseHostSecret(e.target.checked)}
-                  disabled={!env?.spec.oidc}
+                  disabled={!project?.env.spec.oidc}
                 />
                 {t("projectOidc.useHostSecret")}
               </FormCheck>
@@ -231,7 +231,7 @@ export function ProjectOidcUplinkSection({ projectPath }: { projectPath: string 
                     onChange={(e) => setProjectSecret(e.target.value)}
                     placeholder={t("projectOidc.stackSecretPlaceholder")}
                     autoComplete="new-password"
-                    disabled={!env?.spec.oidc}
+                    disabled={!project?.env.spec.oidc}
                   />
                 </FormField>
               ) : null}
@@ -241,9 +241,9 @@ export function ProjectOidcUplinkSection({ projectPath }: { projectPath: string 
             className="form-span-2"
             busy={saving}
             submitLabel={saving ? t("common.saving") : t("projectOidc.save")}
-            submitDisabled={!env?.spec.oidc}
+            submitDisabled={!project?.env.spec.oidc}
           >
-            {!env?.spec.oidc ? (
+            {!project?.env.spec.oidc ? (
               <Muted as="span">{t("projectOidc.noSpecOidc")}</Muted>
             ) : null}
           </FormActions>
