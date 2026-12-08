@@ -14,7 +14,7 @@ pub(crate) struct Checkout {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Origin {
-    /// The user's working copy: never switched or cloned by vzctl.
+    /// The user's working copy, switched only on explicit request.
     Local,
     /// Clone owned by vzctl; may be created and switched to the configured branch.
     Managed { url: String },

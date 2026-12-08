@@ -24,6 +24,11 @@ struct SourcesNotices: View {
             }
         }
         if let confirmation = sources.confirmation, !model.updating { pending(confirmation) }
+        if sources.hasTemporaryCheckout {
+            notice(l("Git-Updates pausieren, solange ein temporärer Branch aktiv ist.",
+                     "Git updates are paused while a temporary branch is active."),
+                   symbol: "pause.circle", color: palette.muted) { EmptyView() }
+        }
         if let until = sources.pausedUntil, sources.isPaused() {
             notice(paused(until), symbol: "pause.circle", color: palette.muted) { EmptyView() }
         }
@@ -40,7 +45,7 @@ struct SourcesNotices: View {
                 "Last update failed. Auto-apply rests until an update succeeds.")
         return notice(title, symbol: "exclamationmark.circle", color: palette.warning) {
             Button(l("Prüfen und anwenden …", "Review and apply…")) { model.confirming = confirmation }
-                .disabled(model.busy || model.stackBusy)
+                .disabled(!model.canUpdate)
                 .accessibilityIdentifier("sources.pending.review")
             Button(l("Verwerfen", "Dismiss")) { Task { await model.dismissPending() } }
                 .disabled(model.busy)

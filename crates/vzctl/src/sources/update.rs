@@ -5,6 +5,7 @@ use super::checkout::Checkout;
 use super::hooks::{self, Phase};
 use super::process;
 use super::sync::{fetch, pull, PullOutcome, PullResult};
+use super::worktree::lock_updates;
 use super::{inspect, SourceStatus};
 use crate::config::{validate_path, Environment};
 use serde::Serialize;
@@ -20,6 +21,8 @@ const APPLY_TIMEOUT: Duration = Duration::from_secs(3 * 3600);
 pub(crate) struct UpdateRequest<'a> {
     pub(crate) config_file: &'a Path,
     pub(crate) checkouts: &'a [Checkout],
+    /// Apply always affects the whole stack, including an unselected source.
+    pub(crate) all_checkouts: &'a [Checkout],
     /// The user confirmed breaking actions and the current hooks.
     pub(crate) confirm: bool,
     /// Hash of the hooks the host trusts (see [`hooks::hooks_hash`]).
@@ -73,6 +76,23 @@ fn gate(confirm: bool, pulled_any: bool, hooks_trusted: bool, breaking: usize) -
 }
 
 pub(crate) fn update(request: &UpdateRequest) -> UpdateReport {
+    let _locks = match lock_updates(request.all_checkouts) {
+        Ok(locks) => locks,
+        Err(error) => return blocked(error.message, Vec::new()),
+    };
+    let sources: Vec<_> = request.all_checkouts.iter().map(inspect).collect();
+    if let Some(source) = sources
+        .iter()
+        .find(|source| source.temporary_branch.is_some())
+    {
+        return blocked(
+            format!(
+                "return {} to its original branch before updating",
+                source.name
+            ),
+            sources,
+        );
+    }
     let fetched: Vec<SourceStatus> = request.checkouts.iter().map(fetch).collect();
     let pulled: Vec<PullOutcome> = request.checkouts.iter().map(pull).collect();
     let mut report = UpdateReport {
@@ -91,6 +111,18 @@ pub(crate) fn update(request: &UpdateRequest) -> UpdateReport {
     }
     report.sources = request.checkouts.iter().map(inspect).collect();
     report
+}
+
+fn blocked(reason: String, sources: Vec<SourceStatus>) -> UpdateReport {
+    UpdateReport {
+        result: UpdateResult::Blocked,
+        reason: Some(reason),
+        pulled: Vec::new(),
+        breaking: Vec::new(),
+        hooks_hash: None,
+        hooks_trusted: false,
+        sources,
+    }
 }
 
 fn continue_after_pull(
@@ -200,7 +232,7 @@ fn run_vzctl(
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
     let finished = process::run(&mut command, timeout)?;
-    let envelope: Value = serde_json::from_str(finished.stdout.trim()).unwrap_or(Value::Null);
+    let envelope: Value = serde_json::from_slice(&finished.stdout).unwrap_or(Value::Null);
     if finished.success {
         Ok(envelope)
     } else {

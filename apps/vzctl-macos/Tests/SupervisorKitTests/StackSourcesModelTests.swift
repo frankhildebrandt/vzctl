@@ -6,14 +6,17 @@ private let hash = String(repeating: "cd", count: 32)
 
 /// Snapshot JSON with the parts the model decides on.
 private func snapshot(state: String = "update_available", pending: String = "null", trusted: Bool = false,
-                      lastFetch: String = "2026-12-08T09:00:00Z", activeJob: String? = nil) -> StackSources {
+                      lastFetch: String = "2026-12-08T09:00:00Z", activeJob: String? = nil,
+                      temporary: Bool = false) -> StackSources {
     let job = activeJob.map {
         #"{"jobId":"\#($0)","projectId":"s1","projectPath":"/lab","operation":"sources.update","status":"running"}"#
     } ?? "null"
+    let checkout = temporary ? #""branch":null,"temporary_branch":"topic","return_branch":"main""#
+                             : #""branch":"main""#
     let json = #"""
     {"autoApply":false,"pausedUntil":null,"trustedHooksHash":\#(trusted ? "\"\(hash)\"" : "null"),
      "pending":\#(pending),"pollSeconds":300,"lastFetchAt":"\#(lastFetch)","lastError":null,"updateJobId":null,
-     "sources":[{"name":"self","kind":"path","dir":"/lab","tracking":"auto","branch":"main","head":"aaa",
+     "sources":[{"name":"self","kind":"path","dir":"/lab","tracking":"auto",\#(checkout),"head":"aaa",
        "upstream":"origin/main","ahead":0,"behind":1,"dirty":false,"state":"\#(state)","commits":[]}],
      "hooks":{"self":{"postApply":["make lab-update"]}},"hooksHash":"\#(hash)","activeJob":\#(job)}
     """#
@@ -31,6 +34,8 @@ private final class FakeSources: StackSourcesAPI, @unchecked Sendable {
     private var reads: [StackSources]
     private(set) var updates: [(confirm: Bool, trust: String?)] = []
     private(set) var changes: [StackSourcesChange] = []
+    private(set) var resets: [String] = []
+    private(set) var switches: [(String, String?)] = []
     private(set) var fetches = 0
 
     init(_ reads: StackSources...) { self.reads = reads }
@@ -50,6 +55,18 @@ private final class FakeSources: StackSourcesAPI, @unchecked Sendable {
 
     func changeStackSources(_ stackID: String, _ change: StackSourcesChange) async throws -> StackSources {
         lock.withLock { changes.append(change) }
+        return try await stackSources(stackID)
+    }
+
+    func stackSourceBranches(_ stackID: String, source: String) async throws -> [StackSourceBranch] { [] }
+
+    func resetStackSource(_ stackID: String, source: String) async throws -> StackSources {
+        lock.withLock { resets.append(source) }
+        return try await stackSources(stackID)
+    }
+
+    func switchStackSource(_ stackID: String, source: String, ref: String?) async throws -> StackSources {
+        lock.withLock { switches.append((source, ref)) }
         return try await stackSources(stackID)
     }
 }
@@ -132,6 +149,30 @@ private final class FakeSources: StackSourcesAPI, @unchecked Sendable {
             StackSourcesChange(trust: .grant(hash: hash)), StackSourcesChange(trust: .revoke),
             StackSourcesChange(dismissPending: true),
         ])
+    }
+
+    @Test func worktreeActionsSuspendUpdatesUntilTheOriginalBranchIsRestored() async throws {
+        let api = FakeSources(snapshot(pending: awaiting))
+        let model = StackSourcesModel(stackID: "s1", api: api)
+        await model.refresh()
+        let confirmation = try #require(model.sources?.confirmation)
+        let topic = StackSourceBranch(ref: "refs/heads/topic", name: "topic")
+
+        api.then(snapshot(state: "detached", pending: awaiting, temporary: true))
+        #expect(await model.switchBranch(topic, for: "self"))
+        #expect(model.sources?.sources.first?.temporaryBranch == "topic")
+        #expect(!model.canUpdate)
+        await model.update()
+        await model.confirm(confirmation, approveHooks: true)
+        #expect(api.updates.isEmpty && model.confirming == nil)
+
+        await model.resetWorktree(for: "self")
+        #expect(api.resets == ["self"])
+        api.then(snapshot(pending: awaiting))
+        #expect(await model.returnToOriginalBranch(for: "self"))
+        #expect(api.switches.map(\.0) == ["self", "self"])
+        #expect(api.switches.map(\.1) == ["refs/heads/topic", nil])
+        #expect(model.canUpdate)
     }
 
     @Test func pauseUntilTomorrowEndsAtEightTheNextMorning() throws {

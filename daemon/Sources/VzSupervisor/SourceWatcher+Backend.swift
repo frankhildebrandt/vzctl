@@ -37,7 +37,7 @@ extension SourceWatcher.Backend {
             executable: jobs.resolveVzctl(),
             arguments: ["stack", "sources", action, "-C", path, "--format", "json"],
             environment: RestJobRunner.jobEnvironment(stateDirectory: stateDirectory),
-            timeout: fetchTimeout, cancelled: cancelled
+            timeout: action == "fetch" ? fetchTimeout : 60, cancelled: cancelled
         )
         guard let data = result.stdout.data(using: .utf8),
               let envelope = try? JSONDecoder().decode(JSONValue.self, from: data)

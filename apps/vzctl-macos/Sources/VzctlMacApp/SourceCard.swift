@@ -7,6 +7,8 @@ struct SourceCard: View {
     @Environment(\.language) private var l
     @Environment(\.workspacePalette) private var palette
     let source: StackSources.Source
+    let actionsDisabled: Bool
+    let switchBranch, returnToOriginalBranch, reset: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -14,7 +16,11 @@ struct SourceCard: View {
                 Label(source.name, systemImage: source.kind == "url" ? "externaldrive.connected.to.line.below" : "folder")
                     .font(.headline)
                 Spacer(minLength: 8)
-                SourceStatePill(state: source.state)
+                if source.temporaryBranch != nil {
+                    WorkspaceStatusPill(title: l("Temporär", "Temporary"), symbol: "clock", color: palette.accent)
+                } else {
+                    SourceStatePill(state: source.state)
+                }
             }
             facts
             Text(source.dir).font(.caption.monospaced()).foregroundStyle(palette.muted)
@@ -23,7 +29,12 @@ struct SourceCard: View {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(palette.warning).textSelection(.enabled)
             }
+            if source.dirty, source.state != .dirty {
+                Label(l("Lokale Änderungen", "Local changes"), systemImage: "pencil.circle")
+                    .font(.caption).foregroundStyle(palette.warning)
+            }
             if !source.commits.isEmpty { commits }
+            if source.canManageWorktree { worktreeActions }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .workspacePanel()
@@ -32,22 +43,55 @@ struct SourceCard: View {
     }
 
     private var facts: some View {
-        HStack(spacing: 16) {
-            Label(branch, systemImage: "arrow.triangle.branch")
-            if let head = source.head { Text(head.prefix(7)).font(.body.monospaced()).textSelection(.enabled) }
-            if let upstream = source.upstream { Text("→ " + upstream) }
-            if source.ahead > 0 || source.behind > 0 {
-                Text("↑\(source.ahead) ↓\(source.behind)").monospacedDigit()
-                    .help(l("Lokal voraus / Upstream voraus", "Ahead locally / ahead upstream"))
-            }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 14) { factLabels }.fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: 5) { factLabels }
         }
         .foregroundStyle(palette.muted)
     }
 
+    @ViewBuilder private var factLabels: some View {
+        Label(branch, systemImage: "arrow.triangle.branch").lineLimit(1).truncationMode(.middle).help(branch)
+        if let head = source.head { Text(head.prefix(7)).font(.body.monospaced()).textSelection(.enabled) }
+        if let upstream = source.upstream {
+            Text("→ " + upstream).lineLimit(1).truncationMode(.middle).help(upstream)
+        }
+        if source.ahead > 0 || source.behind > 0 {
+            Text("↑\(source.ahead) ↓\(source.behind)").monospacedDigit()
+                .help(l("Lokal voraus / Upstream voraus", "Ahead locally / ahead upstream"))
+        }
+    }
+
     /// `auto` follows the checkout; the detected branch is what counts.
     private var branch: String {
+        if let temporaryBranch = source.temporaryBranch { return temporaryBranch }
         let current = source.branch ?? l("kein Branch", "no branch")
         return source.tracking == "auto" ? current + " (auto)" : current
+    }
+
+    private var worktreeActions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { worktreeButtons }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 6) { worktreeButtons }
+            }
+        }
+        .disabled(actionsDisabled)
+    }
+
+    @ViewBuilder private var worktreeButtons: some View {
+        Button(l("Branch wechseln …", "Switch branch…"), systemImage: "arrow.triangle.branch", action: switchBranch)
+            .accessibilityIdentifier("sources.worktree.switch." + source.name)
+        if let branch = source.returnBranch {
+            Button(action: returnToOriginalBranch) {
+                Label(l("Zurück zu \(branch)", "Return to \(branch)"), systemImage: "arrow.uturn.backward")
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            .accessibilityIdentifier("sources.worktree.return." + source.name)
+        }
+        Button(l("Worktree zurücksetzen …", "Reset worktree…"), systemImage: "arrow.counterclockwise", action: reset)
+            .accessibilityIdentifier("sources.worktree.reset." + source.name)
     }
 
     private var commits: some View {

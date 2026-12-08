@@ -11,9 +11,9 @@ pub(super) struct Finished {
     pub(super) success: bool,
     pub(super) code: Option<i32>,
     /// Captured stdout; empty when stdout was not piped.
-    pub(super) stdout: String,
+    pub(super) stdout: Vec<u8>,
     /// Captured stderr; empty when stderr was not piped.
-    pub(super) stderr: String,
+    pub(super) stderr: Vec<u8>,
 }
 
 /// Spawns `command` with stdin closed and waits up to `timeout`, killing it
@@ -38,11 +38,11 @@ pub(super) fn run(command: &mut Command, timeout: Duration) -> Result<Finished, 
     })
 }
 
-fn drain(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<String> {
+fn drain(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Vec<u8>> {
     thread::spawn(move || {
-        let mut text = String::new();
+        let mut text = Vec::new();
         if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_string(&mut text);
+            let _ = pipe.read_to_end(&mut text);
         }
         text
     })

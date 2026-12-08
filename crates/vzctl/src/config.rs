@@ -13,7 +13,10 @@ mod writer;
 
 #[cfg(test)]
 pub(crate) use writer::serialize_environment_yaml;
-pub(crate) use writer::{update_environment_file, update_file_locked, write_environment_atomic};
+pub(crate) use writer::{
+    update_environment_file, update_file_locked, write_durable, write_environment_atomic,
+    ConfigLock,
+};
 
 const CONFIG_FILE: &str = "hypernetwork.config.yaml";
 

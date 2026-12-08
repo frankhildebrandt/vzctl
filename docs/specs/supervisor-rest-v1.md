@@ -146,6 +146,9 @@ SSE. stdout bleibt das JSON-Ergebnis.
 | `POST` | `/v1/stacks/{id}/sources/fetch` | Fetch beim nächsten Watcher-Zyklus, auch pausiert/ohne `poll` → `204` |
 | `POST` | `/v1/stacks/{id}/sources/update` | Body `{confirm?,trustHooks?}` → Job `stack.sources.update` |
 | `PUT` | `/v1/stacks/{id}/sources/settings` | Body `{autoApply?,pausedUntil?,trustedHooksHash?,dismissPending?}` → Snapshot |
+| `GET` | `/v1/stacks/{id}/sources/{name}/branches` | Lokale und bereits geholte Remote-Branches in `branches[]` mit `ref` und `name` |
+| `POST` | `/v1/stacks/{id}/sources/{name}/reset` | Body `{"confirm":true}` → Worktree zurücksetzen und Snapshot liefern |
+| `POST` | `/v1/stacks/{id}/sources/{name}/switch` | Body `{"ref":"refs/heads/topic"}` oder `{"ref":null}` für die Rückkehr → Snapshot |
 
 Stack-`id` ist ein stabiler Key (Default: Directory-Basename); Registry in SQLite.
 `DELETE /v1/stacks/{id}` entfernt auch die Source-Einstellungen des Stacks.
@@ -173,6 +176,18 @@ gespeicherten `trustedHooksHash`. `confirm: true` wendet auch breaking Pläne
 an und führt die aktuellen Hooks aus. `trustHooks` (64 Hex) speichert vorher
 den Hash der Hooks, die der Nutzer gesehen hat. Läuft schon ein Job des
 Stacks → `409`.
+
+Die Worktree-Routen gelten für deklarierte `path`-Sources am Wurzelverzeichnis
+eines Git-Worktrees. Reset verwirft
+vorgemerkte und lokale Änderungen an getrackten Dateien seit `HEAD` und
+schützt die aktive `hypernetwork.config.yaml`. Branchwechsel verlangen einen
+sauberen Worktree und dieselbe aktive YAML auf dem Zielbranch. Der temporäre
+Checkout erscheint im Snapshot als `temporary_branch` und `return_branch`.
+`fetch` kann weiter prüfen. `update` wartet bis zur Rückkehr. Sobald der
+Watcher den temporären Checkout kennt, erhalten manuelle Update-Anfragen
+`409 source_temporary_checkout`. Ein gleichzeitig aktiver
+Stack-Vorgang oder Watcher-Lauf kann die Worktree-Aktion mit `409 source_busy`
+abweisen.
 
 Die Topologie-Editoren laden YAML und Layout einzeln. Jeder erfolgreiche Datei-GET liefert die unveränderten UTF-8-Bytes und einen starken `ETag` (SHA-256 dieser Bytes, 64 kleine Hex-Zeichen in Anführungszeichen). Bei fehlendem Layout liefert GET 404 mit `not_found` für die konkrete Datei. Für diesen Zustand lautet die Revision `missing`.
 

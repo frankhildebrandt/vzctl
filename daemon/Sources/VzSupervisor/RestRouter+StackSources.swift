@@ -2,7 +2,7 @@ import Foundation
 import VzDaemonKit
 
 /// Git source routes (`/v1/stacks/{id}/sources…`): watcher snapshot, manual
-/// fetch, update jobs and the host-side switches (auto-apply, pause, trust).
+/// fetch, update jobs, worktree actions and host-side settings.
 extension RestRouter {
     func routeStackSources(
         request: RestHTTPRequest, method: String, stack: StackRegistryRecord, rest: [String]
@@ -24,7 +24,10 @@ extension RestRouter {
             _ = watcher.updateSettings(stackID: stack.id, changes.apply)
             return try snapshot(watcher, stack: stack)
         default:
-            throw RestRouteError(404, .notFound, "stack sources route")
+            guard rest.count == 2 else {
+                throw RestRouteError(404, .notFound, "stack sources route")
+            }
+            return try routeSourceWorktree(request, watcher: watcher, stack: stack, name: rest[0], action: rest[1])
         }
     }
 
@@ -41,15 +44,82 @@ extension RestRouter {
     private func startSourcesUpdate(
         _ watcher: SourceWatcher, stack: StackRegistryRecord, body: [String: JSONValue]
     ) throws -> RestHTTPResponse {
-        if let trust = body["trustHooks"] {
-            guard let hash = trust.stringValue, SourceSettingsChange.validHash(hash) else {
+        let trustHooks = body["trustHooks"]?.stringValue
+        if body["trustHooks"] != nil {
+            guard let trustHooks, SourceSettingsChange.validHash(trustHooks) else {
                 throw RestRouteError(400, .badRequest, "trustHooks must be a SHA-256 hex hash")
             }
-            _ = watcher.updateSettings(stackID: stack.id) { $0.trustedHooksHash = hash }
         }
         let confirm = optionalBool(body["confirm"]) ?? false
-        let jobID = try watcher.startUpdate(stack, confirm: confirm)
+        let jobID = try watcher.startUpdate(stack, confirm: confirm, trustHooks: trustHooks)
         return try RestHTTPResponse.jsonValue(202, .object(["jobId": .string(jobID)]))
+    }
+
+    private func routeSourceWorktree(
+        _ request: RestHTTPRequest, watcher: SourceWatcher, stack: StackRegistryRecord, name: String, action: String
+    ) throws -> RestHTTPResponse {
+        guard name.wholeMatch(of: /[a-z0-9][a-z0-9-]{0,31}/) != nil else {
+            throw RestRouteError(400, .badRequest, "invalid Git source name")
+        }
+        let arguments: [String]
+        switch (action, request.method) {
+        case ("branches", "GET"):
+            let value = try sourceWorker("branches", name: name, stack: stack)
+            return try RestHTTPResponse.jsonValue(200, value)
+        case ("reset", "POST"):
+            let body = try worktreeBody(request)
+            guard body == ["confirm": .bool(true)] else {
+                throw RestRouteError(400, .badRequest, "reset requires confirm: true")
+            }
+            arguments = []
+        case ("switch", "POST"):
+            let body = try worktreeBody(request)
+            guard body.count == 1, let ref = body["ref"] else {
+                throw RestRouteError(400, .badRequest, "switch requires a full branch ref or null")
+            }
+            switch ref {
+            case .null:
+                arguments = ["--return"]
+            case let .string(value) where (value.hasPrefix("refs/heads/") || value.hasPrefix("refs/remotes/"))
+                && value.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }):
+                arguments = ["--branch", value]
+            default:
+                throw RestRouteError(400, .badRequest, "switch requires a full branch ref or null")
+            }
+        default:
+            throw RestRouteError(404, .notFound, "stack sources route")
+        }
+
+        let scope = RestStackJobScope(projectID: stack.id, projectPath: stack.path, operation: "sources.\(action)")
+        try jobs.withStackCommand(scope) {
+            try watcher.withWorktreeMutation(stack) {
+                _ = try sourceWorker(action, name: name, stack: stack, arguments: arguments)
+            }
+        }
+        return try snapshot(watcher, stack: stack)
+    }
+
+    private func worktreeBody(_ request: RestHTTPRequest) throws -> [String: JSONValue] {
+        guard let body = try? bodyObject(request) else {
+            throw RestRouteError(400, .badRequest, "JSON object required")
+        }
+        return body
+    }
+
+    private func sourceWorker(
+        _ action: String, name: String, stack: StackRegistryRecord, arguments: [String] = []
+    ) throws -> JSONValue {
+        let value = try workerResult(["stack", "sources", action, name, "-C", stack.path, "--format", "json"] + arguments)
+        let envelope = value.objectFields
+        guard envelope?["status"]?.stringValue == "ok" else {
+            let error = envelope?["error"]?.objectFields
+            let code = error?["kind"]?.stringValue.flatMap(RestErrorCode.init(rawValue:)) ?? .failedPrecondition
+            let message = error?["message"]?.stringValue
+                ?? envelope?["summary"]?.objectFields?["message"]?.stringValue
+                ?? "Git source \(action) failed"
+            throw RestRouteError(409, code, message)
+        }
+        return value
     }
 }
 

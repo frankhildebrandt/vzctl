@@ -38,7 +38,7 @@ public final class StackSourcesModel {
     public var stackBusy: Bool { sources?.activeJob != nil }
 
     public var canUpdate: Bool {
-        guard let sources, !busy, !stackBusy else { return false }
+        guard let sources, !busy, !stackBusy, !sources.hasTemporaryCheckout else { return false }
         return sources.hasUpdate || sources.pending != nil
     }
 
@@ -94,6 +94,7 @@ public final class StackSourcesModel {
     /// Opens the confirmation for a pending update, otherwise starts an
     /// ordinary update that the supervisor's gate may still stop.
     public func update() async {
+        guard canUpdate else { return }
         if let confirmation = sources?.confirmation {
             confirming = confirmation
             return
@@ -105,6 +106,7 @@ public final class StackSourcesModel {
     /// later auto-updates may run the same commands.
     public func confirm(_ confirmation: StackSourcesConfirmation, approveHooks: Bool) async {
         confirming = nil
+        guard canUpdate else { return }
         let trust = approveHooks && !confirmation.unapprovedHooks.isEmpty ? confirmation.hooksHash : nil
         await start(confirm: true, trust: trust)
     }
@@ -120,6 +122,34 @@ public final class StackSourcesModel {
 
     public func revokeHooks() async { await change(.init(trust: .revoke)) }
 
+    public func branches(for source: String) async throws -> [StackSourceBranch] {
+        try await api.stackSourceBranches(stackID, source: source)
+    }
+
+    public func resetWorktree(for source: String) async {
+        guard !stackBusy else { return }
+        await perform { accept(try await api.resetStackSource(stackID, source: source)) }
+    }
+
+    public func switchBranch(_ branch: StackSourceBranch, for source: String) async -> Bool {
+        await switchBranch(ref: branch.ref, for: source)
+    }
+
+    public func returnToOriginalBranch(for source: String) async -> Bool {
+        await switchBranch(ref: nil, for: source)
+    }
+
+    private func switchBranch(ref: String?, for source: String) async -> Bool {
+        guard !stackBusy else { return false }
+        return await perform { accept(try await api.switchStackSource(stackID, source: source, ref: ref)) }
+    }
+
+    /// A mutation's snapshot supersedes reads that were already in flight.
+    private func accept(_ snapshot: StackSources) {
+        revision += 1
+        apply(snapshot)
+    }
+
     private func start(confirm: Bool, trust: String?) async {
         await perform {
             ownJob = try await api.updateStackSources(stackID, confirm: confirm, trustHooks: trust)
@@ -131,14 +161,17 @@ public final class StackSourcesModel {
     }
 
     /// One request at a time; reads again afterwards so the page shows the result.
-    private func perform(_ action: () async throws -> Void) async {
-        guard !busy else { return }
+    @discardableResult
+    private func perform(_ action: () async throws -> Void) async -> Bool {
+        guard !busy else { return false }
         busy = true
         actionError = nil
         do { try await action() } catch { actionError = NativeMessage(error) }
+        let succeeded = actionError == nil
         busy = false
         updates?.signal()
         await refresh()
+        return succeeded
     }
 }
 

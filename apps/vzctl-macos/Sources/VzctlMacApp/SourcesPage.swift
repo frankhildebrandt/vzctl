@@ -9,6 +9,19 @@ struct SourcesPage: View {
     let openOperations: () -> Void
     @State private var model: StackSourcesModel
     @State private var approvingHooks = false
+    @State private var worktreeAction: WorktreeAction?
+
+    private enum WorktreeAction: Identifiable {
+        case reset(StackSources.Source)
+        case switchBranch(StackSources.Source)
+
+        var id: String {
+            switch self {
+            case .reset(let source): "reset." + source.id
+            case .switchBranch(let source): "switch." + source.id
+            }
+        }
+    }
 
     init(project: SupervisorProject, client: SupervisorClient, openOperations: @escaping () -> Void) {
         self.openOperations = openOperations
@@ -18,24 +31,36 @@ struct SourcesPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             PageHeader(title: "Git-Sources", symbol: WorkspaceSymbol.sources, detail: detail) { actions }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    if let sources = model.sources { content(sources) }
-                    else if model.readError == nil { ProgressView(l("Lade Sources …", "Loading sources…")) }
-                    ResourceMessage(error: model.actionError ?? model.readError)
+            if let error = model.actionError ?? model.readError {
+                ResourceMessage(error: error)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 4).padding(.bottom, 12)
+            }
+            GeometryReader { area in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let sources = model.sources { content(sources, width: area.size.width - 40) }
+                        else if model.readError == nil { ProgressView(l("Lade Git-Sources …", "Loading Git sources…")) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .padding(.horizontal, 20).padding(.bottom, 20)
                 }
-                .padding(.horizontal, 20).padding(.bottom, 20)
-                .pageColumn()
             }
         }
         .task { await model.watch() }
         .sheet(item: $model.confirming) { confirmation in
-            SourcesConfirmationSheet(confirmation: confirmation) { approve in
+            SourcesConfirmationSheet(confirmation: confirmation, canApply: model.canUpdate) { approve in
                 Task { await model.confirm(confirmation, approveHooks: approve) }
             }
         }
         .sheet(isPresented: $approvingHooks) {
             HookApprovalSheet(hooks: model.sources?.hooks ?? [:]) { Task { await model.approveHooks() } }
+        }
+        .sheet(item: $worktreeAction) { action in
+            switch action {
+            case .reset(let source): resetSheet(source)
+            case .switchBranch(let source): SourceBranchSheet(source: source, model: model)
+            }
         }
     }
 
@@ -89,17 +114,48 @@ struct SourcesPage: View {
 
     // MARK: Content
 
-    @ViewBuilder private func content(_ sources: StackSources) -> some View {
+    @ViewBuilder private func content(_ sources: StackSources, width: CGFloat) -> some View {
         if sources.sources.isEmpty {
             ContentUnavailableView(l("Keine Git-Sources", "No Git sources"), systemImage: WorkspaceSymbol.sources,
                                    description: Text(l("Trage Repositories unter spec.sources in hypernetwork.config.yaml ein.",
                                                        "Add repositories under spec.sources in hypernetwork.config.yaml.")))
         } else {
             SourcesNotices(model: model, sources: sources, openOperations: openOperations)
-            settings(sources)
-            ForEach(sources.sources) { SourceCard(source: $0) }
-            if !sources.hooks.isEmpty { hooks(sources) }
+            let wide = width >= 800
+            let layout = wide
+                ? AnyLayout(HStackLayout(alignment: .top, spacing: 16))
+                : AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+            layout {
+                sourceCards(sources)
+                VStack(alignment: .leading, spacing: 12) {
+                    settings(sources)
+                    if !sources.hooks.isEmpty { hooks(sources) }
+                }
+                .frame(width: wide ? min(420, max(340, width / 3)) : nil, alignment: .topLeading)
+            }
         }
+    }
+
+    private func sourceCards(_ sources: StackSources) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(sources.sources) { source in
+                SourceCard(source: source, actionsDisabled: model.busy || model.stackBusy,
+                           switchBranch: { worktreeAction = .switchBranch(source) },
+                           returnToOriginalBranch: { Task { _ = await model.returnToOriginalBranch(for: source.name) } },
+                           reset: { worktreeAction = .reset(source) })
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    private func resetSheet(_ source: StackSources.Source) -> some View {
+        ConfirmationSheet(
+            id: "sources.worktree.reset.confirm",
+            title: l("Worktree zurücksetzen?", "Reset worktree?"),
+            message: l("Verwirft lokale Änderungen an getrackten Dateien in „\(source.name)“, auch vorgemerkte Änderungen. Die aktive hypernetwork.config.yaml, Commits und ungetrackte Dateien bleiben erhalten.",
+                       "Discards local changes to tracked files in “\(source.name)”, including staged changes. The active hypernetwork.config.yaml, commits and untracked files are kept."),
+            action: l("Zurücksetzen", "Reset")
+        ) { Task { await model.resetWorktree(for: source.name) } }
     }
 
     private func settings(_ sources: StackSources) -> some View {
@@ -129,23 +185,26 @@ struct SourcesPage: View {
 
     private func hooks(_ sources: StackSources) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(spacing: 8) {
                 Label("Hooks", systemImage: "terminal").font(.headline)
                 Spacer()
                 if sources.hooksTrusted {
                     WorkspaceStatusPill(title: l("Freigegeben", "Approved"), symbol: "checkmark.seal", color: palette.positive)
-                    Button(l("Freigabe entziehen", "Revoke approval")) { Task { await model.revokeHooks() } }
-                        .disabled(model.busy)
-                        .accessibilityIdentifier("sources.hooks.revoke")
                 } else {
                     WorkspaceStatusPill(title: l("Nicht freigegeben", "Not approved"), symbol: "exclamationmark.shield",
                                         color: palette.warning)
-                    Button(l("Freigeben …", "Approve…")) { approvingHooks = true }
-                        .disabled(model.busy)
-                        .accessibilityIdentifier("sources.hooks.approve")
                 }
             }
             HookCommands(hooks: sources.hooks)
+            if sources.hooksTrusted {
+                Button(l("Freigabe entziehen", "Revoke approval")) { Task { await model.revokeHooks() } }
+                    .disabled(model.busy)
+                    .accessibilityIdentifier("sources.hooks.revoke")
+            } else {
+                Button(l("Freigeben …", "Approve…")) { approvingHooks = true }
+                    .disabled(model.busy)
+                    .accessibilityIdentifier("sources.hooks.approve")
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .workspacePanel()

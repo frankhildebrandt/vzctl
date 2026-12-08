@@ -7,11 +7,16 @@ use std::time::Duration;
 
 /// Network operations (fetch, clone).
 pub(super) const NETWORK_TIMEOUT: Duration = Duration::from_secs(120);
-/// Local read-only or fast-forward operations.
+/// Local Git operations.
 pub(super) const LOCAL_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Runs `git -C dir args…` and returns trimmed stdout, or stderr as error.
 pub(super) fn git(dir: &Path, args: &[&str], timeout: Duration) -> Result<String, String> {
+    text(git_raw(dir, args, timeout)?)
+}
+
+/// Returns the original bytes for machine-readable Git output containing paths.
+pub(super) fn git_raw(dir: &Path, args: &[&str], timeout: Duration) -> Result<Vec<u8>, String> {
     let mut command = Command::new("git");
     command.arg("-C").arg(dir).args(args);
     run(command, timeout)
@@ -21,17 +26,23 @@ pub(super) fn git(dir: &Path, args: &[&str], timeout: Duration) -> Result<String
 pub(super) fn git_global(args: &[&str], timeout: Duration) -> Result<String, String> {
     let mut command = Command::new("git");
     command.args(args);
-    run(command, timeout)
+    text(run(command, timeout)?)
 }
 
-fn run(mut command: Command, timeout: Duration) -> Result<String, String> {
+fn text(stdout: Vec<u8>) -> Result<String, String> {
+    String::from_utf8(stdout)
+        .map(|text| text.trim_end().to_string())
+        .map_err(|_| "git returned non-UTF-8 text".into())
+}
+
+fn run(mut command: Command, timeout: Duration) -> Result<Vec<u8>, String> {
     non_interactive(&mut command);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let finished = process::run(&mut command, timeout)?;
     if finished.success {
-        Ok(finished.stdout.trim_end().to_string())
+        Ok(finished.stdout)
     } else {
-        Err(first_error_line(&finished.stderr))
+        Err(first_error_line(&String::from_utf8_lossy(&finished.stderr)))
     }
 }
 
