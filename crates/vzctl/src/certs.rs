@@ -2,7 +2,8 @@
 
 use rcgen::{
     BasicConstraints, CertificateParams, CidrSubnet, DistinguishedName, DnType,
-    ExtendedKeyUsagePurpose, GeneralSubtree, IsCa, KeyPair, KeyUsagePurpose, NameConstraints,
+    ExtendedKeyUsagePurpose, GeneralSubtree, IsCa, Issuer, KeyPair, KeyUsagePurpose,
+    NameConstraints, PublicKeyData,
 };
 
 mod keychain;
@@ -471,7 +472,7 @@ pub(crate) fn ensure_ca(state_dir: &Path, force: bool) -> Result<Value, String> 
     let key_path = ca_key_path(state_dir);
     let existing = read_pair(&cert_path, &key_path)?;
     if let Some((cert, key)) = existing.as_ref().filter(|_| !force) {
-        profile::ca_pair(cert, key, true)?;
+        profile::ca_pair(&profile::certificate_der(cert)?, key, true)?;
         let fp = read_fingerprint(state_dir)?;
         if fp != fingerprint_pem(cert)
             || fs::read_to_string(trust_cert_path(state_dir))
@@ -517,7 +518,7 @@ pub(crate) fn ensure_ca(state_dir: &Path, force: bool) -> Result<Value, String> 
     let key_pem = key_pair.serialize_pem();
     let fp = fingerprint_pem(&cert_pem);
 
-    profile::ca_pair(&cert_pem, &key_pem, true)?;
+    profile::ca_pair(cert.der(), &key_pem, true)?;
     write_secret(&key_path, key_pem.as_bytes())?;
     write_public(&cert_path, cert_pem.as_bytes())?;
     write_public(fingerprint_path(state_dir).as_path(), fp.as_bytes())?;
@@ -547,17 +548,15 @@ pub(crate) fn mint_leaf(
     }
     ensure_ca(state_dir, false)?;
     let ca_pem = read_ca_pem(state_dir)?;
+    let ca_der = profile::certificate_der(&ca_pem)?;
     let ca_key_pem =
         fs::read_to_string(ca_key_path(state_dir)).map_err(|e| format!("read CA key: {e}"))?;
-    let ca_key = KeyPair::from_pem(&ca_key_pem).map_err(|e| format!("parse CA key: {e}"))?;
-    let ca_params =
-        CertificateParams::from_ca_cert_pem(&ca_pem).map_err(|e| format!("parse CA cert: {e}"))?;
+    let (ca, ca_key) = profile::ca_pair(&ca_der, &ca_key_pem, true)?;
+    let issuer = Issuer::from_ca_cert_der(&ca_der.as_slice().into(), ca_key)
+        .map_err(|e| format!("parse CA issuer: {e}"))?;
     // A leaf never outlives its root.
-    let leaf_not_after =
-        (OffsetDateTime::now_utc() + Duration::days(LEAF_VALIDITY_DAYS)).min(ca_params.not_after);
-    let ca_cert = ca_params
-        .self_signed(&ca_key)
-        .map_err(|e| format!("rebuild CA cert: {e}"))?;
+    let leaf_not_after = (OffsetDateTime::now_utc() + Duration::days(LEAF_VALIDITY_DAYS))
+        .min(ca.validity().not_after.to_datetime());
 
     let mut names = vec![primary.to_string()];
     for san in extra_sans {
@@ -581,13 +580,15 @@ pub(crate) fn mint_leaf(
     let (cert_path, key_path, meta_path) = leaf_paths(state_dir, primary);
     let existing = read_pair(&cert_path, &key_path)?;
     let key_pair = if let Some((cert, key)) = &existing {
-        let current = profile::leaf_pair(cert, key, &ca_pem, false)?;
+        let der = profile::certificate_der(cert)?;
+        let (current, key_pair) = profile::leaf_pair(&der, key, &ca, false)?;
         let metadata: Option<Value> = fs::read(&meta_path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-        if current.subject_alt_names == params.subject_alt_names
-            && current.not_after > OffsetDateTime::now_utc() + Duration::days(30)
-            && profile::leaf_pair(cert, key, &ca_pem, true).is_ok()
+        if profile::leaf_dns_sans(&current)? == names
+            && current.validity().not_after.to_datetime()
+                > OffsetDateTime::now_utc() + Duration::days(30)
+            && profile::leaf_pair(&der, key, &ca, true).is_ok()
             && metadata
                 .as_ref()
                 .is_some_and(|value| value["fingerprint"] == fingerprint_pem(cert))
@@ -597,17 +598,17 @@ pub(crate) fn mint_leaf(
                 "cert": cert_path, "key": key_path, "reused": true}),
             );
         }
-        KeyPair::from_pem(key).map_err(|_| "invalid existing leaf private key")?
+        key_pair
     } else {
         KeyPair::generate().map_err(|e| format!("leaf keygen: {e}"))?
     };
     let cert = params
-        .signed_by(&key_pair, &ca_cert, &ca_key)
+        .signed_by(&key_pair, &issuer)
         .map_err(|e| format!("leaf sign: {e}"))?;
     let cert_pem = cert.pem();
     let key_pem = key_pair.serialize_pem();
     let fp = fingerprint_pem(&cert_pem);
-    profile::leaf_pair(&cert_pem, &key_pem, &ca_pem, true)?;
+    profile::leaf_pair(cert.der(), &key_pem, &ca, true)?;
     if existing.is_none() {
         write_secret(&key_path, key_pem.as_bytes())?;
     }
@@ -917,13 +918,15 @@ mod tests {
         ensure_dirs(state).unwrap();
         let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
         ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        ca.distinguished_name
-            .push(DnType::OrganizationName, "legacy-vzctl");
-        let key = KeyPair::generate().unwrap();
-        let root = ca.self_signed(&key).unwrap();
+        ca.key_identifier_method = rcgen::KeyIdMethod::PreSpecified(vec![0x5a; 20]);
+        ca.distinguished_name.push(
+            DnType::OrganizationName,
+            rcgen::DnValue::PrintableString("legacy-vzctl".try_into().unwrap()),
+        );
+        let root = rcgen::CertifiedIssuer::self_signed(ca, KeyPair::generate().unwrap()).unwrap();
         let pem = root.pem();
         write_public(&ca_cert_path(state), pem.as_bytes()).unwrap();
-        write_secret(&ca_key_path(state), key.serialize_pem().as_bytes()).unwrap();
+        write_secret(&ca_key_path(state), root.key().serialize_pem().as_bytes()).unwrap();
         write_public(&fingerprint_path(state), fingerprint_pem(&pem).as_bytes()).unwrap();
         write_public(&trust_cert_path(state), pem.as_bytes()).unwrap();
         let leaf = CertificateParams::new(vec![
@@ -932,7 +935,7 @@ mod tests {
         ])
         .unwrap();
         let leaf_key = KeyPair::generate().unwrap();
-        let cert = leaf.signed_by(&leaf_key, &root, &key).unwrap().pem();
+        let cert = leaf.signed_by(&leaf_key, &root).unwrap().pem();
         let (cert_path, key_path, meta_path) = leaf_paths(state, "auth.svc.legacy.vz.test");
         write_public(&cert_path, cert.as_bytes()).unwrap();
         write_secret(&key_path, leaf_key.serialize_pem().as_bytes()).unwrap();
@@ -987,18 +990,18 @@ mod tests {
         let info = ensure_ca(&temp.0, false).unwrap();
         assert_eq!(info["name_constrained"], true);
         assert_eq!(ca_name_constrained(&temp.0), Some(true));
-        let params = CertificateParams::from_ca_cert_pem(&read_ca_pem(&temp.0).unwrap()).unwrap();
-        let constraints = params.name_constraints.expect("name constraints");
-        assert!(constraints
-            .permitted_subtrees
-            .contains(&GeneralSubtree::DnsName("vz.test".into())));
-        assert!(constraints
-            .permitted_subtrees
-            .contains(&GeneralSubtree::DnsName("localhost".into())));
-        assert!(params.not_after <= OffsetDateTime::now_utc() + Duration::days(CA_VALIDITY_DAYS));
-        assert!(
-            params.not_after > OffsetDateTime::now_utc() + Duration::days(CA_VALIDITY_DAYS - 2)
-        );
+        let der = profile::certificate_der(&read_ca_pem(&temp.0).unwrap()).unwrap();
+        let (_, ca) = x509_parser::parse_x509_certificate(&der).unwrap();
+        let constraints = ca.name_constraints().unwrap().unwrap();
+        let subtrees = constraints.value.permitted_subtrees.as_ref().unwrap();
+        for zone in PERMITTED_DNS_ZONES {
+            assert!(subtrees.iter().any(|subtree| {
+                subtree.base == x509_parser::extensions::GeneralName::DNSName(zone)
+            }));
+        }
+        let ca_not_after = ca.validity().not_after.to_datetime();
+        assert!(ca_not_after <= OffsetDateTime::now_utc() + Duration::days(CA_VALIDITY_DAYS));
+        assert!(ca_not_after > OffsetDateTime::now_utc() + Duration::days(CA_VALIDITY_DAYS - 2));
         for bad in [
             "www.example.com",
             "../../root",
@@ -1018,8 +1021,9 @@ mod tests {
         assert_eq!(info["sans"], json!(["ok.svc.p.vz.test", "ok.localhost"]));
         // Leaves never outlive the root.
         let leaf = fs::read_to_string(leaf_paths(&temp.0, "ok.svc.p.vz.test").0).unwrap();
-        let leaf = CertificateParams::from_ca_cert_pem(&leaf).unwrap();
-        assert!(leaf.not_after <= params.not_after);
+        let der = profile::certificate_der(&leaf).unwrap();
+        let (_, leaf) = x509_parser::parse_x509_certificate(&der).unwrap();
+        assert!(leaf.validity().not_after.to_datetime() <= ca_not_after);
     }
 
     #[test]
@@ -1117,7 +1121,11 @@ mod tests {
         }
         let old_root = fs::read_to_string(ca_cert_path(&state)).unwrap();
         let new_root = fs::read_to_string(ca_cert_path(&candidate)).unwrap();
-        profile::same_root_identity(&old_root, &new_root).unwrap();
+        let old_der = profile::certificate_der(&old_root).unwrap();
+        let new_der = profile::certificate_der(&new_root).unwrap();
+        let (_, old_cert) = x509_parser::parse_x509_certificate(&old_der).unwrap();
+        let (_, new_cert) = x509_parser::parse_x509_certificate(&new_der).unwrap();
+        profile::same_root_identity(&old_cert, &new_cert).unwrap();
         assert_ne!(fingerprint_pem(&old_root), fingerprint_pem(&new_root));
         // A reused serial makes the macOS keychain treat both roots as one item.
         assert_ne!(root_serial(&old_root), root_serial(&new_root));
@@ -1174,6 +1182,8 @@ mod tests {
         assert_eq!(snapshot(&candidate), staged);
         assert_eq!(snapshot(&state), before);
         assert!(upgrade::stage(&state, &state.join("candidate")).is_err());
+        // A new leaf must use the original root's non-default SKI after reloading PEM.
+        mint_leaf(&candidate, "new.svc.legacy.vz.test", &[]).unwrap();
     }
 
     #[test]
@@ -1264,9 +1274,10 @@ mod tests {
         let state = temp.0.join("active");
         fs::create_dir(&state).unwrap();
         legacy_fixture(&state);
-        let pem = read_ca_pem(&state).unwrap();
-        let key = KeyPair::from_pem(&fs::read_to_string(ca_key_path(&state)).unwrap()).unwrap();
-        let mut params = CertificateParams::from_ca_cert_pem(&pem).unwrap();
+        let der = profile::certificate_der(&read_ca_pem(&state).unwrap()).unwrap();
+        let key_pem = fs::read_to_string(ca_key_path(&state)).unwrap();
+        let (ca, key) = profile::ca_pair(&der, &key_pem, false).unwrap();
+        let mut params = profile::reissue_params(&ca, &[]).unwrap();
         let mut extension = rcgen::CustomExtension::from_oid_content(&[1, 2, 3, 4], vec![5, 0]);
         extension.set_criticality(true);
         params.custom_extensions.push(extension);
@@ -1290,16 +1301,19 @@ mod tests {
         let key_before = fs::read(&key).unwrap();
         let root_key =
             KeyPair::from_pem(&fs::read_to_string(ca_key_path(&temp.0)).unwrap()).unwrap();
-        let root = CertificateParams::from_ca_cert_pem(&read_ca_pem(&temp.0).unwrap())
-            .unwrap()
-            .self_signed(&root_key)
-            .unwrap();
-        let mut params =
-            CertificateParams::from_ca_cert_pem(&fs::read_to_string(&cert).unwrap()).unwrap();
+        let root = Issuer::from_ca_cert_pem(&read_ca_pem(&temp.0).unwrap(), root_key).unwrap();
+        let mut params = CertificateParams::new(vec![host.into()]).unwrap();
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, host);
+        params.distinguished_name = dn;
+        params.is_ca = IsCa::ExplicitNoCa;
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        params.use_authority_key_identifier_extension = true;
         params.not_before = OffsetDateTime::now_utc() - Duration::days(3);
         params.not_after = OffsetDateTime::now_utc() - Duration::days(1);
         let leaf_key = KeyPair::from_pem(std::str::from_utf8(&key_before).unwrap()).unwrap();
-        let expired = params.signed_by(&leaf_key, &root, &root_key).unwrap().pem();
+        let expired = params.signed_by(&leaf_key, &root).unwrap().pem();
         write_public(&cert, expired.as_bytes()).unwrap();
         mint_leaf(&temp.0, host, &[]).unwrap();
         assert_eq!(fs::read(key).unwrap(), key_before);
