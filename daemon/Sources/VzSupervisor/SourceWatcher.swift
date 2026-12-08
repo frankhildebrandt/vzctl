@@ -131,9 +131,12 @@ final class SourceWatcher: @unchecked Sendable {
         return settings
     }
 
-    func snapshot(stackID: String) -> JSONValue {
-        let settings = backend.settings(stackID)
-        let state = lock.withLock { tracked[stackID] ?? Tracked() }
+    /// Current view of a stack. A finished update job is recorded first, so
+    /// its result shows at once instead of after the next cycle.
+    func snapshot(_ stack: StackRegistryRecord) -> JSONValue {
+        if collectFinishedUpdate(stack) { tick() }
+        let settings = backend.settings(stack.id)
+        let state = state(stack.id)
         return SourceWatcherSnapshot.json(settings: settings, tracked: state)
     }
 
@@ -182,24 +185,35 @@ final class SourceWatcher: @unchecked Sendable {
         _ = try? startUpdate(stack, confirm: false) // A busy stack is retried next fetch.
     }
 
-    /// Records the result of a finished update job: a gated or failed update
-    /// stays pending until a confirmed update applies it.
-    private func collectFinishedUpdate(_ stack: StackRegistryRecord) {
-        guard let job = state(stack.id).updateJob else { return }
+    /// Records the result of a finished update job once (cycle and REST may
+    /// race): a gated or failed update stays pending until a confirmed update
+    /// applies it. Returns whether this call recorded it.
+    @discardableResult
+    private func collectFinishedUpdate(_ stack: StackRegistryRecord) -> Bool {
+        guard let job = state(stack.id).updateJob else { return false }
         let outcome = backend.jobOutcome(job)
-        guard outcome != .running else { return }
+        guard outcome != .running, claim(job, of: stack.id) else { return false }
         let finished = SourceWatcherSnapshot.finishedUpdate(outcome, at: Date())
         _ = updateSettings(stackID: stack.id) { settings in
             if let pending = finished.pending { settings.pending = pending }
-        }
-        mutate(stack.id) { tracked in
-            tracked.updateJob = nil
-            tracked.inspectedStamp = nil // The update moved HEADs; inspect again.
         }
         event("stack.sources.update_finished", [
             "stackId": .string(stack.id), "jobId": .string(job),
             "result": .string(finished.result), "reason": finished.reason.map(JSONValue.string) ?? .null,
         ])
+        return true
+    }
+
+    /// Clears the job if it is still the tracked one and forces a new
+    /// inspection, because the update moved HEADs.
+    private func claim(_ job: String, of stackID: String) -> Bool {
+        lock.withLock {
+            guard var value = tracked[stackID], value.updateJob == job else { return false }
+            value.updateJob = nil
+            value.inspectedStamp = nil
+            tracked[stackID] = value
+            return true
+        }
     }
 
     private func publishChanges(_ stack: StackRegistryRecord, from old: JSONValue?, to new: JSONValue) {

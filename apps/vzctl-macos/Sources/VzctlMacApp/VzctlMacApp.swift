@@ -104,7 +104,7 @@ struct VzctlMacApp: App {
 
 enum WorkspacePage: Hashable {
     case dashboard, inventory, project(String), projectVMs(String), networks, containers, images, defaultDocker
-    case recent, settings, doctor, errors, debug, uplink, topology
+    case recent, settings, doctor, errors, debug, uplink, topology, sources
 
     var showsVMs: Bool {
         switch self {
@@ -283,6 +283,7 @@ private struct ProjectWindow: View {
         case .debug: l("Projekt-Debug", "Project debug")
         case .topology: l("Topologie", "Topology")
         case .uplink: "OIDC"
+        case .sources: "Git-Sources"
         case .project: l("Betrieb", "Operations")
         default: shownVM(model) ?? (page == .inventory ? l("Alle VMs", "All VMs") : l("Virtuelle Maschinen", "Virtual machines"))
         }
@@ -352,6 +353,11 @@ private struct ProjectWindow: View {
         case .uplink:
             if let project = model.selectedProject {
                 UplinkPage(project: project, client: client).id(project.id)
+            }
+        case .sources:
+            if let project = model.selectedProject {
+                SourcesPage(project: project, client: client,
+                            openOperations: { navigate(.project(project.id), model: model, project: project) }).id(project.id)
             }
         }
     }

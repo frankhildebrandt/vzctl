@@ -1,7 +1,15 @@
 import Foundation
 
-/// Git sources of a stack (`/v1/stacks/{id}/sources…`).
-extension SupervisorClient {
+/// Git sources of a stack (`/v1/stacks/{id}/sources…`); a protocol so the
+/// view model can be tested without a supervisor.
+public protocol StackSourcesAPI: Sendable {
+    func stackSources(_ stackID: String) async throws -> StackSources
+    func fetchStackSources(_ stackID: String) async throws
+    func updateStackSources(_ stackID: String, confirm: Bool, trustHooks: String?) async throws -> String
+    func changeStackSources(_ stackID: String, _ change: StackSourcesChange) async throws -> StackSources
+}
+
+extension SupervisorClient: StackSourcesAPI {
     private func sourcesRoute(_ stackID: String, _ suffix: String = "") -> String {
         "/v1/stacks/\(Self.segment(stackID))/sources" + suffix
     }

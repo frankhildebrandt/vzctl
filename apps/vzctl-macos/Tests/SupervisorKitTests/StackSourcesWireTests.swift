@@ -72,3 +72,10 @@ private let snapshot = #"""
     #expect(StackOperation.purge.jobKind == "stack.down")
     #expect(StackOperation.resume.jobKind == "stack.apply")
 }
+
+@Test func hookTrustIsGrantedByHashAndRevokedWithNull() throws {
+    let grant = try StackSourcesChange(trust: .grant(hash: hash)).body()
+    let revoke = try StackSourcesChange(trust: .revoke).body()
+    #expect(String(decoding: grant, as: UTF8.self) == #"{"trustedHooksHash":"\#(hash)"}"#)
+    #expect(String(decoding: revoke, as: UTF8.self) == #"{"trustedHooksHash":null}"#)
+}

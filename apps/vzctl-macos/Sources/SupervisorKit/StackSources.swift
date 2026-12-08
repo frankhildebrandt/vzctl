@@ -86,19 +86,32 @@ public struct StackSourcesChange: Sendable, Equatable {
         case forever
     }
 
+    /// Host approval of the declared hooks, bound to their hash.
+    public enum HookTrust: Sendable, Equatable {
+        case grant(hash: String)
+        case revoke
+    }
+
     public var autoApply: Bool?
     public var pause: Pause?
+    public var trust: HookTrust?
     public var dismissPending = false
 
-    public init(autoApply: Bool? = nil, pause: Pause? = nil, dismissPending: Bool = false) {
+    public init(autoApply: Bool? = nil, pause: Pause? = nil, trust: HookTrust? = nil, dismissPending: Bool = false) {
         self.autoApply = autoApply
         self.pause = pause
+        self.trust = trust
         self.dismissPending = dismissPending
     }
 
     func body() throws -> Data {
         var fields: [String: Any] = [:]
         if let autoApply { fields["autoApply"] = autoApply }
+        switch trust {
+        case let .grant(hash): fields["trustedHooksHash"] = hash
+        case .revoke: fields["trustedHooksHash"] = NSNull()
+        case nil: break
+        }
         switch pause {
         case .resume: fields["pausedUntil"] = NSNull()
         case let .until(date): fields["pausedUntil"] = ISO8601DateFormatter().string(from: date)

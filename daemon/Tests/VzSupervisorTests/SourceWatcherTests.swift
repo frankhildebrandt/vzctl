@@ -157,9 +157,24 @@ struct SourceWatcherTests {
         fake.settings.autoApply = true
         let service = watcher(fake)
         cycle(service, at: 1000)
-        let snapshot = service.snapshot(stackID: "s1").objectFields ?? [:]
+        let snapshot = service.snapshot(fake.stack).objectFields ?? [:]
         #expect(snapshot["autoApply"] == .bool(true))
         #expect(snapshot["pollSeconds"] == .number(300))
         if case let .array(sources)? = snapshot["sources"] { #expect(sources.count == 1) } else { Issue.record("no sources") }
+    }
+
+    @Test func snapshotRecordsAFinishedUpdateOnce() {
+        let fake = Fake()
+        fake.state = "update_available"
+        fake.settings.autoApply = true
+        let service = watcher(fake)
+        cycle(service, at: 1000)
+        fake.lock.withLock { fake.job = .failed("apply failed") }
+        let snapshot = service.snapshot(fake.stack).objectFields ?? [:]
+        #expect(snapshot["pending"]?.objectFields?["result"] == .string("failed"))
+        #expect(snapshot["updateJobId"] == nil || snapshot["updateJobId"] == .null)
+        _ = service.snapshot(fake.stack)
+        let finished = fake.lock.withLock { fake.events.filter { $0 == "stack.sources.update_finished" }.count }
+        #expect(finished == 1)
     }
 }

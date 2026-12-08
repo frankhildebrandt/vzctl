@@ -388,6 +388,7 @@ enum WorkspaceSymbol {
     static let image = "externaldrive"
     static let container = "shippingbox"
     static let ingress = "globe"
+    static let sources = "arrow.triangle.branch"
 }
 
 extension PageHeader where Actions == EmptyView {

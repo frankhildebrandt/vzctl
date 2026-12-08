@@ -29,7 +29,7 @@ extension RestRouter {
     }
 
     private func snapshot(_ watcher: SourceWatcher, stack: StackRegistryRecord) throws -> RestHTTPResponse {
-        guard case var .object(snapshot) = watcher.snapshot(stackID: stack.id) else {
+        guard case var .object(snapshot) = watcher.snapshot(stack) else {
             throw RestRouteError(500, .internalError, "invalid sources snapshot")
         }
         snapshot["activeJob"] = jobs.activeStackJob(projectID: stack.id, path: stack.path)
