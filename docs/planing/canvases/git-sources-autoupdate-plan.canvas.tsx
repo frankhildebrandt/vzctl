@@ -22,7 +22,7 @@ export default function GitSourcesAutoUpdatePlan() {
           <Pill tone="success">V1, V2 bestätigt</Pill>
           <Pill tone="info">Epic #289</Pill>
           <Pill>Branch t3/git-repository-auto-update</Pill>
-          <Pill tone="success">S1–S5 committet (32a1085, d66bc15, 7d3f8c3)</Pill>
+          <Pill tone="success">S1–S6 committet (bis 08831b3), S6 Lab-Abnahme offen</Pill>
         </Row>
       </Stack>
 
@@ -120,7 +120,7 @@ export default function GitSourcesAutoUpdatePlan() {
           { label: "S3 #292 Rust: stack sources update (Gate: breaking + hooks_hash, --confirm, --trusted-hooks) + Hooks-Runner mit Timeout", done: true },
           { label: "S4 #293 Supervisor: SourceWatcher (Timer je poll), Host-State in SQLite v3 (pause, autoApply, trustedHooksHash, pending), Events", done: true },
           { label: "S5 #294 REST: GET /v1/stacks/{id}/sources, POST …/fetch, …/update → Job, PUT …/settings; Spec supervisor-rest-v1.md", done: true },
-          { label: "S6 #295 App: Sources-Seite in Stack-Sidebar (Stand, Commits, Prüfen, Update, Pause, Auto-Apply-Schalter, Hook-Freigabe, Bestätigungs-Modal)", done: false },
+          { label: "S6 #295 App: Sources-Seite in Stack-Sidebar (Stand, Commits, Prüfen, Update, Pause, Auto-Apply-Schalter, Hook-Freigabe, Bestätigungs-Modal)", done: true },
           { label: "S7 #296 Doku (apps/docs) + Live-Abnahme im Lab, grokbot abschalten", done: false },
         ]}
       />
