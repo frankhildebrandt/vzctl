@@ -6,6 +6,11 @@ use ipnet::Ipv4Net;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
+mod workloads;
+pub(crate) use workloads::{
+    add_compose_file, add_container, remove_compose_file, remove_container,
+};
+
 /// Normalize a project name like the UI scaffold (lowercase, safe chars, max 63).
 pub(crate) fn normalize_project_name(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
@@ -80,7 +85,7 @@ pub(crate) fn scaffold_environment(name: &str, cidr: &str) -> Result<Environment
                 ImageConfig {
                     from: "ubuntu-latest".to_string(),
                     role: ImageRole::Base,
-                    tag: "v1".to_string(),
+                    tag: Some("v1".to_string()),
                 },
             )]),
             networks: BTreeMap::from([(
@@ -97,6 +102,7 @@ pub(crate) fn scaffold_environment(name: &str, cidr: &str) -> Result<Environment
             policies: Vec::new(),
             ports: Vec::new(),
             volumes: BTreeMap::new(),
+            sources: BTreeMap::new(),
             certs: None,
             ingress: None,
             oidc: None,

@@ -31,6 +31,7 @@ extension RestRouter {
             }
             if method == "DELETE" {
                 try server?.controllerReconciler.unregister(configPath: RestStackStore.configURL(for: stack.path).path)
+                try database.deleteStackSourcesSettings(stackID: stackId)
                 try database.deleteStack(id: stackId)
                 return RestHTTPResponse.empty(204)
             }
@@ -61,6 +62,10 @@ extension RestRouter {
                     "ok": .bool(true), "revision": .string(RestStackStore.revision(request.body))
                 ]))
             }
+        }
+
+        if rest.count >= 3, rest[2] == "sources" {
+            return try routeStackSources(request: request, method: method, stack: stack, rest: Array(rest.dropFirst(3)))
         }
 
         if rest.count == 3 {

@@ -298,17 +298,43 @@ actor TopologyFixture: TopologyFiles {
         try check(found)
     }
 
-    @Test func toolbarActsThroughAccessibility() async throws {
+    /// Title bar items by identifier: the hosting view bridges its toolbar into
+    /// a titled window that is never shown.
+    private func toolbarControls(_ content: some View, _ check: ([String: AnyObject]) throws -> Void) throws {
+        _ = NSApplication.shared
+        let host = NSHostingView(rootView: content.environment(\.language, .deDE).environment(\.accessibilityEnabled, true).frame(width: 1400, height: 700))
+        host.sceneBridgingOptions = [.toolbars]
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1400, height: 700), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+        host.layoutSubtreeIfNeeded()
+        var found: [String: AnyObject] = [:]
+        func visit(_ element: AnyObject) {
+            if let id = element.accessibilityIdentifier?(), !id.isEmpty { found[id] = element }
+            let children: [Any]? = element.accessibilityChildren?()
+            for child in children ?? [] { visit(child as AnyObject) }
+        }
+        for item in window.toolbar?.items ?? [] { if let view = item.view { visit(view) } }
+        visit(window)
+        #expect(!window.isVisible)
+        try check(found)
+    }
+
+    /// The title bar carries every editor action. An unshown window does not
+    /// dispatch toolbar presses, so the actions run through the model here.
+    @Test func toolbarExposesEditorActions() async throws {
         let model = await editor()
-        try controls(TopologyEditorView(model: model)) { found in
-            for id in ["topology.add.net", "topology.add.vm", "topology.undo", "topology.redo", "topology.save"] { #expect(found[id] != nil, "\(id)") }
+        // The segmented view picker is not bridged into an unshown test window.
+        let ids = ["topology.add.net", "topology.add.vm", "topology.undo", "topology.redo",
+                   "topology.zoom.in", "topology.zoom.out", "topology.zoom.fit", "topology.inspector-toggle", "topology.save"]
+        try toolbarControls(TopologyEditorView(model: model)) { found in
+            for id in ids { #expect(found[id] != nil, "\(id)") }
             #expect(found["topology.save"]?.accessibilityLabel?() == "Speichern")
-            #expect(found["topology.add.net"]?.accessibilityPerformPress?() == true)
         }
+        model.createNetwork()
         #expect(model.selected == .network("net"))
-        try controls(TopologyEditorView(model: model)) { found in
-            #expect(found["topology.save"]?.accessibilityPerformPress?() == true)
-        }
+        model.requestSave()
         #expect(model.reviewing)
         try controls(TopologySaveReview(model: model)) { found in
             #expect(found["topology.save.cancel"] != nil)
@@ -324,14 +350,16 @@ actor TopologyFixture: TopologyFiles {
         let document = try #require(model.document)
         let states = ["t/a": ProjectVM(id: "t/a", state: "running")]
         let map = TopologyMapView(model: model, document: document, states: states) { opened.append($0) }
+        // content() is called outside the view tree and therefore uses the system language.
+        let l = NativeLanguage.system
         try controls(map.content(TopologyMapLayout(document), nil)) { found in
             for id in ["topology.node.internet", "topology.node.net:lan", "topology.node.vm:b", "topology.add.vm.lan", "topology.add.net.lane"] { #expect(found[id] != nil, "\(id)") }
             let card = try #require(found["topology.node.vm:a"])
-            #expect(card.accessibilityLabel?() == "a, lan 10.0.0.10, läuft")
+            #expect(card.accessibilityLabel?() == "a, lan 10.0.0.10, " + l("läuft", "running"))
             #expect(card.accessibilityPerformPress?() == true)
             #expect(model.selected == .vm("a"))
             let custom: [NSAccessibilityCustomAction]? = card.accessibilityCustomActions?() ?? nil
-            let open = try #require(custom?.first { $0.name == "VM öffnen" })
+            let open = try #require(custom?.first { $0.name == l("VM öffnen", "Open VM") })
             _ = open.handler?()
         }
         #expect(opened == ["a"])

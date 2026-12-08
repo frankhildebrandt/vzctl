@@ -1,0 +1,95 @@
+name: Setup
+description: >
+  Toolchains und Caches. Geschrieben werden die Build-Caches nur von der
+  Dev-Pipeline auf main; PRs lesen sie (sonst verdrängen PR-Kopien das 10-GB-Limit).
+inputs:
+  rust:
+    description: Name des Rust-Caches (leer = kein Rust)
+    default: ""
+  rust-workspaces:
+    description: Cargo-Workspaces für den Rust-Cache
+    default: ". -> target"
+  swift:
+    description: Name des Swift-Caches (leer = kein Swift)
+    default: ""
+  swift-packages:
+    description: Swift-Pakete, deren .build gecacht wird (durch Leerzeichen getrennt)
+    default: ""
+  go:
+    description: Go einrichten
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Go
+      if: inputs.go == 'true'
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        # macOS 26 dyld requires LC_UUID; Go <1.24 omits it → abort trap in tests.
+        # Keep in sync with guest-agent/go.mod.
+        go-version: "1.26.x"
+        cache-dependency-path: guest-agent/go.sum
+
+    - name: Rust toolchain (rust-toolchain.toml)
+      if: inputs.rust != ''
+      shell: bash
+      run: |
+        rustup show active-toolchain || rustup toolchain install
+        rustc --version
+
+    - name: Rust cache
+      if: inputs.rust != ''
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        shared-key: ${{ inputs.rust }}
+        workspaces: ${{ inputs.rust-workspaces }}
+        save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
+    - name: Swift cache key
+      id: swift
+      if: inputs.swift != ''
+      shell: bash
+      env:
+        NAME: ${{ inputs.swift }}
+        PACKAGES: ${{ inputs.swift-packages }}
+      run: |
+        set -euo pipefail
+        swift --version
+        read -ra packages <<< "$PACKAGES"
+        # SwiftPM records absolute paths and is tied to the exact compiler and SDK.
+        toolchain=$( { swift --version; xcrun --show-sdk-version; } 2>/dev/null | shasum | cut -c1-12)
+        prefix="swift-$NAME-$RUNNER_OS-$RUNNER_ARCH-$toolchain-"
+        sources=$(git rev-parse HEAD:.github "${packages[@]/#/HEAD:}" | shasum | cut -c1-16)
+        {
+          echo "prefix=$prefix"
+          echo "key=$prefix$sources"
+          echo 'paths<<EOF'
+          printf '%s/.build\n' "${packages[@]}"
+          echo EOF
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Swift cache
+      if: inputs.swift != '' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.swift.outputs.paths }}
+        key: ${{ steps.swift.outputs.key }}
+        restore-keys: ${{ steps.swift.outputs.prefix }}
+
+    - name: Swift cache (read-only)
+      if: inputs.swift != '' && !(github.event_name == 'push' && github.ref == 'refs/heads/main')
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.swift.outputs.paths }}
+        key: ${{ steps.swift.outputs.key }}
+        restore-keys: ${{ steps.swift.outputs.prefix }}
+
+    - name: Restore source timestamps
+      if: inputs.swift != ''
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.swift-packages }}
+      run: |
+        read -ra packages <<< "$PACKAGES"
+        python3 scripts/ci-mtimes.py "${packages[@]}"

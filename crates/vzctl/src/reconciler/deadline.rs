@@ -58,12 +58,9 @@ fn step_env_name(step: &str) -> String {
 pub(super) fn default_step_timeout(step: &str) -> Duration {
     let minutes = match step {
         "ensure_images" => 120,
-        "ensure_vms" | "await_cloud_init" | "ensure_kubernetes" => 45,
-        "await_agents"
-        | "ensure_guest_utils"
-        | "ensure_service_claims"
-        | "ensure_containers"
-        | "destroy_managed" => 20,
+        // Dockerfile builds run inside ensure_containers.
+        "ensure_vms" | "await_cloud_init" | "ensure_kubernetes" | "ensure_containers" => 45,
+        "await_agents" | "ensure_guest_utils" | "ensure_service_claims" | "destroy_managed" => 20,
         _ => 10,
     };
     Duration::from_secs(minutes * 60)

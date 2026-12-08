@@ -20,7 +20,9 @@ ditto "$sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework" "$app/
 install -m 644 "$sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
 install -m 755 "$bin/vzctl-macos" "$app/Contents/MacOS/vzctl-macos"
 install -m 644 "$package/Info.plist" "$app/Contents/Info.plist"
-install -m 644 "$package/../vzctl-ui/src-tauri/icons/icon.icns" "$app/Contents/Resources/icon.icns"
+xcrun actool "$package/AppIcon.icon" --compile "$app/Contents/Resources" --app-icon AppIcon \
+    --platform macosx --target-device mac --minimum-deployment-target 26.0 \
+    --output-partial-info-plist "$stage/icon-info.plist" --output-format human-readable-text >/dev/null
 mkdir -p "$app/Contents/Resources/Demo"
 install -m 644 "$package/../../examples/edge-dmz/hypernetwork.config.yaml" "$app/Contents/Resources/Demo/hypernetwork.config.yaml"
 install -m 644 "$package/../../examples/edge-dmz/.vzctl/diagram.json" "$app/Contents/Resources/Demo/diagram.json"
@@ -29,7 +31,7 @@ install -m 644 "$package/Licenses/LibYAML-LICENSE.txt" "$app/Contents/Resources/
 install -m 644 "$package/.build/checkouts/SwiftTerm/LICENSE" "$app/Contents/Resources/SwiftTerm-LICENSE.txt"
 install -m 644 "$package/Licenses/Ghostty-LICENSE.txt" "$app/Contents/Resources/"
 if [[ "$product" == vzctl ]]; then
-    version=$(node -p "require(process.argv[1]).version" "$package/../vzctl-ui/package.json")
+    version=$(python3 "$root/scripts/package-metadata.py" --source-version "$root")
     plist="$app/Contents/Info.plist"
     plutil -replace CFBundleIdentifier -string dev.vzctl.ui "$plist"
     plutil -replace CFBundleName -string vzctl "$plist"

@@ -4,14 +4,19 @@
 use std::path::{Path, PathBuf};
 
 mod cli;
+mod containers;
 mod mutate;
 mod schema;
+mod sources;
 mod validation;
 mod writer;
 
 #[cfg(test)]
 pub(crate) use writer::serialize_environment_yaml;
-pub(crate) use writer::{update_environment_file, write_environment_atomic};
+pub(crate) use writer::{
+    update_environment_file, update_file_locked, write_durable, write_environment_atomic,
+    ConfigLock,
+};
 
 const CONFIG_FILE: &str = "hypernetwork.config.yaml";
 
@@ -24,18 +29,23 @@ pub(crate) fn config_path(path: &Path) -> PathBuf {
 }
 
 pub(crate) use cli::command;
+pub(crate) use containers::{
+    ComposeBuild, ComposeFile, ComposeFileOptions, ContainerBuild, ContainerConfig,
+};
 pub(crate) use mutate::{
-    add_mount, add_network, add_vm, add_volume, remove_mount, remove_network, remove_vm,
-    remove_volume, scaffold_environment, AddNetworkOptions, AddVmOptions,
+    add_compose_file, add_container, add_mount, add_network, add_vm, add_volume,
+    remove_compose_file, remove_container, remove_mount, remove_network, remove_vm, remove_volume,
+    scaffold_environment, AddNetworkOptions, AddVmOptions,
 };
 pub(crate) use schema::{
-    json_schema, CloneMode, ConfigApiVersion, ConfigKind, ContainerConfig, DataSourcesConfig,
-    DnsConfig, DnsForward, Environment, ImageConfig, ImageRole, IngressRoute, IngressUpstream,
-    Metadata, NatsDataSourceTypeConfig, NetworkBackend, NetworkConfig, NetworkMode,
-    NetworkResilienceConfig, ObservabilityConfig, ObservabilityProbe, OidcMode, OidcSimpleUser,
-    OidcUplink, OidcUplinkType, PortForward, ProbeExpect, Protocol, ResilienceConfig, Spec,
-    SqlDataSourceTypeConfig, VmConfig, VmLogsConfig, VmMount, VmNetwork, VIRTIOFS_DEVICE_TAG,
+    json_schema, CloneMode, ConfigApiVersion, ConfigKind, DataSourcesConfig, DnsConfig, DnsForward,
+    Environment, ImageConfig, ImageRole, IngressRoute, IngressUpstream, Metadata,
+    NatsDataSourceTypeConfig, NetworkBackend, NetworkConfig, NetworkMode, NetworkResilienceConfig,
+    ObservabilityConfig, ObservabilityProbe, OidcMode, OidcSimpleUser, OidcUplink, OidcUplinkType,
+    PortForward, ProbeExpect, Protocol, ResilienceConfig, Spec, SqlDataSourceTypeConfig, VmConfig,
+    VmLogsConfig, VmMount, VmNetwork, VIRTIOFS_DEVICE_TAG,
 };
+pub(crate) use sources::{SourceConfig, SourceHooks, AUTO_BRANCH};
 #[cfg(test)]
 pub(crate) use validation::validate_source;
 pub(crate) use validation::{

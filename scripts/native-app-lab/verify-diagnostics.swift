@@ -121,6 +121,38 @@ private func feedbackIsVisible(_ text: AXUIElement, expected: String) -> Bool {
     return CFEqual(hit, text) || strings(hit).contains(expected)
 }
 
+private func scrollToEnd(around item: AXUIElement) {
+    var node: AXUIElement? = item
+    while let current = node {
+        if attribute(current, kAXRoleAttribute) as? String == kAXScrollAreaRole,
+           let bar = attribute(current, kAXVerticalScrollBarAttribute), CFGetTypeID(bar) == AXUIElementGetTypeID() {
+            _ = AXUIElementSetAttributeValue(bar as! AXUIElement, kAXValueAttribute as CFString, 1.0 as CFNumber)
+            return
+        }
+        node = attribute(current, kAXParentAttribute).flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
+    }
+}
+
+/// Names the ancestors and the frame of a notice that the hit test did not find.
+private func placement(_ item: AXUIElement) -> String {
+    func frame(_ node: AXUIElement) -> String {
+        var origin = CGPoint.zero
+        var size = CGSize.zero
+        guard let position = attribute(node, kAXPositionAttribute), let bounds = attribute(node, kAXSizeAttribute),
+              CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(bounds) == AXValueGetTypeID(),
+              AXValueGetValue(position as! AXValue, .cgPoint, &origin),
+              AXValueGetValue(bounds as! AXValue, .cgSize, &size) else { return "-" }
+        return "\(Int(origin.x)),\(Int(origin.y)) \(Int(size.width))x\(Int(size.height))"
+    }
+    var result: [String] = []
+    var node: AXUIElement? = item
+    while let current = node, result.count < 16 {
+        result.append("\(attribute(current, kAXRoleAttribute) as? String ?? "?")(\(frame(current)))")
+        node = attribute(current, kAXParentAttribute).flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
+    }
+    return result.joined(separator: " < ")
+}
+
 private func verifyUplinkAction<T>(_ window: AXUIElement, _ action: String, feedback: String,
                                    submit: () throws -> Void, stored: () throws -> T) throws -> T {
     let feedbackID = "uplink.feedback"
@@ -141,7 +173,9 @@ private func verifyUplinkAction<T>(_ window: AXUIElement, _ action: String, feed
               let message = find(notice, matching: { strings($0).contains(feedback) }) else {
             throw Failure("unexpected notice: " + strings(notice).joined(separator: " "))
         }
-        _ = try wait("visible " + feedback) { feedbackIsVisible(message, expected: feedback) ? message : nil }
+        do {
+            _ = try wait("visible " + feedback) { feedbackIsVisible(message, expected: feedback) ? message : nil }
+        } catch { throw Failure(error.localizedDescription + "; " + placement(message)) }
     } catch { feedbackError = error.localizedDescription }
     let result: T
     do { result = try stored() } catch {
@@ -249,7 +283,7 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
         find(window) { attribute($0, kAXIdentifierAttribute) as? String == id } != nil
     }
     func isNewDashboard(_ window: AXUIElement) -> Bool {
-        !CFEqual(window, first) && contains(window, "dashboard.create")
+        !CFEqual(window, first) && contains(window, "dashboard.vms")
     }
     func focusedWorkspace(_ step: String, matching: (AXUIElement) -> Bool) async throws -> AXUIElement {
         let deadline = ContinuousClock.now.advanced(by: .seconds(8))
@@ -366,11 +400,11 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
 
         let (second, language) = try await openSettingsInSecondWindow(app, root: root, first: first)
         try activate(named(language, "Deutsch"))
-        _ = try named(first, "Virtuelle Maschinen")
+        _ = try named(first, "Alle VMs")
         let menu = try wait("menu bar") { attribute(root, kAXMenuBarAttribute).map { $0 as! AXUIElement } }
         _ = try named(menu, "Projektordner öffnen …")
         try activate(named(language, "English"))
-        _ = try named(first, "Virtual machines")
+        _ = try named(first, "All VMs")
         _ = try named(second, "Host OIDC defaults")
         _ = try named(menu, "Open Project Folder…")
         _ = try named(menu, "Diagnostics")
@@ -391,7 +425,10 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
             try type(second, "Issuer (HTTPS)", "https://host.fixture.invalid", pid: app.processIdentifier)
             try type(second, "Client ID", "fixture-host-client", pid: app.processIdentifier)
             try type(second, "New client secret", "fixture-only-host-secret", pid: app.processIdentifier)
-            try activate(control(second, "Save"))
+            let save = try control(second, "Save")
+            // The host section starts below the fold, where a user scrolls to reach the button.
+            scrollToEnd(around: save)
+            try activate(save)
         } stored: {
             let data = try Data(contentsOf: hostConfig)
             let yaml = String(decoding: data, as: UTF8.self)
@@ -409,14 +446,15 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
         try expectField(second, "Client ID", "fixture-host-client")
         _ = try named(second, "Secret configured. Leave empty to keep it.")
         try activate(node(second, id: "nav.doctor"))
-        try activate(node(second, id: "doctor.bind"))
+        // Doctor repairs are title bar buttons, one per failing check.
+        try activate(toolbarControl(second, "doctor.bind"))
         _ = try named(second, "Administrator dialog cancelled.")
-        try activate(control(second, "Install bind helper"))
+        try activate(toolbarControl(second, "Install bind helper"))
         try text(second, "fixture bind ready")
-        try activate(control(second, "Initialize CA"))
-        try activate(control(second, "Trust CA"))
+        try activate(toolbarControl(second, "Initialize CA"))
+        try activate(toolbarControl(second, "Trust CA"))
         try text(second, "fixture CA trusted")
-        try activate(control(second, "Restart vz-edge"))
+        try activate(toolbarControl(second, "Restart vz-edge"))
         try text(second, "fixture edge ready")
         _ = try named(second, "doctor · ok=3 warnings=0 failures=0")
         print("Doctor: bind cancellation + success, CA initialize/trust, edge restart, all three refreshed checks OK.")
@@ -495,7 +533,7 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
         _ = try named(second, "Run query")
         try activate(run)
         try text(second, "fixture-postgres-row")
-        _ = try node(second, id: "diagnostics.copy")
+        _ = try toolbarControl(second, "diagnostics.copy")
         try activate(run)
         _ = try node(second, id: "diagnostics.notice")
         try picker(second, label: "Type", option: "mysql")
@@ -513,21 +551,22 @@ private func checkRequests(_ requests: [WireRequest], projectSecret: String) thr
         try activate(control(second, "Read value"))
         try text(second, "fixture-stored-value")
         try activate(node(second, id: "nav.errors"))
+        // Each entry is a group in errors.list; it copies itself from its ellipsis menu.
         let postgresRow = try wait("Postgres error entry") {
-            find(second) { row in
-                attribute(row, kAXRoleAttribute) as? String == "AXRow" && find(row) { label($0, "postgresQuery") } != nil
+            find(second) { attribute($0, kAXIdentifierAttribute) as? String == "errors.list" }.flatMap { list in
+                (attribute(list, kAXChildrenAttribute) as? [AXUIElement])?.first { row in find(row) { label($0, "postgresQuery") } != nil }
             }
         }
-        let single = try verifyCopy(node(postgresRow, id: "diagnostics.copy"))
+        let single = try verifyCopy(menuItem(["errors.entry.copy", "Copy diagnostics"], opening: rowMenu(of: postgresRow), in: root))
         guard single.contains("postgresQuery"), single.contains("HTTP 400"), !single.contains("private-sentinel"),
               !single.contains("adminCancelled") else { throw Failure("Unexpected single clipboard entry") }
-        let report = try verifyCopy(node(second, id: "diagnostics.copy"))
+        let report = try verifyCopy(toolbarControl(second, "diagnostics.copy"))
         guard !report.contains("private-sentinel"), report.components(separatedBy: "postgresQuery").count == 2,
               report.contains("HTTP 400"), report.contains("adminCancelled") else { throw Failure("Unexpected exported diagnosis") }
-        try activate(control(second, "Clear"))
+        try activate(toolbarControl(second, "errors.clear"))
         try answer(second, "Cancel")
         _ = try named(second, "postgresQuery")
-        try activate(control(second, "Clear"))
+        try activate(toolbarControl(second, "errors.clear"))
         try answer(second, "Clear")
         _ = try named(second, "No errors")
         try checkRequests(fixture.requests, projectSecret: projectSecret)

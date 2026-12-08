@@ -52,23 +52,22 @@ Für einen Installations-Test ohne launchd-Aktivierung:
 make install ACTIVATE=0
 ```
 
-Ingress/OIDC-Vendor und UI:
+Ingress/OIDC-Vendor:
 
 ```bash
 make vendor          # Caddy + Dex + qemu-img nach daemon/Vendor/
 make install-vendor  # → Application Support/vzctl/{bin,libexec}/
 make validate        # examples/edge-dmz Schema
-make ui-install && make ui-dev
 ```
 
-Auf macOS 26 kannst du die SwiftUI-Beta neben der Tauri-App ausprobieren. Beide
-greifen standardmäßig auf denselben Supervisor zu. Die Beta hat eine eigene
+Die SwiftUI-Beta läuft neben der installierten App. Beide greifen
+standardmäßig auf denselben Supervisor zu. Die Beta hat eine eigene
 Bundle-ID für ihre Einstellungen. Die Anleitung beschreibt auch den Start mit
 einem separaten Test-Supervisor. [SwiftUI-Beta bauen und starten](apps/vzctl-macos/README.md#bauen-und-starten)
 
 ## Tests
 
-`make ci` prüft Formatierung, Tests, Builds, Schema und UI-Verträge. Die
+`make ci` prüft Formatierung, Tests, Builds und Schema. Die
 Zertifikatstests benötigen OpenSSL 3 oder neuer für die strikte Prüfung der
 vollständigen Zertifikatskette. Auf macOS:
 
@@ -87,7 +86,7 @@ fehlendem OpenSSL nicht übersprungen.
 | `crates/vzctl` | Rust CLI (`doctor`, stacks, certs, oidc, …) |
 | `daemon/` | Swift `vz-net`, `vz-edge`, `vz-supervisor` und `vz-helper` (ADR 0002) |
 | `daemon/Vendor/` | Gepinnte Caddy/Dex/qemu-img-Binaries (`make vendor`) |
-| `apps/vzctl-ui/` | Tauri 2 UI mit Supervisor-REST über lokale Unix-Sockets |
+| `apps/vzctl-ui/` | Frühere Tauri-UI; nicht mehr gebaut, nur Referenz für Protokolle |
 | `apps/vzctl-macos/` | Native SwiftUI-App für macOS 26 und neuer, Standard für `make package` |
 | `guest-agent/` | vsock Guest-Agent |
 | `docs/adr/` | Accepted ADRs (macOS 26, process ownership, apply) |
@@ -112,6 +111,9 @@ Aktueller Release: [Latest Release](https://github.com/frankhildebrandt/vzctl/re
 | [`vzctl doctor`](docs/doctor.md) | Checks, Konfiguration und Exitcodes |
 | [CLI Contract v1](docs/specs/cli-contract-v1.md) | JSON, stdout/stderr und Exitcodes |
 | [hypernetwork/v1](docs/specs/hypernetwork-v1.md) | Config-Schema, Validierung und JSON-Pfade |
+| [Image Pull](docs/images/pull-contract-v1.md) | Katalog, `clone_safe`, Upstream-Images ohne Bake |
+| [Image Bake](docs/images/bake-contract-v1.md) / [Seal](docs/images/seal-contract-v1.md) | Fallback für nicht clone-safe und eigene Images |
+| [Guest-Agent v1](docs/specs/guest-agent-v1.md) | Wire-Protokoll, Rollout und Agent-Install beim ersten Boot |
 | [Event Stream v1](docs/specs/events-v1.md) | NDJSON-Envelope, Typen und Filter |
 | [Router und Policies](docs/routes.md) | nftables Forward-Policies, Plan und Status |
 | [Dienst-Controller und K3s](docs/specs/service-controllers-v1.md) | Deklarative Dienste, Kubernetes-Manifestreferenzen, Bindings und Agent-Verträge |

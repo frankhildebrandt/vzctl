@@ -46,6 +46,10 @@ enum ServiceId {
     Net,
     Edge,
     Supervisor,
+    Mcp,
+    /// net, edge and supervisor (everything except the MCP agent).
+    Core,
+    /// core plus the MCP agent when it is installed.
     All,
 }
 
@@ -56,9 +60,13 @@ impl ServiceId {
             "net" => Ok(Self::Net),
             "edge" => Ok(Self::Edge),
             "supervisor" => Ok(Self::Supervisor),
+            "mcp" => Ok(Self::Mcp),
+            "core" => Ok(Self::Core),
             other => Err(Failure::new(
                 EXIT_INVALID_INPUT,
-                format!("unknown service: {other} (expected all, net, edge, or supervisor)"),
+                format!(
+                    "unknown service: {other} (expected all, core, net, edge, supervisor, or mcp)"
+                ),
             )),
         }
     }
@@ -68,6 +76,8 @@ impl ServiceId {
             Self::Net => "net",
             Self::Edge => "edge",
             Self::Supervisor => "supervisor",
+            Self::Mcp => "mcp",
+            Self::Core => "core",
             Self::All => "all",
         }
     }
@@ -110,7 +120,18 @@ const SERVICE_SUPERVISOR: ServiceSpec = ServiceSpec {
     stop_wait_tenths: AGENT_GONE_TIMEOUT_TENTHS,
 };
 
-const ALL_SERVICES: [ServiceSpec; 3] = [SERVICE_NET, SERVICE_EDGE, SERVICE_SUPERVISOR];
+/// MCP HTTP agent (`vzctl-mcp http`). Optional: older installs have no plist.
+const SERVICE_MCP: ServiceSpec = ServiceSpec {
+    id: ServiceId::Mcp,
+    label: "com.vzctl.mcp",
+    plist_name: "com.vzctl.mcp.plist",
+    socket_name: None,
+    kickstart_kill: true,
+    stop_wait_tenths: AGENT_GONE_TIMEOUT_TENTHS,
+};
+
+const CORE_SERVICES: [ServiceSpec; 3] = [SERVICE_NET, SERVICE_EDGE, SERVICE_SUPERVISOR];
+const ALL_SERVICES: [ServiceSpec; 4] = [SERVICE_NET, SERVICE_EDGE, SERVICE_SUPERVISOR, SERVICE_MCP];
 
 #[derive(Debug, Clone)]
 struct ServiceStatus {
@@ -170,9 +191,9 @@ fn print_usage() {
     eprintln!(
         "\
 usage: vzctl services status [--format human|json]
-       vzctl services start  [all|net|edge|supervisor] [--format human|json]
-       vzctl services stop   [all|net|edge|supervisor] [--format human|json]
-       vzctl services restart [all|net|edge|supervisor] [--format human|json]"
+       vzctl services start  [all|core|net|edge|supervisor|mcp] [--format human|json]
+       vzctl services stop   [all|core|net|edge|supervisor|mcp] [--format human|json]
+       vzctl services restart [all|core|net|edge|supervisor|mcp] [--format human|json]"
     );
 }
 
@@ -342,31 +363,40 @@ fn ensure_plists_for(target: ServiceId) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Services addressed by `target` in start order. `all` includes the MCP
+/// agent only when its plist is installed, so older installs keep working.
 fn specs_for_target(target: ServiceId) -> Vec<ServiceSpec> {
     match target {
-        ServiceId::All => ALL_SERVICES.to_vec(),
+        ServiceId::All => {
+            let mut specs = CORE_SERVICES.to_vec();
+            if plist_path(SERVICE_MCP).is_file() {
+                specs.push(SERVICE_MCP);
+            }
+            specs
+        }
+        ServiceId::Core => CORE_SERVICES.to_vec(),
         ServiceId::Net => vec![SERVICE_NET],
         ServiceId::Edge => vec![SERVICE_EDGE],
         ServiceId::Supervisor => vec![SERVICE_SUPERVISOR],
+        ServiceId::Mcp => vec![SERVICE_MCP],
     }
 }
 
+/// Reverse dependency order: mcp → supervisor → edge → net.
 fn stop_order(target: ServiceId) -> Vec<ServiceSpec> {
-    match target {
-        ServiceId::All => vec![SERVICE_SUPERVISOR, SERVICE_EDGE, SERVICE_NET],
-        ServiceId::Net => vec![SERVICE_NET],
-        ServiceId::Edge => vec![SERVICE_EDGE],
-        ServiceId::Supervisor => vec![SERVICE_SUPERVISOR],
-    }
+    let mut specs = specs_for_target(target);
+    specs.reverse();
+    specs
 }
 
 fn start_order(target: ServiceId) -> Vec<ServiceSpec> {
-    match target {
-        ServiceId::All => ALL_SERVICES.to_vec(),
-        ServiceId::Net => vec![SERVICE_NET],
-        ServiceId::Edge => vec![SERVICE_EDGE],
-        ServiceId::Supervisor => vec![SERVICE_SUPERVISOR],
-    }
+    specs_for_target(target)
+}
+
+/// Installed/loaded state of the MCP agent for `vzctl mcp status`.
+pub(crate) fn mcp_agent_state() -> (bool, bool) {
+    let installed = plist_path(SERVICE_MCP).is_file();
+    (installed, installed && agent_loaded(SERVICE_MCP.label))
 }
 
 fn agent_loaded(label: &str) -> bool {
@@ -655,7 +685,7 @@ fn stop_one(spec: ServiceSpec) -> Result<ServiceChange, Failure> {
 
 fn stop_target(target: ServiceId) -> Result<Vec<ServiceChange>, Failure> {
     ensure_plists_for(target)?;
-    if matches!(target, ServiceId::All | ServiceId::Net) {
+    if matches!(target, ServiceId::All | ServiceId::Core | ServiceId::Net) {
         stop_vm_helpers()?;
     }
     let mut changes = Vec::new();
@@ -780,9 +810,9 @@ fn restart_target_services(
     mut restart_service: impl FnMut(ServiceSpec) -> Result<Vec<ServiceChange>, Failure>,
 ) -> Result<Vec<ServiceChange>, Failure> {
     match target {
-        ServiceId::All => {
-            let mut changes = stop_target(ServiceId::All)?;
-            for change in start_target(ServiceId::All)? {
+        ServiceId::All | ServiceId::Core => {
+            let mut changes = stop_target(target)?;
+            for change in start_target(target)? {
                 changes.push(ServiceChange {
                     spec: change.spec,
                     action: Action::Restart,
@@ -809,6 +839,7 @@ fn restart_target_services(
         // The CP reconciles the existing edge on startup. Its independent
         // DNS/Caddy/port owners must survive a supervisor-only restart.
         ServiceId::Supervisor => restart_service(SERVICE_SUPERVISOR),
+        ServiceId::Mcp => restart_service(SERVICE_MCP),
     }
 }
 
@@ -957,17 +988,34 @@ mod tests {
     }
 
     #[test]
-    fn stop_order_all_stops_supervisor_before_net() {
-        let order = stop_order(ServiceId::All);
+    fn stop_order_core_stops_supervisor_before_net() {
+        let order = stop_order(ServiceId::Core);
         assert_eq!(order[0].id, ServiceId::Supervisor);
         assert_eq!(order[2].id, ServiceId::Net);
     }
 
     #[test]
-    fn start_order_all_starts_net_before_supervisor() {
-        let order = start_order(ServiceId::All);
+    fn start_order_core_starts_net_before_supervisor() {
+        let order = start_order(ServiceId::Core);
         assert_eq!(order[0].id, ServiceId::Net);
         assert_eq!(order[2].id, ServiceId::Supervisor);
+        assert_eq!(order.len(), 3);
+    }
+
+    #[test]
+    fn core_never_includes_mcp_and_mcp_is_addressable() {
+        assert!(specs_for_target(ServiceId::Core)
+            .iter()
+            .all(|spec| spec.id != ServiceId::Mcp));
+        assert_eq!(ServiceId::parse(Some("mcp")).unwrap(), ServiceId::Mcp);
+        assert_eq!(ServiceId::parse(Some("core")).unwrap(), ServiceId::Core);
+        let ids = |target| -> Vec<ServiceId> {
+            specs_for_target(target)
+                .iter()
+                .map(|spec| spec.id)
+                .collect()
+        };
+        assert_eq!(ids(ServiceId::All)[..3], ids(ServiceId::Core)[..]);
     }
 
     #[test]

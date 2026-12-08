@@ -20,7 +20,6 @@ struct ProjectOperationsView: View {
                 projectTitle
                 stackState
                 nextStep
-                actionBar
                 if interrupted { recovery }
                 if let operation = model.operation {
                     ProjectJobView(operation: operation.label(l), model: model)
@@ -37,6 +36,7 @@ struct ProjectOperationsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(palette.canvas)
+        .toolbar { StackToolbar(l: l, model: model, read: read(details:), run: confirm) }
         .task(id: refreshID) {
             await model.watchStatus()
         }
@@ -66,22 +66,8 @@ struct ProjectOperationsView: View {
     }
 
     private var projectTitle: some View {
-        HStack(alignment: .center, spacing: 13) {
-            Image(systemName: "square.3.layers.3d")
-                .font(.system(size: 35, weight: .medium))
-                .foregroundStyle(palette.accent)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: model.project.name)
-                    .font(.largeTitle.bold()).foregroundStyle(palette.ink)
-                    .accessibilityAddTraits(.isHeader)
-                Label {
-                    Text(verbatim: model.project.path)
-                        .lineLimit(2).truncationMode(.middle).textSelection(.enabled)
-                } icon: { Image(systemName: "folder") }
-                .font(.callout).foregroundStyle(palette.muted)
-            }
-        }
+        PageHeading(title: model.project.name, symbol: WorkspaceSymbol.project, detail: model.project.path,
+                    monospacedDetail: true, prominent: true)
     }
 
     @ViewBuilder private var stackState: some View {
@@ -174,40 +160,6 @@ struct ProjectOperationsView: View {
     private var nextStep: some View {
         NextStepCard(step: step,
                      allows: model.allows, run: confirm, readPlan: { read(details: false) }, navigate: navigate)
-    }
-
-    private var actionBar: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                readButtons
-                Divider().frame(height: 25)
-                lifecycleButtons
-                Spacer(minLength: 4)
-                actionButton(.purge)
-            }
-            VStack(alignment: .leading, spacing: 9) {
-                HStack { readButtons; Spacer(minLength: 6); actionButton(.purge) }
-                lifecycleButtons
-            }
-            VStack(alignment: .leading, spacing: 9) { readButtons; lifecycleButtons; actionButton(.purge) }
-        }
-        .controlSize(.large)
-    }
-
-    private var readButtons: some View {
-        HStack(spacing: 6) {
-            Button("Plan", systemImage: "list.bullet.rectangle") { read(details: false) }
-                .help(l("Zeigt die geplanten Änderungen, ohne etwas zu verändern (⇧⌘P)", "Shows planned changes without applying them (⇧⌘P)"))
-                .accessibilityIdentifier("stack.plan")
-            Button("Diff", systemImage: "arrow.left.arrow.right") { read(details: true) }
-                .help(l("Plan mit Gründen für jede Änderung (⇧⌘D)", "Plan including the reason for each change (⇧⌘D)"))
-                .accessibilityIdentifier("stack.diff")
-        }
-        .buttonStyle(.bordered)
-    }
-
-    private var lifecycleButtons: some View {
-        HStack(spacing: 6) { actionButton(.up); actionButton(.apply); actionButton(.down) }
     }
 
     private func planPanel(_ plan: StackPlan, reading: PlanRead) -> some View {
@@ -309,7 +261,7 @@ struct ProjectOperationsView: View {
                         Text([journal.mode, journal.status, journal.step].compactMap { $0 }.joined(separator: " · "))
                         if let reason = journal.error { warning(reason) }
                         HStack { actionButton(.resume); actionButton(.abort) }
-                    } else { Text(l("Kein offener Vorgang", "No pending operation")).foregroundStyle(.secondary) }
+                    } else { Text(l("Kein offener Vorgang", "No pending operation")).foregroundStyle(palette.muted) }
                 } else { warning(l("Journal und Lease konnten nicht ermittelt werden.", "Could not determine journal and lease status.")) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -317,18 +269,12 @@ struct ProjectOperationsView: View {
         }
     }
 
-    @ViewBuilder private func actionButton(_ action: StackOperation) -> some View {
-        let button = Button(action.label(l), systemImage: action.symbol) { confirm(action) }
-        .disabled(!model.allows(action))
-        .help(action.explanation(l) + (action.shortcutHint.map { " (\($0))" } ?? ""))
-        .accessibilityIdentifier("stack." + action.rawValue)
-        switch action {
-        case .apply where !step.offersAction: button.buttonStyle(.borderedProminent).tint(palette.accent)
-        case .purge:
-            button.buttonStyle(.borderless).font(.callout)
-                .foregroundStyle(model.allows(action) ? palette.danger : palette.muted.opacity(0.5))
-        default: button.buttonStyle(.bordered)
-        }
+    /// Journal recovery buttons; the stack lifecycle lives in the title bar.
+    private func actionButton(_ action: StackOperation) -> some View {
+        Button(action.label(l), systemImage: action.symbol) { confirm(action) }
+            .disabled(!model.allows(action))
+            .help(action.explanation(l))
+            .accessibilityIdentifier("stack." + action.rawValue)
     }
 
     private func confirm(_ action: StackOperation) {
@@ -382,6 +328,7 @@ extension StackOperation {
         case .purge: "trash"
         case .resume: "play.circle"
         case .abort: "xmark.circle"
+        case .sourcesUpdate: "arrow.down.circle"
         }
     }
 
@@ -393,6 +340,7 @@ extension StackOperation {
         case .purge: l("Stack entfernen …", "Remove stack…")
         case .resume: l("Journal fortsetzen", "Resume journal")
         case .abort: l("Journal abbrechen", "Abort journal")
+        case .sourcesUpdate: l("Git-Update", "Git update")
         }
     }
 
@@ -403,7 +351,7 @@ extension StackOperation {
         case .apply: l("Anwenden (Apply) …", "Apply…")
         case .down: l("Stoppen (Down) …", "Stop (Down)…")
         case .purge: label(l)
-        case .resume, .abort: label(l) + l(" …", "…")
+        case .resume, .abort, .sourcesUpdate: label(l) + l(" …", "…")
         }
     }
 
@@ -424,6 +372,7 @@ extension StackOperation {
         case .purge: l("down --purge beendet die VMs sofort und löscht die verwalteten Ressourcen. VM-Daten gehen dabei verloren.", "down --purge immediately stops the VMs and deletes managed resources, including VM data.")
         case .resume: l("Den unterbrochenen Vorgang mit dem gespeicherten Modus und seinen ursprünglichen Optionen fortsetzen.", "Resume the interrupted operation using its saved mode and original options.")
         case .abort: l("Das offene Journal verwerfen. Bereits ausgeführte Änderungen bleiben bestehen.", "Discard the open journal. Changes already applied will be kept.")
+        case .sourcesUpdate: l("Neue Commits der Git-Sources per Fast-Forward holen und den Stack anwenden.", "Fast-forward the Git sources to their new commits and apply the stack.")
         }
     }
 }

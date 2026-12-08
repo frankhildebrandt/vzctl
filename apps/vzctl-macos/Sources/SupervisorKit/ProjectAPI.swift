@@ -100,7 +100,11 @@ public struct GuestLogSource: Hashable, Identifiable, Sendable {
 }
 
 public struct GuestLogLine: Decodable, Equatable, Identifiable, Sendable {
-    public enum ID: Hashable, Sendable { case indexed(session: Int?, index: Int), unindexed(UUID) }
+    /// Journald entries carry a stable cursor. Publisher indexes are ordered
+    /// per session. Anything else is unique per received event.
+    public enum ID: Hashable, Sendable {
+        case cursor(String), indexed(session: Int?, index: Int), unindexed(UUID)
+    }
     public let id: ID
     public let text: String
     public let index: Int?
@@ -119,7 +123,11 @@ public struct GuestLogLine: Decodable, Equatable, Identifiable, Sendable {
         self.level = level
         self.ts = ts
         self.fields = fields
-        id = index.map { .indexed(session: session, index: $0) } ?? .unindexed(UUID())
+        if let cursor = fields["__CURSOR"], !cursor.isEmpty {
+            id = .cursor(cursor)
+        } else {
+            id = index.map { .indexed(session: session, index: $0) } ?? .unindexed(UUID())
+        }
     }
 
     private enum CodingKeys: CodingKey { case text, index, session, source, level, ts, fields }
@@ -141,20 +149,21 @@ public protocol ProjectAPI: Sendable {
     func listVMs(project: SupervisorProject?) async throws -> [ProjectVM]
     func inspectVM(_ id: String) async throws -> VMInspection
     func logSources(vmID: String) async throws -> [GuestLogSource]
-    func logSnapshot(vmID: String, source: String) async throws -> [GuestLogLine]
     func olderLogLines(vmID: String, source: String, before: Int) async throws -> [GuestLogLine]
+    /// Each (re)connect calls `onOpen`, then the stream replays its buffered
+    /// tail as ordinary lines before live lines follow.
     func subscribeLogs(vmID: String, source: String,
                        onDisconnect: @Sendable (any Error) async -> Void,
-                       onSnapshot: @Sendable ([GuestLogLine]) async throws -> Void,
+                       onOpen: @Sendable () async throws -> Void,
                        onLine: @Sendable (GuestLogLine) async throws -> Void) async throws
 }
 
 extension ProjectAPI {
     public func subscribeLogs(vmID: String, source: String,
-                              onSnapshot: @Sendable ([GuestLogLine]) async throws -> Void,
+                              onOpen: @Sendable () async throws -> Void,
                               onLine: @Sendable (GuestLogLine) async throws -> Void) async throws {
         try await subscribeLogs(vmID: vmID, source: source, onDisconnect: { _ in },
-                                onSnapshot: onSnapshot, onLine: onLine)
+                                onOpen: onOpen, onLine: onLine)
     }
 }
 
@@ -278,11 +287,6 @@ extension SupervisorClient: ProjectAPI {
             .map { GuestLogSource(name: $0) }
     }
 
-    public func logSnapshot(vmID: String, source: String) async throws -> [GuestLogLine] {
-        let path = Self.guestLogsPath(vmID: vmID, source: source) + "?tail=400"
-        return Array(try await logLines(path: path).suffix(400))
-    }
-
     public func olderLogLines(vmID: String, source: String, before: Int) async throws -> [GuestLogLine] {
         let path = Self.guestLogsPath(vmID: vmID, source: source) + "?before=\(before)&limit=100"
         return try await logLines(path: path)
@@ -303,12 +307,12 @@ extension SupervisorClient: ProjectAPI {
 
     public func subscribeLogs(vmID: String, source: String,
                               onDisconnect: @Sendable (any Error) async -> Void,
-                              onSnapshot: @Sendable ([GuestLogLine]) async throws -> Void,
+                              onOpen: @Sendable () async throws -> Void,
                               onLine: @Sendable (GuestLogLine) async throws -> Void) async throws {
+        // The stream replays its own tail. A separate JSON snapshot is capped
+        // by the guest proxy and ignores `tail` on some publishers.
         try await subscribe(path: Self.guestLogsPath(vmID: vmID, source: source) + "/sse?tail=400",
-                            onDisconnect: onDisconnect) {
-            try await onSnapshot(logSnapshot(vmID: vmID, source: source))
-        } onEvent: { event in
+                            onDisconnect: onDisconnect, onSnapshot: onOpen) { event in
             guard event.type == "line" || event.type == "message" else { return }
             guard let line = try? JSONDecoder().decode(GuestLogLine.self, from: Data(event.data.utf8)) else {
                 throw SupervisorProtocolError.invalidLogEvent

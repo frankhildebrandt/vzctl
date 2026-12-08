@@ -91,6 +91,9 @@ pub(super) struct CatalogEntry {
     pub(super) aliases: &'static [&'static str],
     pub(super) distribution: &'static str,
     pub(super) release: &'static str,
+    /// Upstream image boots per VM without `image seal` (no machine-id or SSH
+    /// host keys baked in) and runs cloud-init for the first-boot agent install.
+    pub(super) clone_safe: bool,
     pub(super) resolver: Resolver,
 }
 
@@ -100,6 +103,7 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
         aliases: &["ubuntu-latest"],
         distribution: "Ubuntu",
         release: "26.04 LTS",
+        clone_safe: true,
         resolver: Resolver::Static {
             url: "https://cloud-images.ubuntu.com/releases/26.04/release/ubuntu-26.04-server-cloudimg-arm64.img",
             filename: "ubuntu-26.04-server-cloudimg-arm64.img",
@@ -115,6 +119,7 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
         aliases: &["ubuntu-26.04"],
         distribution: "Ubuntu",
         release: "26.04 LTS",
+        clone_safe: true,
         resolver: Resolver::Static {
             url: "https://cloud-images.ubuntu.com/releases/26.04/release/ubuntu-26.04-server-cloudimg-arm64.img",
             filename: "ubuntu-26.04-server-cloudimg-arm64.img",
@@ -130,6 +135,7 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
         aliases: &["ubuntu-24.04"],
         distribution: "Ubuntu",
         release: "24.04 LTS",
+        clone_safe: true,
         resolver: Resolver::Static {
             url: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-arm64.img",
             filename: "ubuntu-24.04-server-cloudimg-arm64.img",
@@ -145,6 +151,7 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
         aliases: &["ubuntu-22.04"],
         distribution: "Ubuntu",
         release: "22.04 LTS",
+        clone_safe: true,
         resolver: Resolver::Static {
             url: "https://cloud-images.ubuntu.com/releases/22.04/release/ubuntu-22.04-server-cloudimg-arm64.img",
             filename: "ubuntu-22.04-server-cloudimg-arm64.img",
@@ -160,6 +167,7 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
         aliases: &["ubuntu-20.04"],
         distribution: "Ubuntu",
         release: "20.04 LTS",
+        clone_safe: true,
         resolver: Resolver::Static {
             url: "https://cloud-images.ubuntu.com/releases/20.04/release/ubuntu-20.04-server-cloudimg-arm64.img",
             filename: "ubuntu-20.04-server-cloudimg-arm64.img",
@@ -175,6 +183,7 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
         aliases: &["debian-latest"],
         distribution: "Debian",
         release: "13 (stable/Trixie)",
+        clone_safe: true,
         resolver: Resolver::Static {
             url: "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-arm64.qcow2",
             filename: "debian-13-generic-arm64.qcow2",
@@ -190,6 +199,7 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
         aliases: &["debian-13"],
         distribution: "Debian",
         release: "13 (Trixie)",
+        clone_safe: true,
         resolver: Resolver::Static {
             url: "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-arm64.qcow2",
             filename: "debian-13-generic-arm64.qcow2",
@@ -205,6 +215,7 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
         aliases: &["debian-12"],
         distribution: "Debian",
         release: "12 (Bookworm)",
+        clone_safe: true,
         resolver: Resolver::Static {
             url: "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-generic-arm64.qcow2",
             filename: "debian-12-generic-arm64.qcow2",
@@ -220,6 +231,7 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
         aliases: &["debian-11"],
         distribution: "Debian",
         release: "11 (Bullseye)",
+        clone_safe: true,
         resolver: Resolver::Static {
             url: "https://cloud.debian.org/images/cloud/bullseye/latest/debian-11-generic-arm64.qcow2",
             filename: "debian-11-generic-arm64.qcow2",
@@ -235,6 +247,7 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
         aliases: &["alpine-latest"],
         distribution: "Alpine Linux",
         release: "3.24.1",
+        clone_safe: true,
         resolver: Resolver::Static {
             url: "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/cloud/generic_alpine-3.24.1-aarch64-uefi-cloudinit-r0.qcow2",
             filename: "generic_alpine-3.24.1-aarch64-uefi-cloudinit-r0.qcow2",
@@ -250,6 +263,7 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
         aliases: &["arch-latest"],
         distribution: "Arch Linux ARM",
         release: "rolling (UTM ARM64 VM snapshot)",
+        clone_safe: false,
         resolver: Resolver::GithubTagged {
             repository: "utmapp/vm-downloads",
             tag: "archlinux-arm64",
@@ -263,6 +277,7 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
         aliases: &["fedora-latest"],
         distribution: "Fedora Cloud",
         release: "44-1.7",
+        clone_safe: true,
         resolver: Resolver::Static {
             url: "https://download.fedoraproject.org/pub/fedora/linux/releases/44/Cloud/aarch64/images/Fedora-Cloud-Base-Generic-44-1.7.aarch64.qcow2",
             filename: "Fedora-Cloud-Base-Generic-44-1.7.aarch64.qcow2",
@@ -278,6 +293,7 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
         aliases: &["rocky-latest"],
         distribution: "Rocky Linux",
         release: "10.2",
+        clone_safe: true,
         resolver: Resolver::Static {
             url: "https://download.rockylinux.org/pub/rocky/10/images/aarch64/Rocky-10-GenericCloud-Base.latest.aarch64.qcow2",
             filename: "Rocky-10-GenericCloud-Base.latest.aarch64.qcow2",
@@ -293,6 +309,7 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
         aliases: &["alma-latest"],
         distribution: "AlmaLinux",
         release: "10 stable",
+        clone_safe: true,
         resolver: Resolver::Static {
             url: "https://repo.almalinux.org/almalinux/10/cloud/aarch64/images/AlmaLinux-10-GenericCloud-latest.aarch64.qcow2",
             filename: "AlmaLinux-10-GenericCloud-latest.aarch64.qcow2",
@@ -308,6 +325,7 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
         aliases: &["opensuse-latest"],
         distribution: "openSUSE Leap",
         release: "16.0",
+        clone_safe: true,
         resolver: Resolver::Static {
             url: "https://download.opensuse.org/distribution/openSUSE-current/appliances/Leap-16.0-Minimal-VM.aarch64-Cloud.qcow2",
             filename: "Leap-16.0-Minimal-VM.aarch64-Cloud.qcow2",
@@ -323,6 +341,7 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
         aliases: &["fedora-coreos-latest", "coreos-latest"],
         distribution: "Fedora CoreOS",
         release: "stable stream",
+        clone_safe: false,
         resolver: Resolver::FedoraCoreOs,
     },
     CatalogEntry {
@@ -330,6 +349,7 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
         aliases: &["flatcar-latest"],
         distribution: "Flatcar Container Linux",
         release: "stable channel",
+        clone_safe: false,
         resolver: Resolver::Flatcar,
     },
     CatalogEntry {
@@ -337,6 +357,7 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
         aliases: &["photon-latest"],
         distribution: "VMware Photon OS",
         release: "5.0 GA",
+        clone_safe: false,
         resolver: Resolver::Static {
             url: "https://packages.vmware.com/photon/5.0/GA/ova/photon-uefi-hw14-5.0-dde71ec57.aarch64.ova",
             filename: "photon-uefi-hw14-5.0-dde71ec57.aarch64.ova",
@@ -352,6 +373,7 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
         aliases: &["opensuse-microos-latest"],
         distribution: "openSUSE MicroOS",
         release: "Tumbleweed current",
+        clone_safe: false,
         resolver: Resolver::Static {
             url: "https://download.opensuse.org/ports/aarch64/tumbleweed/appliances/openSUSE-MicroOS.aarch64-ContainerHost-OpenStack-Cloud.qcow2",
             filename: "openSUSE-MicroOS.aarch64-ContainerHost-OpenStack-Cloud.qcow2",
@@ -367,6 +389,7 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
         aliases: &["talos-latest"],
         distribution: "Talos Linux",
         release: "latest stable",
+        clone_safe: false,
         resolver: Resolver::GithubLatest {
             repository: "siderolabs/talos",
             asset: "metal-arm64.raw.zst",

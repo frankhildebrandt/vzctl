@@ -1,4 +1,3 @@
-import NativeToolsKit
 import Observation
 import SupervisorKit
 import SwiftUI
@@ -8,7 +7,10 @@ struct NetworkResourcesView: View {
     let project: SupervisorProject?
     let client: SupervisorClient
     var navigate: ((WorkspacePage) -> Void)?
-    var body: some View { NetworkPage(project: project, client: client, navigate: navigate).id(project) }
+    var openTopology: ((SupervisorProject) -> Void)?
+    var body: some View {
+        NetworkPage(project: project, client: client, navigate: navigate, openTopology: openTopology).id(project)
+    }
 }
 
 struct ContainerResourcesView: View {
@@ -26,18 +28,21 @@ struct ContainerResourcesView: View {
     }
 }
 
+/// Polls one resource read every five seconds and serialises actions on it.
+/// A newer read or action makes older read results stale.
 @MainActor @Observable
-private final class ResourceFeed<Value: Sendable> {
+final class ResourceFeed<Value: Sendable> {
     var value: Value?
     var readError: NativeMessage?
     var actionError: NativeMessage?
     var busy = false
     private var revision = 0
 
-    func poll(_ read: () async throws -> Value) async {
+    /// Reads, then `wait`s, until cancelled; `wait` defaults to five seconds.
+    func poll(_ read: () async throws -> Value, wait: () async -> Void = { try? await Task.sleep(for: .seconds(5)) }) async {
         while !Task.isCancelled {
             if !busy { await reload(read) }
-            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            await wait()
         }
     }
 
@@ -65,295 +70,15 @@ private final class ResourceFeed<Value: Sendable> {
     }
 }
 
-private struct ResourceMessage: View {
+/// Read or action error of a resource page.
+struct ResourceMessage: View {
     @Environment(\.language) private var l
+    @Environment(\.workspacePalette) private var palette
     let error: NativeMessage?
     var body: some View {
         if let error {
             Label(error.text(l), systemImage: "exclamationmark.triangle")
-                .foregroundStyle(.orange).textSelection(.enabled).padding(.horizontal)
+                .foregroundStyle(palette.warning).textSelection(.enabled).padding(.horizontal)
         }
-    }
-}
-
-private struct NetworkPage: View {
-    @Environment(\.language) private var l
-    let project: SupervisorProject?
-    let client: SupervisorClient
-    let navigate: ((WorkspacePage) -> Void)?
-    @State private var feed = ResourceFeed<NetworkResources>()
-    @State private var pending: NetworkResource?
-    @State private var confirming = false
-    private func read() async throws -> NetworkResources { try await client.networkResources(project: project) }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            PageHeader(title: project == nil ? l("Alle Netze", "All networks") : l("Netze", "Networks"), symbol: "network",
-                       detail: l("Neue Netze entstehen in der Topologie eines Projekts.", "New networks are added in a project's topology.")) {
-                if project != nil, let navigate {
-                    Button(l("Topologie öffnen", "Open topology"), systemImage: "point.3.connected.trianglepath.dotted") { navigate(.topology) }
-                }
-            }
-            if let value = feed.value {
-                if let name = value.defaultName {
-                    LabeledContent(l("Default-Netz", "Default network"), value: [name, value.defaultCIDR].compactMap { $0 }.joined(separator: " · "))
-                        .padding(.horizontal, 20).padding(.bottom, 8)
-                }
-                if value.networks.isEmpty {
-                    ContentUnavailableView(l("Keine Netze", "No networks"), systemImage: "network",
-                        description: Text(l("VMs ohne eigenes Netz nutzen das Default-Netz des Hosts.", "VMs without a network use the host's default network.")))
-                        .frame(maxHeight: .infinity)
-                } else {
-                    List(value.networks) { row in
-                        HStack(alignment: .center) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(row.id).font(.headline)
-                                Text([row.cidr, row.backend, row.state, row.isDefault ? l("Standard", "Default") : nil]
-                                    .compactMap { $0 }.joined(separator: " · ")).foregroundStyle(.secondary)
-                                if let count = row.attachments, count > 0 {
-                                    Text(l("Belegt · \(count) Anschlüsse", "In use · \(count) attachments") + (row.attachmentVMs.isEmpty ? "" : " · " + row.attachmentVMs.joined(separator: ", ")))
-                                } else if !row.canDelete {
-                                    Text(l("Zuordnung nicht eindeutig", "Ambiguous assignment")).foregroundStyle(.secondary)
-                                }
-                            }
-                            Spacer()
-                            Button(l("Löschen", "Delete"), role: .destructive) {
-                                pending = row
-                                confirming = true
-                            }
-                            .disabled(!row.canDelete || feed.busy || feed.readError != nil)
-                            .accessibilityIdentifier("resources.net.delete." + row.id)
-                        }
-                        .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier("resources.net." + row.id)
-                        .contextMenu {
-                            Button(l("Name kopieren", "Copy name")) { ProjectFolder.copy(row.id) }
-                            if let cidr = row.cidr { Button(l("CIDR kopieren", "Copy CIDR")) { ProjectFolder.copy(cidr) } }
-                        }
-                    }
-                    .scrollContentBackground(.hidden)
-                }
-            } else if feed.readError == nil { ProgressView(l("Netze laden …", "Loading networks…")).padding() }
-            ResourceMessage(error: feed.actionError ?? feed.readError)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .accessibilityIdentifier("resources.networks")
-        .task { await feed.poll(read) }
-        .alert(l("Netz löschen?", "Delete network?"), isPresented: $confirming, presenting: pending) { row in
-            Button(l("Abbrechen", "Cancel"), role: .cancel) { pending = nil }
-            Button(l("Löschen", "Delete"), role: .destructive) {
-                pending = nil
-                Task {
-                    await feed.perform({
-                        try await client.deleteNetwork(row)
-                    }, then: read)
-                }
-            }
-        } message: { Text($0.id) }
-    }
-}
-
-private struct ContainerPage: View {
-    @Environment(\.language) private var l
-    let project: SupervisorProject
-    let client: SupervisorClient
-    let terminals: TerminalDock
-    let navigate: ((WorkspacePage) -> Void)?
-    @State private var feed = ResourceFeed<ContainerResources>()
-    @State private var selectedID: String?
-    @State private var inspect = ""
-    @State private var inspectError: NativeMessage?
-    @State private var inspectRevision = 0
-    @State private var showRun = false
-    @State private var confirming = false
-    @State private var pending: (action: ContainerAction, container: ProjectContainer)?
-    private func read() async throws -> ContainerResources { try await client.containerResources(project: project) }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            PageHeader(title: l("Container", "Containers"), symbol: "shippingbox", detail: containerSummary) {
-                if selectedID == nil, case .running = feed.value?.host {
-                    Button(l("Container erstellen", "Create container"), systemImage: "plus") { showRun = true }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(feed.busy || feed.readError != nil)
-                        .accessibilityIdentifier("resources.container.run")
-                }
-            }
-            if let value = feed.value {
-                switch value.host {
-                case .missing:
-                    ContentUnavailableView {
-                        Label(l("Keine Docker-VM", "No Docker VM"), systemImage: "shippingbox")
-                    } description: {
-                        Text(l("Gib einer VM die Rolle „docker“. Danach laufen hier ihre Container.",
-                               "Give a VM the “docker” role. Its containers then appear here."))
-                    } actions: {
-                        if let navigate { Button(l("Topologie öffnen", "Open topology")) { navigate(.topology) } }
-                    }.frame(maxHeight: .infinity)
-                case .inactive(let state):
-                    if state == "stopped" {
-                        ContentUnavailableView {
-                            Label(l("Docker-VM ist gestoppt", "Docker VM is stopped"), systemImage: "pause.circle")
-                        } actions: {
-                            if let navigate { Button(l("Zum Betrieb", "Go to operations")) { navigate(.project(project.id)) } }
-                        }.frame(maxHeight: .infinity)
-                    } else {
-                        ContentUnavailableView(l("Docker-VM: \(state)", "Docker VM: \(state)"), systemImage: "desktopcomputer")
-                    }
-                case .running(let vmID): inventory(value, vmID: vmID)
-                }
-            } else if feed.readError == nil { ProgressView(l("Container laden …", "Loading containers…")).padding() }
-            ResourceMessage(error: feed.actionError ?? feed.readError)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .task { await feed.poll(read) }
-        .sheet(isPresented: $showRun) {
-            ContainerRunForm { input in
-                guard let value = feed.value, case .running = value.host else { return }
-                showRun = false
-                Task {
-                    await feed.perform({ selectedID = try await client.runContainer(input, projectName: value.projectName) }, then: read)
-                }
-            }
-        }
-        .alert(pending?.action == .restart ? l("Container neu starten?", "Restart container?") : l("Container stoppen?", "Stop container?"),
-               isPresented: $confirming, presenting: pending) { operation in
-            Button(l("Abbrechen", "Cancel"), role: .cancel) { pending = nil }
-            Button(operation.action == .restart ? l("Neu starten", "Restart") : l("Stoppen", "Stop"), role: .destructive) {
-                pending = nil
-                run(operation.action, on: operation.container)
-            }
-        } message: { Text($0.container.names ?? $0.container.id) }
-    }
-
-    @ViewBuilder private func inventory(_ value: ContainerResources, vmID: String) -> some View {
-        if let id = selectedID {
-            Button(l("Zur Containerliste", "Back to containers"), systemImage: "chevron.left") { selectedID = nil }
-                .buttonStyle(.borderless).accessibilityIdentifier("resources.container.back").padding(.horizontal, 20)
-            if let row = value.container(matching: id) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(row.names ?? row.id).font(.title2)
-                    HStack {
-                        actions(row)
-                        if let id = DockerContainerID(row.id) {
-                            let target = ContainerTerminalTarget(projectID: project.id, vmID: vmID, id: id)
-                            Button(l("Container-Shell öffnen", "Open container shell")) { terminals.openContainer(target) }
-                                .disabled(!row.running || feed.busy || feed.readError != nil)
-                                .accessibilityIdentifier("resources.container.shell")
-                                .preference(key: ContainerTerminalPreference.self,
-                                            value: terminals.selected(.container(target)).map {
-                                                .init(projectID: project.id, tabID: $0)
-                                            })
-                        }
-                    }
-                    if let inspectError { ResourceMessage(error: inspectError) }
-                    else if inspect.isEmpty { ProgressView(l("Details laden …", "Loading details…")) }
-                    else {
-                        ScrollView {
-                            Text(inspect).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                                .accessibilityIdentifier("resources.container.inspect")
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                }
-                .padding(.horizontal, 20).padding(.vertical, 8)
-                .task(id: "\(row.id)/\(inspectRevision)") {
-                    inspect = ""
-                    inspectError = nil
-                    do {
-                        let text = try await client.inspectContainer(projectName: value.projectName, id: row.id)
-                        if !Task.isCancelled { inspect = text }
-                    } catch { if !Task.isCancelled { inspectError = NativeMessage(error) } }
-                }
-            } else { ContentUnavailableView(l("Container fehlt", "Container missing"), systemImage: "shippingbox") }
-        } else {
-            if value.containers.isEmpty {
-                ContentUnavailableView(l("Keine Container", "No containers"), systemImage: "shippingbox").frame(maxHeight: .infinity)
-            } else {
-                List(value.containers) { row in
-                    HStack {
-                        Button { selectedID = row.id } label: {
-                            VStack(alignment: .leading) {
-                                Label(row.names ?? row.id, systemImage: row.running ? "circle.fill" : "circle").font(.headline)
-                                Text([row.image, row.status ?? row.state, row.ip, row.ports].compactMap { $0 }
-                                    .filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(.secondary)
-                            }.contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("resources.container." + row.id)
-                        Spacer()
-                        actions(row)
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private func actions(_ row: ProjectContainer) -> some View {
-        HStack {
-            if row.running {
-                Button(l("Stoppen …", "Stop…")) { confirm(.stop, row) }.accessibilityIdentifier("resources.container.stop." + row.id)
-                Button(l("Neu starten …", "Restart…")) { confirm(.restart, row) }.accessibilityIdentifier("resources.container.restart." + row.id)
-            } else {
-                Button(l("Starten", "Start")) { run(.start, on: row) }.accessibilityIdentifier("resources.container.start." + row.id)
-            }
-        }.disabled(feed.busy || feed.readError != nil)
-    }
-
-    private var containerSummary: String? {
-        guard let value = feed.value, case .running(let vm) = value.host else { return nil }
-        let running = value.containers.count(where: \.running)
-        return vm + " · " + l("\(running) von \(value.containers.count) laufen", "\(running) of \(value.containers.count) running")
-    }
-
-    private func confirm(_ action: ContainerAction, _ container: ProjectContainer) {
-        pending = (action, container)
-        confirming = true
-    }
-    private func run(_ action: ContainerAction, on row: ProjectContainer) {
-        guard let value = feed.value, case .running = value.host else { return }
-        Task {
-            await feed.perform({ try await client.updateContainer(action, projectName: value.projectName, id: row.id) }, then: read)
-            inspectRevision += 1
-        }
-    }
-}
-
-private struct ContainerRunForm: View {
-    @Environment(\.language) private var l
-    @Environment(\.dismiss) private var dismiss
-    @State private var image = ""
-    @State private var name = ""
-    @State private var env = ""
-    @State private var ports = ""
-    @State private var cmd = ""
-    let submit: (ContainerRunRequest) -> Void
-
-    var body: some View {
-        Form {
-            TextField("Image", text: $image, prompt: Text("alpine:latest"))
-                .accessibilityIdentifier("resources.run.image")
-            TextField("Name", text: $name)
-                .accessibilityIdentifier("resources.run.name")
-            TextField(l("Umgebung (KEY=VALUE je Zeile)", "Environment (KEY=VALUE per line)"), text: $env, axis: .vertical)
-                .accessibilityIdentifier("resources.run.env")
-            TextField(l("Ports (Host:Gast je Zeile)", "Ports (host:guest per line)"), text: $ports, axis: .vertical)
-                .accessibilityIdentifier("resources.run.ports")
-            TextField(l("Befehl und Argumente (je eine Zeile)", "Command and arguments (one per line)"), text: $cmd, axis: .vertical)
-            HStack {
-                Spacer()
-                Button(l("Abbrechen", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(l("Erstellen", "Create")) {
-                    submit(ContainerRunRequest(image: image.trimmingCharacters(in: .whitespacesAndNewlines),
-                                               name: name.isEmpty ? nil : name, env: lines(env),
-                                               ports: lines(ports), cmd: lines(cmd)))
-                }.keyboardShortcut(.defaultAction).disabled(image.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityIdentifier("resources.run.submit")
-            }
-        }
-        .formStyle(.grouped).padding().frame(width: 520)
-    }
-    private func lines(_ value: String) -> [String] {
-        value.split(whereSeparator: \.isNewline).map(String.init)
     }
 }

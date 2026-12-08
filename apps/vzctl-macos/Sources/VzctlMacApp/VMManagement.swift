@@ -12,8 +12,8 @@ struct VMCreateButton: View {
     @State private var opened = false
 
     var body: some View {
-        Button(l("VM erstellen …", "Create VM…"), systemImage: "plus") { opened = true }
-            .buttonStyle(.borderedProminent)
+        Button(l("VM erstellen …", "Create VM…"), systemImage: "macwindow.badge.plus") { opened = true }
+            .help(l("VM erstellen …", "Create VM…"))
             .accessibilityIdentifier("vm.create")
             .sheet(isPresented: $opened) {
                 VMCreateSheet(model: model, client: client, project: model.selectedProject)
@@ -69,12 +69,12 @@ struct VMManagement: View {
     @State private var stack: VMStack?
     @State private var contextReady = false
     @State private var mounts: [VMMount] = []
-    @State private var stats: VMStats?
     @State private var serial: [String] = []
     private struct Editing: Identifiable {
         let mode: VMEditorMode
         let stack: VMStack?
         let inspection: VMInspection?
+        var source: String?
         var id: VMEditorMode { mode }
     }
     @State private var editor: Editing?
@@ -102,7 +102,7 @@ struct VMManagement: View {
     private var stable: Bool { ["running", "stopped", "failed"].contains(inspection?.vm.state) }
     private var editable: Bool { contextReady && inspection != nil && (stable || !present) }
     private var revisionKey: String {
-        [section.rawValue, String(revision), inspection?.vm.state ?? "", String(inspection?.supports("stats") == true)].joined(separator: "/")
+        [section.rawValue, String(revision), inspection?.vm.state ?? ""].joined(separator: "/")
     }
 
     var body: some View {
@@ -114,9 +114,17 @@ struct VMManagement: View {
             }
             if let dataError { problem(dataError.text(l)) }
             switch section {
-            case .live: EmptyView()
+            case .logs: EmptyView()
             case .overview: ScrollView { overview.frame(maxWidth: .infinity, alignment: .leading) }
-            case .mounts: mountList
+            case .mounts:
+                VMMountBoard(bindings: MountBinding.merge(declared: declaration?.mounts, volumes: stack?.config.volumes ?? [:],
+                                                          live: mounts),
+                             guest: String(id.split(separator: "/").last ?? ""),
+                             volumes: declaration == nil ? nil : stack?.config.volumes ?? [:],
+                             editable: editable && !busy, add: { edit(.mount, source: $0) },
+                             unmount: { item in
+                                 if let tag = item.removableTag { confirm = .unmount(tag: tag, target: item.target) }
+                             })
             case .services:
                 if inspection?.supports("systemd") == true { VMServices(id: id, client: client) }
                 else { Text(guestStatus(l("Der Gast unterstützt systemd nicht.", "The guest does not support systemd."))) }
@@ -139,6 +147,7 @@ struct VMManagement: View {
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .disabled(busy)
+        .toolbar { sectionActions }
         .task(id: revision) {
             contextReady = false; contextError = nil
             do {
@@ -149,7 +158,7 @@ struct VMManagement: View {
             } catch { if !Task.isCancelled { contextError = NativeMessage(error) } }
         }
         .task(id: revisionKey) {
-            stats = nil; mounts = []; serial = []; dataError = nil
+            mounts = []; serial = []; dataError = nil
             do {
                 if section == .mounts && present {
                     let rows = try await client.mounts(id: id)
@@ -165,21 +174,15 @@ struct VMManagement: View {
                         serial = []
                     }
                 }
-                while section == .overview && inspection?.supports("stats") == true {
-                    let latest = try await client.stats(id: id)
-                    try Task.checkCancellation()
-                    stats = latest
-                    try await Task.sleep(for: .seconds(5))
-                }
             } catch { if !Task.isCancelled { dataError = NativeMessage(error) } }
         }
         .sheet(item: $editor) { editing in
-            VMEditor(mode: editing.mode, vmID: id, stack: editing.stack, inspection: editing.inspection) { _, fields in
+            VMEditor(mode: editing.mode, vmID: id, stack: editing.stack, inspection: editing.inspection,
+                     initialSource: editing.source) { _, fields in
                 do {
                     message = try await client.editVM(editing.mode.action, id: id, stack: editing.stack, fields: fields,
                                                       present: editing.inspection?.vm.present == true,
                                                       expectedInstanceID: editing.inspection?.instanceID)
-                    if editing.mode == .mount { section = .overview }
                     refresh()
                 } catch {
                     refresh()
@@ -209,25 +212,25 @@ struct VMManagement: View {
         if inspection?.vm.state == "stopped" { return l("Die VM ist gestoppt.", "The VM is stopped.") }
         if let error = inspection?.agentError { return error }
         if inspection?.guestReady != true {
-            let state = inspection?.agentState ?? l("unbekannt", "unknown")
+            let state = Self.agentState(inspection?.agentState, l)
             return l("Guest-Agent nicht bereit (\(state)).", "Guest agent is not ready (\(state)).")
         }
         return unsupported
     }
 
+    /// The supervisor reports `ready` or `unavailable`; other values pass through.
+    static func agentState(_ state: String?, _ l: NativeLanguage) -> String {
+        switch state {
+        case "ready": l("Bereit", "Ready")
+        case "unavailable": l("Nicht erreichbar", "Unavailable")
+        case nil: l("unbekannt", "unknown")
+        case let value?: value
+        }
+    }
+
     private var overview: some View {
         VStack(alignment: .leading, spacing: 14) {
             facts
-            HStack {
-                Button(l("Ressourcen ändern …", "Change resources…")) { edit(.resources) }.disabled(!editable)
-                    .accessibilityIdentifier("vm.resources")
-                Button(l("Ersetzen …", "Replace…")) { edit(.replace) }.disabled(!editable).accessibilityIdentifier("vm.replace")
-                Spacer()
-                Button(l("Löschen …", "Delete…"), role: .destructive) { confirm = .delete }
-                    .foregroundStyle(editable ? palette.danger : palette.muted.opacity(0.6))
-                    .disabled(!editable)
-                    .accessibilityIdentifier("vm.delete")
-            }
             if present && inspection?.vm.state == "running" {
                 LabeledContent(l("Serielle Konsole", "Serial console")) {
                     HStack {
@@ -253,23 +256,11 @@ struct VMManagement: View {
                 }
             }
             if let agent = inspection?.agentState, inspection?.vm.state != "stopped" {
-                LabeledContent(l("Guest-Agent", "Guest agent"), value: agent)
+                LabeledContent(l("Guest-Agent", "Guest agent")) { Text(Self.agentState(agent, l)).help(agent) }
             }
             if let issue = inspection?.agentError, inspection?.vm.state != "stopped" { problem(issue) }
             if let caps = inspection?.capabilities, !caps.isEmpty {
                 LabeledContent(l("Fähigkeiten", "Capabilities"), value: caps.sorted().joined(separator: ", ")).lineLimit(2)
-            }
-            if let stats {
-                Divider()
-                HStack(spacing: 18) {
-                    if let cpu = stats.cpu.percent { Text("CPU \(cpu, specifier: "%.1f") %") }
-                    if let used = stats.memory.used_mib, let total = stats.memory.total_mib {
-                        Text("RAM \(Int(used)) / \(Int(total)) MiB")
-                    }
-                    if let read = stats.disk?.read_iops, let write = stats.disk?.write_iops {
-                        Text("IOPS ↓ \(read, specifier: "%.1f") ↑ \(write, specifier: "%.1f")")
-                    }
-                }.monospacedDigit()
             }
         }
         .labeledContentStyle(FactStyle())
@@ -277,45 +268,33 @@ struct VMManagement: View {
         .workspacePanel()
     }
 
-    private var mountList: some View {
-        VStack(alignment: .leading) {
-            Button(l("Mount hinzufügen …", "Add mount…")) { edit(.mount) }.disabled(!editable).accessibilityIdentifier("vm.mount")
-            if let declaration {
-                Text(l("Projekt-Mounts", "Project mounts")).font(.headline)
-                ForEach(declaration.mounts, id: \.target) { item in
-                    mountRow(source: item.source, target: item.target, readOnly: item.readOnly, tag: item.source)
-                }
-                if declaration.mounts.isEmpty { Text(l("Keine Mounts deklariert.", "No mounts declared.")) }
-            }
-            if present {
-                Text(l("Mounts der VM", "VM mounts")).font(.headline)
-                ScrollView {
-                    VStack(alignment: .leading) {
-                        ForEach(mounts) { item in
-                            mountRow(source: item.name + " · " + item.source, target: item.target,
-                                     readOnly: item.readOnly, tag: declaration == nil ? item.name : nil)
-                        }
-                    }
-                }
-                if mounts.isEmpty && dataError == nil { Text(l("Keine Mounts vorhanden.", "No mounts available.")) }
-            }
-        }
-    }
-
-    private func mountRow(source: String, target: String, readOnly: Bool, tag: String?) -> some View {
-        HStack {
-            Text(source + " → " + target).textSelection(.enabled)
-            Text(readOnly ? "ro" : "rw").foregroundStyle(.secondary)
-            Spacer()
-            if let tag {
-                Button(l("Aushängen …", "Unmount…")) { confirm = .unmount(tag: tag, target: target) }.disabled(!editable)
-                    .accessibilityIdentifier("vm.unmount." + tag)
+    /// Actions of the visible section live in the window's title bar.
+    @ToolbarContentBuilder private var sectionActions: some ToolbarContent {
+        ToolbarSpacer(.fixed)
+        ToolbarItemGroup {
+            switch section {
+            case .overview:
+                Button(l("Ressourcen ändern …", "Change resources…"), systemImage: "slider.horizontal.3") { edit(.resources) }
+                    .disabled(!editable || busy).help(l("Ressourcen ändern …", "Change resources…"))
+                    .accessibilityIdentifier("vm.resources")
+                Button(l("Ersetzen …", "Replace…"), systemImage: "arrow.triangle.2.circlepath") { edit(.replace) }
+                    .disabled(!editable || busy).help(l("Ersetzen …", "Replace…"))
+                    .accessibilityIdentifier("vm.replace")
+                Button(l("Löschen …", "Delete…"), systemImage: "trash", role: .destructive) { confirm = .delete }
+                    .disabled(!editable || busy).help(l("Löschen …", "Delete…"))
+                    .accessibilityIdentifier("vm.delete")
+            case .mounts:
+                Button(l("Mount hinzufügen …", "Add mount…"), systemImage: "externaldrive.badge.plus") { edit(.mount) }
+                    .disabled(!editable || busy).help(l("Mount hinzufügen …", "Add mount…"))
+                    .accessibilityIdentifier("vm.mount")
+            default:
+                EmptyView()
             }
         }
     }
 
-    private func edit(_ mode: VMEditorMode) {
-        editor = Editing(mode: mode, stack: stack, inspection: inspection)
+    private func edit(_ mode: VMEditorMode, source: String? = nil) {
+        editor = Editing(mode: mode, stack: stack, inspection: inspection, source: source)
     }
 
     private func refresh() {
@@ -346,8 +325,8 @@ struct VMManagement: View {
     }
 }
 
-/// Aligned label column for the facts of one VM.
-private struct FactStyle: LabeledContentStyle {
+/// Aligned label column for facts, e.g. of one VM.
+struct FactStyle: LabeledContentStyle {
     @Environment(\.workspacePalette) private var palette
 
     func makeBody(configuration: Configuration) -> some View {

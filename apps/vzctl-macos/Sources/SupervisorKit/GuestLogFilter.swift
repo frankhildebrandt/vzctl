@@ -18,6 +18,11 @@ public enum GuestLogLevel: Int, CaseIterable, Sendable {
     }
 }
 
+extension GuestLogLine {
+    /// The parsed level; `.all` when the line has none or an unknown one.
+    public var severity: GuestLogLevel { GuestLogLevel(level) }
+}
+
 public struct GuestLogFilter {
     public var text = ""
     public var minimumLevel = GuestLogLevel.all

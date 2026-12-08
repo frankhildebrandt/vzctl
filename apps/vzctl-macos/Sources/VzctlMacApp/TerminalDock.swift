@@ -46,7 +46,8 @@ final class TerminalDock {
 
     func selected(_ scope: Scope) -> UUID? { selection[scope] }
     func select(_ tab: Tab) { selection[tab.scope] = tab.id }
-    func showLogs(_ vm: String) { selection.removeValue(forKey: .vm(vm)) }
+    /// Shows the VM's fixed sections again; sessions keep running.
+    func hideTerminal(on vm: String) { selection.removeValue(forKey: .vm(vm)) }
 
     func openConsole(on vm: String) { open(.console, scope: .vm(vm), title: "Konsole") }
     func canOpenShell(on vm: String) -> Bool {
@@ -86,66 +87,6 @@ final class TerminalDock {
     }
 }
 
-/// Logs and open sessions are the tabs of one strip. Its end opens new sessions.
-struct TerminalActions: View {
-    @Environment(\.language) private var l
-    @Environment(\.workspacePalette) private var palette
-    let dock: TerminalDock
-    let vm: String
-    let running: Bool
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) { tabs; Spacer(minLength: 12); open }
-            VStack(alignment: .leading, spacing: 8) { ScrollView(.horizontal) { tabs }.scrollIndicators(.hidden); open }
-        }
-    }
-
-    private var tabs: some View {
-        HStack(spacing: 4) {
-            tab(l("Live-Logs", "Live logs"), "text.alignleft", selected: dock.selected(.vm(vm)) == nil) { dock.showLogs(vm) }
-                .help(l("Live-Logs (⌘L)", "Live logs (⌘L)"))
-                .accessibilityIdentifier("terminal.logs")
-            ForEach(dock.tabs.filter { $0.scope == .vm(vm) }) { item in
-                tab(item.mode == .console ? l("Konsole", "Console") : item.title,
-                    item.mode == .console ? "apple.terminal" : "terminal",
-                    selected: item.id == dock.selected(.vm(vm))) { dock.select(item) }
-                    .opacity(item.session.closed ? 0.6 : 1)
-                    .contextMenu { Button(l("Tab schließen", "Close tab")) { dock.remove(item) } }
-                    .accessibilityIdentifier("terminal.tab." + item.title)
-            }
-        }
-    }
-
-    private func tab(_ title: String, _ symbol: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: symbol)
-                .fontWeight(selected ? .semibold : .regular)
-                .foregroundStyle(selected ? palette.accent : palette.muted)
-                .padding(.horizontal, 10).padding(.vertical, 5)
-                .background(selected ? palette.accent.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 7))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private var open: some View {
-        HStack(spacing: 6) {
-            Button(l("Konsole öffnen", "Open console"), systemImage: "apple.terminal") { dock.openConsole(on: vm) }
-                .help(l("Serielle Konsole (⇧⌘T)", "Serial console (⇧⌘T)"))
-                .accessibilityIdentifier("terminal.console")
-                .disabled(!running)
-            Button(l("Shell öffnen", "Open shell"), systemImage: "plus") { dock.openShell(on: vm) }
-                .help(l("Neue Shell im Gast (⌘T)", "New guest shell (⌘T)"))
-                .accessibilityIdentifier("terminal.shell")
-                .disabled(!running || !dock.canOpenShell(on: vm))
-        }
-        .buttonStyle(.bordered).fixedSize()
-    }
-}
-
 struct WindowTerminals: View {
     @Environment(\.language) private var l
     let dock: TerminalDock
@@ -154,19 +95,11 @@ struct WindowTerminals: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             if let tab = dock.tabs.first(where: { $0.id == selected }) {
-                HStack {
-                    Text(status(tab.session)).textSelection(.enabled)
-                        .accessibilityIdentifier("terminal.status")
-                    Spacer()
-                    Button(l("Trennen", "Detach")) { tab.session.close() }
-                        .help(l("Sitzung trennen (Ctrl-P Ctrl-Q)", "Detach session (Ctrl-P Ctrl-Q)"))
-                        .disabled(tab.session.closed)
-                        .accessibilityIdentifier("terminal.detach")
-                    Button(l("Tab schließen", "Close tab"), systemImage: "xmark") { dock.remove(tab) }
-                        .accessibilityIdentifier("terminal.remove")
-                }
-                .font(.callout)
-                .padding(.horizontal)
+                Text(status(tab.session)).textSelection(.enabled)
+                    .font(.callout).foregroundStyle(.secondary)
+                    .padding(.horizontal).padding(.top, 6)
+                    .accessibilityIdentifier("terminal.status")
+                    .toolbar { sessionActions(tab) }
             }
             // Each session owns its screen. Hidden tabs stay mounted and keep
             // receiving output through VM, log and tab changes.
@@ -181,6 +114,19 @@ struct WindowTerminals: View {
         .frame(height: selected == nil ? 0 : nil)
         .clipped()
         .accessibilityHidden(selected == nil)
+    }
+
+    @ToolbarContentBuilder private func sessionActions(_ tab: TerminalDock.Tab) -> some ToolbarContent {
+        ToolbarSpacer(.fixed)
+        ToolbarItemGroup {
+            Button(l("Trennen", "Detach"), systemImage: "eject") { tab.session.close() }
+                .help(l("Sitzung trennen (Ctrl-P Ctrl-Q)", "Detach session (Ctrl-P Ctrl-Q)"))
+                .disabled(tab.session.closed)
+                .accessibilityIdentifier("terminal.detach")
+            Button(l("Tab schließen", "Close tab"), systemImage: "xmark") { dock.remove(tab) }
+                .help(l("Tab schließen (⌥⌘W)", "Close tab (⌥⌘W)"))
+                .accessibilityIdentifier("terminal.remove")
+        }
     }
 
     private func status(_ session: TerminalSession) -> String {

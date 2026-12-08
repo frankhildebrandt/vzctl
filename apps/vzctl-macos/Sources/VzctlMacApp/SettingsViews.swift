@@ -2,39 +2,57 @@ import AppKit
 import SupervisorKit
 import SwiftUI
 
+/// App-wide settings: appearance, shell, migration of old Tauri profiles,
+/// updates, the host OIDC defaults and, when the supervisor is reachable, MCP
+/// access tokens and the default Docker VM.
 struct HostSettingsView: View {
+    var client: SupervisorClient? = nil
     @Environment(NativePreferences.self) private var preferences
     @EnvironmentObject private var updates: AppUpdates
     @Environment(\.language) private var l
     var body: some View {
         @Bindable var settings = preferences
-        Form {
-            Section(l("Darstellung", "Appearance")) {
-                Picker(l("Sprache", "Language"), selection: $settings.language) {
-                    Text(l("Systemstandard", "System default")).tag(NativeLanguage.system)
-                    Text("Deutsch").tag(NativeLanguage.deDE)
-                    Text("English").tag(NativeLanguage.enUS)
+        VStack(alignment: .leading, spacing: 0) {
+            PageHeader(title: l("Einstellungen", "Settings"), symbol: "gearshape",
+                       detail: l("Gelten für alle Projekte auf diesem Mac.", "Apply to every project on this Mac."))
+            Form {
+                Section(l("Darstellung", "Appearance")) {
+                    Picker(l("Sprache", "Language"), selection: $settings.language) {
+                        Text(l("Systemstandard", "System default")).tag(NativeLanguage.system)
+                        Text("Deutsch").tag(NativeLanguage.deDE)
+                        Text("English").tag(NativeLanguage.enUS)
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("settings.language")
+                    Picker(l("Farbschema", "Theme"), selection: $settings.theme) {
+                        ForEach(NativeTheme.allCases, id: \.self) { Text($0.label(l)).tag($0) }
+                    }
+                    .accessibilityIdentifier("settings.theme")
                 }
-                .pickerStyle(.segmented)
-                .accessibilityIdentifier("settings.language")
-                Picker(l("Farbschema", "Theme"), selection: $settings.theme) {
-                    ForEach(NativeTheme.allCases, id: \.self) { Text($0.label(l)).tag($0) }
+                ShellSettings()
+                Section {
+                    ProfileImportButton()
+                } header: {
+                    Text("Migration")
+                } footer: {
+                    Text(l("Die Tauri-App wird nicht mehr ausgeliefert. Der Import übernimmt nur ein altes Profil in diese App.",
+                           "The Tauri app is no longer shipped. Import only moves an old profile into this app."))
                 }
-                .accessibilityIdentifier("settings.theme")
-            }
-            ShellSettings()
-            Section(l("Tauri-Profil", "Tauri profile")) {
-                ProfileImportButton()
-            }
-            if updates.isConfigured {
-                Section(l("Updates", "Updates")) {
-                    Toggle(l("Automatisch nach Updates suchen", "Automatically check for updates"),
-                           isOn: $updates.automaticallyChecksForUpdates)
+                if updates.isConfigured {
+                    Section(l("Updates", "Updates")) {
+                        Toggle(l("Automatisch nach Updates suchen", "Automatically check for updates"),
+                               isOn: $updates.automaticallyChecksForUpdates)
+                    }
+                }
+                UplinkEditor(scope: .host)
+                if let client {
+                    MCPAccessSection(client: client)
+                    DefaultDockerSettingsSection(client: client)
                 }
             }
-            UplinkEditor(scope: .host)
+            .workspaceForm()
+            .pageColumn()
         }
-        .formStyle(.grouped)
     }
 }
 
@@ -119,6 +137,7 @@ struct UplinkEditor: View {
                     }
                     if !isHost && snapshot?.uplink != nil {
                         Button(l("Overrides entfernen …", "Remove overrides…"), role: .destructive) { confirmRemoval = true }
+                            .destructiveAction()
                     }
                 }
                 if (isHost || !usesHostSecret) && snapshot?.secretPresent == true {

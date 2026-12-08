@@ -18,3 +18,7 @@ pub fn api_post_json(
 ) -> Result<String, String> {
     Ok(json_pretty(&client.post_json(path, body)?))
 }
+
+pub fn api_delete_json(client: &ApiClient, path: &str) -> Result<String, String> {
+    Ok(json_pretty(&client.delete_json(path)?))
+}

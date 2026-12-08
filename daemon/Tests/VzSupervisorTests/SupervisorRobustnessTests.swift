@@ -343,7 +343,7 @@ struct StateDatabaseRobustnessTests {
         INSERT INTO networks(name, cidr, mode, updated_at) VALUES ('lan', '10.70.0.0/24', 'shared', 'x');
         """)
         let database = try StateDatabase(path: path)
-        #expect(try database.userVersion() == 2)
+        #expect(try database.userVersion() == StateDatabase.schemaVersion)
         let columns = try database.columns(of: "networks")
         for column in ["nat_egress", "backend", "logical_name"] { #expect(columns.contains(column)) }
         #expect(try database.columns(of: "edge_projects").contains("dns_records_json"))

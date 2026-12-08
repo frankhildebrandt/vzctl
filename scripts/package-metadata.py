@@ -37,6 +37,10 @@ def check_native_notices(root, resources):
 
 
 def source_versions(root, tag):
+    """Return the component versions; the CLI crate version is the product version.
+
+    Fails unless every component agrees and, for a release tag, matches the tag.
+    """
     def cargo(path):
         text = (root / path).read_text()
         match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', text)
@@ -49,15 +53,11 @@ def source_versions(root, tag):
         for name, path in {
             "cli": "crates/vzctl/Cargo.toml",
             "mcp": "crates/vzctl-mcp/Cargo.toml",
+            "mcp_auth": "crates/vzctl-mcp-auth/Cargo.toml",
+            "skills": "crates/vzctl-skills/Cargo.toml",
             "oidc_simple": "crates/vzctl-oidc-simple/Cargo.toml",
-            "tauri_rust": "apps/vzctl-ui/src-tauri/Cargo.toml",
         }.items()
     }
-    for name, path in {
-        "tauri": "apps/vzctl-ui/src-tauri/tauri.conf.json",
-        "ui": "apps/vzctl-ui/package.json",
-    }.items():
-        versions[name] = json.loads((root / path).read_text())["version"]
     swift = (root / "daemon/Sources/VzDaemonKit/Types.swift").read_text()
     versions["swift"] = re.search(r'static let version = "([^"]+)"', swift).group(1)
     version = versions["cli"]
@@ -70,11 +70,11 @@ def source_versions(root, tag):
     return versions
 
 
-def validate(root, tag, app, variant):
+def validate(root, tag, app):
     versions = source_versions(root, tag)
     version = versions["cli"]
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
-    executable = "vzctl-macos" if variant == "native" else "vzctl-ui"
+    executable = "vzctl-macos"
     expected = {"CFBundleName": "vzctl", "CFBundleIdentifier": "dev.vzctl.ui",
                 "CFBundlePackageType": "APPL", "CFBundleExecutable": executable,
                 "LSMinimumSystemVersion": "26.0"}
@@ -86,15 +86,13 @@ def validate(root, tag, app, variant):
         raise ValueError(f"missing executable in {app.name}: {executable}")
     versions["app_bundle"] = info["CFBundleShortVersionString"]
     versions["app_build"] = info["CFBundleVersion"]
-    expected_build = sparkle_build_version(version) if variant == "native" and "SUFeedURL" in info else version
+    expected_build = sparkle_build_version(version) if "SUFeedURL" in info else version
     if versions["app_bundle"] != version or versions["app_build"] != expected_build:
         raise ValueError(f"{app.name}: version mismatch; expected {version}, got "
                          f"CFBundleShortVersionString={versions['app_bundle']}, CFBundleVersion={versions['app_build']}")
-    if variant == "native":
-        resources = app / "Contents/Resources"
-        check_native_notices(root, resources)
-        if not (app / "Contents/Frameworks/Sparkle.framework/Sparkle").is_file():
-            raise ValueError(f"{app.name}: missing Sparkle framework")
+    check_native_notices(root, app / "Contents/Resources")
+    if not (app / "Contents/Frameworks/Sparkle.framework/Sparkle").is_file():
+        raise ValueError(f"{app.name}: missing Sparkle framework")
     binaries = {
         "vzctl": ("target/release/vzctl", ["version", "--format", "human"]),
         "vzctl-mcp": ("target/release/vzctl-mcp", ["--version"]),
@@ -135,7 +133,7 @@ def validate(root, tag, app, variant):
     return {
         "version": version, "pkg_version": version.split("-", 1)[0].split("+", 1)[0],
         "tag": tag, "git_commit": commit, "dirty": dirty, "component_versions": versions,
-        "package_ui": variant, "app_identifier": info["CFBundleIdentifier"], "app_executable": executable,
+        "package_ui": "native", "app_identifier": info["CFBundleIdentifier"], "app_executable": executable,
         "vendor_versions": {name: (root / f"daemon/Vendor/{name}/VERSION").read_text().strip()
                             for name in ["caddy", "dex", "qemu-img"]},
     }
@@ -150,9 +148,12 @@ if __name__ == "__main__":
             root, tag = sys.argv[2:]
             versions = source_versions(pathlib.Path(root), tag)
             print(f"{tag}: all source versions are {versions['cli']}")
+        elif sys.argv[1:2] == ["--source-version"]:
+            root, = sys.argv[2:]
+            print(source_versions(pathlib.Path(root), "dev")["cli"])
         else:
-            root, tag, app, variant = sys.argv[1:]
-            print(json.dumps(validate(pathlib.Path(root), tag, pathlib.Path(app), variant), indent=2))
+            root, tag, app = sys.argv[1:]
+            print(json.dumps(validate(pathlib.Path(root), tag, pathlib.Path(app)), indent=2))
     except (ValueError, OSError, KeyError, AttributeError, IndexError, subprocess.SubprocessError) as error:
         print(f"package-macos: {error}", file=sys.stderr)
         sys.exit(1)

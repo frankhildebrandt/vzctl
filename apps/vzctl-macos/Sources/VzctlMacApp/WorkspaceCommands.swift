@@ -33,7 +33,7 @@ extension FocusedValues {
     @Entry var workspaceActions: WorkspaceActions?
 }
 
-/// Pages of a project in their sidebar order. ⌘1–⌘7 follow it.
+/// Pages of a project in their sidebar order. ⌘1–⌘8 follow it.
 struct ProjectDestination: Identifiable {
     let page: WorkspacePage
     let id: String
@@ -48,6 +48,8 @@ struct ProjectDestination: Identifiable {
          .init(page: .networks, id: "workspace.networks", german: "Netze", english: "Networks", symbol: "network"),
          .init(page: .topology, id: "workspace.topology-nav", german: "Topologie", english: "Topology",
                symbol: "point.3.connected.trianglepath.dotted"),
+         .init(page: .sources, id: "nav.sources", german: "Git-Sources", english: "Git sources",
+               symbol: WorkspaceSymbol.sources),
          .init(page: .uplink, id: "nav.uplink", german: "OIDC", english: "OIDC", symbol: "key"),
          .init(page: .debug, id: "nav.debug", german: "Projekt-Debug", english: "Project debug", symbol: "ladybug")]
     }

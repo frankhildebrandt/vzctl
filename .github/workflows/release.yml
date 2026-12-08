@@ -1,3 +1,5 @@
+# Pipeline 3 von 3: prüft, baut, signiert und veröffentlicht einen Tag.
+# Prüfung und Build laufen parallel; veröffentlicht wird nur, wenn beide grün sind.
 name: Release
 
 # Releases are built and published only by this workflow (docs/specs/macos-packaging-v1.md).
@@ -25,13 +27,78 @@ env:
   HOMEBREW_NO_INSTALL_CLEANUP: "1"
   HOMEBREW_NO_ENV_HINTS: "1"
   VZCTL_RELEASE: "1"
-  PACKAGE_UI: native
 
 jobs:
+  verify:
+    name: Verify tag
+    runs-on: macos-26
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      # Must match _checks.yml, otherwise the Rust caches are not found.
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: "-D warnings"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      SWIFT_FLAGS: "-Xswiftc -warnings-as-errors"
+
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # macOS 26 dyld requires LC_UUID; Go <1.24 omits it → abort trap in tests.
+          go-version: "1.26.x"
+          cache: false
+
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+
+      # Nothing built in this job is shipped, so it may read the caches of main.
+      - name: Rust cache (read-only)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: core
+          save-if: false
+
+      - name: Prepare strict X.509 verification
+        run: |
+          brew list --versions openssl@3 >/dev/null 2>&1 || brew install openssl@3
+          openssl_prefix="$(brew --prefix openssl@3)"
+          printf 'VZCTL_TEST_OPENSSL=%s/bin/openssl\n' "${openssl_prefix}" >> "$GITHUB_ENV"
+
+      - name: Rust formatting and tests
+        timeout-minutes: 15
+        run: make fmt-check test-cli
+
+      - name: Swift and daemon script tests
+        timeout-minutes: 8
+        env:
+          LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
+        run: make test-daemon
+
+      - name: Native macOS app and supervisor client tests
+        timeout-minutes: 8
+        run: make test-native
+
+      - name: Remaining CI contracts and builds
+        timeout-minutes: 25
+        run: make test-agent test-packaging build validate
+
+      - name: Release lint gates
+        timeout-minutes: 15
+        run: make lint
+
   build:
     name: Build, sign and attest
     runs-on: macos-26
-    # A native release submits two apps, two PKGs and two DMGs to the notary.
     timeout-minutes: 240
     permissions:
       contents: read
@@ -71,59 +138,19 @@ jobs:
         with:
           # macOS 26 dyld requires LC_UUID; Go <1.24 omits it → abort trap in tests.
           go-version: "1.26.x"
+          # No caches in this job: what is signed and attested comes from the lockfiles only.
           cache: false
-
-      - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "22"
-          # No dependency cache in the release job: build from the lockfiles only.
 
       - name: Rust toolchain (rust-toolchain.toml)
         run: |
           rustup show active-toolchain || rustup toolchain install
           rustc --version
 
-      - name: Build tools (OpenSSL for tests, meson/ninja/glib for qemu-img)
+      - name: Build tools (meson/ninja/glib for qemu-img)
         run: |
-          for formula in openssl@3 meson ninja pkg-config glib; do
+          for formula in meson ninja pkg-config glib; do
             brew list --versions "${formula}" >/dev/null 2>&1 || brew install "${formula}"
           done
-          openssl_prefix="$(brew --prefix openssl@3)"
-          printf 'VZCTL_TEST_OPENSSL=%s/bin/openssl\n' "${openssl_prefix}" >> "$GITHUB_ENV"
-
-      - name: Rust formatting and tests
-        timeout-minutes: 15
-        env:
-          RUSTFLAGS: "-D warnings"
-        run: make fmt-check test-cli
-
-      - name: Swift and daemon script tests
-        timeout-minutes: 8
-        env:
-          RUSTFLAGS: "-D warnings"
-          SWIFT_FLAGS: "-Xswiftc -warnings-as-errors"
-          LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
-        run: make test-daemon
-
-      - name: Native macOS app and supervisor client tests
-        timeout-minutes: 8
-        env:
-          SWIFT_FLAGS: "-Xswiftc -warnings-as-errors"
-        run: make test-native
-
-      - name: Remaining CI contracts, builds and UI
-        timeout-minutes: 25
-        env:
-          RUSTFLAGS: "-D warnings"
-          SWIFT_FLAGS: "-Xswiftc -warnings-as-errors"
-        run: make test-agent test-packaging build validate ui-check
-
-      - name: Release lint gates
-        timeout-minutes: 15
-        env:
-          RUSTFLAGS: "-D warnings"
-        run: make lint
 
       - name: Import signing certificates
         env:
@@ -260,8 +287,7 @@ jobs:
         run: |
           set -euo pipefail
           # A manually dispatched build may target a release before Sparkle.
-          if [[ "$PACKAGE_UI" != native || ! -f scripts/sparkle_update.py ||
-                -z "${SPARKLE_PUBLIC_KEY}${SPARKLE_PRIVATE_KEY}" ]]; then
+          if [[ ! -f scripts/sparkle_update.py || -z "${SPARKLE_PUBLIC_KEY}${SPARKLE_PRIVATE_KEY}" ]]; then
             exit 0
           fi
           if [[ -z "$SPARKLE_PUBLIC_KEY" || -z "$SPARKLE_PRIVATE_KEY" || "$GATEKEEPER" != accepted ]]; then
@@ -289,7 +315,7 @@ jobs:
 
   publish:
     name: Publish GitHub release
-    needs: build
+    needs: [verify, build]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -322,12 +348,7 @@ jobs:
             exit 1
           fi
           notes="Built by the Release workflow from ${RELEASE_TAG} (${BUILT_COMMIT}). App signing: ${APP_SIGNING}. Installer signing: ${INSTALLER_SIGNING}. Notarized apps: ${APPS_NOTARIZED}. Notarized PKG/DMG: ${PACKAGES_NOTARIZED}. Gatekeeper: ${GATEKEEPER}. The corresponding source of the bundled GPL/LGPL components is the *-corresponding-source.tar.gz asset."
-          if [ "${PACKAGE_UI}" = native ]; then
-            guide="https://github.com/${GH_REPO}/blob/${BUILT_COMMIT}/apps/docs/src/content/docs/docs/guides/install.md#wechsel-zwischen-tauri-und-nativer-app"
-            notes+=" Before installing either package, let jobs finish, shut down running guests and quit vzctl."
-            notes+=" To keep your profile from alpha3 or alpha4, install this release's -tauri-compat.pkg first and export the profile from Settings."
-            notes+=" Install the -native.pkg for the native app, or install the -tauri-compat.pkg to switch back. [Profile import and rollback](${guide})."
-          fi
+          notes+=" Before installing, let jobs finish, shut down running guests and quit vzctl."
           if [ "${APP_SIGNING}" = adhoc ]; then
             notes="> [!WARNING]
           > UNSIGNED (ad-hoc) build: no Developer ID signature, no hardened runtime, not notarized.

@@ -1,45 +1,25 @@
 #!/bin/bash
-# Run one release stage for the selected primary UI and its transition packages.
+# Run one release stage for the native app package.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-
-export PACKAGE_UI=${PACKAGE_UI:-native}
-case "$PACKAGE_UI" in
-    tauri) variants=(tauri) ;;
-    native) variants=(native tauri-compat) ;;
-    *) echo "Unsupported primary release UI: $PACKAGE_UI" >&2; exit 1 ;;
-esac
 
 check_package() {
     local pkg
     pkg=$(scripts/package-macos.sh --pkg-path)
-    scripts/check-package-macos.sh "$pkg" "$@" | tee "dist/check-$PACKAGE_UI.log"
+    scripts/check-package-macos.sh "$pkg" "$@" | tee dist/check-package.log
 }
 
 case "${1:-}" in
     build-apps)
-        for variant in "${variants[@]}"; do
-            export PACKAGE_UI="$variant"
-            make package-ui
-            app=$(scripts/package-macos.sh --app-path)
-            scripts/sign-macos.sh verify "$app"
-        done
+        make package-ui
+        scripts/sign-macos.sh verify "$(scripts/package-macos.sh --app-path)"
         ;;
     notarize-apps)
-        apps=()
-        for variant in "${variants[@]}"; do
-            app=$(PACKAGE_UI="$variant" scripts/package-macos.sh --app-path)
-            apps+=("$app")
-        done
-        # A single result covers every submitted and stapled bundle.
-        scripts/sign-macos.sh notarize "${apps[@]}"
+        scripts/sign-macos.sh notarize "$(scripts/package-macos.sh --app-path)"
         ;;
     package|build-packages)
-        for variant in "${variants[@]}"; do
-            export PACKAGE_UI="$variant"
-            scripts/package-macos.sh
-            if [[ $1 == package ]]; then check_package; fi
-        done
+        scripts/package-macos.sh
+        if [[ $1 == package ]]; then check_package; fi
         ;;
     assess)
         if [[ $# != 3 || ! $2 =~ ^(true|false)$ || ! $3 =~ ^(true|false)$ ]]; then
@@ -61,10 +41,7 @@ case "${1:-}" in
             echo "Gatekeeper not assessed (app=$app_signing, installer=$installer_signing, notarized apps=$2 packages=$3)"
             set --
         fi
-        for variant in "${variants[@]}"; do
-            export PACKAGE_UI="$variant"
-            check_package "$@"
-        done
+        check_package "$@"
         echo "App signing: $app_signing. Installer signing: $installer_signing. Gatekeeper: $gatekeeper."
         if [[ -n ${GITHUB_OUTPUT:-} ]]; then
             printf 'app_signing=%s\ninstaller_signing=%s\ngatekeeper=%s\n' \

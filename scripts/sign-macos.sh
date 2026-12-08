@@ -3,7 +3,7 @@
 #
 #   scripts/sign-macos.sh binaries        sign release CLI/daemon binaries
 #   scripts/sign-macos.sh vendor          sign daemon/Vendor bundles (caddy, dex, qemu-img + dylibs)
-#   scripts/sign-macos.sh app [APP]       sign vzctl.app (default: Tauri release bundle)
+#   scripts/sign-macos.sh app [APP]       sign vzctl.app (default: native release bundle)
 #   scripts/sign-macos.sh verify [APP]    verify signatures + entitlement policy
 #   scripts/sign-macos.sh notarize FILE…  notarytool submit --wait + stapler staple
 #   scripts/sign-macos.sh mode            print developer-id|adhoc
@@ -27,7 +27,7 @@ ENTITLEMENTS="$ROOT/packaging/macos/vzctl.entitlements"
 VIRT_BINARIES="vz-helper vz-supervisor vz-net"
 PLAIN_DAEMON_BINARIES="vz-edge vz-dns-bind"
 RUST_BINARIES="vzctl vzctl-mcp vzctl-oidc-simple"
-APP_DEFAULT="$ROOT/apps/vzctl-ui/src-tauri/target/release/bundle/macos/vzctl.app"
+APP_DEFAULT="$ROOT/apps/vzctl-macos/.build/vzctl.app"
 IDENTITY="${APPLE_SIGNING_IDENTITY:-}"
 
 warn() {

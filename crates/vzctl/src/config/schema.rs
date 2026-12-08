@@ -1,5 +1,6 @@
 //! `hypernetwork/v1` schema: the serde/JSON-schema types of
 //! `hypernetwork.config.yaml` and the exported JSON schema.
+use super::containers::{ComposeFile, ContainerConfig};
 use schemars::{generate::SchemaSettings, JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -58,6 +59,9 @@ pub(crate) struct Spec {
     /// Named host directories for virtiofs mounts (`name → path`, relative to config dir).
     #[serde(default)]
     pub(crate) volumes: BTreeMap<String, String>,
+    /// Git checkouts the supervisor watches and fast-forwards (`name → source`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) sources: BTreeMap<String, super::SourceConfig>,
     /// Local CA / trust rollout (v0.2).
     #[serde(default)]
     pub(crate) certs: Option<CertsConfig>,
@@ -421,11 +425,14 @@ pub(crate) struct ImageConfig {
     pub(crate) from: String,
     pub(crate) role: ImageRole,
     /// Artifact pin for the sealed bake/seal product (`sealed/<alias>@<tag>.raw`).
+    /// Omitted: boot the pulled upstream image unchanged (`clone_safe` aliases
+    /// only); the guest agent installs from the NoCloud seed on first boot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
         length(min = 1, max = 64),
         regex(pattern = "^[A-Za-z0-9][A-Za-z0-9._-]*$")
     )]
-    pub(crate) tag: String,
+    pub(crate) tag: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
@@ -557,7 +564,7 @@ pub(crate) struct VmConfig {
     pub(crate) mounts: Vec<VmMount>,
     /// Docker Compose files relative to the stack config (docker-role VMs only).
     #[serde(default, rename = "composeFiles")]
-    pub(crate) compose_files: Vec<String>,
+    pub(crate) compose_files: Vec<ComposeFile>,
     /// Declarative default containers (docker-role VMs only); key = container name.
     #[serde(default)]
     pub(crate) containers: BTreeMap<String, ContainerConfig>,
@@ -585,29 +592,6 @@ fn vm_disk_alias_schema(schema: &mut Schema) {
         "oneOf".into(),
         json!([{ "required": ["disk"] }, { "required": ["dataDisk"] }]),
     );
-}
-
-/// Declared container under a docker-role VM (`ensure_containers`, ensure-only).
-#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ContainerConfig {
-    pub(crate) image: String,
-    /// Docker publish specs, e.g. `"8080:80"` or `"127.0.0.1:8080:80"`.
-    #[serde(default)]
-    pub(crate) ports: Vec<String>,
-    #[serde(default)]
-    pub(crate) env: BTreeMap<String, String>,
-    /// Bind mounts `host:container` or `host:container:ro` (host path relative to config).
-    #[serde(default)]
-    pub(crate) volumes: Vec<String>,
-    #[serde(default)]
-    pub(crate) restart: Option<String>,
-    #[serde(default)]
-    pub(crate) command: Vec<String>,
-    #[serde(default)]
-    pub(crate) workdir: Option<String>,
-    #[serde(default)]
-    pub(crate) user: Option<String>,
 }
 
 /// Declared host→guest virtiofs mount (`source` = volume name).

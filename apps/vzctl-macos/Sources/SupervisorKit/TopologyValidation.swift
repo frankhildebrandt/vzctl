@@ -21,10 +21,16 @@ public extension TopologyDocument {
             issues.append(.init(id: code + ":" + key, severity: severity, code: code,
                                 message: NativeMessage(german, english), element: element))
         }
+        if project == DefaultDocker.project {
+            add("PROJECT_RESERVED", .error, nil, project,
+                "Projektname \(project) ist für die Default-Docker-VM reserviert",
+                "Project name \(project) is reserved for the default Docker VM")
+        }
         validateNetworks(add)
         validateVMs(add)
         validateRoutes(add)
         validatePolicies(add)
+        validateWorkloads(add)
         for network in networks {
             let members = vms(on: network.name)
             let name = network.name
@@ -38,7 +44,7 @@ public extension TopologyDocument {
         return issues
     }
 
-    private typealias Add = (String, TopologyIssue.Severity, TopologyElement?, String, String, String) -> Void
+    typealias Add = (String, TopologyIssue.Severity, TopologyElement?, String, String, String) -> Void
 
     private func validateNetworks(_ add: Add) {
         for (index, network) in networks.enumerated() {
@@ -360,7 +366,9 @@ public extension TopologyDocument {
             [a.nics == b.nics ? nil : b.nics.map { $0.network + " " + $0.ip }.joined(separator: ", "),
              a.cpus == b.cpus ? nil : "\(b.cpus.map(String.init) ?? "–") vCPU", a.memory == b.memory ? nil : b.memory ?? "–",
              a.disk == b.disk ? nil : "Disk \(b.disk)", a.roles == b.roles ? nil : "roles [\(b.roles.joined(separator: ", "))]",
-             a.dependsOn == b.dependsOn ? nil : "dependsOn [\(b.dependsOn.joined(separator: ", "))]"].compactMap { $0 }
+             a.dependsOn == b.dependsOn ? nil : "dependsOn [\(b.dependsOn.joined(separator: ", "))]",
+             a.containers == b.containers ? nil : "Container [\(b.containers.map(\.name).joined(separator: ", "))]",
+             a.composeFiles == b.composeFiles ? nil : "Compose [\(b.composeFiles.map(\.file).joined(separator: ", "))]"].compactMap { $0 }
         }, { var item = $0; item.name = ""; return item })
         compare(old.routes, routes, \.name, ("Route", "Route"), TopologyElement.route, { "\($0.from) → \($0.to) via \($0.via)" },
                 { _, b in ["\(b.from) → \(b.to) via \(b.via)"] }, { var item = $0; item.name = ""; return item })

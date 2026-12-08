@@ -96,6 +96,62 @@ func press<T>(_ node: AXUIElement, dismissesSheet: Bool = false, file: StaticStr
     } catch { throw Failure("\(detail); \(error.localizedDescription)") }
 }
 
+/// The title bar of a window. Page actions live in this toolbar, beside the
+/// page content rather than inside it.
+func toolbar(of window: AXUIElement) -> AXUIElement? {
+    find(window) { attribute($0, kAXRoleAttribute) as? String == kAXToolbarRole }
+}
+
+/// Waits for an enabled title bar control whose identifier, title or
+/// description is `key`.
+func toolbarControl(_ window: AXUIElement, _ key: String) throws -> AXUIElement {
+    try wait("title bar control " + key) {
+        toolbar(of: window).flatMap { bar in
+            find(bar) { item in
+                attribute(item, kAXEnabledAttribute) as? Bool != false &&
+                    [kAXIdentifierAttribute, kAXTitleAttribute, kAXDescriptionAttribute].contains { attribute(item, $0) as? String == key }
+            }
+        }
+    }
+}
+
+private func isMenuButton(_ item: AXUIElement) -> Bool {
+    [kAXMenuButtonRole, kAXPopUpButtonRole].contains(attribute(item, kAXRoleAttribute) as? String ?? "")
+}
+
+/// The ellipsis menu of a list row: inside the row, or the first menu button
+/// after it among its AX siblings. Without one the row's context menu opens.
+func rowMenu(of row: AXUIElement) -> AXUIElement {
+    if let inner = find(row, matching: isMenuButton) { return inner }
+    guard let parent = attribute(row, kAXParentAttribute), CFGetTypeID(parent) == AXUIElementGetTypeID() else { return row }
+    let siblings = attribute(parent as! AXUIElement, kAXChildrenAttribute) as? [AXUIElement] ?? []
+    guard let index = siblings.firstIndex(of: row) else { return row }
+    return siblings[(index + 1)...].lazy.compactMap { find($0, matching: isMenuButton) }.first ?? row
+}
+
+/// Opens `menu` (a menu button, or any element with a context menu) and waits
+/// for its enabled item whose identifier or title is one of `keys`. Items exist
+/// in AX only while their menu is open: below the menu button, or at the
+/// application level for a context menu. The menu bar is never searched.
+func menuItem(_ keys: [String], opening menu: AXUIElement, in app: AXUIElement) throws -> AXUIElement {
+    let action = isMenuButton(menu) ? kAXPressAction : kAXShowMenuAction
+    let opened = AXUIElementPerformAction(menu, action as CFString)
+    guard [.success, .cannotComplete].contains(opened) else {
+        throw Failure("Cannot open the menu for \(keys.joined(separator: " / ")): AXError \(opened.rawValue)")
+    }
+    return try wait("menu item " + keys.joined(separator: " / ")) {
+        let menus = [menu] + (attribute(app, kAXChildrenAttribute) as? [AXUIElement] ?? [])
+            .filter { attribute($0, kAXRoleAttribute) as? String == kAXMenuRole }
+        return menus.lazy.compactMap { owner in
+            find(owner) { item in
+                attribute(item, kAXRoleAttribute) as? String == kAXMenuItemRole &&
+                    attribute(item, kAXEnabledAttribute) as? Bool != false &&
+                    [kAXIdentifierAttribute, kAXTitleAttribute].contains { keys.contains(attribute(item, $0) as? String ?? "") }
+            }
+        }.first
+    }
+}
+
 func shortcut(_ pid: pid_t, key: CGKeyCode) {
     for down in [true, false] {
         let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down)

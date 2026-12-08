@@ -3,7 +3,7 @@ import Synchronization
 import Testing
 @testable import SupervisorKit
 
-private let events = "/v1/events?filter=apply.*,vm.state"
+private let events = "/v1/events?filter=apply.*,vm.state,docker.default.*,stack.sources.*"
 private let project = SupervisorProject(id: "registry-id", path: "/fixture/lab", name: "Example")
 private let statusPath = "/v1/stacks/registry-id/status"
 private let jobPath = "/v1/jobs/accepted"
@@ -200,7 +200,6 @@ private extension WireFixture {
             return .http(200, #"{"vm":{"id":"\#(vms[index])","state":"running"}}"#)
         }
         if req.path.hasSuffix("/guest-services") { return .http(200, #"{"services":[{"name":"main","kind":"iwatch"}]}"#) }
-        if req.path.hasSuffix("/api/logs?tail=400") { return .http(200, "[]") }
         return .http(404, "{}")
     }
     defer { server.close() }

@@ -119,7 +119,8 @@ func writeSSE(ctx context.Context, w io.Writer, unit string, query Query) error 
 		}
 	}
 
-	args := []string{"-f"}
+	// The snapshot above already replayed the tail; follow only new entries.
+	args := []string{"-f", "-n", "0"}
 	if priority := priorityArg(query.MinLevel); priority != "" {
 		args = append(args, "-p", priority)
 	}
@@ -138,46 +139,46 @@ func writeSSE(ctx context.Context, w io.Writer, unit string, query Query) error 
 		_ = cmd.Wait()
 	}()
 
-		buf := make([]byte, 0, 4096)
-		chunk := make([]byte, 4096)
-		index := len(lines)
-		for {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			n, readErr := stdout.Read(chunk)
-			if n > 0 {
-				buf = append(buf, chunk[:n]...)
-				for {
-					idx := bytes.IndexByte(buf, '\n')
-					if idx < 0 {
-						break
-					}
-					lineBytes := bytes.TrimSpace(buf[:idx])
-					buf = buf[idx+1:]
-					if len(lineBytes) == 0 {
-						continue
-					}
-					var entry map[string]any
-					if err := json.Unmarshal(lineBytes, &entry); err != nil {
-						continue
-					}
-					mapped := mapEntry(unit, index, entry)
-					if !matchesQuery(mapped, query) {
-						continue
-					}
-					index++
-					mapped.Index = index
-					if err := writeSSEEvent(w, "line", mapped); err != nil {
-						return err
-					}
+	buf := make([]byte, 0, 4096)
+	chunk := make([]byte, 4096)
+	index := len(lines)
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		n, readErr := stdout.Read(chunk)
+		if n > 0 {
+			buf = append(buf, chunk[:n]...)
+			for {
+				idx := bytes.IndexByte(buf, '\n')
+				if idx < 0 {
+					break
 				}
-			}
-			if readErr != nil {
-				if readErr == io.EOF {
-					return nil
+				lineBytes := bytes.TrimSpace(buf[:idx])
+				buf = buf[idx+1:]
+				if len(lineBytes) == 0 {
+					continue
 				}
-				return readErr
+				var entry map[string]any
+				if err := json.Unmarshal(lineBytes, &entry); err != nil {
+					continue
+				}
+				mapped := mapEntry(unit, index, entry)
+				if !matchesQuery(mapped, query) {
+					continue
+				}
+				mapped.Index = index
+				index++
+				if err := writeSSEEvent(w, "line", mapped); err != nil {
+					return err
+				}
 			}
 		}
+		if readErr != nil {
+			if readErr == io.EOF {
+				return nil
+			}
+			return readErr
+		}
+	}
 }

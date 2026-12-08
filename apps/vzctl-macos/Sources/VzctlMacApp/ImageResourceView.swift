@@ -1,8 +1,11 @@
 import SupervisorKit
 import SwiftUI
 
+/// Image catalog and local images. Pull, bake, seal and rebake act on the
+/// image selected in the catalog and live in the title bar.
 struct ImageResourceView: View {
     @Environment(\.language) private var l
+    @Environment(\.workspacePalette) private var palette
     let model: ImageResourceModel
     @State private var selection = "ubuntu-latest"
     @State private var tag = "v1"
@@ -16,24 +19,21 @@ struct ImageResourceView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                PageHeader(title: "Images", symbol: "externaldrive",
+                PageHeader(title: "Images", symbol: WorkspaceSymbol.image,
                            detail: l("Laden, anpassen, versiegeln. Aus einem versiegelten Image entstehen VMs.",
-                                     "Pull, bake, seal. VMs are cloned from a sealed image.")) {
-                    Button(l("Aktualisieren", "Refresh"), systemImage: "arrow.clockwise") {
-                        Task { await model.reload() }
-                    }
-                    .accessibilityIdentifier("images.refresh")
-                    .disabled(model.loading)
-                }
-                .padding(.horizontal, -20).padding(.vertical, -8)
+                                     "Pull, bake, seal. VMs are cloned from a sealed image."))
+                    .padding(.horizontal, -20).padding(.vertical, -8)
                 if let error = model.inventoryError {
                     Label(error.text(l), systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.orange).textSelection(.enabled)
+                        .foregroundStyle(palette.warning).textSelection(.enabled)
                 }
                 if let inventory = model.inventory {
-                    actions(inventory)
-                    if model.operation != nil { job }
-                    local(inventory)
+                    catalog(inventory)
+                    if model.operation != nil { ImageJobPanel(model: model) }
+                    ImageLocalList(inventory: inventory, selected: inventory.local(alias)?.alias) { image, pin in
+                        selection = image
+                        if let pin { tag = pin }
+                    }
                 } else if model.loading {
                     ProgressView(l("Image-Katalog wird geladen …", "Loading image catalog…"))
                 }
@@ -41,6 +41,8 @@ struct ImageResourceView: View {
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .background(palette.canvas)
+        .toolbar { catalogActions }
         .task { await model.reload() }
         .alert(l("Image-Tag ersetzen?", "Replace image tag?"), isPresented: Binding(
             get: { replacement != nil }, set: { if !$0 { replacement = nil } }
@@ -54,140 +56,85 @@ struct ImageResourceView: View {
         }
     }
 
-    private func actions(_ inventory: ImageInventory) -> some View {
-        GroupBox(l("Katalog", "Catalog")) {
-            VStack(alignment: .leading, spacing: 10) {
+    /// Image picker and tag of the catalog selection the title bar acts on.
+    private func catalog(_ inventory: ImageInventory) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(l("Katalog", "Catalog")).font(.headline)
+            Group {
                 if inventory.aliases.isEmpty {
-                    Text(l("Der Supervisor meldet keine Image-Aliase.", "The supervisor reported no image aliases.")).foregroundStyle(.secondary)
+                    Text(l("Der Supervisor meldet keine Image-Aliase.", "The supervisor reported no image aliases."))
+                        .foregroundStyle(palette.muted)
                 } else {
-                    HStack {
-                        Picker("Image", selection: Binding(get: { alias }, set: { selection = $0 })) {
-                            ForEach(inventory.aliases, id: \.self) { name in Text(name).tag(name) }
+                    Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 10) {
+                        GridRow {
+                            Text("Image").foregroundStyle(palette.muted)
+                            HStack(spacing: 10) {
+                                Picker("Image", selection: Binding(get: { alias }, set: { selection = $0 })) {
+                                    ForEach(inventory.aliases, id: \.self) { name in Text(name).tag(name) }
+                                }
+                                .labelsHidden().fixedSize()
+                                .accessibilityIdentifier("images.alias")
+                                if let entry = inventory.catalog.first(where: { $0.alias == alias || $0.aliases?.contains(alias) == true }) {
+                                    Text("\(entry.distribution) · \(entry.release)").foregroundStyle(palette.muted)
+                                }
+                            }
                         }
-                        .accessibilityIdentifier("images.alias")
-                        actionButton(.pull)
-                    }
-                    if let entry = inventory.catalog.first(where: { $0.alias == alias || $0.aliases?.contains(alias) == true }) {
-                        Text("\(entry.distribution) · \(entry.release)").foregroundStyle(.secondary)
-                    }
-                    if inventory.local(alias) != nil {
-                        HStack {
-                            TextField("Tag", text: $tag)
-                                .textFieldStyle(.roundedBorder)
-                                .frame(maxWidth: 180)
-                                .accessibilityIdentifier("images.tag")
-                            actionButton(.bake)
-                            actionButton(.seal)
-                            actionButton(.rebake)
-                        }
-                        if !ImageResourceModel.validTag(tag.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                            Text(l("Ein Tag hat 1–64 ASCII-Zeichen, beginnt mit Buchstabe oder Ziffer und erlaubt Punkt, Unterstrich und Bindestrich.", "Use 1–64 ASCII characters. Start with a letter or digit. Dots, underscores and hyphens are also allowed."))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
+                        if inventory.local(alias) != nil { tagRow }
                     }
                 }
             }
-            .padding(6)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .workspacePanel(padding: 14)
+        }
+    }
+
+    @ViewBuilder private var tagRow: some View {
+        GridRow {
+            Text("Tag").foregroundStyle(palette.muted)
+            TextField("Tag", text: $tag)
+                .workspaceField()
+                .frame(maxWidth: 180)
+                .accessibilityIdentifier("images.tag")
+        }
+        if !ImageResourceModel.validTag(tag.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            GridRow {
+                Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                Text(l("Ein Tag hat 1–64 ASCII-Zeichen, beginnt mit Buchstabe oder Ziffer und erlaubt Punkt, Unterstrich und Bindestrich.", "Use 1–64 ASCII characters. Start with a letter or digit. Dots, underscores and hyphens are also allowed."))
+                    .font(.caption).foregroundStyle(palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// Pull, bake, seal and rebake of the catalog selection.
+    @ToolbarContentBuilder private var catalogActions: some ToolbarContent {
+        ToolbarSpacer(.fixed)
+        ToolbarItemGroup {
+            if model.busy { ProgressView().controlSize(.small) }
+            ForEach(ImageAction.allCases, id: \.self, content: actionButton)
         }
     }
 
     private func actionButton(_ action: ImageAction) -> some View {
         let offer = model.proposal(action, alias: alias, tag: tag)
-        return Button(action.title) {
+        let title = action.title + (offer?.replacesTag == true ? " …" : "")
+        return Button(title, systemImage: action.symbol) {
             guard let offer else { return }
-            if offer.replacesTag { replacement = offer }
-            else { model.start(offer) }
+            if offer.replacesTag { replacement = offer } else { model.start(offer) }
         }
         .disabled(offer == nil)
+        .help(offer.map { "\(title) · \($0.target)" } ?? action.title)
         .accessibilityIdentifier("images." + action.rawValue)
     }
+}
 
-    private func local(_ inventory: ImageInventory) -> some View {
-        GroupBox(l("Lokale Images", "Local images")) {
-            VStack(alignment: .leading, spacing: 10) {
-                if inventory.images.isEmpty {
-                    Text(l("Noch keine lokalen Images.", "No local images yet.")).foregroundStyle(.secondary)
-                }
-                ForEach(inventory.images) { image in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(image.alias).font(.headline)
-                            if let architecture = image.architecture { Text(architecture).foregroundStyle(.secondary) }
-                        }
-                        if let path = image.path {
-                            Text(path).font(.caption.monospaced()).textSelection(.enabled)
-                        }
-                        if image.tags?.isEmpty != false {
-                            Text(image.sealed == true ? l("Versiegelt", "Sealed") : image.baked == true ? l("Gebacken", "Baked") : l("Heruntergeladen", "Downloaded"))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        ForEach(image.tags ?? []) { pin in
-                            HStack {
-                                Button(pin.tag) { selection = image.alias; tag = pin.tag }
-                                    .help(l("\(image.alias)@\(pin.tag) auswählen", "Select \(image.alias)@\(pin.tag)"))
-                                Text(pin.sealed ? l("Versiegelt", "Sealed") : pin.baked ? l("Gebacken", "Baked") : l("Lokal", "Local"))
-                                if let agent = pin.agent_version { Text("Agent \(agent)").foregroundStyle(.secondary) }
-                                if pin.sealed, let host = inventory.summary?.host_agent_version, pin.agent_version != host {
-                                    Text(l("Host-Agent \(host)", "Host agent \(host)")).foregroundStyle(.secondary)
-                                }
-                            }
-                            .font(.caption)
-                        }
-                    }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("images.local." + image.alias)
-                    Divider()
-                }
-                if let path = inventory.summary?.images_dir {
-                    Text(path).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-                }
-            }
-            .padding(6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    @ViewBuilder private var job: some View {
-        if let operation = model.operation, let state = model.runState {
-            GroupBox(l("Image-Job", "Image job")) {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("\(operation.action.title) · \(operation.target)").font(.headline)
-                        Spacer()
-                        if model.busy { ProgressView().controlSize(.small) }
-                        Text(state.label(l)).accessibilityIdentifier("images.job.status")
-                    }
-                    if let id = model.jobID {
-                        LabeledContent(l("Job-ID", "Job ID")) { Text(id).textSelection(.enabled).accessibilityIdentifier("images.job.id") }
-                    }
-                    if let message = model.jobMessage {
-                        Text(message.text(l))
-                            .foregroundStyle(state == .failed || state == .unavailable ? Color.orange : .secondary)
-                            .textSelection(.enabled)
-                    }
-                    if model.logMayHaveGap {
-                        Text(l("Der Supervisor hält 500 Logzeilen vor. Ein älterer Abschnitt kann fehlen.", "The supervisor retains 500 log lines. Earlier output may be missing."))
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    // A new job clears model.log while SwiftUI can still evaluate rows of its predecessor.
-                    let lines = model.log
-                    if !lines.isEmpty {
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 2) {
-                                ForEach(lines.indices, id: \.self) { index in
-                                    Text(verbatim: lines[index]).font(.caption.monospaced()).textSelection(.enabled)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .defaultScrollAnchor(.bottom)
-                        .frame(height: 155)
-                        .accessibilityIdentifier("images.job.logs")
-                    }
-                }
-                .padding(6)
-            }
+private extension ImageAction {
+    var symbol: String {
+        switch self {
+        case .pull: "arrow.down.circle"
+        case .bake: "flame"
+        case .seal: "checkmark.seal"
+        case .rebake: "arrow.clockwise.circle"
         }
     }
 }

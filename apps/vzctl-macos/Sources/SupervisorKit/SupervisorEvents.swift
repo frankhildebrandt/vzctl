@@ -8,11 +8,21 @@ public struct SupervisorChange: Decodable, Sendable {
         case applyStep = "apply.step"
         case applyFailed = "apply.failed"
         case applyFinished = "apply.finished"
+        case defaultDockerStatus = "docker.default.status.changed"
+        case sourcesStatusChanged = "stack.sources.status_changed"
+        case sourcesUpdateAvailable = "stack.sources.update_available"
+        case sourcesUpdateFinished = "stack.sources.update_finished"
+
+        var isStackSources: Bool {
+            self == .sourcesStatusChanged || self == .sourcesUpdateAvailable || self == .sourcesUpdateFinished
+        }
     }
 
     public let type: Kind
     public struct Payload: Decodable, Sendable {
         public let vm_id, stack_id, invocation_id: String?
+        /// Stack of a `stack.sources.*` event.
+        public let stackId: String?
     }
     public let data: Payload
     fileprivate let v: Int
@@ -103,7 +113,7 @@ extension SupervisorClient {
             while !Task.isCancelled {
                 var retryInterval: Duration = .seconds(2)
                 do {
-                    try await client.subscribe(path: "/v1/events?filter=apply.*,vm.state", onSnapshot: {
+                    try await client.subscribe(path: "/v1/events?filter=apply.*,vm.state,docker.default.*,stack.sources.*", onSnapshot: {
                         await self.connected()
                     }, onEvent: { event in
                         guard event.type == "message",

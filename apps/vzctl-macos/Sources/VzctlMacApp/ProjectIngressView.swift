@@ -10,7 +10,7 @@ struct ProjectIngressView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label(l("Ingress-Adressen", "Ingress addresses") + " (\(ingress.routes.count))", systemImage: "network")
+            Label(l("Ingress-Adressen", "Ingress addresses") + " (\(ingress.routes.count))", systemImage: WorkspaceSymbol.ingress)
                 .font(.headline)
             ForEach(ingress.routes) { route in
                 Divider()

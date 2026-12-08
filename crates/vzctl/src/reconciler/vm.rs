@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::ImageConfig;
 
 pub(super) fn ensure_images(
     environment: &Environment,
@@ -12,6 +13,8 @@ pub(super) fn ensure_images(
     )
 }
 
+/// Make every configured image usable: pull it, and bake/seal tagged images.
+/// Untagged images stay unmodified upstream bases (no bake/seal).
 pub(super) fn ensure_images_from_cache(
     environment: &Environment,
     images_dir: &Path,
@@ -19,49 +22,81 @@ pub(super) fn ensure_images_from_cache(
     mut run: impl FnMut(&[&str], &mut ProgressReporter) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
     for image in environment.spec.images.values() {
-        if crate::image::tagged_seal_ready(images_dir, &image.from, &image.tag)
-            .map_err(|error| Failure::new(EXIT_OPERATION, error))?
-        {
-            continue;
+        match image.tag.as_deref() {
+            None => ensure_pulled(image, images_dir, progress, &mut run)?,
+            Some(tag) => ensure_sealed(image, tag, images_dir, progress, &mut run)?,
         }
-        let existing = crate::image::resolve_alias_pulled(images_dir, &image.from)
-            .map_err(|error| Failure::new(EXIT_OPERATION, error))?
-            .is_some();
-        if !existing {
-            progress.log(format!("pull image {}", image.from));
-            run(
-                &["image", "pull", &image.from, "--format", "json"],
-                progress,
-            )?;
-        }
-        progress.log(format!("bake {}:{}", image.from, image.tag));
+    }
+    Ok(())
+}
+
+/// Pull `image.from` unless the alias already has a local pull object.
+fn ensure_pulled(
+    image: &ImageConfig,
+    images_dir: &Path,
+    progress: &mut ProgressReporter,
+    run: &mut impl FnMut(&[&str], &mut ProgressReporter) -> Result<(), Failure>,
+) -> Result<(), Failure> {
+    let existing = crate::image::resolve_alias_pulled(images_dir, &image.from)
+        .map_err(|error| Failure::new(EXIT_OPERATION, error))?
+        .is_some();
+    if existing {
+        return Ok(());
+    }
+    progress.log(format!("pull image {}", image.from));
+    run(
+        &["image", "pull", &image.from, "--format", "json"],
+        progress,
+    )
+}
+
+/// Pull, bake and seal `image.from` under `tag` unless already sealed.
+fn ensure_sealed(
+    image: &ImageConfig,
+    tag: &str,
+    images_dir: &Path,
+    progress: &mut ProgressReporter,
+    run: &mut impl FnMut(&[&str], &mut ProgressReporter) -> Result<(), Failure>,
+) -> Result<(), Failure> {
+    if crate::image::tagged_seal_ready(images_dir, &image.from, tag)
+        .map_err(|error| Failure::new(EXIT_OPERATION, error))?
+    {
+        return Ok(());
+    }
+    ensure_pulled(image, images_dir, progress, run)?;
+    for step in ["bake", "seal"] {
+        progress.log(format!("{step} {}:{tag}", image.from));
         run(
-            &[
-                "image",
-                "bake",
-                &image.from,
-                "--tag",
-                &image.tag,
-                "--format",
-                "json",
-            ],
-            progress,
-        )?;
-        progress.log(format!("seal {}:{}", image.from, image.tag));
-        run(
-            &[
-                "image",
-                "seal",
-                &image.from,
-                "--tag",
-                &image.tag,
-                "--format",
-                "json",
-            ],
+            &["image", step, &image.from, "--tag", tag, "--format", "json"],
             progress,
         )?;
     }
     Ok(())
+}
+
+/// Base file for `vm create --from`: the sealed tag or the upstream object.
+fn image_base_path(image: &ImageConfig) -> Result<PathBuf, Failure> {
+    let images_dir = crate::image_cli::images_dir();
+    let resolved = match image.tag.as_deref() {
+        Some(tag) => crate::image::resolve_alias_tag(&images_dir, &image.from, tag),
+        None => crate::image::resolve_alias_pulled(&images_dir, &image.from),
+    };
+    resolved
+        .map_err(|error| Failure::new(EXIT_OPERATION, error))?
+        .ok_or_else(|| {
+            Failure::new(
+                EXIT_OPERATION,
+                format!(
+                    "image {}{} missing after ensure_images",
+                    image.from,
+                    image
+                        .tag
+                        .as_deref()
+                        .map(|tag| format!(":{tag}"))
+                        .unwrap_or_default()
+                ),
+            )
+        })
 }
 
 pub(super) fn ensure_vms(
@@ -123,28 +158,14 @@ pub(super) fn ensure_vms(
             continue;
         }
         let image_cfg = &environment.spec.images[&vm.from];
-        let sealed_path = crate::image::resolve_alias_tag(
-            &crate::image_cli::images_dir(),
-            &image_cfg.from,
-            &image_cfg.tag,
-        )
-        .map_err(|error| Failure::new(EXIT_OPERATION, error))?
-        .ok_or_else(|| {
-            Failure::new(
-                EXIT_OPERATION,
-                format!(
-                    "sealed image {}:{} missing after ensure_images",
-                    image_cfg.from, image_cfg.tag
-                ),
-            )
-        })?;
+        let base_path = image_base_path(image_cfg)?;
         let size = disk_gib(&vm.disk)?;
         let mut owned = vec![
             "vm".to_string(),
             "create".to_string(),
             runtime_id.clone(),
             "--from".to_string(),
-            sealed_path.to_string_lossy().into_owned(),
+            base_path.to_string_lossy().into_owned(),
             "--disk".to_string(),
             size.to_string(),
             "--project".to_string(),

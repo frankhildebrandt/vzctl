@@ -8,12 +8,27 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const VIRTIOFS_BIND_SCRIPT: &str = include_str!("../../../guest-agent/scripts/virtiofs-bind");
 pub const ROUTER_APPLY_SCRIPT: &str = include_str!("../../../guest-agent/scripts/router-apply");
+pub const MEMBER_ROUTES_SCRIPT: &str = include_str!("../../../guest-agent/scripts/member-routes");
 pub const CA_INJECT_SCRIPT: &str = include_str!("../../../guest-agent/scripts/ca-inject");
+pub const INSTALL_AGENT_SCRIPT: &str = include_str!("../../../guest-agent/scripts/install-agent");
 pub const AGENT_SYSTEMD_UNIT: &str =
     include_str!("../../../guest-agent/systemd/vzctl-agent.service");
 pub const GUEST_MANIFEST_PATH: &str = "/var/lib/vzctl/utils.manifest.json";
 pub const AGENT_BINARY_GUEST_PATH: &str = "/usr/local/sbin/vzctl-agent";
 pub const AGENT_METADATA_GUEST_PATH: &str = "/usr/lib/vzctl-agent/image-metadata.json";
+
+/// Agent payload files (name, mode) shared by bake staging, the guest-utils
+/// cache and the NoCloud seed. `iwatch` is optional and may be absent.
+pub const AGENT_PAYLOAD_FILES: &[(&str, &str)] = &[
+    ("vzctl-agent", "0755"),
+    ("vzctl-agent.service", "0644"),
+    ("vzctl-agent.path", "0644"),
+    ("vzctl-agent-tmpfiles.conf", "0644"),
+    ("vzctl-agent.openrc", "0644"),
+    ("image-metadata.json", "0644"),
+    ("install-agent", "0755"),
+    ("iwatch", "0755"),
+];
 
 const DEPLOY_HEREDOC: &str = "VZCTL_GUEST_UTILS_DEPLOY_EOF";
 const CHUNK_SIZE: usize = 180 * 1024;
@@ -91,6 +106,17 @@ pub fn guest_deploy_files() -> Vec<GuestFile> {
             mode: "0440",
         },
         GuestFile {
+            path: "/usr/local/lib/vzctl/member-routes",
+            content: MEMBER_ROUTES_SCRIPT.to_string(),
+            mode: "0755",
+        },
+        GuestFile {
+            path: "/etc/sudoers.d/vzctl-member-routes",
+            content: "vzctl-agent ALL=(root) NOPASSWD: /usr/local/lib/vzctl/member-routes\n"
+                .to_string(),
+            mode: "0440",
+        },
+        GuestFile {
             path: "/usr/local/lib/vzctl/ca-inject",
             content: CA_INJECT_SCRIPT.to_string(),
             mode: "0755",
@@ -126,6 +152,7 @@ pub fn content_fingerprint(agent_version: &str) -> String {
         hasher.update(file.content.as_bytes());
         hasher.update(file.mode.as_bytes());
     }
+    hasher.update(INSTALL_AGENT_SCRIPT.as_bytes());
     hex::encode(hasher.finalize())
 }
 
@@ -191,6 +218,8 @@ pub fn build_agent_staging(agent_version: &str) -> Result<PathBuf, GuestUtilsErr
         format!("{{\"agent_version\":\"{agent_version}\",\"protocol\":1,\"vsock_port\":21950}}\n"),
     )
     .map_err(|error| GuestUtilsError::new(error.to_string()))?;
+    fs::write(staging.join("install-agent"), INSTALL_AGENT_SCRIPT)
+        .map_err(|error| GuestUtilsError::new(error.to_string()))?;
     match crate::iwatch_bin::stage_iwatch_binary(&staging.join("iwatch")) {
         Ok(_) => {}
         Err(err) if crate::iwatch_bin::iwatch_fetch_required() => return Err(err),
@@ -257,15 +286,7 @@ fn cache_staged_bundle(
                 cache_dir.display()
             ))
         })?;
-        for name in [
-            "vzctl-agent",
-            "vzctl-agent.service",
-            "vzctl-agent.path",
-            "vzctl-agent-tmpfiles.conf",
-            "vzctl-agent.openrc",
-            "image-metadata.json",
-            "iwatch",
-        ] {
+        for (name, _) in AGENT_PAYLOAD_FILES {
             let src = staging.join(name);
             if !src.is_file() {
                 continue;

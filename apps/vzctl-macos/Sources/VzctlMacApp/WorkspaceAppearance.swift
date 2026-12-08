@@ -70,9 +70,27 @@ private struct WorkspacePanel: ViewModifier {
     }
 }
 
+/// Buttons that delete or remove something share the danger colour on every
+/// page. macOS draws bordered button labels with the tint, not the foreground.
+private struct DestructiveAction: ViewModifier {
+    @Environment(\.workspacePalette) private var palette
+    @Environment(\.isEnabled) private var enabled
+
+    func body(content: Content) -> some View {
+        content.tint(palette.danger).foregroundStyle(enabled ? palette.danger : palette.muted.opacity(0.6))
+    }
+}
+
 extension View {
+    func destructiveAction() -> some View { modifier(DestructiveAction()) }
     func workspaceAppearance(_ theme: NativeTheme) -> some View { modifier(WorkspaceAppearance(theme: theme)) }
     func workspacePanel(padding: CGFloat = 16) -> some View { modifier(WorkspacePanel(padding: padding)) }
+    /// Grouped form on the workspace canvas. The system form background is a
+    /// warm grey that does not match the palette.
+    func workspaceForm() -> some View { formStyle(.grouped).scrollContentBackground(.hidden) }
+    /// Table on the workspace canvas. Alternating system row colours turn
+    /// almost black on the dark palette, so rows stay uniform.
+    func workspaceTable() -> some View { tableStyle(.inset(alternatesRowBackgrounds: false)).scrollContentBackground(.hidden) }
 }
 
 struct WorkspaceStatusPill: View {
