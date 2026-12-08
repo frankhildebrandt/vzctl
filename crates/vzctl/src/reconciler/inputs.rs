@@ -109,7 +109,7 @@ pub(super) fn file_fingerprint(path: &Path) -> Result<Option<String>, Failure> {
         }
         digest.update(&buffer[..read]);
     }
-    Ok(Some(format!("{:x}", digest.finalize())))
+    Ok(Some(hex::encode(digest.finalize())))
 }
 
 pub(super) fn collect_compose_inputs(

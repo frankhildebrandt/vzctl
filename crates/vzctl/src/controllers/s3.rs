@@ -367,13 +367,13 @@ impl ServiceController for S3Controller {
                 "claim ownership identity exceeds the S3 tag limit",
             ));
         }
-        let identity = format!("{:x}", Sha256::digest(owner.as_bytes()));
+        let identity = storage::digest(&owner);
         // Persist both credentials before the first remote mutation. Hashing the
         // random access seed gives MinIO's conventional 20-character access key.
         let access_seed = ctx
             .secrets
             .get_or_create(&format!("s3/{identity}/access"))?;
-        let access = format!("{:x}", Sha256::digest(access_seed.as_bytes()))[..20].to_uppercase();
+        let access = storage::digest(&access_seed)[..20].to_uppercase();
         let stored_secret = ctx
             .secrets
             .get_or_create(&format!("s3/{identity}/secret"))?;
@@ -492,7 +492,7 @@ mod tests {
         std::fs::write(directory.join("admin-access"), "administrator").unwrap();
         std::fs::write(directory.join("admin-secret"), "administrator-secret").unwrap();
         let store = storage::FileSecretStore::new(directory.join("secrets")).unwrap();
-        let identity = format!("{:x}", Sha256::digest(b"vzctl:demo/files"));
+        let identity = storage::digest("vzctl:demo/files");
         let key = format!("s3/{identity}/secret");
         let seed = store.get_or_create(&key).unwrap();
         assert_eq!(seed.len(), 64);

@@ -113,10 +113,7 @@ fn write_binding_override(
     fs::create_dir_all(override_dir).map_err(|error| error.to_string())?;
     fs::set_permissions(override_dir, fs::Permissions::from_mode(0o700))
         .map_err(|error| error.to_string())?;
-    let key = format!(
-        "{:x}",
-        Sha256::digest(format!("{vm_key}:{}", path.display()))
-    );
+    let key = hex::encode(Sha256::digest(format!("{vm_key}:{}", path.display())));
     let override_path = override_dir.join(format!("{key}.json"));
     fs::write(
         &override_path,

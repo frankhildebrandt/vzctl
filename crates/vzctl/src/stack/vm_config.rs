@@ -45,10 +45,9 @@ enum Edit {
 }
 
 fn revision(vm: &VmConfig) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(vm).expect("VM serializes"))
-    )
+    hex::encode(Sha256::digest(
+        serde_json::to_vec(vm).expect("VM serializes"),
+    ))
 }
 
 fn projection(env: &Environment, path: &Path) -> Result<Value, Vec<ValidationIssue>> {

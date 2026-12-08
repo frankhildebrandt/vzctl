@@ -108,10 +108,9 @@ pub(super) fn owned(mut value: Value, project: &str, cluster: &str) -> Result<Va
         .as_object_mut()
         .ok_or("metadata.annotations must be an object")?
         .remove(DIGEST);
-    let digest = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&value).map_err(|e| e.to_string())?)
-    );
+    let digest = hex::encode(Sha256::digest(
+        serde_json::to_vec(&value).map_err(|e| e.to_string())?,
+    ));
     value["metadata"]["annotations"][DIGEST] = json!(digest);
     Ok(value)
 }
