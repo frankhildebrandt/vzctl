@@ -7,7 +7,9 @@ mod hooks;
 mod inspect;
 mod process;
 mod sync;
+mod temporary;
 mod update;
+mod worktree;
 
 #[cfg(test)]
 mod tests;
@@ -16,26 +18,23 @@ pub(crate) use checkout::{locate, Checkout};
 pub(crate) use hooks::{declared as declared_hooks, hooks_hash};
 pub(crate) use inspect::{inspect, SourceStatus};
 pub(crate) use sync::{fetch, pull, PullOutcome, PullResult};
+pub(crate) use temporary::{return_to_branch, switch};
 pub(crate) use update::{update, UpdateRequest, UpdateResult};
+pub(crate) use worktree::{branches, reset, WorktreeError};
 
 use crate::config::Environment;
 use std::path::Path;
 
-/// All declared sources of a validated environment, optionally filtered by name.
-/// Unknown names are returned as `Err` so callers can reject typos.
+/// All declared sources of a validated environment.
 pub(crate) fn checkouts(
     environment: &Environment,
     config_dir: &Path,
     state_dir: &Path,
-    names: &[String],
-) -> Result<Vec<Checkout>, String> {
-    let sources = &environment.spec.sources;
-    if let Some(unknown) = names.iter().find(|name| !sources.contains_key(*name)) {
-        return Err(format!("unknown source: {unknown}"));
-    }
-    Ok(sources
+) -> Vec<Checkout> {
+    environment
+        .spec
+        .sources
         .iter()
-        .filter(|(name, _)| names.is_empty() || names.contains(name))
         .map(|(name, source)| {
             locate(
                 name,
@@ -45,5 +44,5 @@ pub(crate) fn checkouts(
                 &environment.spec.project,
             )
         })
-        .collect())
+        .collect()
 }

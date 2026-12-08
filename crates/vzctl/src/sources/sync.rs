@@ -21,7 +21,14 @@ pub(crate) fn fetch(checkout: &Checkout) -> SourceStatus {
     };
     match result {
         Ok(()) => inspect(checkout),
-        Err(error) => SourceStatus::failed(checkout, error),
+        Err(error) => {
+            let mut status = inspect(checkout);
+            status.state = SourceState::Error;
+            status.error = Some(error);
+            // A fetch can fail without changing the worktree. Keep the temporary
+            // selection and return branch visible during a network outage.
+            status
+        }
     }
 }
 

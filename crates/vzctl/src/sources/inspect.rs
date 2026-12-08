@@ -1,5 +1,5 @@
 //! Read-only status of a checkout against its upstream (no network access).
-use super::checkout::Checkout;
+use super::checkout::{Checkout, Origin};
 use super::git::{git, LOCAL_TIMEOUT};
 use serde::Serialize;
 
@@ -65,6 +65,10 @@ pub(crate) struct SourceStatus {
     pub(crate) state: SourceState,
     pub(crate) commits: Vec<Commit>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) temporary_branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) return_branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) error: Option<String>,
 }
 
@@ -83,6 +87,8 @@ impl SourceStatus {
             dirty: false,
             state,
             commits: Vec::new(),
+            temporary_branch: None,
+            return_branch: None,
             error: None,
         }
     }
@@ -110,7 +116,8 @@ fn is_repository(checkout: &Checkout) -> bool {
 fn inspect_repository(checkout: &Checkout) -> Result<SourceStatus, String> {
     let dir = &checkout.dir;
     let mut status = SourceStatus::new(checkout, SourceState::UpToDate);
-    status.head = Some(git(dir, &["rev-parse", "HEAD"], LOCAL_TIMEOUT)?);
+    let head = git(dir, &["rev-parse", "HEAD"], LOCAL_TIMEOUT)?;
+    status.head = Some(head.clone());
     status.dirty = !git(
         dir,
         &["status", "--porcelain", "--untracked-files=no"],
@@ -123,6 +130,12 @@ fn inspect_repository(checkout: &Checkout) -> Result<SourceStatus, String> {
         LOCAL_TIMEOUT,
     ) else {
         status.state = SourceState::Detached;
+        if checkout.origin == Origin::Local {
+            if let Some((temporary, original)) = super::temporary::active_branches(dir, &head) {
+                status.temporary_branch = Some(temporary);
+                status.return_branch = Some(original);
+            }
+        }
         return Ok(status);
     };
     status.branch = Some(branch.clone());

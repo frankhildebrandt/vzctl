@@ -7,6 +7,9 @@ public protocol StackSourcesAPI: Sendable {
     func fetchStackSources(_ stackID: String) async throws
     func updateStackSources(_ stackID: String, confirm: Bool, trustHooks: String?) async throws -> String
     func changeStackSources(_ stackID: String, _ change: StackSourcesChange) async throws -> StackSources
+    func stackSourceBranches(_ stackID: String, source: String) async throws -> [StackSourceBranch]
+    func resetStackSource(_ stackID: String, source: String) async throws -> StackSources
+    func switchStackSource(_ stackID: String, source: String, ref: String?) async throws -> StackSources
 }
 
 extension SupervisorClient: StackSourcesAPI {
@@ -41,6 +44,31 @@ extension SupervisorClient: StackSourcesAPI {
 
     public func changeStackSources(_ stackID: String, _ change: StackSourcesChange) async throws -> StackSources {
         guard case let .json(data) = try await request(.put, path: sourcesRoute(stackID, "/settings"), body: change.body()) else {
+            throw SupervisorProtocolError.unexpectedResponse
+        }
+        return try StackSources.decode(data)
+    }
+
+    public func stackSourceBranches(_ stackID: String, source: String) async throws -> [StackSourceBranch] {
+        struct BranchList: Decodable, Sendable { let branches: [StackSourceBranch] }
+        return try await get(sourcesRoute(stackID, "/\(Self.segment(source))/branches"), as: BranchList.self).branches
+    }
+
+    public func resetStackSource(_ stackID: String, source: String) async throws -> StackSources {
+        try await changeWorktree(stackID, source: source, action: "reset", fields: ["confirm": true])
+    }
+
+    /// A nil ref returns to the branch from before the temporary checkout.
+    public func switchStackSource(_ stackID: String, source: String, ref: String?) async throws -> StackSources {
+        let fields = ["ref": ref.map { $0 as Any } ?? NSNull()]
+        return try await changeWorktree(stackID, source: source, action: "switch", fields: fields)
+    }
+
+    private func changeWorktree(_ stackID: String, source: String, action: String,
+                                fields: [String: Any]) async throws -> StackSources {
+        let body = try JSONSerialization.data(withJSONObject: fields)
+        let path = sourcesRoute(stackID, "/\(Self.segment(source))/\(action)")
+        guard case let .json(data) = try await request(.post, path: path, body: body) else {
             throw SupervisorProtocolError.unexpectedResponse
         }
         return try StackSources.decode(data)

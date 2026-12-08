@@ -46,6 +46,7 @@ final class SourceWatcher: @unchecked Sendable {
     private let event: Event
     private let interval: TimeInterval
     private var tracked: [String: Tracked] = [:]
+    private var activePaths: Set<String> = []
     private var running: DispatchGroup?
     private var stopped = false
     private var timer: DispatchSourceTimer?
@@ -102,7 +103,9 @@ final class SourceWatcher: @unchecked Sendable {
         }
         let stacks = backend.stacks()
         forget(except: Set(stacks.map(\.id)))
-        for stack in stacks where !lock.withLock({ stopped }) {
+        for stack in stacks {
+            guard beginActivity(at: stack.path) else { continue }
+            defer { endActivity(at: stack.path) }
             cycle(stack, now: now)
         }
     }
@@ -117,9 +120,27 @@ final class SourceWatcher: @unchecked Sendable {
     /// Starts an update job; `confirm` applies breaking plans and runs the
     /// current hooks. Throws when another lifecycle job of the stack is active.
     @discardableResult
-    func startUpdate(_ stack: StackRegistryRecord, confirm: Bool) throws -> String {
-        let trusted = backend.settings(stack.id).trustedHooksHash
+    func startUpdate(_ stack: StackRegistryRecord, confirm: Bool, trustHooks: String? = nil) throws -> String {
+        try withActivity(for: stack) {
+            try launchUpdate(stack, confirm: confirm, trustHooks: trustHooks)
+        }
+    }
+
+    /// Refreshes the local snapshot before another source check can start.
+    func withWorktreeMutation(_ stack: StackRegistryRecord, _ run: () throws -> Void) throws {
+        try withActivity(for: stack) {
+            defer { inspect(stack, stamp: backend.configStamp(stack.path)) }
+            try run()
+        }
+    }
+
+    private func launchUpdate(_ stack: StackRegistryRecord, confirm: Bool, trustHooks: String? = nil) throws -> String {
+        guard !SourceWatcherSnapshot.hasTemporaryCheckout(state(stack.id).status) else {
+            throw RestRouteError(409, .sourceTemporaryCheckout, "return to the original Git branch before updating sources")
+        }
+        let trusted = trustHooks ?? backend.settings(stack.id).trustedHooksHash
         let job = try backend.startUpdate(stack, confirm, trusted)
+        if let trustHooks { _ = updateSettings(stackID: stack.id) { $0.trustedHooksHash = trustHooks } }
         mutate(stack.id) { $0.updateJob = job }
         return job
     }
@@ -146,14 +167,13 @@ final class SourceWatcher: @unchecked Sendable {
         collectFinishedUpdate(stack)
         let stamp = backend.configStamp(stack.path)
         if state(stack.id).inspectedStamp != .some(stamp) {
-            refresh(stack, action: "status", now: now)
-            mutate(stack.id) { $0.inspectedStamp = .some(stamp) }
+            inspect(stack, stamp: stamp)
         }
         let settings = backend.settings(stack.id)
         let current = state(stack.id)
         let due = current.interval.map { _ in current.nextFetch <= now && !settings.isPaused(at: now) } ?? false
         guard due || current.fetchRequested else { return }
-        refresh(stack, action: "fetch", now: now)
+        refresh(stack, action: "fetch")
         mutate(stack.id) { tracked in
             tracked.fetchRequested = false
             tracked.lastFetchAt = now
@@ -162,7 +182,13 @@ final class SourceWatcher: @unchecked Sendable {
         autoUpdate(stack, settings: settings, now: now)
     }
 
-    private func refresh(_ stack: StackRegistryRecord, action: String, now: Date) {
+    private func inspect(_ stack: StackRegistryRecord, stamp: Date?) {
+        let refreshed = refresh(stack, action: "status")
+        mutate(stack.id) { $0.inspectedStamp = refreshed ? .some(stamp) : nil }
+    }
+
+    @discardableResult
+    private func refresh(_ stack: StackRegistryRecord, action: String) -> Bool {
         let previous = state(stack.id).status
         do {
             let envelope = try backend.run(action, stack.path) { [self] in lock.withLock { stopped } }
@@ -172,17 +198,20 @@ final class SourceWatcher: @unchecked Sendable {
                 tracked.interval = envelope.objectFields?["poll_seconds"]?.numberValue
             }
             publishChanges(stack, from: previous, to: envelope)
+            return true
         } catch {
             mutate(stack.id) { $0.lastError = Self.message(error) }
+            return false
         }
     }
 
     private func autoUpdate(_ stack: StackRegistryRecord, settings: StackSourcesSettings, now: Date) {
         let current = state(stack.id)
         guard settings.autoApply, !settings.isPaused(at: now), settings.pending == nil,
-              current.updateJob == nil, SourceWatcherSnapshot.hasUpdate(current.status)
+              current.updateJob == nil, SourceWatcherSnapshot.hasUpdate(current.status),
+              !SourceWatcherSnapshot.hasTemporaryCheckout(current.status)
         else { return }
-        _ = try? startUpdate(stack, confirm: false) // A busy stack is retried next fetch.
+        _ = try? launchUpdate(stack, confirm: false) // A busy stack is retried next fetch.
     }
 
     /// Records the result of a finished update job once (cycle and REST may
@@ -231,6 +260,22 @@ final class SourceWatcher: @unchecked Sendable {
     }
 
     // MARK: - State
+
+    private func withActivity<T>(for stack: StackRegistryRecord, _ run: () throws -> T) throws -> T {
+        guard beginActivity(at: stack.path) else {
+            throw RestRouteError(409, .sourceBusy, "another Git source operation is active for this project")
+        }
+        defer { endActivity(at: stack.path) }
+        return try run()
+    }
+
+    private func beginActivity(at path: String) -> Bool {
+        lock.withLock { !stopped && activePaths.insert(path).inserted }
+    }
+
+    private func endActivity(at path: String) {
+        lock.withLock { _ = activePaths.remove(path) }
+    }
 
     private func state(_ stackID: String) -> Tracked {
         lock.withLock { tracked[stackID] ?? Tracked() }

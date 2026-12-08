@@ -171,12 +171,12 @@ pub(crate) fn lock_path(path: &Path) -> PathBuf {
 }
 
 /// Exclusive advisory lock on a sibling lock file; released on drop.
-struct ConfigLock {
+pub(crate) struct ConfigLock {
     _file: File,
 }
 
 impl ConfigLock {
-    fn acquire(config: &Path) -> Result<Self, String> {
+    pub(crate) fn acquire(config: &Path) -> Result<Self, String> {
         let path = lock_path(config);
         let file = OpenOptions::new()
             .create(true)
@@ -211,7 +211,7 @@ impl ConfigLock {
 }
 
 /// Unique temp file → write → fsync → rename → fsync(dir).
-fn write_durable(target: &Path, contents: &[u8]) -> Result<(), String> {
+pub(crate) fn write_durable(target: &Path, contents: &[u8]) -> Result<(), String> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())

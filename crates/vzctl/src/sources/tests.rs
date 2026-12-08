@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+#[path = "worktree_tests.rs"]
+mod worktree_tests;
+
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
 struct Fixture {

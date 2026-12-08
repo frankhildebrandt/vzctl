@@ -9,6 +9,7 @@ struct SourceWatcherTests {
         let lock = NSLock()
         var stamp: Date? = Date(timeIntervalSince1970: 1)
         var state = "up_to_date"
+        var temporaryCheckout = false
         var poll: Double? = 300
         var calls: [String] = []
         var updates: [(confirm: Bool, trusted: String?)] = []
@@ -22,10 +23,17 @@ struct SourceWatcherTests {
 
         func payload() -> JSONValue {
             lock.withLock {
-                .object([
+                var sources: [JSONValue] = [.object(["name": .string("self"), "state": .string(state)])]
+                if temporaryCheckout {
+                    sources.append(.object([
+                        "name": .string("app"), "state": .string("detached"),
+                        "temporary_branch": .string("topic"), "return_branch": .string("main"),
+                    ]))
+                }
+                return .object([
                     "status": .string("ok"),
                     "poll_seconds": poll.map(JSONValue.number) ?? .null,
-                    "sources": .array([.object(["name": .string("self"), "state": .string(state)])]),
+                    "sources": .array(sources),
                 ])
             }
         }
@@ -109,6 +117,27 @@ struct SourceWatcherTests {
         #expect(fake.updates.first?.confirm == false)
         #expect(fake.updates.first?.trusted == "h1")
         cycle(service, at: 1600) // job still running: no second update
+        #expect(fake.updates.count == 1)
+    }
+
+    @Test func temporaryCheckoutSuppressesUpdatesEvenWhenAnotherSourceIsBehind() throws {
+        let fake = Fake()
+        fake.state = "update_available"
+        fake.temporaryCheckout = true
+        fake.settings.autoApply = true
+        let service = watcher(fake)
+
+        cycle(service, at: 1000)
+        #expect(fake.count("fetch") == 1)
+        #expect(fake.updates.isEmpty)
+
+        try service.withWorktreeMutation(fake.stack) {
+            fake.lock.withLock { fake.temporaryCheckout = false }
+            cycle(service, at: 1300)
+            #expect(fake.count("fetch") == 1)
+        }
+        cycle(service, at: 1300)
+        #expect(fake.count("fetch") == 2)
         #expect(fake.updates.count == 1)
     }
 

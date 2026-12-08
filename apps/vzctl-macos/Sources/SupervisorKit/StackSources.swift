@@ -29,7 +29,15 @@ public struct StackSources: Decodable, Sendable, Equatable {
         public let dirty: Bool
         public let state: State
         public let commits: [Commit]
+        public let temporaryBranch, returnBranch: String?
         public var id: String { name }
+        public var canManageWorktree: Bool { kind == "path" && head != nil }
+
+        enum CodingKeys: String, CodingKey {
+            case name, kind, dir, tracking, branch, head, upstream, error, ahead, behind, dirty, state, commits
+            case temporaryBranch = "temporary_branch"
+            case returnBranch = "return_branch"
+        }
     }
 
     public struct Hooks: Decodable, Sendable, Equatable {
@@ -68,6 +76,7 @@ public struct StackSources: Decodable, Sendable, Equatable {
     public var hooksTrusted: Bool { hooksHash == nil || hooksHash == trustedHooksHash }
 
     public var hasUpdate: Bool { sources.contains { $0.state == .updateAvailable } }
+    public var hasTemporaryCheckout: Bool { sources.contains { $0.temporaryBranch != nil } }
 
     public func isPaused(at now: Date = Date()) -> Bool { pausedUntil.map { $0 > now } ?? false }
 
@@ -76,6 +85,12 @@ public struct StackSources: Decodable, Sendable, Equatable {
         decoder.dateDecodingStrategy = .iso8601
         return try decoder.decode(StackSources.self, from: data)
     }
+}
+
+public struct StackSourceBranch: Decodable, Sendable, Equatable, Identifiable {
+    public let ref, name: String
+    public var id: String { ref }
+    public var isRemote: Bool { ref.hasPrefix("refs/remotes/") }
 }
 
 /// Body of `PUT /v1/stacks/{id}/sources/settings`; `nil` fields stay unchanged.

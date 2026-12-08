@@ -79,3 +79,30 @@ private let snapshot = #"""
     #expect(String(decoding: grant, as: UTF8.self) == #"{"trustedHooksHash":"\#(hash)"}"#)
     #expect(String(decoding: revoke, as: UTF8.self) == #"{"trustedHooksHash":null}"#)
 }
+
+@Test func worktreeActionsUseExactRefsAndExplicitResetConfirmation() async throws {
+    let route = "/v1/stacks/s%2F1/sources/self"
+    let fixture = try WireFixture { request, _ in
+        switch (request.method, request.path) {
+        case ("GET", route + "/branches"):
+            .http(200, #"{"branches":[{"ref":"refs/remotes/origin/topic/ui","name":"origin/topic/ui"}]}"#)
+        case ("POST", route + "/switch"), ("POST", route + "/reset"):
+            .http(200, snapshot)
+        default:
+            .http(404, "{}")
+        }
+    }
+    defer { fixture.close() }
+    let api = try client(fixture)
+    let branches = try await api.stackSourceBranches("s/1", source: "self")
+    let branch = try #require(branches.first)
+    #expect(branch.isRemote && branch.name == "origin/topic/ui")
+    _ = try await api.switchStackSource("s/1", source: "self", ref: branch.ref)
+    _ = try await api.switchStackSource("s/1", source: "self", ref: nil)
+    _ = try await api.resetStackSource("s/1", source: "self")
+    let bodies = try fixture.requests.dropFirst().map { try JSONSerialization.jsonObject(with: $0.body) as? [String: Any] }
+    try #require(bodies.count == 3)
+    #expect(bodies[0]?["ref"] as? String == "refs/remotes/origin/topic/ui")
+    #expect(bodies[1]?["ref"] is NSNull)
+    #expect(bodies[2]?["confirm"] as? Bool == true)
+}

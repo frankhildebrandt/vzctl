@@ -167,6 +167,8 @@ vzctl stack — write hypernetwork.config.yaml (source of truth)
   status [-C dir] [--format human|json] [--verbose]
   watch [-C dir] [--filter glob] [--interval sec]
   sources status|fetch|pull [name…] [-C path]
+  sources branches|reset <name> [-C path]
+  sources switch <name> (--branch <ref> | --return) [-C path]
   vm add <name> [-C path] [--from image-key|pull-alias] [--network net] [--ip addr]
        [--disk SIZE] [--cpus N] [--memory SIZE] [--role router|docker] [--cloud-init path]
   vm remove <name> [-C path]

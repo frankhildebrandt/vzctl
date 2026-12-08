@@ -8,6 +8,7 @@ struct SourcesConfirmationSheet: View {
     @Environment(\.workspacePalette) private var palette
     @Environment(\.dismiss) private var dismiss
     let confirmation: StackSourcesConfirmation
+    let canApply: Bool
     let accept: (_ approveHooks: Bool) -> Void
     @State private var approveHooks = false
 
@@ -41,6 +42,7 @@ struct SourcesConfirmationSheet: View {
                     .keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("sources.confirm.cancel")
                 Button(l("Anwenden", "Apply"), role: .destructive) { dismiss(); accept(approveHooks) }
+                    .disabled(!canApply)
                     .accessibilityIdentifier("sources.confirm.accept")
             }
         }

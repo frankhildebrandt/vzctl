@@ -1,4 +1,4 @@
-//! `vzctl stack sources status|fetch|pull|update`: Git sources of a stack
+//! `vzctl stack sources`: Git sources of a stack
 //! (`spec.sources`). Reports never fail on a single broken source; its state
 //! is `error` with a message instead.
 use super::{
@@ -8,17 +8,20 @@ use crate::config::{config_path, validate_path, Environment};
 use crate::exit::{EXIT_INVALID_INPUT, EXIT_OPERATION, EXIT_USAGE};
 use crate::failure::Failure;
 use crate::sources::{
-    checkouts, declared_hooks, fetch, hooks_hash, inspect, pull, update, Checkout, PullOutcome,
-    PullResult, SourceStatus, UpdateRequest, UpdateResult,
+    branches, checkouts, declared_hooks, fetch, hooks_hash, inspect, pull, reset, return_to_branch,
+    switch, update, Checkout, PullOutcome, PullResult, SourceStatus, UpdateRequest, UpdateResult,
+    WorktreeError,
 };
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const ACTIONS: &[&str] = &["status", "fetch", "pull", "update"];
+const ACTIONS: &[&str] = &[
+    "status", "fetch", "pull", "update", "branches", "reset", "switch",
+];
 
 pub(super) fn usage() -> &'static str {
-    "usage: vzctl stack sources status|fetch|pull [name…] [-C path] [--format human|json]\n       vzctl stack sources update [name…] [--confirm] [--trusted-hooks HASH] [-C path] [--format human|json]"
+    "usage: vzctl stack sources status|fetch|pull [name…] [-C path] [--format human|json]\n       vzctl stack sources update [name…] [--confirm] [--trusted-hooks HASH] [-C path] [--format human|json]\n       vzctl stack sources branches|reset <name> [-C path] [--format human|json]\n       vzctl stack sources switch <name> (--branch <ref> | --return) [-C path] [--format human|json]"
 }
 
 pub(super) fn command(args: &[String], requested_format: Format) -> ExitCode {
@@ -33,7 +36,7 @@ pub(super) fn command(args: &[String], requested_format: Format) -> ExitCode {
         );
     };
     let label = format!("stack.sources.{action}");
-    let options = match parse(&args[1..], action == "update") {
+    let options = match parse(&args[1..], action) {
         Ok(options) => options,
         Err(failure) => return fail(requested_format, &label, failure),
     };
@@ -45,27 +48,37 @@ pub(super) fn command(args: &[String], requested_format: Format) -> ExitCode {
             return ExitCode::from(EXIT_INVALID_INPUT);
         }
     };
-    let state_dir = crate::state_dir();
-    let checkouts = match checkouts(
-        &environment,
-        &config_dir(&config_file),
-        &state_dir,
-        &options.names,
-    ) {
-        Ok(checkouts) => checkouts,
-        Err(message) => return fail(options.format, &label, Failure::new(EXIT_USAGE, message)),
-    };
+    if let Some(unknown) = options
+        .names
+        .iter()
+        .find(|name| !environment.spec.sources.contains_key(*name))
+    {
+        return fail(
+            options.format,
+            &label,
+            Failure::new(EXIT_USAGE, format!("unknown source: {unknown}")),
+        );
+    }
+    let all_checkouts = checkouts(&environment, &config_dir(&config_file), &crate::state_dir());
+    let selected: Vec<_> = all_checkouts
+        .iter()
+        .filter(|checkout| options.names.is_empty() || options.names.contains(&checkout.name))
+        .cloned()
+        .collect();
     let context = Context {
         format: options.format,
         label: &label,
         environment: &environment,
-        checkouts: &checkouts,
+        checkouts: &selected,
     };
     match action.as_str() {
-        "fetch" => context.report(checkouts.iter().map(fetch).collect()),
+        "fetch" => context.report(selected.iter().map(fetch).collect()),
         "pull" => context.pull_all(),
-        "update" => context.update(&config_file, &options),
-        _ => context.report(checkouts.iter().map(inspect).collect()),
+        "update" => context.update(&config_file, &options, &all_checkouts),
+        "branches" | "reset" | "switch" => {
+            context.worktree(action, &selected[0], &config_file, &options)
+        }
+        _ => context.report(selected.iter().map(inspect).collect()),
     }
 }
 
@@ -75,15 +88,19 @@ struct Options {
     names: Vec<String>,
     confirm: bool,
     trusted_hooks: Option<String>,
+    branch: Option<String>,
+    return_to_branch: bool,
 }
 
-fn parse(args: &[String], is_update: bool) -> Result<Options, Failure> {
+fn parse(args: &[String], action: &str) -> Result<Options, Failure> {
     let mut options = Options {
         config: PathBuf::from("."),
         format: Format::Human,
         names: Vec::new(),
         confirm: false,
         trusted_hooks: None,
+        branch: None,
+        return_to_branch: false,
     };
     let mut index = 0;
     while index < args.len() {
@@ -96,17 +113,25 @@ fn parse(args: &[String], is_update: bool) -> Result<Options, Failure> {
                 options.format = parse_format_arg(args.get(index + 1))?;
                 index += 2;
             }
-            "--confirm" if is_update => {
+            "--confirm" if action == "update" => {
                 options.confirm = true;
                 index += 1;
             }
-            "--trusted-hooks" if is_update => {
+            "--trusted-hooks" if action == "update" => {
                 options.trusted_hooks = Some(next_value(
                     args,
                     index + 1,
                     "--trusted-hooks requires a hash",
                 )?);
                 index += 2;
+            }
+            "--branch" if action == "switch" => {
+                options.branch = Some(next_value(args, index + 1, "--branch requires a full ref")?);
+                index += 2;
+            }
+            "--return" if action == "switch" => {
+                options.return_to_branch = true;
+                index += 1;
             }
             flag if flag.starts_with('-') => {
                 return Err(Failure::new(
@@ -119,6 +144,15 @@ fn parse(args: &[String], is_update: bool) -> Result<Options, Failure> {
                 index += 1;
             }
         }
+    }
+    if matches!(action, "branches" | "reset" | "switch") && options.names.len() != 1 {
+        return Err(Failure::new(EXIT_USAGE, "provide exactly one source name"));
+    }
+    if action == "switch" && options.branch.is_some() == options.return_to_branch {
+        return Err(Failure::new(
+            EXIT_USAGE,
+            "provide either --branch or --return",
+        ));
     }
     Ok(options)
 }
@@ -140,6 +174,45 @@ struct Context<'a> {
 }
 
 impl Context<'_> {
+    fn worktree(
+        &self,
+        action: &str,
+        checkout: &Checkout,
+        config_file: &Path,
+        options: &Options,
+    ) -> ExitCode {
+        if action == "branches" {
+            return match branches(checkout) {
+                Ok(branches) => {
+                    let message = branches
+                        .iter()
+                        .map(|branch| branch.full_ref.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    emit_success(
+                        self.format,
+                        self.label,
+                        json!({"branches": branches}),
+                        message,
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => fail_worktree(self.format, self.label, error),
+            };
+        }
+        let result = match action {
+            "reset" => reset(checkout, config_file),
+            _ => match &options.branch {
+                Some(branch) => switch(checkout, config_file, branch),
+                None => return_to_branch(checkout, config_file),
+            },
+        };
+        match result {
+            Ok(()) => self.report(vec![inspect(checkout)]),
+            Err(error) => fail_worktree(self.format, self.label, error),
+        }
+    }
+
     /// Status payload: sources plus the declared hooks and their trust hash,
     /// so a client can show the exact commands before trusting them.
     fn report(&self, sources: Vec<SourceStatus>) -> ExitCode {
@@ -178,10 +251,16 @@ impl Context<'_> {
         ExitCode::SUCCESS
     }
 
-    fn update(&self, config_file: &Path, options: &Options) -> ExitCode {
+    fn update(
+        &self,
+        config_file: &Path,
+        options: &Options,
+        all_checkouts: &[Checkout],
+    ) -> ExitCode {
         let report = update(&UpdateRequest {
             config_file,
             checkouts: self.checkouts,
+            all_checkouts,
             confirm: options.confirm,
             trusted_hooks: options.trusted_hooks.as_deref(),
         });
@@ -234,7 +313,11 @@ fn human_line(status: &SourceStatus) -> String {
     format!(
         "{}\t{}\t{}{detail}",
         status.name,
-        status.branch.as_deref().unwrap_or("-"),
+        status
+            .temporary_branch
+            .as_deref()
+            .or(status.branch.as_deref())
+            .unwrap_or("-"),
         status.state.as_str(),
     )
 }
@@ -259,4 +342,22 @@ fn short(sha: &str) -> &str {
 fn fail(format: Format, label: &str, failure: Failure) -> ExitCode {
     emit_failure(format, label, &failure);
     ExitCode::from(failure.code)
+}
+
+fn fail_worktree(format: Format, label: &str, error: WorktreeError) -> ExitCode {
+    eprintln!("{}", error.message);
+    if format == Format::Json {
+        println!(
+            "{}",
+            json!({
+                "apiVersion": super::API_VERSION,
+                "command": label,
+                "status": "fail",
+                "exit_code": EXIT_OPERATION,
+                "summary": {"message": error.message},
+                "error": {"code": EXIT_OPERATION, "kind": error.code, "message": error.message},
+            })
+        );
+    }
+    ExitCode::from(EXIT_OPERATION)
 }

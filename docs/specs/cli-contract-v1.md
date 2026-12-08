@@ -318,6 +318,8 @@ schreibt NDJSON auf stdout. `--filter` ist eine Komma-Liste von Globs
 ```bash
 vzctl stack sources status|fetch|pull [name…] [-C path] [--format human|json]
 vzctl stack sources update [name…] [--confirm] [--trusted-hooks HASH] [-C path] [--format human|json]
+vzctl stack sources branches|reset <name> [-C path] [--format human|json]
+vzctl stack sources switch <name> (--branch <ref> | --return) [-C path] [--format human|json]
 ```
 
 Git-Sources aus `spec.sources` (siehe [hypernetwork-v1.md](hypernetwork-v1.md)).
@@ -336,6 +338,20 @@ oder dem Keychain-Credential-Helper.
 `hooks_hash` (SHA-256 über alle Hooks, `null` ohne Hooks) und `poll_seconds`
 (kürzestes `poll` aller Sources, `null` = kein Polling).
 `pull` liefert `pulled[]` mit `result` `pulled|skipped|failed`.
+
+`branches`, `reset` und `switch` gelten für `path`-Sources am Wurzelverzeichnis
+eines Git-Worktrees. `branches`
+liefert lokal bekannte Branches als `branches[]` mit vollständigem `ref`
+(`refs/heads/…` oder `refs/remotes/…`) und lesbarem `name`. `reset` stellt
+Index und getrackte Dateien aus dem aktuellen `HEAD` wieder her. Die aktive
+Stack-YAML, Commits und ungetrackte Dateien bleiben erhalten.
+
+`switch --branch` nimmt einen vollständigen Branch-Ref und öffnet dessen
+Commit mit detached `HEAD`. Ausgangspunkt ist ein lokaler Branch oder ein
+bereits temporärer Checkout. Der Worktree muss sauber sein und die aktive
+Stack-YAML erhalten bleiben. `switch --return` stellt den ursprünglichen
+Branch wieder her. Der temporäre Checkout meldet `temporary_branch` und
+`return_branch` im Status und pausiert `sources update` bis zur Rückkehr.
 
 `update` = fetch → pull → Gate → `preApply` → `apply` → `postApply`. Ohne
 `--confirm` wird nur angewendet, was gerade gepullt wurde, und nur wenn der

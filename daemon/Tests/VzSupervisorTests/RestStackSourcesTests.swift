@@ -14,8 +14,27 @@ struct RestStackSourcesTests {
         let cli = root.appendingPathComponent("vzctl")
         try """
         #!/bin/sh
-        printf '%s\\n' "$@" > "$(dirname "$0")/argv"
-        echo '{"status":"ok","result":"up_to_date","sources":[],"summary":{}}'
+        root="$(dirname "$0")"
+        printf '%s\\n' "$@" > "$root/argv-$3"
+        case "$3" in
+          branches) echo '{"status":"ok","branches":[{"ref":"refs/heads/topic","name":"topic"}]}';;
+          switch)
+            if [ "${10}" = refs/heads/other ]; then
+              echo '{"status":"fail","error":{"code":1,"kind":"source_config_changed","message":"stack config differs"}}'
+              exit 1
+            fi
+            if [ "$9" = --return ]; then rm -f "$root/temporary"; else touch "$root/temporary"; fi
+            echo '{"status":"ok"}'
+            ;;
+          status|fetch)
+            if [ -f "$root/temporary" ]; then
+              echo '{"status":"ok","sources":[{"name":"self","state":"detached","temporary_branch":"topic","return_branch":"main"}]}'
+            else
+              echo '{"status":"ok","sources":[{"name":"self","branch":"main"}]}'
+            fi
+            ;;
+          *) echo '{"status":"ok","result":"up_to_date","sources":[],"summary":{}}';;
+        esac
         """.write(to: cli, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
         let database = try StateDatabase(path: root.appendingPathComponent("state.sqlite").path)
@@ -87,7 +106,7 @@ struct RestStackSourcesTests {
             }
             let finished = router.jobs.get(job)
             #expect(finished?.status == .succeeded, Comment(rawValue: "\(String(describing: finished?.status)) \(finished?.error ?? "")"))
-            let argv = try String(contentsOf: root.appendingPathComponent("argv"), encoding: .utf8)
+            let argv = try String(contentsOf: root.appendingPathComponent("argv-update"), encoding: .utf8)
             #expect(argv.contains("--confirm\n"))
             #expect(argv.contains("--trusted-hooks\n\(hash)\n"))
             #expect(try router.database.stackSourcesSettings(stackID: "s1").trustedHooksHash == hash)
@@ -99,6 +118,57 @@ struct RestStackSourcesTests {
         try withRouter { router, _ throws in
             #expect(call(router, "POST", "/fetch").status == 204)
             #expect(call(router, "POST", "/rebase").status == 404)
+        }
+    }
+
+    @Test func worktreeRoutesValidateArgumentsAndReturnRefreshedStatus() throws {
+        try withRouter { router, root in
+            let branches = try object(call(router, "GET", "/self/branches"))["branches"] as? [[String: String]]
+            #expect(branches == [["ref": "refs/heads/topic", "name": "topic"]])
+            #expect(call(router, "POST", "/self/reset", #"{"confirm":false}"#).status == 400)
+            #expect(call(router, "POST", "/self/switch", #"{"ref":"--force"}"#).status == 400)
+            #expect(call(router, "POST", "/self/switch", #"{"ref":"refs/heads/topic","force":true}"#).status == 400)
+
+            let switched = call(router, "POST", "/self/switch", #"{"ref":"refs/heads/topic"}"#)
+            #expect(switched.status == 200)
+            let sources = try object(switched)["sources"] as? [[String: String]]
+            #expect(sources?.first?["temporary_branch"] == "topic")
+            #expect(sources?.first?["return_branch"] == "main")
+            let argv = try String(contentsOf: root.appendingPathComponent("argv-switch"), encoding: .utf8)
+            #expect(argv.contains("stack\nsources\nswitch\nself\n-C\n"))
+            #expect(argv.hasSuffix("--branch\nrefs/heads/topic\n"))
+
+            let refused = call(router, "POST", "/update", #"{"confirm":true,"trustHooks":"\#(hash)"}"#)
+            #expect(refused.status == 409)
+            #expect((try object(refused)["error"] as? [String: String])?["code"] == "source_temporary_checkout")
+            #expect(try router.database.stackSourcesSettings(stackID: "s1").trustedHooksHash == nil)
+
+            let returned = try object(call(router, "POST", "/self/switch", #"{"ref":null}"#))
+            #expect((returned["sources"] as? [[String: String]])?.first?["branch"] == "main")
+            #expect(call(router, "POST", "/self/reset", #"{"confirm":true}"#).status == 200)
+            #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("argv-reset").path))
+
+            let conflict = call(router, "POST", "/self/switch", #"{"ref":"refs/heads/other"}"#)
+            #expect(conflict.status == 409)
+            #expect((try object(conflict)["error"] as? [String: String])?["code"] == "source_config_changed")
+        }
+    }
+
+    @Test func worktreeMutationCannotOverlapAnotherStackOperation() throws {
+        try withRouter { router, _ in
+            let stack = try #require(try router.database.getStack(id: "s1"))
+            let scope = RestStackJobScope(projectID: stack.id, projectPath: stack.path, operation: "sources.switch")
+            try router.jobs.withStackCommand(scope) {
+                let conflict = call(router, "POST", "/self/reset", #"{"confirm":true}"#)
+                #expect(conflict.status == 409)
+                let error = try object(conflict)["error"] as? [String: String]
+                #expect(error?["code"] == "source_busy")
+
+                let lifecycle = router.handle(RestHTTPRequest(
+                    method: "POST", path: "/v1/stacks/s1/apply", query: [:], headers: [:], body: Data()
+                ))
+                #expect(lifecycle.status == 409)
+            }
         }
     }
 

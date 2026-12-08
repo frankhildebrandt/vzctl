@@ -16,11 +16,18 @@ enum SourceWatcherSnapshot {
         sources(status).contains { $0.objectFields?["state"]?.stringValue == "update_available" }
     }
 
+    static func hasTemporaryCheckout(_ status: JSONValue?) -> Bool {
+        sources(status).contains { $0.objectFields?["temporary_branch"]?.stringValue != nil }
+    }
+
     /// The parts of a status worth an event: per source state, position and error.
     static func semantic(_ status: JSONValue?) -> JSONValue {
         .array(sources(status).map { source in
             let fields = source.objectFields ?? [:]
-            return .object(fields.filter { ["name", "state", "head", "ahead", "behind", "error"].contains($0.key) })
+            return .object(fields.filter {
+                ["name", "state", "branch", "head", "ahead", "behind", "dirty", "error",
+                 "temporary_branch", "return_branch"].contains($0.key)
+            })
         })
     }
 
