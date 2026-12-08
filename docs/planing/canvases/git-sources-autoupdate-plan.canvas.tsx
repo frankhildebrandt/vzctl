@@ -22,7 +22,7 @@ export default function GitSourcesAutoUpdatePlan() {
           <Pill tone="success">V1, V2 bestätigt</Pill>
           <Pill tone="info">Epic #289</Pill>
           <Pill>Branch t3/git-repository-auto-update</Pill>
-          <Pill tone="success">S1–S3 implementiert (lokal)</Pill>
+          <Pill tone="success">S1–S4 committet (32a1085, d66bc15)</Pill>
         </Row>
       </Stack>
 
@@ -118,7 +118,7 @@ export default function GitSourcesAutoUpdatePlan() {
           { label: "S1 #290 Spec: spec.sources in hypernetwork-v1.md + Schema + validate (path/url exklusiv, poll-Dauer, hooks-Form)", done: true },
           { label: "S2 #291 Rust: vzctl stack sources status|fetch|pull --format json (ff-only, dirty/divergiert/detached/wrong_branch, managed Klon)", done: true },
           { label: "S3 #292 Rust: stack sources update (Gate: breaking + hooks_hash, --confirm, --trusted-hooks) + Hooks-Runner mit Timeout", done: true },
-          { label: "S4 #293 Supervisor: SourceWatcher (Timer je poll), Host-State in SQLite (pause, autoApply, hooksTrusted, pending_apply), Events", done: false },
+          { label: "S4 #293 Supervisor: SourceWatcher (Timer je poll), Host-State in SQLite v3 (pause, autoApply, trustedHooksHash, pending), Events", done: true },
           { label: "S5 #294 REST: GET /v1/stacks/{id}/sources, POST …/fetch, …/update → Job, PUT …/settings; Spec supervisor-rest-v1.md", done: false },
           { label: "S6 #295 App: Sources-Seite in Stack-Sidebar (Stand, Commits, Prüfen, Update, Pause, Auto-Apply-Schalter, Hook-Freigabe, Bestätigungs-Modal)", done: false },
           { label: "S7 #296 Doku (apps/docs) + Live-Abnahme im Lab, grokbot abschalten", done: false },
