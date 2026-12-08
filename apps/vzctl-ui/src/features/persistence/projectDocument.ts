@@ -32,14 +32,14 @@ export class ProjectDocument {
     try {
       await writer.writeConfig(yaml);
     } catch (error) {
-      throw new Error(getT()("yaml.saveFailed", { details: message(error) }));
+      throw new Error(getT()("yaml.saveFailed", { details: message(error) }), { cause: error });
     }
     this.source = yaml;
     rememberYamlSource(env, yaml);
     try {
       await writer.writeDiagram(serializeDiagramState({ ...diagram, nodes: layoutByNetwork(env, diagram.nodes) }));
     } catch (error) {
-      throw new Error(getT()("yaml.layoutSaveFailed", { details: message(error) }));
+      throw new Error(getT()("yaml.layoutSaveFailed", { details: message(error) }), { cause: error });
     }
   }
 }

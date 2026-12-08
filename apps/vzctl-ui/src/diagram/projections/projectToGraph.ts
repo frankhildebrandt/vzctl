@@ -299,9 +299,9 @@ export function projectToGraph(
       nodeIds.add(gid);
       const internetLabel = getT()("topo.gatewayLabel");
       const gpos = defaultPos(diagram, gid, gatewayAbove(pos.x, pos.y, width));
-      let gNode = graph.getCellById(gid) as Node | null;
+      const gNode = graph.getCellById(gid) as Node | null;
       if (!gNode?.isNode()) {
-        gNode = graph.addNode({
+        graph.addNode({
           id: gid,
           shape: SHAPE_GATEWAY,
           x: gpos.x,
