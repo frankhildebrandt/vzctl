@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite",
     "dev:demo": "vite --open /demo",
-    "build": "tsc --noEmit && vite build",
+    "build": "node ./node_modules/typescript-native-cli/bin/tsc --noEmit && vite build",
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -51,8 +51,9 @@
     "globals": "^17.14.0",
     "happy-dom": "^21.0.4",
     "jsdom": "^31.0.1",
-    "typescript": "^5.8.3",
+    "typescript": "npm:@typescript/typescript6@6.0.2",
     "typescript-eslint": "^8.74.0",
+    "typescript-native-cli": "npm:typescript@7.0.2",
     "vite": "8.4.0",
     "vitest": "5.1.2"
   }
