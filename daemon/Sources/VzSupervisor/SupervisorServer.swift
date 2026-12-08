@@ -104,6 +104,7 @@ final class SupervisorServer: @unchecked Sendable {
         sourceWatcher = SourceWatcher(
             backend: .live(database: database, jobs: restJobs, stateDirectory: stateDirectory)
         ) { [weak self] type, data in self?.emit(type: type, data: data) }
+        restRouter.sourceWatcher = sourceWatcher
     }
 
     func run() throws {

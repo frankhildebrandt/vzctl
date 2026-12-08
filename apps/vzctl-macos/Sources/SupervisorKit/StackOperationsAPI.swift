@@ -2,13 +2,21 @@ import Foundation
 
 public enum StackOperation: String, Decodable, Sendable {
     case up, apply, down, purge, resume, abort
+    /// Git sources update (`stack sources update`), manual or by auto-apply.
+    case sourcesUpdate = "sources.update"
 
     var route: String {
         switch self {
         case .purge: "down"
         case .resume, .abort: "apply"
+        case .sourcesUpdate: "sources/update"
         default: rawValue
         }
+    }
+
+    /// `kind` of the supervisor job this operation runs as.
+    var jobKind: String {
+        "stack." + (self == .sourcesUpdate ? rawValue : route)
     }
 
     var parameters: [String: Bool] {
@@ -16,13 +24,13 @@ public enum StackOperation: String, Decodable, Sendable {
         case .purge: ["purge": true]
         case .resume: ["resume": true]
         case .abort: ["abort": true]
-        case .up, .apply, .down: [:]
+        case .up, .apply, .down, .sourcesUpdate: [:]
         }
     }
 }
 
 public struct StackPlan: Decodable, Sendable {
-    public struct Action: Decodable, Sendable {
+    public struct Action: Decodable, Sendable, Equatable {
         public let action, kind, name, reason: String
         public let breaking: Bool
     }
@@ -30,7 +38,7 @@ public struct StackPlan: Decodable, Sendable {
 }
 
 public struct StackStatus: Decodable, Sendable {
-    public struct ActiveJob: Decodable, Sendable {
+    public struct ActiveJob: Decodable, Sendable, Equatable {
         public let jobId, projectId, projectPath: String
         public let operation: StackOperation
         public let status: SupervisorJob.Status
