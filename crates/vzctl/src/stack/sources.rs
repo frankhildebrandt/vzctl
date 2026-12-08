@@ -158,6 +158,7 @@ impl Context<'_> {
             "sources": sources,
             "hooks": declared_hooks(self.environment),
             "hooks_hash": hooks_hash(self.environment),
+            "poll_seconds": poll_seconds(self.environment),
         });
         emit_success(self.format, self.label, payload, message);
         ExitCode::SUCCESS
@@ -199,6 +200,17 @@ impl Context<'_> {
         emit_success(self.format, self.label, payload, message);
         ExitCode::SUCCESS
     }
+}
+
+/// Shortest `poll` of all sources: how often the supervisor fetches this stack.
+fn poll_seconds(environment: &Environment) -> Option<u64> {
+    environment
+        .spec
+        .sources
+        .values()
+        .filter_map(|source| source.poll_interval())
+        .map(|interval| interval.as_secs())
+        .min()
 }
 
 fn suffix(reason: &str) -> String {

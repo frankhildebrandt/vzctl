@@ -333,7 +333,8 @@ oder dem Keychain-Credential-Helper.
 `subject`, `author`, `date`), `error?` und `state`:
 `up_to_date|update_available|dirty|diverged|detached|wrong_branch|no_upstream|missing|error`.
 `status`/`fetch` liefern zusätzlich `hooks` (deklarierte Hooks je Source) und
-`hooks_hash` (SHA-256 über alle Hooks, `null` ohne Hooks).
+`hooks_hash` (SHA-256 über alle Hooks, `null` ohne Hooks) und `poll_seconds`
+(kürzestes `poll` aller Sources, `null` = kein Polling).
 `pull` liefert `pulled[]` mit `result` `pulled|skipped|failed`.
 
 `update` = fetch → pull → Gate → `preApply` → `apply` → `postApply`. Ohne
