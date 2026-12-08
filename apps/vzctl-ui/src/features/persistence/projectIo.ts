@@ -55,10 +55,10 @@ function fileWriter(path: string, contentType: string, revision: string | undefi
       revision = ack.revision;
     } catch (error) {
       if (error instanceof ApiError && error.status === 409 && error.code === "conflict") {
-        throw new Error(getT()("yaml.conflict"));
+        throw new Error(getT()("yaml.conflict"), { cause: error });
       }
       if (error instanceof ApiError && error.status === 404 && error.message === "stack sub-route") {
-        throw new Error(getT()("yaml.updateSupervisor"));
+        throw new Error(getT()("yaml.updateSupervisor"), { cause: error });
       }
       throw error;
     }
