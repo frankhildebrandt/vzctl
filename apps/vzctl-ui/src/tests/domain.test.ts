@@ -72,11 +72,22 @@ describe("yaml round-trip", () => {
     expect(parseEnvironmentYaml(yaml).spec.observability).toEqual(env.spec.observability);
   });
 
-  it("parses edge-dmz example", () => {
-    const raw = readFileSync(
-      join(root, "examples/edge-dmz/hypernetwork.config.yaml"),
-      "utf8",
-    );
+  it("round-trips the legacy edge-DMZ topology", () => {
+    const raw = `apiVersion: hypernetwork/v1
+kind: Environment
+metadata: { name: edge-dmz }
+spec:
+  project: edge-dmz
+  domain: edge-dmz.vz.test
+  dns: { enabled: true, hostResolver: true, hostListen: "127.0.0.1:15353", forward: { enabled: true, upstream: system } }
+  images: { ubuntu-base: { from: ubuntu-latest, role: base, tag: v1 } }
+  networks:
+    dmz: { cidr: 10.80.1.0/24, mode: shared }
+    containers: { cidr: 10.95.0.0/24, mode: shared, backend: docker }
+  vms:
+    router: { from: ubuntu-base, disk: 8G, roles: [router], networks: [{ name: dmz, ip: 10.80.1.2 }] }
+    docker: { from: ubuntu-base, disk: 8G, roles: [docker, router], networks: [{ name: dmz, ip: 10.80.1.3 }] }
+`;
     const env = parseEnvironmentYaml(raw);
     expect(env.metadata.name).toBe("edge-dmz");
     expect(env.spec.networks.dmz?.cidr).toBe("10.80.1.0/24");
