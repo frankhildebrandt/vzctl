@@ -1,4 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/vzctl", "crates/vzctl-oidc-simple", "crates/vzctl-mcp"]
-exclude = ["apps/vzctl-ui/src-tauri"]
+members = [
+    "crates/vzctl",
+    "crates/vzctl-oidc-simple",
+    "crates/vzctl-mcp",
+    "crates/vzctl-mcp-auth",
+    "crates/vzctl-skills",
+]

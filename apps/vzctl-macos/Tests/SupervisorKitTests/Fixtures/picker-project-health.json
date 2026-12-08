@@ -1,0 +1,22 @@
+{
+  "command": "stack.status",
+  "status": "fail",
+  "exit_code": 2,
+  "summary": {
+    "health": "critical", "checks": "evaluated", "message": "stack picker-project critical",
+    "stopped_vms": 4, "warning_count": 5, "critical_count": 1
+  },
+  "vms": [
+    {"id": "picker-project/docker", "name": "docker", "state": "stopped", "checks": {"status": "skipped", "reason": "vm_stopped", "vm": "docker"}},
+    {"id": "picker-project/host", "name": "host", "state": "stopped", "checks": {"status": "skipped", "reason": "vm_stopped", "vm": "host"}},
+    {"id": "picker-project/router", "name": "router", "state": "stopped", "checks": {"status": "skipped", "reason": "vm_stopped", "vm": "router"}},
+    {"id": "picker-project/web", "name": "web", "state": "stopped", "checks": {"status": "skipped", "reason": "vm_stopped", "vm": "web"}}
+  ],
+  "warnings": [
+    {"code": "INGRESS_GATEWAY_DOWN", "severity": "degraded", "message": "host cannot reach ingress gateway 127.0.0.1:443"},
+    {"code": "INGRESS_UNREACHABLE", "severity": "degraded", "message": "ingress gateway reachable but caddy is not running"},
+    {"code": "INGRESS_UNREACHABLE", "severity": "degraded", "message": "ingress host DNS does not resolve to 127.0.0.1"},
+    {"code": "INGRESS_UNREACHABLE", "severity": "degraded", "message": "ingress has no active gateway bindings"},
+    {"code": "DNS_HOST_PROBE_FAIL", "severity": "critical", "message": "host DNS listener is not healthy"}
+  ]
+}

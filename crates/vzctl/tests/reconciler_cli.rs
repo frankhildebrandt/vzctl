@@ -103,18 +103,25 @@ fn bootstrapped_docker_vm() -> Value {
     })
 }
 
-#[test]
-fn first_container_declaration_updates_workload_without_breaking_vm() {
-    let envelope = container_plan(bootstrapped_docker_vm(), false);
-    let action = envelope["actions"]
+fn action<'a>(envelope: &'a Value, kind: &str, name: &str) -> Option<&'a Value> {
+    envelope["actions"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|action| action["kind"] == "vm")
-        .unwrap();
-    assert_eq!(action["name"], "docker-containers/docker");
-    assert_eq!(action["action"], "update");
-    assert_eq!(action["breaking"], false, "{action}");
+        .find(|action| action["kind"] == kind && action["name"] == name)
+}
+
+fn vm_action(envelope: &Value) -> Option<&Value> {
+    action(envelope, "vm", "docker-containers/docker")
+}
+
+#[test]
+fn first_container_declaration_creates_workload_and_leaves_vm_alone() {
+    let envelope = container_plan(bootstrapped_docker_vm(), false);
+    assert!(vm_action(&envelope).is_none(), "{envelope}");
+    let container = action(&envelope, "docker_container", "docker/proof").unwrap();
+    assert_eq!(container["action"], "create");
+    assert_eq!(container["breaking"], false, "{container}");
 }
 
 #[test]
@@ -137,7 +144,8 @@ fn first_binding_for_a_new_container_is_creation_not_breaking_recreation() {
 }
 
 #[test]
-fn existing_container_image_env_and_volume_changes_remain_breaking() {
+fn legacy_container_changes_update_the_container_not_the_vm() {
+    // Older state embeds containers in the VM spec.
     for previous in [
         json!({"image":"python:3.11-slim"}),
         json!({"image":"python:3.12-slim","env":{"MODE":"previous"}}),
@@ -146,14 +154,30 @@ fn existing_container_image_env_and_volume_changes_remain_breaking() {
         let mut actual = bootstrapped_docker_vm();
         actual["containers"] = json!({"proof":previous});
         let envelope = container_plan(actual, false);
-        let action = envelope["actions"]
+        assert!(vm_action(&envelope).is_none(), "{envelope}");
+        let container = action(&envelope, "docker_container", "docker/proof").unwrap();
+        assert_eq!(container["action"], "update", "{container}");
+        assert_eq!(container["breaking"], false, "{container}");
+    }
+}
+
+#[test]
+fn unchanged_legacy_containers_plan_nothing() {
+    let mut actual = bootstrapped_docker_vm();
+    actual["containers"] = json!({"proof":{"image":"python:3.12-slim"}});
+    let envelope = container_plan(actual, false);
+    // The fixture state holds only the VM; other kinds are planned as missing.
+    assert!(
+        envelope["actions"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|action| action["kind"] == "vm")
-            .unwrap();
-        assert_eq!(action["breaking"], true, "{action}");
-    }
+            .all(|action| !matches!(
+                action["kind"].as_str(),
+                Some("vm" | "docker_container" | "compose_project")
+            )),
+        "{envelope}"
+    );
 }
 
 #[test]
@@ -199,34 +223,31 @@ fn new_container_never_masks_hardware_network_disk_or_boot_changes() {
         ("from", json!("previous-base")),
         ("roles", json!(["docker"])),
         ("cloudInit", json!("previous-cloud-init.yaml")),
-        ("composeFiles", json!(["previous-compose.yaml"])),
         ("networks", json!([{"name":"lan","ip":"10.90.0.11"}])),
     ] {
         let mut actual = bootstrapped_docker_vm();
         actual[field] = value;
         let envelope = container_plan(actual, false);
-        let action = envelope["actions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|action| action["kind"] == "vm")
-            .unwrap();
+        let action = vm_action(&envelope).unwrap();
         assert_eq!(action["breaking"], true, "{field}: {action}");
     }
 }
 
 #[test]
-fn new_container_does_not_hide_removal_of_an_existing_container() {
+fn removed_legacy_workloads_are_deleted_without_touching_the_vm() {
     let mut actual = bootstrapped_docker_vm();
     actual["containers"] = json!({"previous":{"image":"redis:7-alpine"}});
+    actual["composeFiles"] = json!(["previous-compose.yaml"]);
     let envelope = container_plan(actual, false);
-    let action = envelope["actions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|action| action["kind"] == "vm")
-        .unwrap();
-    assert_eq!(action["breaking"], true, "{action}");
+    assert!(vm_action(&envelope).is_none(), "{envelope}");
+    for (kind, name) in [
+        ("docker_container", "docker/previous"),
+        ("compose_project", "docker/docker-previous-compose"),
+    ] {
+        let removal = action(&envelope, kind, name).unwrap();
+        assert_eq!(removal["action"], "delete", "{removal}");
+        assert_eq!(removal["breaking"], false, "{removal}");
+    }
 }
 
 #[test]

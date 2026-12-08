@@ -12,6 +12,8 @@ edge_source=$3
 supervisor_source=$4
 helper_source=$5
 dns_bind_source=${6:-}
+# Optional MCP HTTP agent (vzctl-mcp http); empty skips it.
+mcp_source=${MCP_SOURCE:-}
 prefix=${PREFIX:-"$HOME/.local"}
 bindir=${BINDIR:-"$prefix/bin"}
 launch_agents_dir=${LAUNCH_AGENTS_DIR:-"$HOME/Library/LaunchAgents"}
@@ -23,6 +25,8 @@ supervisor_label=com.vzctl.supervisor
 net_plist_path="$launch_agents_dir/$net_label.plist"
 edge_plist_path="$launch_agents_dir/$edge_label.plist"
 supervisor_plist_path="$launch_agents_dir/$supervisor_label.plist"
+mcp_label=com.vzctl.mcp
+mcp_plist_path="$launch_agents_dir/$mcp_label.plist"
 domain="gui/$(id -u)"
 action=installed
 script_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
@@ -46,6 +50,10 @@ if [ -n "$dns_bind_source" ] && [ ! -x "$dns_bind_source" ]; then
   echo "missing executable: $dns_bind_source" >&2
   exit 3
 fi
+if [ -n "$mcp_source" ] && [ ! -x "$mcp_source" ]; then
+  echo "missing executable: $mcp_source" >&2
+  exit 3
+fi
 
 mkdir -p "$bindir" "$launch_agents_dir" "$log_dir"
 chmod 700 "$log_dir"
@@ -63,9 +71,10 @@ stage_dir=$(mktemp -d "$bindir/.vzctl-install.XXXXXX")
 net_plist_tmp=$(mktemp "$launch_agents_dir/.com.vzctl.net.XXXXXX")
 edge_plist_tmp=$(mktemp "$launch_agents_dir/.com.vzctl.edge.XXXXXX")
 supervisor_plist_tmp=$(mktemp "$launch_agents_dir/.com.vzctl.supervisor.XXXXXX")
+mcp_plist_tmp=$(mktemp "$launch_agents_dir/.com.vzctl.mcp.XXXXXX")
 cleanup() {
   rm -rf "$stage_dir"
-  rm -f "$net_plist_tmp" "$edge_plist_tmp" "$supervisor_plist_tmp"
+  rm -f "$net_plist_tmp" "$edge_plist_tmp" "$supervisor_plist_tmp" "$mcp_plist_tmp"
 }
 trap cleanup EXIT INT TERM
 
@@ -76,6 +85,10 @@ install -m 0755 "$supervisor_source" "$stage_dir/vz-supervisor"
 install -m 0755 "$helper_source" "$stage_dir/vz-helper"
 if [ -n "$dns_bind_source" ]; then
   install -m 0755 "$dns_bind_source" "$stage_dir/vz-dns-bind"
+fi
+if [ -n "$mcp_source" ]; then
+  install -m 0755 "$mcp_source" "$stage_dir/vzctl-mcp"
+  "$stage_dir/vzctl-mcp" --version >/dev/null
 fi
 codesign --verify --strict "$stage_dir/vz-net"
 codesign --verify --strict "$stage_dir/vz-edge"
@@ -119,6 +132,11 @@ write_agent_plist() {
 write_agent_plist "$net_plist_tmp" "$net_label" "$bindir/vz-net" serve net
 write_agent_plist "$edge_plist_tmp" "$edge_label" "$bindir/vz-edge" serve edge
 write_agent_plist "$supervisor_plist_tmp" "$supervisor_label" "$bindir/vz-supervisor" serve supervisor
+if [ -n "$mcp_source" ]; then
+  # vzctl-mcp takes `http` (no `serve`); write_agent_plist passes argv[1] only.
+  write_agent_plist "$mcp_plist_tmp" "$mcp_label" "$bindir/vzctl-mcp" http mcp
+  plutil -insert EnvironmentVariables.VZCTL_BIN -string "$bindir/vzctl" "$mcp_plist_tmp"
+fi
 
 state_dir=${VZCTL_STATE_DIR:-"$HOME/Library/Application Support/vzctl"}
 net_sock="$state_dir/net.sock"
@@ -181,8 +199,17 @@ if [ "$(uname -s)" = Darwin ]; then
   # Helper-side refs become unusable when vz-net recreates the network. Stop
   # every VM first; refuse the install if graceful shutdown does not finish.
   "$stop_helpers" "$(id -u)"
-  if agent_loaded "$supervisor_label" || agent_loaded "$edge_label" || agent_loaded "$net_label"; then
+  if agent_loaded "$mcp_label" || agent_loaded "$supervisor_label" || agent_loaded "$edge_label" || agent_loaded "$net_label"; then
     printf 'stopping running agents before install…\n'
+  fi
+  # The MCP agent depends on the supervisor; it stops first and starts last.
+  if agent_loaded "$mcp_label"; then
+    launchctl bootout "$domain/$mcp_label" >/dev/null 2>&1 || true
+    if ! wait_agent_gone "$mcp_label" 100; then
+      echo "error: $mcp_label still loaded after bootout" >&2
+      exit 5
+    fi
+    stopped_services=1
   fi
   if agent_loaded "$supervisor_label"; then
     launchctl bootout "$domain/$supervisor_label" >/dev/null 2>&1 || true
@@ -233,6 +260,10 @@ mv -f "$stage_dir/vz-helper" "$bindir/vz-helper"
 if [ -n "$dns_bind_source" ]; then
   mv -f "$stage_dir/vz-dns-bind" "$bindir/vz-dns-bind"
 fi
+if [ -n "$mcp_source" ]; then
+  mv -f "$stage_dir/vzctl-mcp" "$bindir/vzctl-mcp"
+  mv -f "$mcp_plist_tmp" "$mcp_plist_path"
+fi
 mv -f "$net_plist_tmp" "$net_plist_path"
 mv -f "$edge_plist_tmp" "$edge_plist_path"
 mv -f "$supervisor_plist_tmp" "$supervisor_plist_path"
@@ -260,6 +291,11 @@ if [ "$activate" = 1 ]; then
   launchctl bootstrap "$domain" "$supervisor_plist_path"
   launchctl kickstart -k "$domain/$supervisor_label"
   launchctl print "$domain/$supervisor_label" >/dev/null
+  if [ -n "$mcp_source" ]; then
+    launchctl bootstrap "$domain" "$mcp_plist_path"
+    launchctl kickstart -k "$domain/$mcp_label"
+    launchctl print "$domain/$mcp_label" >/dev/null
+  fi
 elif [ "$stopped_services" = 1 ]; then
   printf 'activation skipped (ACTIVATE=0); agents were stopped and left down\n'
 fi
@@ -275,10 +311,17 @@ fi
 printf 'launch agent: %s\n' "$net_plist_path"
 printf 'launch agent: %s\n' "$edge_plist_path"
 printf 'launch agent: %s\n' "$supervisor_plist_path"
+if [ -n "$mcp_source" ]; then
+  printf '%s: %s\n' "$action" "$bindir/vzctl-mcp"
+  printf 'launch agent: %s\n' "$mcp_plist_path"
+fi
 if [ "$activate" = 1 ]; then
   printf 'started: %s/%s\n' "$domain" "$net_label"
   printf 'started: %s/%s\n' "$domain" "$edge_label"
   printf 'started: %s/%s\n' "$domain" "$supervisor_label"
+  if [ -n "$mcp_source" ]; then
+    printf 'started: %s/%s (MCP tokens: vzctl mcp token create)\n' "$domain" "$mcp_label"
+  fi
 elif [ "$stopped_services" != 1 ]; then
   printf 'activation skipped (ACTIVATE=0)\n'
 fi

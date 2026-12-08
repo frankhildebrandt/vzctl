@@ -1,6 +1,6 @@
 [package]
 name = "vzctl"
-version = "0.3.0-alpha4"
+version = "0.3.0-alpha5"
 edition = "2021"
 rust-version = "1.96"
 description = "Environments-as-Code CLI for macOS Virtualization (Alpha)"
@@ -23,3 +23,5 @@ serde_yaml = "0.9"
 sha2 = "0.10"
 time = "0.3"
 x509-parser = { version = "0.16", features = ["verify"] }
+vzctl-mcp-auth = { path = "../vzctl-mcp-auth" }
+vzctl-skills = { path = "../vzctl-skills" }

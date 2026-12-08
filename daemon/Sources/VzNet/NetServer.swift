@@ -70,7 +70,10 @@ final class NetServer: @unchecked Sendable {
         }
     }
 
-    /// Graceful only (releases vmnet refs); idempotent.
+    /// Graceful only; idempotent. Releases every vmnet ref before stopping the
+    /// RPC server: `run()` returns once the server stops and the process exits
+    /// right after, so a later release would race process exit and orphan the
+    /// CIDRs in vmnet until host reboot.
     func stop() {
         let server = stateLock.withLock { () -> UDSJSONRPCServer?? in
             guard !stopped else { return .none }
@@ -80,8 +83,8 @@ final class NetServer: @unchecked Sendable {
             return .some(server)
         }
         guard case let .some(rpc) = server else { return }
-        rpc?.stop()
         store.shutdown()
+        rpc?.stop()
     }
 
     private func response(for data: Data) -> JSONRPCResponse {

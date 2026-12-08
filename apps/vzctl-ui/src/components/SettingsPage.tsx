@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import {
+  Button,
   Card,
   FieldError,
   FormActions,
@@ -18,6 +19,7 @@ import {
   THEME_DESCRIPTION_KEYS,
 } from "@/lib/settings";
 import { useSettingsStore } from "@/store/settingsStore";
+import { exportUIProfile, ProfileExportError } from "@/lib/uiProfile";
 import {
   loadHostOidcUplink,
   OidcMessageError,
@@ -96,8 +98,45 @@ export function SettingsPage() {
         </div>
       </Card>
 
+      <ProfileExportSection />
       <HostOidcUplinkSection />
     </section>
+  );
+}
+
+function ProfileExportSection() {
+  const t = useT();
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<{ key: MessageKey; failed?: boolean }>();
+
+  async function saveProfile() {
+    setSaving(true);
+    setNotice(undefined);
+    try {
+      const saved = await exportUIProfile();
+      setNotice({ key: saved ? "settings.profileSaved" : "settings.profileCancelled" });
+    } catch (error) {
+      setNotice({
+        key: error instanceof ProfileExportError ? error.messageKey : "settings.profileSaveFailed",
+        failed: true,
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Card as="section" className="settings-section" title={t("settings.profileTitle")}
+      subtitle={t("settings.profileHint")}>
+      <Button tone="secondary" disabled={saving} onClick={saveProfile}>
+        {t("settings.profileExport")}
+      </Button>
+      {notice && (
+        <p role={notice.failed ? "alert" : "status"} className={notice.failed ? "form-error" : "muted"}>
+          {t(notice.key)}
+        </p>
+      )}
+    </Card>
   );
 }
 

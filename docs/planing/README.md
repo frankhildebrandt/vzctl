@@ -22,6 +22,8 @@ Entstanden in Cursor (Juli 2026): Vergleich → Plan → Features → Fable-Revi
 | 12 | [12-release-completion-goal.md](12-release-completion-goal.md) | Maßgebliches Arbeitsziel, drei Abschlussblöcke und begrenzte Restabnahme |
 | — | [ui-native-rendering-2026-10-20.md](ui-native-rendering-2026-10-20.md) | F3/F28/V1: native Abnahme, Hintergrund-Rendering und Regressionen |
 | — | [canvases/](canvases/) | Original `.canvas.tsx` Quellen |
+| M0–M6 | [NativeApp-Canvas](canvases/native-mac-app-migration.canvas.tsx) | Etappen, Abnahmekriterien und Issues für SwiftUI auf macOS 26 |
+| M0 | [Tauri-Funktionsmatrix](native-app-funktionsmatrix.md) | Vergleichstests für 22 Router-Einträge, vier Projekt-Tabs und 13 Tauri-Kommandos |
 
 ## Lesereihenfolge
 

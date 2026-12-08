@@ -1,3 +1,5 @@
+import CryptoKit
+import Darwin
 import Foundation
 import VzDaemonKit
 
@@ -28,19 +30,70 @@ enum RestStackStore {
             .appendingPathComponent("diagram.json")
     }
 
-    static func readText(at url: URL) throws -> String {
+    static func readDocument(at url: URL, contentType: String) throws -> RestHTTPResponse {
+        let data: Data
         do {
-            return try String(contentsOf: url, encoding: .utf8)
-        } catch let error as NSError where error.domain == NSCocoaErrorDomain
-            && error.code == NSFileReadNoSuchFileError {
+            data = try Data(contentsOf: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             throw StackStoreError.notFound(url.path)
+        }
+        guard String(data: data, encoding: .utf8) != nil else { throw CocoaError(.fileReadInapplicableStringEncoding) }
+        return RestHTTPResponse(status: 200, headers: [
+            "Content-Type": contentType + "; charset=utf-8", "ETag": "\"\(revision(data))\""
+        ], body: data)
+    }
+
+    static func revision(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The CLI's config writer takes flock on .<resolved filename>.lock too.
+    /// Keep the lock inode across atomic replacements and across processes.
+    private static func withFileLock<T>(at url: URL, perform: (URL) throws -> T) throws -> T {
+        let target = url.resolvingSymlinksInPath()
+        let dir = target.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let lock = dir.appendingPathComponent("." + target.lastPathComponent + ".lock")
+        let fd = open(lock.path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o644)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(fd) }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            guard errno == EWOULDBLOCK || errno == EINTR else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            guard ContinuousClock.now < deadline else {
+                throw RestRouteError(503, .failedPrecondition, "File is locked by another writer: " + url.lastPathComponent)
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return try perform(target)
+    }
+
+    static func writeDocument(_ data: Data, at url: URL, expected: String? = nil) throws {
+        try withFileLock(at: url) { target in
+            if let expected {
+                let current: Data?
+                do { current = try Data(contentsOf: target) }
+                catch let error as CocoaError where error.code == .fileReadNoSuchFile { current = nil }
+                // A lost acknowledgment can be retried without replacing the file again.
+                if current == data { return }
+                guard expected == (current.map(revision) ?? "missing") else {
+                    throw RestRouteError(409, .conflict, "File changed since loading: " + url.lastPathComponent)
+                }
+            }
+            try data.write(to: target, options: .atomic)
         }
     }
 
-    static func writeText(_ content: String, at url: URL) throws {
-        let dir = url.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try content.write(to: url, atomically: true, encoding: .utf8)
+    static func createScaffold(_ yaml: String, at url: URL) throws {
+        // Registering an existing project also works in a read-only directory.
+        guard !FileManager.default.fileExists(atPath: url.path) else { return }
+        try withFileLock(at: url) { target in
+            if !FileManager.default.fileExists(atPath: target.path) {
+                try Data(yaml.utf8).write(to: target, options: .atomic)
+            }
+        }
     }
 
     static func stackId(from path: String, explicit: String?) -> String {

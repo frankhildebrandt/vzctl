@@ -52,13 +52,15 @@ Interaktives `vm exec -it` braucht Capability `exec_tty`. Detach am TTY:
 vzctl image list|pull|bake|seal
 vzctl dns status|query|install-resolver|uninstall-resolver|install-bind-helper
 vzctl docker -- ps|inspect|start|stop|restart|run
+vzctl docker default ensure|start|stop|status|maintain|config
 vzctl port list
 vzctl oidc status
 vzctl doctor [--stack|-C dir]
 vzctl events subscribe --filter 'vm.*,apply.*'
 ```
 
-Host-Port-Forwards lauschen auf `127.0.0.1`.
+Host-Port-Forwards lauschen auf `127.0.0.1`. Ohne Stack nutzt `vzctl docker`
+die [Default-Docker-VM](/vzctl/docs/guides/docker/#default-docker-vm).
 
 ## Agent-Skill
 

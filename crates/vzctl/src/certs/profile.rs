@@ -1,5 +1,6 @@
 //! Strict certificate profiles; inspect public DER and verify key/signature identity.
 use super::*;
+use rcgen::SerialNumber;
 use x509_parser::extensions::ParsedExtension;
 use x509_parser::prelude::parse_x509_certificate;
 
@@ -90,6 +91,17 @@ pub(super) fn same_leaf_identity(old: &str, new: &str) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// Serial for an upgraded root, derived from the old certificate so it always
+/// differs from the old serial. The macOS keychain keys certificates by
+/// issuer and serial; reusing it makes the candidate a duplicate of the old
+/// root. Deterministic, positive and DER-minimal (first byte 0x40..=0x7f).
+pub(super) fn successor_serial(old_pem: &str) -> Result<SerialNumber, String> {
+    let der = certificate(old_pem)?;
+    let mut bytes = Sha256::digest([b"vzctl-ca-upgrade:".as_slice(), &der].concat())[..16].to_vec();
+    bytes[0] = (bytes[0] & 0x7f) | 0x40;
+    Ok(SerialNumber::from(bytes))
 }
 
 pub(super) fn same_root_identity(old: &str, new: &str) -> Result<(), String> {

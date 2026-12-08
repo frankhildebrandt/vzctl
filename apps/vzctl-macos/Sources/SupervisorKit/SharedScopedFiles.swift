@@ -1,0 +1,1 @@
+../../../../daemon/Sources/VzSupervisor/ScopedFiles.swift

@@ -43,6 +43,15 @@ vzctl vm create web --from ubuntu-latest --disk 20
 Workstation oder Live Media. `coreos-latest` und `fedora-coreos-latest`
 registrieren dasselbe Objekt und denselben kanonischen Alias.
 
+Clone-safe (`clone_safe: true`) sind die offiziellen Cloud-Images mit
+cloud-init: `ubuntu-*`, `debian-*`, `alpine-latest`, `fedora-latest`,
+`rocky-latest`, `alma-latest` und `opensuse-latest`. Sie enthalten keine
+machine-id und keine SSH-Host-Keys und booten pro VM ohne `image seal`; der
+Guest-Agent installiert sich beim ersten Boot aus dem NoCloud-Seed. Nicht
+clone-safe sind `arch-latest` (UTM-Snapshot), `fedora-coreos-latest`,
+`flatcar-latest`, `photon-latest`, `opensuse-microos-latest` und
+`talos-latest`; sie brauchen Bake/Seal bzw. eigene Provisionierung.
+
 Arch Linux veröffentlicht derzeit kein offizielles ARM64-Cloud-Disk-Image.
 `arch-latest` ist deshalb die dokumentierte Ausnahme: ein ARM64-VM-Snapshot
 von UTM auf Basis von Arch Linux ARM. Das unveränderliche ZIP ist mit
@@ -121,6 +130,8 @@ geladen.
 - Benötigte lokale Werkzeuge sind je nach Quelle `qemu-img`, `xz`, `zstd`,
   `bzip2`, `tar` oder `unzip`; ein fehlendes Werkzeug liefert Exit `12`.
 - Das content-addressed Pull-Objekt bleibt unverändert und **nicht sealed**.
+  Pull setzt es read-only (`0444`); `vm create` erzwingt das ebenfalls, bevor
+  es ein Objekt als Base nutzt.
 - `image seal` bleibt der separate Agent-/Clone-safe-Schritt. Container-OS
   benötigen später eigene Ignition-/Machine-Config- beziehungsweise
   `talosctl`-Flows.
@@ -130,14 +141,18 @@ geladen.
   bleiben erhalten.
 - Apply/`ensure_images` skippt Bake+Seal, wenn `tags.<tag>` bereits sealed
   inkl. Marker ist. `vm create --from` erhält den aufgelösten sealed Pfad.
+- `vm create --from <alias>` nimmt zuerst einen sealed Tag; ohne Tag das
+  Pull-Objekt, sofern der Alias clone-safe ist. Sonst Exit `15` mit Hinweis auf
+  `image bake`/`image seal`. Ein Hypernetwork-Image ohne `tag` nutzt immer das
+  Pull-Objekt.
 
 ## List
 
 `vzctl image list` liest `aliases/*.json` und meldet den lokalen Cache plus den
 festen Pull-Katalog (ohne Netzwerk). Kanonischer JSON-Command: `image.list`.
 Payloads: `images[]` (Alias, Kanonik, Distribution/Release, Pfad, SHA256,
-`baked`/`sealed`, optional `agent_version`) und `catalog[]` (alle
-`CATALOG`-Einträge). `summary.count` / `summary.images_dir` beschreiben den
+`baked`/`sealed`, optional `agent_version`, `clone_safe`) und `catalog[]`
+(alle `CATALOG`-Einträge inkl. `clone_safe`). `summary.count` / `summary.images_dir` beschreiben den
 Store. Leerer Cache ist Exit `0`.
 
 ## CLI-/JSON-Vertrag

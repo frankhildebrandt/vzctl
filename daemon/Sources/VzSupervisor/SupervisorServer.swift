@@ -56,7 +56,6 @@ final class SupervisorServer: @unchecked Sendable {
     let edgeClient: VzEdgeClient
     var helpers: [String: HelperRecord] = [:]
     var helperProcesses: [String: Process] = [:]
-    var helperStartsInFlight: Set<String> = []
     var helperStartupTimeout: TimeInterval = 5
     var expectedHelperStops: Set<String> = []
     /// Event fan-out to `events.subscribe` clients and SSE listeners (F74).
@@ -65,6 +64,8 @@ final class SupervisorServer: @unchecked Sendable {
     private var networkResilience: NetworkResilienceController?
     private var systemdEvents: SystemdEventBridge?
     private(set) var controllerReconciler: ControllerReconciler!
+    private(set) var defaultDocker: DefaultDockerController!
+    private(set) var sourceWatcher: SourceWatcher!
     var lastIngressWatchdogReconcile = Date.distantPast
     private let restJobs: RestJobRunner
     private let restRouter: RestRouter
@@ -99,6 +100,11 @@ final class SupervisorServer: @unchecked Sendable {
             stateDirectory: stateDirectory
         )
         controllerReconciler = ControllerReconciler(stateDirectory: stateDirectory) { [weak self] type, data in self?.emit(type: type, data: data) }
+        defaultDocker = DefaultDockerController(stateDirectory: stateDirectory) { [weak self] type, data in self?.emit(type: type, data: data) }
+        sourceWatcher = SourceWatcher(
+            backend: .live(database: database, jobs: restJobs, stateDirectory: stateDirectory)
+        ) { [weak self] type, data in self?.emit(type: type, data: data) }
+        restRouter.sourceWatcher = sourceWatcher
     }
 
     func run() throws {
@@ -164,6 +170,8 @@ final class SupervisorServer: @unchecked Sendable {
             resilience.start()
             systemdBridge.start()
             controllerReconciler.start()
+            defaultDocker.start()
+            sourceWatcher.start()
 
             try server.serve()
         } catch is CancellationError {
@@ -192,6 +200,8 @@ final class SupervisorServer: @unchecked Sendable {
         }
         guard let (rpc, rest, resilience, systemd) = components else { return }
         controllerReconciler.stop()
+        defaultDocker.stop()
+        sourceWatcher.stop()
         resilience?.stop()
         systemd?.stop()
         rpc?.stop()

@@ -4,5 +4,11 @@ import Default from '@astrojs/starlight/components/Head.astro';
 
 <Default><slot /></Default>
 <script is:inline>
-  document.documentElement.dataset.theme = 'light';
+  // Follow the system appearance, like the native app; there is no theme picker.
+  {
+    const query = matchMedia('(prefers-color-scheme: dark)');
+    const apply = () => (document.documentElement.dataset.theme = query.matches ? 'dark' : 'light');
+    apply();
+    query.addEventListener('change', apply);
+  }
 </script>

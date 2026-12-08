@@ -84,6 +84,11 @@ final class GuestAgentClient: @unchecked Sendable {
         close()
     }
 
+    /// Wake concurrent TTY reads/writes. The owning thread closes the FD after both return.
+    func interruptIO() {
+        Darwin.shutdown(fileDescriptor, SHUT_RDWR)
+    }
+
     func close() {
         guard !closed else { return }
         closed = true

@@ -214,6 +214,76 @@ fn vm_start_stop_delete_roundtrip() {
 }
 
 #[test]
+fn live_mount_uses_guest_exec_only_for_legacy_helpers() {
+    let vm = "lab/host";
+    for legacy in [false, true] {
+        let state = state_directory();
+        write_bundle(&state, vm, &[]);
+        let listener = UnixListener::bind(state.join("vz.sock")).unwrap();
+        let server = thread::spawn(move || {
+            let mut methods = vec!["vm.list", "vm.mount.add"];
+            if legacy {
+                methods.push("vm.exec");
+            }
+            for method in methods {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(request["method"], method);
+                let mut reply = json!({"jsonrpc": "2.0", "id": request["id"]});
+                match method {
+                    "vm.list" => reply["result"] = json!([{"vm_id": vm, "state": "running"}]),
+                    "vm.mount.add" if legacy => {
+                        reply["error"] =
+                            json!({"code": -32601, "message": "unsupported method fs.mount"});
+                    }
+                    "vm.mount.add" => reply["result"] = json!({"mounts": []}),
+                    "vm.exec" => {
+                        assert_eq!(request["params"]["vm_id"], vm);
+                        assert_eq!(
+                            request["params"]["cmd"],
+                            json!([
+                                "sudo",
+                                "-n",
+                                "/usr/local/lib/vzctl/virtiofs-bind",
+                                "mount",
+                                "share",
+                                "/srv/test",
+                                "ro"
+                            ])
+                        );
+                        reply["result"] = json!({"exit": 0, "stdout": "", "stderr": ""});
+                    }
+                    _ => unreachable!(),
+                }
+                writeln!(stream, "{reply}").unwrap();
+            }
+        });
+        let output = Command::new(env!("CARGO_BIN_EXE_vzctl"))
+            .args(["vm", "mount", vm, "--source"])
+            .arg(&state)
+            .args([
+                "--target",
+                "/srv/test",
+                "--tag",
+                "share",
+                "--ro",
+                "--format",
+                "json",
+            ])
+            .env("VZCTL_STATE_DIR", &state)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["live"], true);
+        server.join().unwrap();
+        fs::remove_dir_all(&state).unwrap();
+    }
+}
+
+#[test]
 fn vm_start_missing_bundle_exits_three() {
     let state = state_directory();
     let output = Command::new(env!("CARGO_BIN_EXE_vzctl"))

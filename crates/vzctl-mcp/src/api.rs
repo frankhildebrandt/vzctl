@@ -92,6 +92,11 @@ impl ApiClient {
         parse_json_response(&response)
     }
 
+    pub fn delete_json(&self, path: &str) -> Result<Value, String> {
+        let response = self.delete(path)?;
+        parse_json_response(&response)
+    }
+
     fn request(&self, method: &str, path: &str, body: Option<&str>) -> Result<ApiResponse, String> {
         let mut stream = connect_upstream(&self.upstream)?;
         let host = match &self.upstream {

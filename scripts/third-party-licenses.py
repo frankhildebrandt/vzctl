@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """Generate or check THIRD_PARTY_LICENSES for everything vzctl ships.
 
-Covers the Rust workspace and the Tauri app (normal + build dependencies for
-aarch64-apple-darwin, from `cargo metadata --locked`), the UI's npm production
-dependencies (package-lock.json + node_modules), the guest agent's Go modules
-(`go list -deps`, GOOS=linux) and points at the license bundles of the vendored
-binaries (Caddy, Dex, qemu-img).
+Covers the Rust workspace (normal + build dependencies for aarch64-apple-darwin,
+from `cargo metadata --locked`), the guest agent's Go modules (`go list -deps`,
+GOOS=linux), with --native the pinned Swift packages of the native app, and
+points at the license bundles of the vendored binaries (Caddy, Dex, qemu-img).
 
-  third-party-licenses.py [--root DIR] --output FILE   write the notice file
-  third-party-licenses.py [--root DIR] --check         validate only
+  third-party-licenses.py [--root DIR] [--native] --output FILE   write the notice file
+  third-party-licenses.py [--root DIR] [--native] --check         validate only
 
 --check fails when a dependency has no license metadata or uses a license
 outside ALLOWED. Missing license *texts* are listed in the output with an SPDX
@@ -30,7 +29,7 @@ ALLOWED = {
 }
 LICENSE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE|COPYRIGHT)([-._].*)?$", re.I)
 RUST_TARGET = "aarch64-apple-darwin"
-OWN_PACKAGES = {"vzctl", "vzctl-mcp", "vzctl-oidc-simple", "vzctl-ui"}
+OWN_PACKAGES = {"vzctl", "vzctl-mcp", "vzctl-mcp-auth", "vzctl-oidc-simple", "vzctl-skills"}
 
 
 def run(argv, cwd=None, env=None):
@@ -132,30 +131,6 @@ def rust_packages(manifest):
     return result
 
 
-def npm_packages(app):
-    lock = json.loads((app / "package-lock.json").read_text())
-    result = []
-    for key, entry in sorted(lock.get("packages", {}).items()):
-        if not key or entry.get("dev") or entry.get("devOptional") or entry.get("link"):
-            continue
-        directory = app / key
-        manifest = directory / "package.json"
-        if not manifest.is_file():
-            # Optional platform packages that are not installed on this host.
-            if entry.get("optional"):
-                continue
-            raise FileNotFoundError(f"{manifest} missing; run npm ci in {app}")
-        data = json.loads(manifest.read_text())
-        expression = data.get("license") or entry.get("license")
-        if isinstance(expression, dict):
-            expression = expression.get("type")
-        name = key.split("node_modules/")[-1]
-        result.append({"name": name, "version": data.get("version", entry.get("version")),
-                       "license": expression, "texts": license_texts(directory),
-                       "url": f"https://www.npmjs.com/package/{name}"})
-    return result
-
-
 def go_packages(module):
     env = dict(os.environ, GOOS="linux", GOARCH="arm64", GOFLAGS="-mod=readonly")
     output = run(["go", "list", "-deps", "-f",
@@ -234,16 +209,51 @@ def main():
     parser.add_argument("--root", default=pathlib.Path(__file__).resolve().parent.parent, type=pathlib.Path)
     parser.add_argument("--output", type=pathlib.Path)
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--native", action="store_true", help="include the pinned native Swift dependencies")
     args = parser.parse_args()
     if not args.output and not args.check:
         parser.error("--output or --check required")
     root = args.root
     sections = [
-        ("Rust crates (vzctl, vzctl-mcp, vzctl-oidc-simple)", rust_packages(root / "Cargo.toml")),
-        ("Rust crates (vzctl.app / Tauri)", rust_packages(root / "apps/vzctl-ui/src-tauri/Cargo.toml")),
-        ("npm production dependencies (vzctl.app UI bundle)", npm_packages(root / "apps/vzctl-ui")),
+        ("Rust crates (vzctl, vzctl-mcp, vzctl-mcp-auth, vzctl-oidc-simple, vzctl-skills)", rust_packages(root / "Cargo.toml")),
         ("Go modules (guest agent vzctl-agent)", go_packages(root / "guest-agent")),
     ]
+    if args.native:
+        native = root / "apps/vzctl-macos"
+        pins = {pin["identity"]: pin for pin in json.loads((native / "Package.resolved").read_text())["pins"]}
+        # swift-argument-parser belongs to SwiftTerm's termcast tool and is not linked into the app.
+        if set(pins) != {"yams", "sparkle", "swiftterm", "swift-argument-parser"}:
+            raise ValueError("update native license coverage for the SwiftPM pins")
+        for identity, name in (("yams", "Yams"), ("swiftterm", "SwiftTerm")):
+            checkout = native / ".build/checkouts" / name
+            if run(["git", "rev-parse", "HEAD"], cwd=checkout).strip() != pins[identity]["state"]["revision"]:
+                raise ValueError(f"{name} checkout differs from Package.resolved")
+        pin = pins["yams"]
+        license_file = native / ".build/checkouts/Yams/LICENSE"
+        libyaml_license = native / "Licenses/LibYAML-LICENSE.txt"
+        swiftterm = pins["swiftterm"]
+        swiftterm_license = native / ".build/checkouts/SwiftTerm/LICENSE"
+        ghostty_license = native / "Licenses/Ghostty-LICENSE.txt"
+        sparkle = pins["sparkle"]
+        sparkle_license = native / ".build/artifacts/sparkle/Sparkle/LICENSE"
+        sections.append(("Swift packages and bundled libraries (native vzctl.app)", [{
+            "name": "Yams", "version": pin["state"]["version"], "url": pin["location"],
+            "license": "MIT", "texts": [(license_file.name, license_file.read_text().strip())],
+        }, {
+            "name": "LibYAML", "version": f"(CYaml in Yams {pin['state']['version']})",
+            "url": f"https://github.com/jpsim/Yams/tree/{pin['state']['revision']}/Sources/CYaml",
+            "license": "MIT", "texts": [(libyaml_license.name, libyaml_license.read_text().strip())],
+        }, {
+            "name": "Sparkle", "version": sparkle["state"]["version"], "url": sparkle["location"],
+            "license": "MIT", "texts": [(sparkle_license.name, sparkle_license.read_text().strip())],
+        }, {
+            "name": "SwiftTerm", "version": swiftterm["state"]["version"], "url": swiftterm["location"],
+            "license": "MIT", "texts": [(swiftterm_license.name, swiftterm_license.read_text().strip())],
+        }, {
+            "name": "Ghostty", "version": f"(link policy in SwiftTerm {swiftterm['state']['version']})",
+            "url": "https://github.com/ghostty-org/ghostty/commit/77537c8065f3055d214144caab7d137543a6e133",
+            "license": "MIT", "texts": [(ghostty_license.name, ghostty_license.read_text().strip())],
+        }]))
     errors, warnings = [], []
     for title, packages in sections:
         for package in packages:

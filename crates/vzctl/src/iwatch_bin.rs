@@ -253,8 +253,10 @@ fn download_release_asset(
     fetch(&api, "application/octet-stream", dest)
 }
 
+/// Download `url` to `dest` quietly. A failed browser URL is an expected
+/// fallback step, so curl's stderr goes into the error instead of the terminal.
 fn download_file(url: &str, accept: &str, dest: &Path) -> Result<(), GuestUtilsError> {
-    let status = Command::new("curl")
+    let output = Command::new("curl")
         .args([
             "-fsSL",
             "--proto",
@@ -271,12 +273,16 @@ fn download_file(url: &str, accept: &str, dest: &Path) -> Result<(), GuestUtilsE
         .arg("-o")
         .arg(dest)
         .arg(url)
-        .status()
+        .output()
         .map_err(|error| GuestUtilsError::new(format!("curl {url}: {error}")))?;
-    if !status.success() {
-        return Err(GuestUtilsError::new(format!(
-            "cannot download iwatch from {url}"
-        )));
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        let detail = detail.trim();
+        return Err(GuestUtilsError::new(if detail.is_empty() {
+            format!("cannot download iwatch from {url}")
+        } else {
+            format!("cannot download iwatch from {url}: {detail}")
+        }));
     }
     Ok(())
 }

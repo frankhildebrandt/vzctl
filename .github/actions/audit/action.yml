@@ -1,0 +1,36 @@
+name: Dependency audit
+description: Prüft Cargo-, npm- und Go-Abhängigkeiten auf bekannte Lücken und Lizenzen.
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: "1.26.x"
+        cache-dependency-path: guest-agent/go.sum
+
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: "22"
+
+    - name: Install cargo-audit, cargo-deny
+      uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      with:
+        tool: cargo-audit@0.23,cargo-deny@0.22
+
+    - name: cargo audit (workspace)
+      shell: bash
+      run: cargo audit
+
+    - name: cargo deny (workspace)
+      shell: bash
+      run: cargo deny --locked check
+
+    - name: npm audit (docs)
+      shell: bash
+      run: npm --prefix apps/docs audit --audit-level=moderate
+
+    - name: govulncheck (guest agent)
+      shell: bash
+      working-directory: guest-agent
+      run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...

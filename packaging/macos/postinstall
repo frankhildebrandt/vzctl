@@ -30,12 +30,13 @@ done
 user_run mkdir -p "$launch_agents_dir" "$log_dir" "$user_apps" "$state_dir/bin" "$state_dir/libexec"
 user_run chmod 700 "$log_dir" "$state_dir"
 
-user_run ditto /Applications/vzctl.app "$user_apps/vzctl.app"
+replace_app_bundle /Applications/vzctl.app "$user_apps" user_run
 user_run install -m 0755 "$libexec/caddy/caddy" "$state_dir/bin/caddy"
 user_run install -m 0755 "$libexec/dex/dex" "$state_dir/bin/dex"
 user_run install -m 0755 "$bindir/vzctl-oidc-simple" "$state_dir/bin/vzctl-oidc-simple"
 user_run ditto "$libexec/qemu-img" "$state_dir/libexec/qemu-img"
 
+# write_agent_plist <service> <binary> <command>
 write_agent_plist() {
   service=$1
   plist="$launch_agents_dir/com.vzctl.$service.plist"
@@ -43,20 +44,22 @@ write_agent_plist() {
   user_run plutil -create xml1 "$staged_plist"
   user_run plutil -insert Label -string "com.vzctl.$service" "$staged_plist"
   user_run plutil -insert ProgramArguments -array "$staged_plist"
-  user_run plutil -insert ProgramArguments.0 -string "$bindir/vz-$service" "$staged_plist"
-  user_run plutil -insert ProgramArguments.1 -string serve "$staged_plist"
+  user_run plutil -insert ProgramArguments.0 -string "$bindir/$2" "$staged_plist"
+  user_run plutil -insert ProgramArguments.1 -string "$3" "$staged_plist"
   user_run plutil -insert RunAtLoad -bool true "$staged_plist"
   user_run plutil -insert KeepAlive -bool true "$staged_plist"
   user_run plutil -insert ProcessType -string Background "$staged_plist"
   user_run plutil -insert EnvironmentVariables -dictionary "$staged_plist"
   user_run plutil -insert EnvironmentVariables.PATH -string "$agent_path" "$staged_plist"
+  user_run plutil -insert EnvironmentVariables.VZCTL_BIN -string "$bindir/vzctl" "$staged_plist"
   user_run plutil -insert StandardOutPath -string "$log_dir/$service.log" "$staged_plist"
   user_run plutil -insert StandardErrorPath -string "$log_dir/$service.error.log" "$staged_plist"
   user_run plutil -lint "$staged_plist"
   user_run chmod 0644 "$staged_plist"
   user_run mv -f "$staged_plist" "$plist"
 }
-for service in net edge supervisor; do write_agent_plist "$service"; done
+for service in net edge supervisor; do write_agent_plist "$service" "vz-$service" serve; done
+write_agent_plist mcp vzctl-mcp http
 
 # Preinstall proved all old owners stopped; remove only leftover socket entries.
 for socket in net.sock edge.sock vz.sock api.sock; do
@@ -70,5 +73,10 @@ for service in net edge supervisor; do
   case "$service" in supervisor) wait_sock "$state_dir/vz.sock" ;; *) wait_sock "$state_dir/$service.sock" ;; esac
 done
 wait_sock "$state_dir/api.sock"
-echo "postinstall: started net → edge → supervisor for $console_user"
+# MCP HTTP agent (127.0.0.1:7319, bearer tokens) depends on the supervisor; start last.
+launchctl bootstrap "$domain" "$launch_agents_dir/com.vzctl.mcp.plist"
+launchctl kickstart "$domain/com.vzctl.mcp"
+launchctl print "$domain/com.vzctl.mcp" >/dev/null
+echo "postinstall: started net → edge → supervisor → mcp for $console_user"
+echo "postinstall: MCP access tokens → vzctl mcp token create --name <client> --scope read|control|admin"
 echo "postinstall: guest DNS :53 → sudo vzctl dns install-bind-helper"

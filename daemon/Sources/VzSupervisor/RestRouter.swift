@@ -8,6 +8,8 @@ final class RestRouter: @unchecked Sendable {
     let database: StateDatabase
     let stateDirectory: URL
     let statusCache = RestStatusCache()
+    /// Set by the supervisor; `nil` answers source routes with 503.
+    var sourceWatcher: SourceWatcher?
 
     init(jobs: RestJobRunner, database: StateDatabase, stateDirectory: URL) {
         self.jobs = jobs
@@ -114,6 +116,9 @@ final class RestRouter: @unchecked Sendable {
         if rest == ["services", "edge", "restart"], method == "POST" {
             return try workerJSON(["services", "restart", "edge", "--format", "json"])
         }
+        if rest.first == "mcp" {
+            return try routeMCP(request: request, method: method, rest: rest)
+        }
         if rest.first == "certs" {
             return try routeCerts(method: method, rest: rest)
         }
@@ -122,6 +127,9 @@ final class RestRouter: @unchecked Sendable {
         }
         if rest.first == "oidc" {
             return try routeOIDC(request: request, method: method, rest: rest)
+        }
+        if rest.starts(with: ["docker", "default"]) {
+            return try routeDefaultDocker(request: request, method: method, rest: rest)
         }
         if rest == ["host", "reboot"], method == "POST" {
             return try hostReboot()

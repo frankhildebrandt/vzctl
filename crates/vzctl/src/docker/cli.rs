@@ -1,8 +1,10 @@
 //! `vzctl docker`: argument parsing, docker CLI passthrough and the structured
 //! (`ps|inspect|start|stop|restart|run`) operations with JSON envelopes.
-use super::*;
-use crate::exit::{EXIT_INVALID_INPUT, EXIT_OPERATION, EXIT_USAGE};
-use crate::supervisor_rpc::{self, CallOptions, RpcError, Timeouts};
+use super::context::{ensure_context, ssh_command};
+use super::exec::{docker_command, docker_output};
+use super::API_VERSION;
+use super::{default_vm, project, ps};
+use crate::exit::{EXIT_OPERATION, EXIT_USAGE};
 use serde_json::{json, Value as JsonValue};
 use std::path::Path;
 use std::process::ExitCode;
@@ -46,6 +48,9 @@ pub(super) enum DockerOp {
 pub(super) struct ParsedDockerArgs {
     pub(super) project: Option<String>,
     pub(super) format: OutputFormat,
+    /// `--no-start`: use the default Docker VM only if it already runs, and
+    /// leave its idle clock alone (read-only callers such as the app).
+    pub(super) no_start: bool,
     pub(super) op: DockerOp,
 }
 
@@ -54,6 +59,7 @@ pub(super) fn parse_docker_args(args: Vec<String>) -> Result<ParsedDockerArgs, S
     // UI-appended `--format json` / `--project P` work after the verb.
     let (format, args) = extract_format_flag(args)?;
     let (project, args) = extract_project_flag(args)?;
+    let (no_start, args) = extract_switch(args, "--no-start");
 
     let mut rest = Vec::new();
     let mut iter = args.into_iter();
@@ -68,6 +74,7 @@ pub(super) fn parse_docker_args(args: Vec<String>) -> Result<ParsedDockerArgs, S
                 return Ok(ParsedDockerArgs {
                     project,
                     format,
+                    no_start,
                     op: DockerOp::Passthrough(rest),
                 });
             }
@@ -79,6 +86,7 @@ pub(super) fn parse_docker_args(args: Vec<String>) -> Result<ParsedDockerArgs, S
                 return Ok(ParsedDockerArgs {
                     project,
                     format,
+                    no_start,
                     op: DockerOp::Passthrough(rest),
                 });
             }
@@ -98,6 +106,7 @@ pub(super) fn parse_docker_args(args: Vec<String>) -> Result<ParsedDockerArgs, S
         return Ok(ParsedDockerArgs {
             project,
             format,
+            no_start,
             op: DockerOp::Passthrough(rest),
         });
     }
@@ -106,6 +115,7 @@ pub(super) fn parse_docker_args(args: Vec<String>) -> Result<ParsedDockerArgs, S
     Ok(ParsedDockerArgs {
         project,
         format,
+        no_start,
         op,
     })
 }
@@ -133,6 +143,22 @@ fn extract_format_flag(args: Vec<String>) -> Result<(OutputFormat, Vec<String>),
         out.push(arg);
     }
     Ok((format, out))
+}
+
+/// Removes `flag` before an explicit `--` boundary; reports whether it was given.
+fn extract_switch(args: Vec<String>, flag: &str) -> (bool, Vec<String>) {
+    let boundary = args
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(args.len());
+    let given = args[..boundary].iter().any(|arg| arg == flag);
+    let kept = args
+        .iter()
+        .enumerate()
+        .filter(|(index, arg)| *index >= boundary || *arg != flag)
+        .map(|(_, arg)| arg.clone())
+        .collect();
+    (given, kept)
 }
 
 fn extract_project_flag(args: Vec<String>) -> Result<(Option<String>, Vec<String>), String> {
@@ -285,12 +311,13 @@ fn parse_structured_op(verb: &str, args: &[String]) -> Result<DockerOp, String> 
     }
 }
 
-pub(crate) fn command(
-    args: impl Iterator<Item = String>,
-    state_dir: &Path,
-    socket_path: &Path,
-) -> ExitCode {
+pub(crate) fn command(args: impl Iterator<Item = String>, state_dir: &Path) -> ExitCode {
     let args = args.collect::<Vec<_>>();
+    if let Ok((format, rest)) = extract_format_flag(args.clone()) {
+        if rest.first().map(String::as_str) == Some(default_vm::PROJECT) {
+            return default_vm::cli::command(&rest[1..], format, state_dir);
+        }
+    }
     let requested = if args
         .windows(2)
         .any(|pair| pair[0] == "--format" && pair[1] == "json")
@@ -307,7 +334,7 @@ pub(crate) fn command(
         }
         Err(error) if error == "usage" => {
             eprintln!(
-                "usage: vzctl docker [--project P] [--format human|json] <ps|inspect|start|stop|restart|run> ...\n\
+                "usage: vzctl docker [--project P] [--format human|json] [--no-start] <ps|inspect|start|stop|restart|run> ...\n\
                  \x20      vzctl docker [--project P] [--] <docker-args...>"
             );
             return docker_failure(
@@ -327,21 +354,18 @@ pub(crate) fn command(
         OutputFormat::Human
     };
 
-    let project = match parsed
-        .project
-        .clone()
-        .or_else(|| infer_project(socket_path))
-    {
-        Some(project) => project,
-        None => {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let project = project::resolve(parsed.project.clone(), &cwd);
+    if default_vm::is_default_project(&project) && !parsed.no_start {
+        if let Err(failure) = default_vm::ensure_for_use(state_dir) {
             return docker_failure(
                 error_format,
                 command_name.unwrap_or("docker"),
-                EXIT_INVALID_INPUT,
-                "cannot determine project; pass --project".into(),
+                failure.code,
+                failure.message,
             );
         }
-    };
+    }
 
     let context = match ensure_context(&project, state_dir, None) {
         Ok(name) => name,
@@ -355,13 +379,7 @@ pub(crate) fn command(
         }
     };
 
-    let private_key = project_docker_dir(state_dir, &project).join("id_ed25519");
-    let ssh_config = ssh_config_path(state_dir, &project);
-    let ssh_command = format!(
-        "ssh -F \"{}\" -i \"{}\" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new",
-        ssh_config.display(),
-        private_key.display()
-    );
+    let ssh_command = ssh_command(state_dir, &project);
 
     match parsed.op {
         DockerOp::Passthrough(passthrough) => {
@@ -393,132 +411,32 @@ pub(crate) fn command(
     }
 }
 
-pub(super) fn parse_ndjson_containers(stdout: &str) -> Vec<JsonValue> {
-    stdout
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .filter_map(|line| serde_json::from_str::<JsonValue>(line).ok())
-        .map(normalize_container_row)
-        .collect()
-}
-
-fn normalize_container_row(raw: JsonValue) -> JsonValue {
-    let id = raw
-        .get("ID")
-        .or_else(|| raw.get("Id"))
-        .cloned()
-        .unwrap_or(JsonValue::Null);
-    let names = raw
-        .get("Names")
-        .or_else(|| raw.get("Name"))
-        .cloned()
-        .unwrap_or(JsonValue::Null);
-    let image = raw.get("Image").cloned().unwrap_or(JsonValue::Null);
-    let status = raw.get("Status").cloned().unwrap_or(JsonValue::Null);
-    let state = raw.get("State").cloned().unwrap_or(JsonValue::Null);
-    let ports = raw.get("Ports").cloned().unwrap_or(JsonValue::Null);
-    let command = raw.get("Command").cloned().unwrap_or(JsonValue::Null);
-    let ip = container_ip_from_raw(&raw);
-    json!({
-        "id": id,
-        "names": names,
-        "image": image,
-        "status": status,
-        "state": state,
-        "ports": ports,
-        "command": command,
-        "ip": ip,
-        "raw": raw,
-    })
-}
-
-fn container_ip_from_raw(raw: &JsonValue) -> JsonValue {
-    if let Some(ip) = raw.get("IPAddress").and_then(|v| v.as_str()) {
-        if !ip.is_empty() {
-            return JsonValue::String(ip.to_string());
-        }
-    }
-    if let Some(networks) = raw
-        .pointer("/NetworkSettings/Networks")
-        .and_then(|v| v.as_object())
-    {
-        let ips: Vec<String> = networks
-            .values()
-            .filter_map(|net| net.get("IPAddress").and_then(|v| v.as_str()))
-            .filter(|ip| !ip.is_empty())
-            .map(str::to_string)
-            .collect();
-        if !ips.is_empty() {
-            return JsonValue::String(ips.join(", "));
-        }
-    }
-    JsonValue::String(String::new())
-}
-
-fn enrich_containers_with_ips(
-    mut containers: Vec<JsonValue>,
-    context: &str,
-    ssh_command: &str,
-) -> Vec<JsonValue> {
-    let ids: Vec<String> = containers
-        .iter()
-        .filter_map(|c| c.get("id").and_then(|v| v.as_str()))
-        .filter(|id| !id.is_empty())
-        .map(str::to_string)
-        .collect();
-    if ids.is_empty() {
-        return containers;
-    }
-    let mut args = vec!["inspect".to_string()];
-    args.extend(ids.iter().cloned());
-    let Ok((0, stdout, _)) = docker_output(context, ssh_command, &args) else {
-        return containers;
-    };
-    let Ok(inspected) = serde_json::from_str::<JsonValue>(&stdout) else {
-        return containers;
-    };
-    let Some(list) = inspected.as_array() else {
-        return containers;
-    };
-    let mut by_id: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    for item in list {
-        let Some(id) = item.get("Id").and_then(|v| v.as_str()) else {
-            continue;
+/// Human `docker ps` table; SOURCE is `stack`, `compose:{project}` or `manual`.
+fn print_ps_table(containers: &[JsonValue]) {
+    println!(
+        "{:<14} {:<20} {:<24} {:<16} {:<20} STATUS",
+        "ID", "NAMES", "IMAGE", "IP", "SOURCE"
+    );
+    for c in containers {
+        let id = c["id"].as_str().unwrap_or("?");
+        let ip = c["ip"].as_str().filter(|ip| !ip.is_empty()).unwrap_or("-");
+        let source = match (c["source"].as_str(), c["composeProject"].as_str()) {
+            (Some("compose"), Some(project)) => format!("compose:{project}"),
+            (source, _) => source.unwrap_or("-").to_string(),
         };
-        let ip = container_ip_from_raw(item);
-        if let Some(ip) = ip.as_str() {
-            if !ip.is_empty() {
-                by_id.insert(id.to_string(), ip.to_string());
-                if id.len() > 12 {
-                    by_id.insert(id[..12].to_string(), ip.to_string());
-                }
-            }
-        }
+        println!(
+            "{:<14} {:<20} {:<24} {:<16} {:<20} {}",
+            id.get(..12).unwrap_or(id),
+            c["names"].as_str().unwrap_or("-"),
+            c["image"].as_str().unwrap_or("-"),
+            ip,
+            source,
+            c["status"].as_str().unwrap_or("-"),
+        );
     }
-    for container in &mut containers {
-        let Some(id) = container.get("id").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let ip = by_id
-            .get(id)
-            .or_else(|| {
-                if id.len() >= 12 {
-                    by_id.get(&id[..12])
-                } else {
-                    None
-                }
-            })
-            .cloned()
-            .unwrap_or_default();
-        if let Some(obj) = container.as_object_mut() {
-            obj.insert("ip".into(), JsonValue::String(ip));
-        }
-    }
-    containers
 }
 
-fn print_envelope_or_human(
+pub(super) fn print_envelope_or_human(
     format: OutputFormat,
     command: &str,
     exit_code: u8,
@@ -548,7 +466,12 @@ fn structured_command(op: &DockerOp) -> Option<&'static str> {
     }
 }
 
-fn docker_failure(format: OutputFormat, command: &str, code: u8, message: String) -> ExitCode {
+pub(super) fn docker_failure(
+    format: OutputFormat,
+    command: &str,
+    code: u8,
+    message: String,
+) -> ExitCode {
     eprintln!("{message}");
     if format == OutputFormat::Json {
         println!(
@@ -595,8 +518,7 @@ fn run_structured_op(
                     eprint!("{stderr}");
                 });
             }
-            let containers =
-                enrich_containers_with_ips(parse_ndjson_containers(&stdout), context, ssh_command);
+            let containers = ps::enrich(ps::rows(&stdout), context, ssh_command);
             let summary = json!({
                 "message": format!("{} container(s)", containers.len()),
                 "project": project,
@@ -607,24 +529,7 @@ fn run_structured_op(
                     println!("no containers");
                     return;
                 }
-                println!(
-                    "{:<14} {:<20} {:<24} {:<16} STATUS",
-                    "ID", "NAMES", "IMAGE", "IP"
-                );
-                for c in &containers {
-                    let id = c["id"].as_str().unwrap_or("?");
-                    let short = if id.len() > 12 { &id[..12] } else { id };
-                    let ip = c["ip"].as_str().unwrap_or("-");
-                    let ip = if ip.is_empty() { "-" } else { ip };
-                    println!(
-                        "{:<14} {:<20} {:<24} {:<16} {}",
-                        short,
-                        c["names"].as_str().unwrap_or("-"),
-                        c["image"].as_str().unwrap_or("-"),
-                        ip,
-                        c["status"].as_str().unwrap_or("-"),
-                    );
-                }
+                print_ps_table(&containers);
             })
         }
         DockerOp::Inspect { id } => {
@@ -769,26 +674,6 @@ fn run_structured_op(
     }
 }
 
-fn infer_project(socket_path: &Path) -> Option<String> {
-    let response = rpc(socket_path, "net.list", json!({})).ok()?;
-    response["attachments"]
-        .as_array()?
-        .iter()
-        .find_map(|attachment| {
-            let labels = attachment.get("labels")?.as_object()?;
-            if labels.get("managed-by")?.as_str()? == "vzctl" {
-                attachment.get("project")?.as_str().map(str::to_string)
-            } else {
-                None
-            }
-        })
-}
-
-fn rpc(socket_path: &Path, method: &str, params: JsonValue) -> Result<JsonValue, RpcError> {
-    let options = CallOptions::new(Timeouts::secs(5)).nullable();
-    supervisor_rpc::call_with(socket_path, method, params, options)
-}
-
 pub(super) fn envelope(command: &str, status: &str, exit_code: u8, summary: JsonValue) -> String {
     serde_json::to_string_pretty(&json!({
         "apiVersion": API_VERSION,
@@ -799,3 +684,6 @@ pub(super) fn envelope(command: &str, status: &str, exit_code: u8, summary: Json
     }))
     .expect("envelope serializes")
 }
+
+#[cfg(test)]
+mod tests;

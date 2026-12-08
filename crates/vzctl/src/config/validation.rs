@@ -3,13 +3,17 @@
 //! validated [`Environment`].
 use super::*;
 
+mod containers;
 mod edge;
+mod sources;
 
+use containers::validate_vm_containers;
 use edge::{valid_probe_url, validate_certs_ingress_oidc, validate_observability};
 use ipnet::Ipv4Net;
 use jsonschema::error::ValidationErrorKind;
 use serde::Serialize;
 use serde_json::{json, Value};
+use sources::validate_sources;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::Ipv4Addr;
@@ -104,6 +108,7 @@ fn validate_references(
 ) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
     let mut networks = BTreeMap::new();
+    validate_project_name(&environment.spec.project, &mut issues);
 
     let probe = &environment.spec.resilience.network.egress_probe;
     if probe.enabled && !valid_probe_url(&probe.url) {
@@ -116,12 +121,8 @@ fn validate_references(
 
     validate_name_keys("$.spec.images", environment.spec.images.keys(), &mut issues);
     for (name, image) in &environment.spec.images {
-        if !valid_image_tag(&image.tag) {
-            issues.push(ValidationIssue::new(
-                format!("{}.tag", json_path_key("$.spec.images", name)),
-                "image tag must be 1-64 ASCII characters: alphanumeric, dot, dash, or underscore",
-                "semantic",
-            ));
+        if let Some(issue) = image_tag_issue(name, image) {
+            issues.push(issue);
         }
     }
     validate_name_keys(
@@ -616,6 +617,7 @@ fn validate_references(
     detect_dependency_cycles(&environment.spec.vms, &mut issues);
     validate_certs_ingress_oidc(environment, &mut issues);
     validate_observability(environment, &mut issues);
+    validate_sources(environment, &mut issues);
     crate::kubernetes::validate(environment, config_dir, &mut issues);
     issues.extend(crate::controllers::validate_config(environment));
     sort_and_deduplicate(&mut issues);
@@ -845,6 +847,19 @@ fn detect_dependency_cycles(vms: &BTreeMap<String, VmConfig>, issues: &mut Vec<V
     }
 }
 
+/// The project `default` belongs to the host default Docker VM.
+fn validate_project_name(project: &str, issues: &mut Vec<ValidationIssue>) {
+    if crate::docker::default_vm::is_default_project(project) {
+        issues.push(ValidationIssue::new(
+            "$.spec.project",
+            format!(
+                "project name `{project}` is reserved for the default Docker VM; choose another name"
+            ),
+            "semantic",
+        ));
+    }
+}
+
 fn validate_name_keys<'a>(
     base: &str,
     names: impl Iterator<Item = &'a String>,
@@ -982,7 +997,7 @@ pub(crate) fn validate_ingress_host(host: &str, domain: &str) -> Result<(), Stri
     Ok(())
 }
 
-fn valid_dns_label(name: &str) -> bool {
+pub(super) fn valid_dns_label(name: &str) -> bool {
     name != "svc"
         && (1..=63).contains(&name.len())
         && name.bytes().enumerate().all(|(index, byte)| {
@@ -992,6 +1007,27 @@ fn valid_dns_label(name: &str) -> bool {
             .as_bytes()
             .last()
             .is_some_and(u8::is_ascii_alphanumeric)
+}
+
+/// A set tag must be valid; without a tag the upstream alias must be clone-safe.
+fn image_tag_issue(name: &str, image: &ImageConfig) -> Option<ValidationIssue> {
+    let path = format!("{}.tag", json_path_key("$.spec.images", name));
+    match &image.tag {
+        Some(tag) if !valid_image_tag(tag) => Some(ValidationIssue::new(
+            path,
+            "image tag must be 1-64 ASCII characters: alphanumeric, dot, dash, or underscore",
+            "semantic",
+        )),
+        None if !crate::image::is_clone_safe(&image.from) => Some(ValidationIssue::new(
+            path,
+            format!(
+                "image {} is not clone-safe; set tag to bake and seal it",
+                image.from
+            ),
+            "semantic",
+        )),
+        _ => None,
+    }
 }
 
 pub(crate) fn valid_image_tag(tag: &str) -> bool {
@@ -1060,189 +1096,6 @@ pub(crate) fn resolve_volume_path(path: &str, config_dir: Option<&Path>) -> Opti
         return Some(raw);
     }
     config_dir.map(|dir| dir.join(raw))
-}
-
-fn validate_vm_containers(
-    vm_name: &str,
-    vm: &VmConfig,
-    vm_base: &str,
-    config_dir: Option<&Path>,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    let has_docker = vm.roles.iter().any(|role| role == "docker");
-    if !has_docker {
-        if !vm.compose_files.is_empty() {
-            issues.push(ValidationIssue::new(
-                format!("{vm_base}.composeFiles"),
-                format!("composeFiles requires roles to include docker (VM {vm_name})"),
-                "semantic",
-            ));
-        }
-        if !vm.containers.is_empty() {
-            issues.push(ValidationIssue::new(
-                format!("{vm_base}.containers"),
-                format!("containers requires roles to include docker (VM {vm_name})"),
-                "semantic",
-            ));
-        }
-        return;
-    }
-
-    for (index, compose_file) in vm.compose_files.iter().enumerate() {
-        let path = format!("{vm_base}.composeFiles[{index}]");
-        if compose_file.trim().is_empty() {
-            issues.push(ValidationIssue::new(
-                path,
-                "compose file path must not be empty",
-                "semantic",
-            ));
-            continue;
-        }
-        let Some(resolved) = resolve_volume_path(compose_file, config_dir) else {
-            // Without config_dir (inline tests) skip existence checks.
-            continue;
-        };
-        if !resolved.is_file() {
-            issues.push(ValidationIssue::new(
-                path,
-                format!("compose file not found: {}", resolved.display()),
-                "semantic",
-            ));
-        }
-    }
-
-    for (name, container) in &vm.containers {
-        let base = json_path_key(&format!("{vm_base}.containers"), name);
-        if !valid_container_name(name) {
-            issues.push(ValidationIssue::new(
-                base.clone(),
-                "container name must be 1-63 ASCII characters: alphanumeric, underscore, dot, or dash",
-                "semantic",
-            ));
-        }
-        if !valid_dns_label(name) {
-            issues.push(ValidationIssue::new(
-                base.clone(),
-                "container DNS name must be lowercase a-z, 0-9, hyphen; never svc",
-                "semantic",
-            ));
-        }
-        if container.image.trim().is_empty() {
-            issues.push(ValidationIssue::new(
-                format!("{base}.image"),
-                "container image must not be empty",
-                "semantic",
-            ));
-        }
-        for (index, publish) in container.ports.iter().enumerate() {
-            if let Err(message) = validate_container_publish(publish) {
-                issues.push(ValidationIssue::new(
-                    format!("{base}.ports[{index}]"),
-                    message,
-                    "semantic",
-                ));
-            }
-        }
-        for (index, volume) in container.volumes.iter().enumerate() {
-            if let Err(message) = validate_container_volume(volume, config_dir) {
-                issues.push(ValidationIssue::new(
-                    format!("{base}.volumes[{index}]"),
-                    message,
-                    "semantic",
-                ));
-            }
-        }
-        if let Some(restart) = &container.restart {
-            if !valid_restart_policy(restart) {
-                issues.push(ValidationIssue::new(
-                    format!("{base}.restart"),
-                    format!(
-                        "unsupported restart policy {restart:?}; allowed: no, always, on-failure, unless-stopped"
-                    ),
-                    "semantic",
-                ));
-            }
-        }
-    }
-}
-
-fn valid_container_name(name: &str) -> bool {
-    (1..=63).contains(&name.len())
-        && name.bytes().enumerate().all(|(index, byte)| {
-            byte.is_ascii_alphanumeric() || (index > 0 && matches!(byte, b'_' | b'.' | b'-'))
-        })
-}
-
-fn valid_restart_policy(policy: &str) -> bool {
-    matches!(policy, "no" | "always" | "on-failure" | "unless-stopped")
-        || policy.starts_with("on-failure:")
-}
-
-/// Validate a Docker `-p` publish string (`80`, `8080:80`, `127.0.0.1:8080:80`, optional `/tcp`).
-fn validate_container_publish(raw: &str) -> Result<(), String> {
-    let without_proto = raw.split('/').next().unwrap_or(raw);
-    if without_proto.is_empty() {
-        return Err("publish spec must not be empty".into());
-    }
-    let parts = without_proto.split(':').collect::<Vec<_>>();
-    if !(1..=3).contains(&parts.len()) {
-        return Err(format!(
-            "invalid publish {raw:?}; expected PORT, HOST:CONTAINER, or IP:HOST:CONTAINER"
-        ));
-    }
-    let container_port = parts.last().copied().unwrap_or("");
-    if container_port.parse::<u16>().is_err() {
-        return Err(format!("invalid container port in publish {raw:?}"));
-    }
-    if parts.len() >= 2 {
-        let host_port = parts[parts.len() - 2];
-        if host_port.parse::<u16>().is_err() {
-            return Err(format!("invalid host port in publish {raw:?}"));
-        }
-    }
-    if parts.len() == 3 {
-        let bind = parts[0];
-        if bind.parse::<Ipv4Addr>().is_err() && bind != "localhost" {
-            return Err(format!(
-                "invalid bind address in publish {raw:?}; use IPv4 or localhost"
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn validate_container_volume(raw: &str, config_dir: Option<&Path>) -> Result<(), String> {
-    let parts = raw.split(':').collect::<Vec<_>>();
-    if parts.len() < 2 || parts.len() > 3 {
-        return Err(format!(
-            "invalid volume {raw:?}; expected HOST:CONTAINER or HOST:CONTAINER:ro|rw"
-        ));
-    }
-    if parts[0].is_empty() || parts[1].is_empty() {
-        return Err(format!(
-            "invalid volume {raw:?}; host and container paths required"
-        ));
-    }
-    if !parts[1].starts_with('/') {
-        return Err(format!(
-            "container volume target must be absolute: {:?}",
-            parts[1]
-        ));
-    }
-    if parts.len() == 3 && !matches!(parts[2], "ro" | "rw") {
-        return Err(format!(
-            "invalid volume mode {:?}; expected ro or rw",
-            parts[2]
-        ));
-    }
-    let host = parts[0];
-    if let Some(resolved) = resolve_volume_path(host, config_dir) {
-        // Parent may not exist yet; only reject empty host path after resolve.
-        if resolved.as_os_str().is_empty() {
-            return Err(format!("cannot resolve volume host path {host:?}"));
-        }
-    }
-    Ok(())
 }
 
 fn validate_vm_mounts(
@@ -1348,7 +1201,7 @@ pub(super) fn json_path_key(base: &str, key: &str) -> String {
 }
 
 impl ValidationIssue {
-    pub(super) fn new(
+    pub(crate) fn new(
         path: impl Into<String>,
         message: impl Into<String>,
         kind: &'static str,

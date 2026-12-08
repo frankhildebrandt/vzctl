@@ -22,6 +22,44 @@ fn http_probe_expect_accepts_legacy_spelling_and_emits_canonical() {
 }
 
 #[test]
+fn vm_disk_alias_matches_the_exported_schema_and_serializes_as_disk() {
+    let fixture: Value = serde_yaml::from_str(include_str!(
+        "../../tests/fixtures/validate/valid-full.yaml"
+    ))
+    .unwrap();
+    let validator = jsonschema::validator_for(&json_schema()).unwrap();
+
+    for (fields, valid) in [
+        (json!({"disk": "4G"}), true),
+        (json!({"dataDisk": "4G"}), true),
+        (json!({"disk": "4G", "dataDisk": "4G"}), false),
+        (json!({}), false),
+        (json!({"dataDisk": "0G"}), false),
+        (json!({"dataDisk": 4}), false),
+        (json!({"disk": "4G", "extraDisk": "1G"}), false),
+    ] {
+        let mut document = fixture.clone();
+        let vm = document["spec"]["vms"]["router"].as_object_mut().unwrap();
+        vm.remove("disk").unwrap();
+        vm.extend(fields.as_object().unwrap().clone());
+        assert_eq!(validator.is_valid(&document), valid, "{fields}");
+        let result = validate_source(&document.to_string());
+        assert_eq!(
+            result.is_ok(),
+            valid,
+            "{fields}: {:?}",
+            result.as_ref().err()
+        );
+        if valid {
+            let environment = result.unwrap();
+            let router = serde_json::to_value(&environment.spec.vms["router"]).unwrap();
+            assert_eq!(router["disk"], "4G");
+            assert!(router.get("dataDisk").is_none());
+        }
+    }
+}
+
+#[test]
 fn journald_units_validate_and_resolve() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/edge-dmz/hypernetwork.config.yaml");
@@ -93,7 +131,10 @@ fn positive_fixture_deserializes_to_typed_config() {
     ))
     .unwrap();
     assert_eq!(environment.metadata.name, "edge-dmz");
-    assert_eq!(environment.spec.images["ubuntu-base"].tag, "v1");
+    assert_eq!(
+        environment.spec.images["ubuntu-base"].tag.as_deref(),
+        Some("v1")
+    );
     assert_eq!(environment.spec.vms["router"].networks.len(), 2);
     assert_eq!(environment.spec.vms["web"].cpus, Some(2));
     assert_eq!(environment.spec.vms["web"].memory.as_deref(), Some("2Gi"));
@@ -130,8 +171,14 @@ fn docker_containers_fixture_validates_with_base() {
         .join("tests/fixtures/validate/valid-docker-containers.yaml");
     let environment = validate_path(&path).unwrap();
     let docker = &environment.spec.vms["docker"];
-    assert_eq!(docker.compose_files, vec!["compose.yaml".to_string()]);
-    assert_eq!(docker.containers["redis"].image, "redis:7-alpine");
+    assert_eq!(
+        docker.compose_files,
+        vec![ComposeFile::from("compose.yaml")]
+    );
+    assert_eq!(
+        docker.containers["redis"].image.as_deref(),
+        Some("redis:7-alpine")
+    );
     assert_eq!(
         docker.containers["redis"].restart.as_deref(),
         Some("unless-stopped")
@@ -254,6 +301,45 @@ spec:
     assert!(issues.iter().any(|issue| {
         issue.path.contains(".tag")
             && (issue.message.contains("image tag") || issue.message.contains("does not match"))
+    }));
+}
+
+fn untagged_image_source(alias: &str) -> String {
+    format!(
+        r#"
+apiVersion: hypernetwork/v1
+kind: Environment
+metadata: {{ name: up }}
+spec:
+  project: up
+  domain: up.vz.test
+  dns: {{ enabled: true, hostResolver: true, hostListen: "127.0.0.1:15353", forward: {{ enabled: true, upstream: system }} }}
+  images: {{ base: {{ from: {alias}, role: base }} }}
+  networks:
+    lan: {{ cidr: 10.90.0.0/24, mode: shared }}
+  routes: []
+  policies: []
+  vms:
+    web:
+      from: base
+      disk: 8G
+      networks:
+        - {{ name: lan, ip: 10.90.0.10 }}
+"#
+    )
+}
+
+#[test]
+fn untagged_clone_safe_image_is_an_upstream_base() {
+    let environment = validate_source(&untagged_image_source("ubuntu-24.04")).unwrap();
+    assert_eq!(environment.spec.images["base"].tag, None);
+}
+
+#[test]
+fn untagged_image_must_be_clone_safe() {
+    let issues = validate_source(&untagged_image_source("arch-latest")).unwrap_err();
+    assert!(issues.iter().any(|issue| {
+        issue.path.contains(".tag") && issue.message.contains("arch-latest is not clone-safe")
     }));
 }
 
@@ -1083,6 +1169,15 @@ fn resilience_defaults_safe_and_validates_probe_url() {
     assert!(issues
         .iter()
         .any(|issue| issue.path.contains("resilience.network.egressProbe.url")));
+}
+
+#[test]
+fn project_default_is_reserved_for_the_default_docker_vm() {
+    let environment = scaffold_environment("default", "10.80.0.0/24").unwrap();
+    let issues = validate_source(&serialize_environment_yaml(&environment)).unwrap_err();
+    assert!(issues
+        .iter()
+        .any(|issue| issue.path == "$.spec.project" && issue.message.contains("reserved")));
 }
 
 #[test]

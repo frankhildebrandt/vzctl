@@ -1,13 +1,13 @@
 {
   "name": "vzctl-ui",
   "private": true,
-  "version": "0.3.0-alpha4",
+  "version": "0.3.0-alpha5",
   "license": "SEE LICENSE IN ../../LICENSE",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "dev:demo": "vite --open /demo",
-    "build": "tsc --noEmit && vite build",
+    "build": "node ./node_modules/typescript-native-cli/bin/tsc --noEmit && vite build",
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -51,8 +51,9 @@
     "globals": "^17.14.0",
     "happy-dom": "^21.0.4",
     "jsdom": "^31.0.1",
-    "typescript": "^7.0.2",
+    "typescript": "npm:@typescript/typescript6@6.0.2",
     "typescript-eslint": "^8.74.0",
+    "typescript-native-cli": "npm:typescript@7.0.2",
     "vite": "8.3.8",
     "vitest": "4.1.12"
   }

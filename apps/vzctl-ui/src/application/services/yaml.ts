@@ -19,6 +19,39 @@ import {
 import { getT, type MessageKey } from "@/lib/i18n";
 import { catalogs } from "@/lib/i18n/messages";
 
+// Keep the source alongside immutable undo/redo snapshots without adding
+// editor metadata to the environment, YAML, or diagram sidecar.
+const sources = new WeakMap<Environment, string>();
+
+export function editorYamlSource(env: Environment): string | undefined {
+  return sources.get(env);
+}
+
+export function rememberYamlSource(env: Environment, yaml: string): void {
+  sources.set(env, yaml);
+}
+
+export function cloneEditorEnvironment(env: Environment): Environment {
+  const copy = structuredClone(env);
+  const source = sources.get(env);
+  if (source !== undefined) sources.set(copy, source);
+  return copy;
+}
+
+export function renameYamlResource(env: Environment, group: "vms" | "networks", oldName: string, newName: string) {
+  const source = sources.get(env);
+  if (!source || oldName === newName) return;
+  const doc = parseDocument(source);
+  const resources = doc.getIn(["spec", group], true);
+  if (!isMap(resources)) return;
+  const pair = resources.items.find(pair => isScalar(pair.key) && pair.key.value === oldName);
+  if (pair && isScalar(pair.key)) {
+    resources.delete(newName);
+    pair.key.value = newName;
+    sources.set(env, doc.toString({ lineWidth: 100 }));
+  }
+}
+
 function localizeIssue(message: string): string {
   return message in catalogs.enUS ? getT()(message as MessageKey) : message;
 }
@@ -33,6 +66,7 @@ export function parseEnvironmentYaml(raw: string): Environment {
       .join("; ");
     throw new Error(getT()("yaml.invalidConfig", { details }));
   }
+  rememberYamlSource(result.data, raw);
   return result.data;
 }
 
@@ -103,6 +137,7 @@ function applyToSource(source: string, next: Record<string, unknown>): string | 
   } catch {
     return null;
   }
+  if (deepEqual(base, next)) return source;
   mergeInto(doc, [], base, next);
   return doc.toString({ lineWidth: 100 });
 }
@@ -127,17 +162,17 @@ function deepEqual(a: unknown, b: unknown): boolean {
 }
 
 function mergeInto(doc: Document, path: PathKey[], base: unknown, next: unknown): void {
-  if (deepEqual(base, next)) return;
   const node = path.length === 0 ? doc.contents : doc.getIn(path, true);
   if (isPlainObject(next) && isMap(node)) {
     const baseObject = isPlainObject(base) ? base : {};
     for (const [key, value] of Object.entries(next)) {
       if (value === undefined) continue;
-      if (!node.has(key)) {
-        doc.setIn([...path, key], doc.createNode(value));
-        continue;
-      }
-      mergeInto(doc, [...path, key], baseObject[key], value);
+      if (deepEqual(baseObject[key], value)) continue;
+      // The VM schema accepts the legacy dataDisk spelling as disk. Keep its
+      // original scalar (and comments) even when the size is edited.
+      const sourceKey = key === "disk" && path.length === 3 && path[0] === "spec" && path[1] === "vms"
+        && !node.has("disk") && node.has("dataDisk") ? "dataDisk" : key;
+      mergeInto(doc, [...path, sourceKey], baseObject[key], value);
     }
     for (const key of Object.keys(baseObject)) {
       if (baseObject[key] !== undefined && (next[key] === undefined || !(key in next))) {
@@ -150,7 +185,9 @@ function mergeInto(doc: Document, path: PathKey[], base: unknown, next: unknown)
     const baseArray = Array.isArray(base) ? base : [];
     const shared = Math.min(next.length, node.items.length);
     for (let index = 0; index < shared; index += 1) {
-      mergeInto(doc, [...path, index], baseArray[index], next[index]);
+      if (!deepEqual(baseArray[index], next[index])) {
+        mergeInto(doc, [...path, index], baseArray[index], next[index]);
+      }
     }
     for (let index = shared; index < next.length; index += 1) {
       node.add(doc.createNode(next[index]));
@@ -173,14 +210,11 @@ function mergeInto(doc: Document, path: PathKey[], base: unknown, next: unknown)
 }
 
 export function parseDiagramState(raw: string | null): DiagramState {
-  if (!raw) return emptyDiagramState();
+  if (raw === null) return emptyDiagramState();
   try {
-    const data = JSON.parse(raw) as unknown;
-    const result = DiagramStateSchema.safeParse(data);
-    if (!result.success) return emptyDiagramState();
-    return result.data;
+    return DiagramStateSchema.parse(JSON.parse(raw));
   } catch {
-    return emptyDiagramState();
+    throw new Error(getT()("yaml.invalidDiagram"));
   }
 }
 

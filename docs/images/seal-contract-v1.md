@@ -5,6 +5,12 @@ Linux-Base-Image clone-safe. Der Command installiert keine Pakete und verändert
 den vorinstallierten Guest-Agent nicht. `--tag` ist Pflicht und pinnt das
 sealed Artefakt.
 
+Für clone-safe Katalog-Aliase (siehe [Pull Contract](pull-contract-v1.md))
+ist Seal optional: `vm create` und Hypernetwork-Images ohne `tag` booten das
+Pull-Objekt direkt, und der Guest-Agent kommt beim ersten Boot aus dem
+NoCloud-Seed. Seal bleibt nötig für nicht clone-safe Images (z. B.
+`arch-latest`), eigene Images und gebackene Anpassungen.
+
 ## Eingabe und Auflösung
 
 Unterstützt werden lokale `raw`-, `qcow`- und `qcow2`-Images:

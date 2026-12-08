@@ -7,6 +7,42 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 
 ## [Unreleased]
 
+### MCP
+
+- Über MCP lässt sich jetzt alles steuern: neue Tools für Systemdienste
+  (`services_status|start|stop|restart`), Images, Container, VM anlegen/löschen,
+  Stack diff/down/purge, Jobs abbrechen und `vzctl_run` für jedes weitere
+  CLI-Kommando.
+- Neuer HTTP-Dienst `com.vzctl.mcp` (Streamable HTTP, `127.0.0.1:7319/mcp`,
+  MCP `2026-07-28`) mit Zugriffstoken und Scopes `read`/`control`/`admin`.
+  stdio bleibt ohne Token für lokale Clients.
+- Tokens verwaltet `vzctl mcp token create|list|revoke` oder die App
+  (Einstellungen → MCP); REST `/v1/mcp*`.
+- Fünf Agent-Skills (`vzctl`, `vzctl-services`, `vzctl-stacks`,
+  `vzctl-vm-debug`, `vzctl-images`), ausgeliefert über die MCP-Skills-Extension
+  und `vzctl skill --install-*`.
+- `vzctl services` kennt die Ziele `mcp` und `core`; `all` schließt den
+  MCP-Dienst ein, wenn er installiert ist.
+
+### Native macOS-App
+
+- Auf macOS 26 wird die SwiftUI-App zum Standard. Sie öffnet die vorhandenen
+  Projektdateien und verwaltet dieselben VMs über den Supervisor. Das Übergangsrelease
+  enthält die native App (`-native.pkg`) und den Tauri-Rückfall (`-tauri-compat.pkg`).
+- Bedienung überarbeitet: vollständige Menüs mit Tastaturkürzeln, Schnellzugriff (⌘K),
+  Symbol in der Menüleiste, Verlauf mit Zurück und Vorwärts, Kontextmenüs. Der Betrieb nennt
+  den nächsten Schritt und kann Aufträge abbrechen. VMs werden direkt auf ihrer Seite verwaltet.
+- Terminal und Topologie-Editor sind nativ; die App enthält keine Webview mehr. Die Topologie
+  zeigt Netze als Spuren, dazu eine Zugriffsmatrix und eine Liste. Vor dem Speichern zeigt sie
+  die Änderungen an `hypernetwork.config.yaml`.
+- Wer den Verlauf, die Sprache und das Farbschema aus Alpha 3 oder Alpha 4
+  mitnehmen möchte, installiert zuerst das Tauri-Kompatibilitätspaket und
+  exportiert dort das Profil. Danach lässt es sich in der nativen App
+  importieren. [Anleitung für den Umstieg](apps/docs/src/content/docs/docs/guides/install.md#umstieg-von-der-tauri-app)
+- Die Tauri-App (`apps/vzctl-ui`) wird nicht mehr gebaut, getestet oder paketiert;
+  `-tauri-compat`-Pakete und die `make ui-*`-Targets entfallen. Der Code bleibt
+  nur als Protokoll-Referenz im Repo.
+
 ### Security
 
 - `rmcp` 3.12 (RUSTSEC-2026-0457/0461/0462), `url` 2.5.9, `cookie` 0.18.3,
@@ -53,6 +89,20 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 
 ### Fixed
 
+- `vz-dns-bind` stürzt nicht mehr ab, wenn ein Aufrufer vor der Antwort
+  auflegt. Bisher beendete SIGPIPE den Helper. Dann fielen alle privilegierten
+  Ports (:53, :80, :443) aus, bis launchd ihn neu startete. Danach muss der
+  Helper einmal mit `sudo vzctl dns install-bind-helper` aktualisiert werden (#233).
+- `certs ca upgrade` vergibt dem Root-Kandidaten eine neue Seriennummer. Mit der
+  alten hielt die macOS-Keychain beide Roots für denselben Eintrag.
+  `certs ca install` ersetzt ältere vzctl-Roots mit demselben Schlüssel jetzt
+  gezielt über den Fingerprint. `doctor` meldet die CA nur noch dann als
+  vertraut, wenn genau der aktuelle Fingerprint in der Keychain liegt (#232).
+- `spec.routes` legt die Routen jetzt auch auf den Member-VMs an. Bisher wurde
+  `from`/`to`/`via` nur validiert. Ein Boot-Dienst im Gast stellt die Routen
+  nach jedem Neustart wieder her (#218).
+- vz-net gibt die vmnet-Netze vor dem Prozessende frei. Bisher blockierte jeder
+  Neustart der Dienste die CIDRs bis zum Reboot des Macs (#216).
 - `stack … add/remove` verliert keine Felder (`kubernetes`,
   `serviceProviders`, `serviceClaims`) und keine Kommentare mehr; Writes mit
   `flock`, fsync und eindeutiger Temp-Datei (#87).

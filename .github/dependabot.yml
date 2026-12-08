@@ -12,34 +12,6 @@ updates:
     commit-message:
       prefix: "chore(deps)"
 
-  - package-ecosystem: cargo
-    directory: /apps/vzctl-ui/src-tauri
-    schedule:
-      interval: weekly
-      day: monday
-    open-pull-requests-limit: 5
-    groups:
-      tauri-rust-minor-patch:
-        update-types: [minor, patch]
-    commit-message:
-      prefix: "chore(deps)"
-
-  - package-ecosystem: npm
-    directory: /apps/vzctl-ui
-    schedule:
-      interval: weekly
-      day: monday
-    open-pull-requests-limit: 5
-    groups:
-      tauri:
-        # @tauri-apps/* must move with the tauri crates in src-tauri.
-        patterns: ["@tauri-apps/*"]
-      ui-minor-patch:
-        update-types: [minor, patch]
-        exclude-patterns: ["@tauri-apps/*"]
-    commit-message:
-      prefix: "chore(deps)"
-
   - package-ecosystem: npm
     directory: /apps/docs
     schedule:

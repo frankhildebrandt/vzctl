@@ -1,3 +1,7 @@
+mod sources;
+mod vm_config;
+mod workloads;
+
 use crate::config::{
     add_mount, add_network, add_vm, add_volume, config_path, remove_mount, remove_network,
     remove_vm, remove_volume, scaffold_environment, update_environment_file,
@@ -65,10 +69,22 @@ pub(crate) fn command(args: impl Iterator<Item = String>, socket_path: &Path) ->
             crate::help::print_topic("stack");
             ExitCode::SUCCESS
         }
+        Some("container" | "compose")
+            if args
+                .get(1)
+                .map(String::as_str)
+                .is_some_and(crate::help::is_help) =>
+        {
+            crate::help::print_topic("stack");
+            ExitCode::SUCCESS
+        }
         Some("vm") => vm_command(&args[1..], requested_format),
+        Some("container") => workloads::container_command(&args[1..], requested_format),
+        Some("compose") => workloads::compose_command(&args[1..], requested_format),
         Some("net") => net_command(&args[1..], requested_format),
         Some("volume") => volume_command(&args[1..], requested_format),
         Some("mount") => mount_command(&args[1..], requested_format),
+        Some("sources") => sources::command(&args[1..], requested_format),
         Some("status") => crate::observability::stack_status_command(&args[1..], socket_path),
         Some("watch") => crate::observability::stack_watch_command(&args[1..], socket_path),
         Some(other) => {
@@ -219,6 +235,8 @@ fn parse_init(args: &[String]) -> Result<InitOptions, Failure> {
 fn vm_command(args: &[String], requested_format: Format) -> ExitCode {
     let action = args.first().map(String::as_str);
     match action {
+        Some("config") => vm_config::command(&args[1..], requested_format, false),
+        Some("edit") => vm_config::command(&args[1..], requested_format, true),
         Some("add") => vm_add(&args[1..], requested_format),
         Some("remove") => vm_remove(&args[1..], requested_format),
         Some(other) => {
@@ -1031,6 +1049,20 @@ struct NamedRemoveOptions {
 }
 
 fn parse_named_remove(args: &[String], usage_label: &str) -> Result<NamedRemoveOptions, Failure> {
+    let (common, name) = parse_common_name(args, usage_label)?;
+    let name =
+        name.ok_or_else(|| Failure::new(EXIT_USAGE, format!("{usage_label} requires a name")))?;
+    Ok(NamedRemoveOptions {
+        config: common.config,
+        format: common.format,
+        name,
+    })
+}
+
+fn parse_common_name(
+    args: &[String],
+    usage_label: &str,
+) -> Result<(CommonOptions, Option<String>), Failure> {
     let mut config = PathBuf::from(".");
     let mut name = None;
     let mut format = Format::Human;
@@ -1065,13 +1097,7 @@ fn parse_named_remove(args: &[String], usage_label: &str) -> Result<NamedRemoveO
             }
         }
     }
-    let name =
-        name.ok_or_else(|| Failure::new(EXIT_USAGE, format!("{usage_label} requires a name")))?;
-    Ok(NamedRemoveOptions {
-        config,
-        name,
-        format,
-    })
+    Ok((CommonOptions { config, format }, name))
 }
 
 fn next_value(args: &[String], index: usize, message: &str) -> Result<String, Failure> {
@@ -1168,7 +1194,7 @@ fn emit_failure(format: Format, command: &str, failure: &Failure) {
 }
 
 fn usage() -> &'static str {
-    "usage: vzctl stack init|status|watch|vm|net|volume|mount …"
+    "usage: vzctl stack init|status|watch|sources|vm|net|volume|mount|container|compose …"
 }
 
 fn vm_usage() -> &'static str {

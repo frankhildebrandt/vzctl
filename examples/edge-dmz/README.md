@@ -48,6 +48,21 @@ Siehe auch [docs/docker.md](../../docs/docker.md), [docs/ports.md](../../docs/po
 [certs-v1](../../docs/specs/certs-v1.md), [ingress-v1](../../docs/specs/ingress-v1.md) und
 [oidc-v1](../../docs/specs/oidc-v1.md).
 
+## Docker-Workloads
+
+Die Docker-VM startet beim Apply:
+
+- `hello`: Container aus `services/hello/Dockerfile` (nginx, arm64). Gebaut
+  wird auf dem Host über den Context `vzctl-edge-dmz`; `.dockerignore` hält
+  den Build-Kontext klein.
+- `whoami`: Compose-Service aus `services/compose.yaml` (Langform mit Profil
+  `demo` und `services/demo.env` für die Interpolation).
+
+```bash
+vzctl docker --project edge-dmz ps          # Spalte SOURCE: stack | compose:docker-compose
+vzctl stack compose remove docker services/compose.yaml -C examples/edge-dmz
+```
+
 ## v0.2 Ingress / OIDC
 
 Das Beispiel aktiviert Local CA, Caddy Ingress und `oidc-simple` (Dev-Picker):

@@ -1,3 +1,8 @@
+> [!WARNING]
+> **Nicht mehr gebaut, getestet oder ausgeliefert.** Dieser Code bleibt nur als
+> Referenz für die Protokolle (REST, SSE, UDS). Aktiver Client ist die native
+> App unter [`apps/vzctl-macos`](../vzctl-macos).
+
 # vzctl UI (Tauri 2)
 
 Minimal desktop shell around the `vzctl` CLI. **No second reconciler**, no
