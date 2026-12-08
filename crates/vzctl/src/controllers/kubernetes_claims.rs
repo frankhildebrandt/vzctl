@@ -208,13 +208,8 @@ fn import(
         .as_u64()
         .filter(|v| *v > 0)
         .ok_or_else(invalid)?;
-    source.claim_name = format!(
-        "k8s-{}",
-        &format!(
-            "{:x}",
-            Sha256::digest(format!("{}/{}", source.cluster, source.uid).as_bytes())
-        )[..40]
-    );
+    let digest = hex::encode(Sha256::digest(format!("{}/{}", source.cluster, source.uid)));
+    source.claim_name = format!("k8s-{}", &digest[..40]);
     let mut spec = object["spec"].as_object().ok_or_else(invalid)?.clone();
     let allowed: &[&str] = match service {
         ServiceKind::Postgres => &["provider", "bindingSecret", "database"],

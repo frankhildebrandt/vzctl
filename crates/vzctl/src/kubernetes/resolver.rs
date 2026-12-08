@@ -51,7 +51,7 @@ pub(super) fn header(project: &str, cluster: &str) -> String {
     )
 }
 fn digest(value: &str) -> String {
-    format!("{:x}", Sha256::digest(value.as_bytes()))
+    hex::encode(Sha256::digest(value.as_bytes()))
 }
 
 pub(super) fn contents(project: &str, cluster: &str, upstream: &str) -> String {

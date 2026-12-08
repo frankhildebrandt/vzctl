@@ -899,9 +899,11 @@ func pageUpInLogs(_ app: AXUIElement, ui: WindowUI, prefix: String) throws {
     func targetWindowIsFocused() -> Bool {
         element(app, kAXFocusedWindowAttribute).map { CFEqual($0, ui.root) } == true
     }
+    let instance = NSRunningApplication(processIdentifier: pid)
+    if instance?.isActive == false { _ = instance?.activate() }
     if !targetWindowIsFocused(),
        AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue) != .success {
-        _ = NSRunningApplication(processIdentifier: pid)?.activate()
+        _ = instance?.activate()
     }
     _ = try waitFor("focused log window in the launched app", seconds: 4) {
         targetWindowIsFocused() ? ui.root : nil
@@ -1021,24 +1023,29 @@ func pageUpInLogs(_ app: AXUIElement, ui: WindowUI, prefix: String) throws {
             return ui.root
         }
     } catch {
-        throw Failure("After Page Up: \(points.map(\.index)) -> \(after); \(focusDiagnostic()); \(viewportDiagnostic(points.map(\.y)))")
+        let paused = find(in: ui.root, skippingChildrenOf: "workspace.log") {
+            read($0, kAXIdentifierAttribute) as? String == "logs.live"
+        } != nil
+        throw Failure("After Page Up: \(points.map(\.index)) -> \(after); paused=\(paused); \(focusDiagnostic()); \(viewportDiagnostic(points.map(\.y)))")
     }
 }
 
 func checkLogPause(_ app: AXUIElement, ui: WindowUI, lab: URL, language: String) throws {
-    try ui.chooseProject("edge-dmz")
-    try ui.openLogs("edge-dmz", source: "native-app-lab")
-    try activeStreams("primary", lab: lab, expected: 1)
-    let startWatermark = try latestServerIndex(lab: lab)
-    let initial = try ui.logNumber(after: startWatermark, phase: "\(language) before pausing")
-    print("logs,language=\(language),initial-live=\(startWatermark)->\(initial)")
     let opens = lab.appendingPathComponent("primary.stream-opens")
     func subscriptionCount() throws -> Int {
         let text = try String(contentsOf: opens, encoding: .utf8)
-        guard let count = Int(text), count > 0 else { throw Failure("\(language): invalid log subscription count") }
+        guard let count = Int(text), count >= 0 else { throw Failure("\(language): invalid log subscription count") }
         return count
     }
-    let originalSubscription = try subscriptionCount()
+    func withHeldLog<T>(_ use: (Int) throws -> T) throws -> T {
+        let hold = lab.appendingPathComponent("primary.hold-log")
+        try Data().write(to: hold)
+        defer { try? FileManager.default.removeItem(at: hold) }
+        return try use(latestServerIndex(lab: lab))
+    }
+
+    try activeStreams("primary", lab: lab, expected: 0)
+    let originalSubscription = try subscriptionCount() + 1
     func confirmSameSubscription(_ phase: String) throws {
         let count = try subscriptionCount()
         guard count == originalSubscription else {
@@ -1050,6 +1057,19 @@ func checkLogPause(_ app: AXUIElement, ui: WindowUI, lab: URL, language: String)
             read($0, kAXIdentifierAttribute) as? String == id
         }
     }
+    // Let the viewport settle on the replay, then require a fresh live row
+    // on that exact subscription once the producer is running again.
+    let startWatermark = try withHeldLog { watermark in
+        try ui.chooseProject("edge-dmz")
+        try ui.openLogs("edge-dmz", source: "native-app-lab")
+        try activeStreams("primary", lab: lab, expected: 1)
+        try confirmSameSubscription("after opening logs")
+        _ = try ui.logNumber(after: watermark - 1, phase: "\(language) replay at the live end")
+        return watermark
+    }
+    let initial = try ui.logNumber(after: startWatermark, phase: "\(language) before pausing")
+    try confirmSameSubscription("after initial live delivery")
+    print("logs,language=\(language),initial-live=\(startWatermark)->\(initial)")
     let pause = try waitFor("\(language) enabled pause action") { logToolbarControl("logs.pause") }
     guard ui.hasLabel(pause, language == "de" ? "Ansicht anhalten" : "Pause view") else {
         throw Failure("Incorrect pause action in " + language)
@@ -1062,11 +1082,7 @@ func checkLogPause(_ app: AXUIElement, ui: WindowUI, lab: URL, language: String)
     } else {
         // Keep the live subscription open. Briefly hold delivery while AX
         // measures the before/after viewport, then resume the same feed.
-        let hold = lab.appendingPathComponent("primary.hold-log")
-        try Data().write(to: hold)
-        defer { try? FileManager.default.removeItem(at: hold) }
-        _ = try latestServerIndex(lab: lab)
-        try pageUpInLogs(app, ui: ui, prefix: prefix)
+        try withHeldLog { _ in try pageUpInLogs(app, ui: ui, prefix: prefix) }
     }
 
     func waitForPendingLines(_ minimum: Int) throws -> Int {

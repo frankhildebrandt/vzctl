@@ -1,7 +1,6 @@
 //! PostgreSQL provisioning through psql in the explicitly selected provider VM.
 //! Credentials travel in guest env/stdin, never CLI arguments or diagnostic output.
 use super::*;
-use sha2::{Digest, Sha256};
 
 pub(crate) struct PostgresController;
 
@@ -197,7 +196,7 @@ impl ServiceController for PostgresController {
                 )
             })?)?;
         let owner = ctx.owner();
-        let identity = format!("{:x}", Sha256::digest(owner.as_bytes()));
+        let identity = storage::digest(&owner);
         let role = format!("vz_{}", &identity[..24]);
         let password = ctx
             .secrets

@@ -142,7 +142,7 @@ fn diagnostic_error(error: &str, name: &str, namespace: &str) -> Value {
                 && error.contains(name)
                 && error.contains(namespace)));
     json!({"class":if allowed {"synthetic_error"} else {"unclassified_error_redacted"},
-        "sha256":format!("{:x}",Sha256::digest(error.as_bytes())),"bytes":error.len(),
+        "sha256":hex::encode(Sha256::digest(error.as_bytes())),"bytes":error.len(),
         "message":if allowed {Some(error)} else {None}})
 }
 
@@ -174,7 +174,7 @@ fn diagnostic_object(value: &Value, name: &str, namespace: &str) -> Value {
         "managedFields":object["metadata"]["managedFields"]});
     let raw = serde_json::to_vec(&projection).unwrap_or_default();
     if raw.len() > 16384 {
-        json!({"class":"managed_fields_limit","sha256":format!("{:x}",Sha256::digest(raw))})
+        json!({"class":"managed_fields_limit","sha256":hex::encode(Sha256::digest(raw))})
     } else {
         projection
     }
@@ -913,11 +913,7 @@ fn live_configmap_ssa_contract() {
         "private bounded plan required"
     );
     let raw = fs::read(path).expect("plan read");
-    assert_eq!(
-        format!("{:x}", Sha256::digest(&raw)),
-        expected,
-        "plan changed"
-    );
+    assert_eq!(hex::encode(Sha256::digest(&raw)), expected, "plan changed");
     let plan: Value = serde_json::from_slice(&raw).expect("plan JSON");
     assert_eq!(plan["schema"], "vzctl.f47-k3s-contract/v1");
     let namespace = plan["namespace"]
@@ -936,10 +932,7 @@ fn live_configmap_ssa_contract() {
         Path::new("/Users/frank/vzctl-labs/controller-lab/hypernetwork.config.yaml")
     );
     assert_eq!(
-        format!(
-            "{:x}",
-            Sha256::digest(fs::read(config).expect("config read"))
-        ),
+        hex::encode(Sha256::digest(fs::read(config).expect("config read"))),
         plan["config_sha256"].as_str().expect("config SHA")
     );
     let environment = crate::config::validate_path(config)

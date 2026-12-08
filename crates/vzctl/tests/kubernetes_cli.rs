@@ -291,10 +291,7 @@ fn status_with_defaulted_workload(change: fn(&mut Value)) -> std::process::Outpu
         resource["metadata"]["labels"] = json!({"vzctl.dev/managed-by":"vzctl",
             "vzctl.dev/project":"kube-lab","vzctl.dev/cluster":"dev"});
         resource["metadata"]["annotations"] = json!({});
-        let digest = format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(resource).unwrap())
-        );
+        let digest = hex::encode(Sha256::digest(serde_json::to_vec(resource).unwrap()));
         resource["metadata"]["annotations"]["vzctl.dev/manifest-sha256"] = json!(digest);
         resource["metadata"]["uid"] = json!("owned-uid");
         resource["metadata"]["resourceVersion"] = json!("42");

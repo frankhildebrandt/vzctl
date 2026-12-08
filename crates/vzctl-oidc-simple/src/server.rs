@@ -241,7 +241,7 @@ fn load_or_create_keys(work_dir: &Path) -> Result<(EncodingKey, Value, String), 
     let kid = {
         let mut hasher = Sha256::new();
         hasher.update(pem.as_bytes());
-        format!("{:x}", hasher.finalize())[..16].to_string()
+        hex::encode(hasher.finalize())[..16].to_string()
     };
     let n = URL_SAFE_NO_PAD.encode(private.n().to_be_bytes_trimmed_vartime());
     let e = URL_SAFE_NO_PAD.encode(private.e().to_be_bytes_trimmed_vartime());
@@ -269,7 +269,7 @@ fn user_sub(username: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"vzctl-oidc-simple:");
     hasher.update(username.as_bytes());
-    format!("{:x}", hasher.finalize())
+    hex::encode(hasher.finalize())
 }
 
 fn find_user<'a>(config: &'a ProviderConfig, username: &str) -> Option<&'a UserConfig> {

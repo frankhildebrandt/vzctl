@@ -120,12 +120,13 @@ def main():
     spec.loader.exec_module(fixture)
 
     class CountedSource(fixture.LogSource):
-        active = 0
-
         def __init__(self, stream_path):
             super().__init__(stream_path)
             self.units = FixtureUnits(lab / (args.role + ".unit-actions"))
+            self.active = 0
             self.opened_streams = 0
+            self.save_count("streams", self.active)
+            self.save_count("stream-opens", self.opened_streams)
             self.hold_log = lab / (args.role + ".hold-log")
             self.log_held_since = None
 
@@ -166,9 +167,21 @@ def main():
             self.save_count("stream-opens", self.opened_streams)
             self.active += 1
             self.save_count("streams", self.active)
+            # The native client requests a tail on the same connection that
+            # delivers live lines. Start at the beginning of that backlog.
+            current = max(0, self.latest() - fixture.WINDOW)
             try:
-                await super().stream(reader, writer)
+                while not reader.at_eof():
+                    latest = self.latest()
+                    for index in range(current + 1, latest + 1):
+                        writer.write(b"event: line\ndata: " + fixture.encode(fixture.line(index)) + b"\n\n")
+                    await writer.drain()
+                    current = latest
+                    await asyncio.sleep(1 / fixture.RATE)
+            except ConnectionError:
+                pass
             finally:
+                writer.close()
                 self.active -= 1
                 self.save_count("streams", self.active)
 
