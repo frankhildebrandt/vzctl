@@ -7,6 +7,7 @@ mod cli;
 mod containers;
 mod mutate;
 mod schema;
+mod sources;
 mod validation;
 mod writer;
 
@@ -41,6 +42,7 @@ pub(crate) use schema::{
     PortForward, ProbeExpect, Protocol, ResilienceConfig, Spec, SqlDataSourceTypeConfig, VmConfig,
     VmLogsConfig, VmMount, VmNetwork, VIRTIOFS_DEVICE_TAG,
 };
+pub(crate) use sources::{SourceConfig, SourceHooks, AUTO_BRANCH};
 #[cfg(test)]
 pub(crate) use validation::validate_source;
 pub(crate) use validation::{

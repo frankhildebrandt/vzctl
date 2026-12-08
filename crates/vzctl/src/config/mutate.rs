@@ -102,6 +102,7 @@ pub(crate) fn scaffold_environment(name: &str, cidr: &str) -> Result<Environment
             policies: Vec::new(),
             ports: Vec::new(),
             volumes: BTreeMap::new(),
+            sources: BTreeMap::new(),
             certs: None,
             ingress: None,
             oidc: None,

@@ -122,9 +122,13 @@ struct WorkspaceSidebar: View {
         Text(title).foregroundStyle(palette.muted)
     }
 
+    /// Running VMs, and Git sources with an update (via `stack.sources.*` events).
     private func badge(_ page: WorkspacePage, _ project: SupervisorProject) -> Int {
-        guard case .projectVMs = page, let status = monitor?.operations(for: project).status else { return 0 }
-        return status.runningVMCount
+        switch page {
+        case .projectVMs: monitor?.operations(for: project).status?.runningVMCount ?? 0
+        case .sources: monitor?.sourceUpdates[project.id] ?? 0
+        default: 0
+        }
     }
 
     private func row(_ title: String, _ symbol: String, _ id: String, _ destination: WorkspacePage,

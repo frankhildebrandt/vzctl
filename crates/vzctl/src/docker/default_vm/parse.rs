@@ -4,7 +4,7 @@ use super::settings::{
     Bounds, Settings, Sizing, Trim, CPU_LIMITS, DISK_LIMITS_GIB, MEMORY_LIMITS_MIB, MIN_IDLE_STOP,
     MIN_PRUNE_EVERY,
 };
-use super::units::{format_duration, parse_duration, parse_gib, parse_mib};
+use crate::units::{format_duration, parse_duration, parse_gib, parse_mib};
 use serde_yaml::{Mapping, Value};
 use std::time::Duration;
 

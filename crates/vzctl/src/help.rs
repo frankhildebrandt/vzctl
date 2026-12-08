@@ -166,6 +166,7 @@ vzctl stack — write hypernetwork.config.yaml (source of truth)
   init [DIR] --name <project> [--cidr CIDR] [--force] [-C path]
   status [-C dir] [--format human|json] [--verbose]
   watch [-C dir] [--filter glob] [--interval sec]
+  sources status|fetch|pull [name…] [-C path]
   vm add <name> [-C path] [--from image-key|pull-alias] [--network net] [--ip addr]
        [--disk SIZE] [--cpus N] [--memory SIZE] [--role router|docker] [--cloud-init path]
   vm remove <name> [-C path]
@@ -189,6 +190,8 @@ Mutations validate then write atomically. Default directory is `.`.
 --profile and --env-file. `vzctl apply` builds, (re)creates and removes them.
 `status` aggregates VM/agent/DNS/route health (exit 0 ok, 1 degraded, 2 critical).
 `watch` emits NDJSON from status ticks plus event-like probe codes.
+`sources` reports Git sources (spec.sources); `pull` only fast-forwards clean,
+non-diverged checkouts and never resets or forces.
 `--format human|json` is accepted except on `watch`, which always emits NDJSON."
     );
 }
