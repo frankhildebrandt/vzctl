@@ -89,6 +89,8 @@ public actor DemoProject: StackOperationsAPI, TopologyFiles {
             appliedYAML = nil
         case .abort, .resume:
             throw DemoIssue.noJournal
+        case .sourcesUpdate:
+            throw DemoIssue.noSources
         }
         let id = "demo-" + UUID().uuidString.lowercased()
         lastJob = SupervisorJob(jobId: id, status: .succeeded, kind: "stack." + operation.rawValue,
@@ -128,5 +130,5 @@ public actor DemoProject: StackOperationsAPI, TopologyFiles {
         guard try JSONSerialization.jsonObject(with: Data(json.utf8)) is [String: Any] else { throw DemoIssue.invalidDiagram }
     }
 
-    private enum DemoIssue: Error { case invalidConfig, invalidDiagram, noJournal, unknownJob, unknownProject }
+    private enum DemoIssue: Error { case invalidConfig, invalidDiagram, noJournal, noSources, unknownJob, unknownProject }
 }

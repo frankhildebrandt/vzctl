@@ -6,7 +6,7 @@ use super::maintain::{self, Record};
 use super::settings::{Settings, Size};
 use super::sizing;
 use super::state_file;
-use super::units::{format_gib, format_mib};
+use crate::units::{format_gib, format_mib};
 use serde_json::{json, Value};
 
 /// Everything the status reports on.

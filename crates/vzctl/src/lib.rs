@@ -64,10 +64,12 @@ mod route;
 mod services;
 mod sha_crypt;
 mod skill;
+mod sources;
 mod stack;
 mod supervisor_rpc;
 #[cfg(test)]
 mod test_env;
+mod units;
 mod vm;
 
 const DEFAULT_MIN_FREE_GIB: u64 = 20;

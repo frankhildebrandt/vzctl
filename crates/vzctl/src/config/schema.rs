@@ -59,6 +59,9 @@ pub(crate) struct Spec {
     /// Named host directories for virtiofs mounts (`name → path`, relative to config dir).
     #[serde(default)]
     pub(crate) volumes: BTreeMap<String, String>,
+    /// Git checkouts the supervisor watches and fast-forwards (`name → source`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) sources: BTreeMap<String, super::SourceConfig>,
     /// Local CA / trust rollout (v0.2).
     #[serde(default)]
     pub(crate) certs: Option<CertsConfig>,

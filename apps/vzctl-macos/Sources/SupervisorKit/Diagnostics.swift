@@ -49,7 +49,9 @@ public struct DiagnosticIssue: Equatable, Sendable {
             }
         } else if let api {
             let known = ["bad_request", "not_found", "conflict", "unauthorized", "forbidden",
-                         "failed_precondition", "internal", "not_implemented", "cli_failed"]
+                         "failed_precondition", "internal", "not_implemented", "cli_failed", "source_busy",
+                         "source_dirty", "source_config_changed", "source_temporary_checkout", "source_untracked",
+                         "source_worktree", "source_no_temporary_checkout", "source_detached_commits"]
             reason = known.contains(api.code) ? api.code : "requestFailed"
         } else if let protocolError = error as? SupervisorProtocolError {
             switch protocolError {

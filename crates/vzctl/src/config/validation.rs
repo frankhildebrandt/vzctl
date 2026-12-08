@@ -5,6 +5,7 @@ use super::*;
 
 mod containers;
 mod edge;
+mod sources;
 
 use containers::validate_vm_containers;
 use edge::{valid_probe_url, validate_certs_ingress_oidc, validate_observability};
@@ -12,6 +13,7 @@ use ipnet::Ipv4Net;
 use jsonschema::error::ValidationErrorKind;
 use serde::Serialize;
 use serde_json::{json, Value};
+use sources::validate_sources;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::Ipv4Addr;
@@ -615,6 +617,7 @@ fn validate_references(
     detect_dependency_cycles(&environment.spec.vms, &mut issues);
     validate_certs_ingress_oidc(environment, &mut issues);
     validate_observability(environment, &mut issues);
+    validate_sources(environment, &mut issues);
     crate::kubernetes::validate(environment, config_dir, &mut issues);
     issues.extend(crate::controllers::validate_config(environment));
     sort_and_deduplicate(&mut issues);

@@ -191,6 +191,25 @@ Idle-Stop), `missing`, `starting`, `stopping`, `disabled`; ein gescheiterter
 Lauf meldet `Degraded` mit `reason` (`MaintainFailed`,
 `MaintainDeadlineExceeded`, `MaintainCancelled`).
 
+### Git-Sources (`stack.sources.*`)
+
+Der `SourceWatcher` des Supervisors prüft registrierte Stacks alle 30 s. Ein
+Stack wird neu inspiziert (`vzctl stack sources status`), wenn sich seine
+Config ändert. Alle `poll_seconds` (kürzestes `poll` seiner Sources) wird
+gefetcht, außer der Stack ist pausiert. Ist Auto-Apply an, kein Update
+ausstehend und ein Update verfügbar, startet er einen Job
+`stack sources update`.
+
+| Event | `data` |
+|-------|--------|
+| `stack.sources.status_changed` | `stackId`, `sources[]` (`name`, `state`, `head`, `ahead`, `behind`, `error?`) – nur bei semantischer Änderung |
+| `stack.sources.update_available` | `stackId` – beim Übergang zu mindestens einer Source `update_available` |
+| `stack.sources.update_finished` | `stackId`, `jobId`, `result` (`applied`, `awaiting_confirmation`, `up_to_date`, `blocked`, `failed`), `reason` |
+
+Endet ein Update mit `awaiting_confirmation` oder `failed`, merkt sich der
+Supervisor das als `pending`. Auto-Apply startet für diesen Stack erst wieder,
+wenn ein bestätigtes Update `applied` meldet.
+
 ## Reservierte v1-Namen
 
 `vm.net_orphaned`, `vm.agent_ready` und `net.changed` bleiben

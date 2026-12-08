@@ -142,8 +142,52 @@ SSE. stdout bleibt das JSON-Ergebnis.
 | `POST` | `/v1/stacks/{id}/up` | Body `{force?,resume?,abort?}` → Job |
 | `POST` | `/v1/stacks/{id}/apply` | Body `{force?,resume?,abort?}` → Job |
 | `POST` | `/v1/stacks/{id}/down` | Body `{purge?}` → Job |
+| `GET` | `/v1/stacks/{id}/sources` | Git-Sources: Watcher-Snapshot + Host-Schalter (siehe unten) |
+| `POST` | `/v1/stacks/{id}/sources/fetch` | Fetch beim nächsten Watcher-Zyklus, auch pausiert/ohne `poll` → `204` |
+| `POST` | `/v1/stacks/{id}/sources/update` | Body `{confirm?,trustHooks?}` → Job `stack.sources.update` |
+| `PUT` | `/v1/stacks/{id}/sources/settings` | Body `{autoApply?,pausedUntil?,trustedHooksHash?,dismissPending?}` → Snapshot |
+| `GET` | `/v1/stacks/{id}/sources/{name}/branches` | Lokale und bereits geholte Remote-Branches in `branches[]` mit `ref` und `name` |
+| `POST` | `/v1/stacks/{id}/sources/{name}/reset` | Body `{"confirm":true}` → Worktree zurücksetzen und Snapshot liefern |
+| `POST` | `/v1/stacks/{id}/sources/{name}/switch` | Body `{"ref":"refs/heads/topic"}` oder `{"ref":null}` für die Rückkehr → Snapshot |
 
 Stack-`id` ist ein stabiler Key (Default: Directory-Basename); Registry in SQLite.
+`DELETE /v1/stacks/{id}` entfernt auch die Source-Einstellungen des Stacks.
+
+#### Git-Sources
+
+`GET …/sources` liefert `autoApply`, `pausedUntil` (ISO-8601 oder `null`;
+`4001-…` = bis auf Weiteres), `trustedHooksHash`, `pending` (`result`,
+`reason`, `since`, `breaking[]`, `hooks_hash` oder `null`), `pollSeconds`,
+`lastFetchAt`, `lastError`, `updateJobId`, `sources[]` und `hooks` wie
+`vzctl stack sources status` (siehe [CLI-Contract](cli-contract-v1.md)),
+`hooksHash` und `activeJob` (wie im Status-Bundle; Operation `sources.update`).
+Ist ein Update-Job gerade fertig geworden, übernimmt der GET sein Ergebnis
+sofort (`pending`, Event `update_finished` genau einmal) und stößt eine neue
+Inspektion an. Die Schalter liegen in SQLite (`stack_sources`), nie in der
+Stack-YAML.
+
+`PUT …/sources/settings` ändert nur gesendete Felder: `autoApply` (bool),
+`pausedUntil` (ISO-8601, `"forever"` oder `null` = fortsetzen),
+`trustedHooksHash` (64 Hex oder `null`), `dismissPending: true` verwirft ein
+ausstehendes Update ohne Apply. Unbekannte Felder oder ungültige Werte → `400`.
+
+`POST …/sources/update` startet `vzctl stack sources update` als Job mit dem
+gespeicherten `trustedHooksHash`. `confirm: true` wendet auch breaking Pläne
+an und führt die aktuellen Hooks aus. `trustHooks` (64 Hex) speichert vorher
+den Hash der Hooks, die der Nutzer gesehen hat. Läuft schon ein Job des
+Stacks → `409`.
+
+Die Worktree-Routen gelten für deklarierte `path`-Sources am Wurzelverzeichnis
+eines Git-Worktrees. Reset verwirft
+vorgemerkte und lokale Änderungen an getrackten Dateien seit `HEAD` und
+schützt die aktive `hypernetwork.config.yaml`. Branchwechsel verlangen einen
+sauberen Worktree und dieselbe aktive YAML auf dem Zielbranch. Der temporäre
+Checkout erscheint im Snapshot als `temporary_branch` und `return_branch`.
+`fetch` kann weiter prüfen. `update` wartet bis zur Rückkehr. Sobald der
+Watcher den temporären Checkout kennt, erhalten manuelle Update-Anfragen
+`409 source_temporary_checkout`. Ein gleichzeitig aktiver
+Stack-Vorgang oder Watcher-Lauf kann die Worktree-Aktion mit `409 source_busy`
+abweisen.
 
 Die Topologie-Editoren laden YAML und Layout einzeln. Jeder erfolgreiche Datei-GET liefert die unveränderten UTF-8-Bytes und einen starken `ETag` (SHA-256 dieser Bytes, 64 kleine Hex-Zeichen in Anführungszeichen). Bei fehlendem Layout liefert GET 404 mit `not_found` für die konkrete Datei. Für diesen Zustand lautet die Revision `missing`.
 
