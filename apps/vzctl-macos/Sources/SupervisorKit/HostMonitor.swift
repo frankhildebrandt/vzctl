@@ -7,6 +7,8 @@ import Observation
 public final class HostMonitor {
     public private(set) var projects: [SupervisorProject] = []
     public private(set) var state: ProjectWindowState = .idle
+    /// Per project: Git sources with an update; a pending update counts as one.
+    public private(set) var sourceUpdates: [String: Int] = [:]
     public let client: SupervisorClient
     public let operations: ProjectOperationStore
     private let interval: Duration
@@ -65,6 +67,19 @@ public final class HostMonitor {
             await operations.refreshStatus()
             guard !Task.isCancelled else { return }
         }
+        await refreshSources()
+    }
+
+    /// Stacks without sources, or supervisors without the route, add nothing.
+    private func refreshSources() async {
+        var counts: [String: Int] = [:]
+        for project in projects {
+            guard let sources = try? await client.stackSources(project.id) else { continue }
+            guard !Task.isCancelled else { return }
+            let count = sources.sources.filter { $0.state == .updateAvailable }.count
+            if count > 0 || sources.pending != nil { counts[project.id] = max(count, 1) }
+        }
+        sourceUpdates = counts
     }
 
     private func startIfNeeded() {

@@ -13,6 +13,7 @@ mod images;
 mod jobs;
 mod params;
 mod services;
+mod stack_workloads;
 mod stacks;
 mod systemd;
 mod vms;
@@ -30,6 +31,7 @@ pub(crate) fn all() -> ToolRouter<VzctlMcp> {
         + VzctlMcp::guest_router()
         + VzctlMcp::systemd_router()
         + VzctlMcp::stacks_router()
+        + VzctlMcp::stack_workloads_router()
         + VzctlMcp::jobs_router()
         + VzctlMcp::images_router()
         + VzctlMcp::containers_router()

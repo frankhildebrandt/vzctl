@@ -328,6 +328,7 @@ extension StackOperation {
         case .purge: "trash"
         case .resume: "play.circle"
         case .abort: "xmark.circle"
+        case .sourcesUpdate: "arrow.down.circle"
         }
     }
 
@@ -339,6 +340,7 @@ extension StackOperation {
         case .purge: l("Stack entfernen …", "Remove stack…")
         case .resume: l("Journal fortsetzen", "Resume journal")
         case .abort: l("Journal abbrechen", "Abort journal")
+        case .sourcesUpdate: l("Git-Update", "Git update")
         }
     }
 
@@ -349,7 +351,7 @@ extension StackOperation {
         case .apply: l("Anwenden (Apply) …", "Apply…")
         case .down: l("Stoppen (Down) …", "Stop (Down)…")
         case .purge: label(l)
-        case .resume, .abort: label(l) + l(" …", "…")
+        case .resume, .abort, .sourcesUpdate: label(l) + l(" …", "…")
         }
     }
 
@@ -370,6 +372,7 @@ extension StackOperation {
         case .purge: l("down --purge beendet die VMs sofort und löscht die verwalteten Ressourcen. VM-Daten gehen dabei verloren.", "down --purge immediately stops the VMs and deletes managed resources, including VM data.")
         case .resume: l("Den unterbrochenen Vorgang mit dem gespeicherten Modus und seinen ursprünglichen Optionen fortsetzen.", "Resume the interrupted operation using its saved mode and original options.")
         case .abort: l("Das offene Journal verwerfen. Bereits ausgeführte Änderungen bleiben bestehen.", "Discard the open journal. Changes already applied will be kept.")
+        case .sourcesUpdate: l("Neue Commits der Git-Sources per Fast-Forward holen und den Stack anwenden.", "Fast-forward the Git sources to their new commits and apply the stack.")
         }
     }
 }

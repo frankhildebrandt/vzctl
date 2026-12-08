@@ -40,16 +40,16 @@ vzctl apply -C ./my-lab
 ```
 
 `vzctl stack` mutiert nur `hypernetwork.config.yaml` (kein `.vzctl/diagram.json`).
-Details: [CLI Contract v1](cli-contract-v1.md#vzctl-stack-initvmnetvolumemount).
+Details: [CLI Contract v1](cli-contract-v1.md#vzctl-stack-initvmnetvolumemountcontainercompose).
 
 ## Pflichtstruktur
 
 - `apiVersion: hypernetwork/v1`, `kind: Environment`
 - `metadata.name`
-- `spec.project`, `spec.domain` mit Suffix `.vz.test`
+- `spec.project` (nicht `default`: reserviert für die Default-Docker-VM `default/docker`), `spec.domain` mit Suffix `.vz.test`
 - `spec.dns`, `images`, `networks`, `routes`, `policies`, `vms`
-- Image: `from` (pull alias), `role: base`, `tag` (Artifact-Pin für sealed Bake/Seal,
-  1–64 `[A-Za-z0-9][A-Za-z0-9._-]*`)
+- Image: `from` (pull alias), `role: base`, optional `tag` (Artifact-Pin für
+  sealed Bake/Seal, 1–64 `[A-Za-z0-9][A-Za-z0-9._-]*`)
 - VM: `from`, `disk`, mindestens ein `networks[]` mit `name` und `ip`
 
 Ein Image-Tag pinnt das registrierte, versiegelte Artefakt. Apply verwendet es
@@ -58,6 +58,16 @@ mit vorhandenem Raw und Sealmarker unverändert, auch wenn dessen Guest-Toolkit
 Gäste nach dem Start; ein CLI-Update baut das gemeinsame Base-Image nicht neu.
 Ein ausdrücklich ausgeführtes `image bake … --tag …` bleibt möglich.
 Eine Raw-Datei ohne passenden registrierten Tag gilt nicht als vorhandener Pin.
+
+Ohne `tag` bootet die VM das gepullte Upstream-Image unverändert (kein Bake,
+kein Seal). Das ist nur für Katalog-Aliase mit `clone_safe: true` erlaubt;
+sonst meldet `validate` einen Fehler an `$.spec.images.<name>.tag` mit dem
+Hinweis, einen Tag zu setzen. Apply pullt fehlende Aliase, `plan` meldet den
+Image-Zustand `pulled` statt `sealed`, und `vm create` erhält den
+Pull-Objektpfad `objects/<sha256>.raw`. Der Guest-Agent kommt dann beim ersten
+Boot aus dem NoCloud-Seed (siehe [Guest-Agent v1](guest-agent-v1.md),
+„Agent install“). Mit `tag` gilt der Bake/Seal-Pfad oben unverändert; er bleibt
+für nicht clone-safe Images (z. B. `arch-latest`) und eigene Anpassungen nötig.
 
 Netzwerk-Namen in YAML bleiben projektlokale kurze Keys, etwa `lan`.
 Runtime-Antworten ergänzen eine stabile `NetworkRecord.id` und
@@ -68,7 +78,8 @@ Runtime-Antworten übernommen und nicht aus dem Anzeigenamen erraten.
 
 `disk` ist die nutzbare Root-Kapazität der VM; der APFS Linked Clone wird vor
 dem ersten Boot sparse auf diese Größe erweitert. Alle VMs teilen unveränderte
-Blöcke des sealed Base-Images, erhalten aber eine isolierte COW-Schreibschicht.
+Blöcke des read-only Base-Images (sealed oder Upstream), erhalten aber eine
+isolierte COW-Schreibschicht.
 `dataDisk` wird beim Einlesen alter v1-Configs als Alias für `disk` akzeptiert.
 `clone` ist optional und ausschließlich `linked`. `cpus` (positive Ganzzahl) und
 `memory` (mindestens 256 MiB; MiB als bare Integer oder Size wie
@@ -135,8 +146,11 @@ vms:
   docker:
     roles: [docker]
     composeFiles:
-      - compose.yaml              # relativ zur Config; mehrere erlaubt
-      - apps/api/compose.yaml
+      - compose.yaml              # Kurzform: Pfad relativ zur Config
+      - file: apps/api/compose.yaml   # Langform
+        profiles: [dev]           # --profile
+        envFiles: [apps/api/.env] # --env-file, relativ zur Config
+        build: always             # missing (Default) | always (--build) | never (--no-build)
     containers:
       redis:
         image: redis:7-alpine
@@ -145,11 +159,32 @@ vms:
         volumes: ["./data/redis:/data"]
         restart: unless-stopped
         command: ["redis-server", "--appendonly", "yes"]
+      api:
+        build:                    # statt image: Image aus Dockerfile
+          context: apps/api       # relativ zur Config
+          dockerfile: Dockerfile  # relativ zu context (Default Dockerfile)
+          args: { NODE_ENV: dev } # --build-arg
+          target: runtime         # Multi-Stage-Target
+        ports: ["8080:8080"]
 ```
 
-- `composeFiles`: Apply ruft pro File `docker compose -f … -p {vm}-{stem} up -d`
-- `containers`: Ensure-only (Label `vzctl.dev/managed`); fehlende/geänderte recreaten,
-  manuell gestartete Container bleiben unberührt (kein Prune)
+- `composeFiles`: Apply ruft pro Eintrag
+  `docker compose -f … -p {vm}-{stem} [--env-file …] [--profile …] up -d [--build|--no-build]`.
+  Kurz- und Langform sind mischbar; der Projektname `{vm}-{stem}` muss pro VM
+  eindeutig sein.
+- `containers`: Label `vzctl.dev/managed`; fehlende/geänderte recreaten,
+  aus der Config entfernte löschen (`docker rm -f`). Manuell gestartete Container
+  bleiben unberührt.
+- Plan/Diff führen Container als `docker_container` `{vm}/{name}` und Compose-Einträge
+  als `compose_project` `{vm}/{project}`. Änderungen daran berühren die VM nicht und
+  sind nicht breaking; entfernte Compose-Einträge enden mit `compose down` (Volumes
+  bleiben).
+- `containers.*.build`: Das Image heißt `vzctl.local/{vm}/{container}:latest`
+  und wird über den Docker-Context gebaut (Build-Kontext geht per SSH an die
+  Docker-VM, Plattform `linux/arm64`). Jedes Apply baut; der BuildKit-Cache
+  hält unveränderte Builds billig, und nur eine neue Image-ID recreatet den
+  Container. Eine `.dockerignore` im Kontext begrenzt den Upload;
+  Basis-Images müssen `linux/arm64` anbieten.
 - Volume-Hostpfade relativ zur Config (gleicher Abs-Pfad im Guest via Project-Mount)
 
 Host-Port-Forwards:
@@ -254,6 +289,43 @@ observability:
 read-only Debug-Queries via Via-VM — siehe [debug-sources-v1.md](debug-sources-v1.md).
 `vzctl stack status` führt die Probes aus.
 
+## Git-Sources (optional)
+
+Git-Checkouts, die der Supervisor beobachtet und per Fast-Forward
+aktualisiert: das Stack-Repo selbst und beliebige Kind-Repos
+(Epic [#289](https://github.com/frankhildebrandt/vzctl/issues/289)).
+
+```yaml
+sources:
+  self:                         # Stack-Repo selbst
+    path: .                     # lokaler Checkout, relativ zur Config
+    branch: auto                # Default bei path: Branch des Checkouts
+    poll: 5m                    # fehlt = nur manuell prüfen
+    hooks:
+      preApply: ["make lab-prepare"]
+      postApply: ["make lab-update"]
+  app:
+    url: git@github.com:org/app.git   # managed Klon unter projects/{project}/sources/app
+    branch: main                      # Pflicht bei url
+    poll: 10m
+```
+
+- Source-Key: 1–32 Zeichen `[a-z0-9-]`, beginnt alphanumerisch (dient als
+  Verzeichnisname des managed Klons).
+- Genau eins von `path` oder `url`. `url`: `https://`, `ssh://`, `file:///`
+  oder scp-artig `user@host:path`, nie mit Passwort/Token.
+- `branch`: gültiger Git-Branch-Name oder `auto`; `auto` nur bei `path`.
+- `poll`: Dauer `30s`–`24h` (`s|m|h|d`).
+- `hooks.preApply`/`hooks.postApply`: je max. 16 Shell-Befehle, laufen im
+  Checkout-Verzeichnis — erst nach Host-Freigabe.
+- Ein fehlender Checkout ist kein Config-Fehler, sondern Runtime-Zustand
+  `missing`.
+- Auto-Apply, Pause und Hook-Freigabe stehen bewusst **nicht** in der YAML:
+  sie liegen host-seitig beim Supervisor, damit ein Umschalten den Checkout
+  nicht dirty macht.
+- Updates sind nur Fast-Forward bei sauberem Working Tree; nie `reset` oder
+  `force`.
+
 ## Semantische Regeln
 
 - Image-, Network-, Route-, Policy- und VM-Referenzen müssen existieren.
@@ -290,8 +362,10 @@ read-only Debug-Queries via Via-VM — siehe [debug-sources-v1.md](debug-sources
 - `composeFiles` / `containers` nur auf VMs mit `roles` inkl. `docker`.
   Compose-Pfade müssen relativ zur Config existieren. DNS-sichtbare VM-, Netz-
   und Container-Namen sind kleingeschriebene DNS-Labels (1–63 Zeichen,
-  `[a-z0-9-]`, alphanumerischer Anfang/Ende) und niemals `svc`; `image` ist
-  Pflicht. Compose-/Container-VMs müssen an genau dem deklarierten
+  `[a-z0-9-]`, alphanumerischer Anfang/Ende) und niemals `svc`. Jeder Container
+  setzt genau eins von `image` oder `build`; `build.context` besteht dieselbe
+  Host-Pfad-Prüfung wie `spec.volumes` und enthält das Dockerfile. Env-Files
+  müssen existieren, Profile folgen `[a-zA-Z0-9][a-zA-Z0-9_.-]*`. Compose-/Container-VMs müssen an genau dem deklarierten
   `backend: docker` hängen, dessen Name im Container-FQDN verwendet wird.
 
 DNS verwendet `spec.project` als Stack-Label:

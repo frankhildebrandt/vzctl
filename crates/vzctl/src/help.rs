@@ -166,6 +166,9 @@ vzctl stack — write hypernetwork.config.yaml (source of truth)
   init [DIR] --name <project> [--cidr CIDR] [--force] [-C path]
   status [-C dir] [--format human|json] [--verbose]
   watch [-C dir] [--filter glob] [--interval sec]
+  sources status|fetch|pull [name…] [-C path]
+  sources branches|reset <name> [-C path]
+  sources switch <name> (--branch <ref> | --return) [-C path]
   vm add <name> [-C path] [--from image-key|pull-alias] [--network net] [--ip addr]
        [--disk SIZE] [--cpus N] [--memory SIZE] [--role router|docker] [--cloud-init path]
   vm remove <name> [-C path]
@@ -178,10 +181,19 @@ vzctl stack — write hypernetwork.config.yaml (source of truth)
   volume remove <name> [-C path]
   mount add <vm> --source <volume> --target <path> [--read-only] [-C path]
   mount remove <vm> --target <path> [-C path]
+  container add <vm> <name> (--image IMG | --build CTX [--dockerfile F] [--build-arg K=V]
+       [--target T]) [-p SPEC] [-e K=V] [-v SPEC] [--restart POLICY] [-C path]
+  container remove <vm> <name> [-C path]
+  compose add <vm> <file> [--profile P] [--env-file F] [--build missing|always|never] [-C path]
+  compose remove <vm> <file> [-C path]
 
 Mutations validate then write atomically. Default directory is `.`.
+`container`/`compose` need a VM with the docker role; repeat -p/-e/-v/--build-arg,
+--profile and --env-file. `vzctl apply` builds, (re)creates and removes them.
 `status` aggregates VM/agent/DNS/route health (exit 0 ok, 1 degraded, 2 critical).
 `watch` emits NDJSON from status ticks plus event-like probe codes.
+`sources` reports Git sources (spec.sources); `pull` only fast-forwards clean,
+non-diverged checkouts and never resets or forces.
 `--format human|json` is accepted except on `watch`, which always emits NDJSON."
     );
 }
@@ -382,9 +394,12 @@ vzctl docker — Docker via SSH context vzctl-{{project}} (not TCP 2375)
   vzctl docker [--project P] [--format human|json] run --image <img> [--name N]
        [-e K=V]... [-p host:guest]... [-- <cmd>...]
   vzctl docker [--project P] [--] <docker-args...>
+  vzctl docker default ensure|start|stop|status
+  vzctl docker default maintain [--now] [--dry-run]
+  vzctl docker default config show|set <key> <value>|unset <key>|replace --stdin
 
 Structured verbs return a JSON envelope. Unknown args pass through to docker.
-VM needs roles: [docker]. Infer project from the stack when `--project` is omitted."
+VM needs roles: [docker]. Without --project: spec.project of ./hypernetwork.config.yaml,\nelse the default Docker VM default/docker, created and started on demand.\n--no-start uses it only when it runs and does not count as use for idle-stop."
     );
 }
 

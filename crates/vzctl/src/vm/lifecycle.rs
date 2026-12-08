@@ -38,7 +38,7 @@ pub(crate) fn lock_bundle(id: &str) -> Result<Vec<std::fs::File>, Failure> {
     Ok(locks)
 }
 
-pub(super) fn start_vm(id: &str, socket_path: &Path) -> Result<Value, Failure> {
+pub(crate) fn start_vm(id: &str, socket_path: &Path) -> Result<Value, Failure> {
     let bundle = bundle_path(id);
     let manifest = read_manifest(&bundle)?;
     let result = rpc(
@@ -69,7 +69,7 @@ pub(super) fn start_vm(id: &str, socket_path: &Path) -> Result<Value, Failure> {
     }))
 }
 
-pub(super) fn stop_vm(id: &str, wait: bool, socket_path: &Path) -> Result<Value, Failure> {
+pub(crate) fn stop_vm(id: &str, wait: bool, socket_path: &Path) -> Result<Value, Failure> {
     rpc(socket_path, "vm.stop", json!({ "vm_id": id }))?;
     if wait {
         wait_stopped(id, socket_path)?;
@@ -241,7 +241,7 @@ pub(super) fn map_network_failure(failure: Failure) -> Failure {
     }
 }
 
-pub(super) fn modify_vm(
+pub(crate) fn modify_vm(
     id: &str,
     cpus: Option<u32>,
     memory_mib: Option<u64>,

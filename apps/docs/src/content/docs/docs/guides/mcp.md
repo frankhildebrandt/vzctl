@@ -91,6 +91,19 @@ claude mcp add --transport http vzctl http://127.0.0.1:7319/mcp \
 }
 ```
 
+## Docker im Stack
+
+Mit `stack_container_add` fügst du einer Docker-VM ein Image oder einen
+Dockerfile-Build hinzu. `stack_compose_add` trägt eine Compose-Datei ein,
+auf Wunsch mit Profilen, Env-Dateien und Build-Option. Beide brauchen
+`control`. Gib den absoluten Stack-Ordner auf dem MCP-Host als `stack_path` an
+und den kurzen VM-Namen als `vm`.
+
+Zum Entfernen dienen `stack_container_remove` und `stack_compose_remove`
+mit Scope `admin`. Die Änderungen stehen zunächst in `hypernetwork.config.yaml`.
+Mit `stack_diff` prüfst du sie, mit `stack_apply` übernimmst du sie.
+`docker_ps` zeigt anschließend die Herkunft jedes Containers in `source`.
+
 ## Systemdienste per MCP
 
 `services_status` funktioniert auch, wenn der Supervisor nicht läuft.

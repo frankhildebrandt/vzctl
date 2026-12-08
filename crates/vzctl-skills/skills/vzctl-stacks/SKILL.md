@@ -2,8 +2,8 @@
 name: vzctl-stacks
 description: >-
   Operate declarative vzctl stacks (hypernetwork.config.yaml) through MCP or
-  the CLI: register, validate, diff, apply, stop and remove, and follow the
-  resulting jobs. Use when the user wants to bring a stack up, reconcile
+  the CLI, including Dockerfile containers and Compose environments. Use
+  when the user wants to edit Docker declarations, bring a stack up, reconcile
   changes, check desired vs actual state, stop or tear down a stack.
 ---
 
@@ -28,6 +28,26 @@ fields: skill `vzctl` (`yaml.md`).
   journal (exit 5 in the CLI). Use `force: true` only when asked.
 - Apply bakes/seals the pinned image tag if missing; pull the alias first
   (skill `vzctl-images`) when apply reports a missing image.
+
+## Docker containers and Compose
+
+Use the stack directory on the MCP host (`path` from `stack_list`) as
+`stack_path` and the short Docker VM key as `vm`. Both add tools require
+`control`. For example, on a stack in `/work/demo`:
+
+```text
+stack_container_add({"stack_path":"/work/demo","vm":"docker","name":"api","build":{"context":"apps/api","target":"runtime"}})
+stack_compose_add({"stack_path":"/work/demo","vm":"docker","file":"apps/web/compose.yaml","profiles":["dev"],"env_files":["apps/web/dev.env"],"build":"always"})
+```
+
+For a prebuilt image, supply `image` in place of `build`. To remove an entry,
+use `stack_container_remove` with its `name`, or `stack_compose_remove` with its
+original `file` path. Both require `admin`. These tools validate and save the
+YAML. Use the registry ID for `stack_diff` and `stack_apply` to reconcile it.
+
+`docker_ps` takes the project name. Each row has a `source` of `stack`,
+`compose` or `manual`. Compose rows carry `composeProject` and `service`,
+and Dockerfile containers can carry their build context in `builtFrom`.
 
 ## Stop vs remove
 

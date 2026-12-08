@@ -1,4 +1,5 @@
 //! Docker's management transport is a VM address, independent of app ingress DNS.
+use super::default_vm;
 use serde_json::{json, Value};
 use std::fs;
 use std::net::Ipv4Addr;
@@ -15,6 +16,7 @@ pub(super) fn management_address(
     let socket = state.join("vz.sock");
     let inventory = crate::vm::supervisor_rpc_deadline(&socket, "vm.list", json!({}), 5)
         .map_err(|_| "Docker management VM inventory unavailable".to_string())?;
+    let vm_key = default_vm::implied_vm_key(project, vm_key);
     let selected = select_vm(project, state, vm_key, &inventory)?;
     let attachments = crate::network::list_vm_attachments(&socket, &selected)
         .map_err(|_| "Docker management attachment inventory unavailable".to_string())?;
@@ -40,7 +42,8 @@ pub(super) fn docker_vm_running(project: &str, state: &Path) -> Option<bool> {
     }
     let socket = state.join("vz.sock");
     let inventory = crate::vm::supervisor_rpc_deadline(&socket, "vm.list", json!({}), 3).ok()?;
-    let candidates = docker_vms(project, state, None, &inventory).ok()?;
+    let requested = default_vm::implied_vm_key(project, None);
+    let candidates = docker_vms(project, state, requested, &inventory).ok()?;
     Some(
         candidates
             .iter()
@@ -55,6 +58,9 @@ fn select_vm(
     inventory: &Value,
 ) -> Result<String, String> {
     let candidates = docker_vms(project, state, requested, inventory)?;
+    if candidates.is_empty() {
+        return Err(not_running_message(project, state, requested));
+    }
     if candidates.len() != 1 {
         return Err(
             "Docker management requires exactly one selected Docker VM in this project".into(),
@@ -64,6 +70,48 @@ fn select_vm(
         return Err("selected Docker management VM is not running".into());
     }
     Ok(candidates[0].0.into())
+}
+
+/// `vm.list` only lists running VMs, so the bundles tell a stopped Docker VM
+/// from a missing one.
+fn not_running_message(project: &str, state: &Path, requested: Option<&str>) -> String {
+    let stopped = fs::read_dir(state.join("vms").join(project))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|key| requested.is_none_or(|wanted| wanted == key))
+        .map(|key| format!("{project}/{key}"))
+        .filter(|id| has_docker_role(&state.join("vms").join(id).join("vm.json")))
+        .collect::<Vec<_>>();
+    match stopped.as_slice() {
+        [] => format!("project {project} has no Docker VM"),
+        [id] => format!(
+            "Docker VM {id} is stopped; start it with `{}`",
+            start_hint(project, id)
+        ),
+        _ => format!(
+            "Docker VMs of project {project} are stopped: {}",
+            stopped.join(", ")
+        ),
+    }
+}
+
+/// The command that starts a stopped Docker VM; the default VM has its own.
+fn start_hint(project: &str, id: &str) -> String {
+    if default_vm::is_default_project(project) {
+        "vzctl docker default start".into()
+    } else {
+        format!("vzctl vm start {id}")
+    }
+}
+
+fn has_docker_role(manifest: &Path) -> bool {
+    fs::read(manifest)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|manifest| manifest["roles"].as_array().cloned())
+        .is_some_and(|roles| roles.iter().any(|role| role == "docker"))
 }
 
 /// Docker-role VMs of `project` (optionally only `requested`) with their state.
@@ -109,6 +157,15 @@ fn docker_vms<'a>(
     Ok(candidates)
 }
 
+/// Stack attachments carry their project; the default Docker VM sits on the
+/// global default network, whose attachments carry none.
+fn owned_by(attachment_project: Option<&str>, project: &str) -> bool {
+    match attachment_project {
+        Some(owner) => owner == project,
+        None => default_vm::is_default_project(project),
+    }
+}
+
 fn select_address(
     project: &str,
     attachments: &[crate::network::VmNetworkSelection],
@@ -121,7 +178,7 @@ fn select_address(
         return Err("Docker management requires one unambiguous vmnet attachment".into());
     }
     let selected = candidates[0];
-    if selected.backend != "vmnet" || selected.project.as_deref() != Some(project) {
+    if selected.backend != "vmnet" || !owned_by(selected.project.as_deref(), project) {
         return Err("Docker management attachment project/backend mismatch".into());
     }
     let address = selected
@@ -156,6 +213,16 @@ mod tests {
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
     fn probe(
+        records: Value,
+        network: Value,
+        requested: Option<&str>,
+        requests: usize,
+    ) -> Result<Ipv4Addr, String> {
+        probe_project("controller-lab", records, network, requested, requests)
+    }
+
+    fn probe_project(
+        project: &str,
         records: Value,
         network: Value,
         requested: Option<&str>,
@@ -210,7 +277,7 @@ mod tests {
                 .unwrap();
             }
         });
-        let result = management_address("controller-lab", &root, requested);
+        let result = management_address(project, &root, requested);
         worker.join().unwrap();
         fs::remove_dir_all(root).unwrap();
         result
@@ -229,6 +296,53 @@ mod tests {
             {"vm_id":"controller-lab/ops","network_id":"controller-lab/containers","network":"containers","ip":"10.124.0.2","project":"controller-lab"},
             {"vm_id":"controller-lab/ops","network_id":"controller-lab/lan","network":"lan","ip":"10.123.0.10","project":"controller-lab"},
             {"vm_id":"other/ops","network_id":"controller-lab/lan","network":"lan","ip":"10.123.0.99","project":"other"}]})
+    }
+
+    /// `default/docker` on the global default network (no project) plus a
+    /// stray Docker VM `default/old` that must not make the choice ambiguous.
+    fn default_inventory() -> (Value, Value) {
+        let records = json!([{"vm_id":"default/docker","state":"running"},
+            {"vm_id":"default/old","state":"running"}]);
+        let network = json!({"networks":[
+            {"id":"default","name":"default","cidr":"10.169.0.0/24","gateway":"10.169.0.0","dns":"10.169.0.0","backend":"vmnet"}],
+            "attachments":[
+            {"vm_id":"default/docker","network_id":"default","network":"default","ip":"10.169.0.10"},
+            {"vm_id":"default/old","network_id":"default","network":"default","ip":"10.169.0.11"}]});
+        (records, network)
+    }
+
+    #[test]
+    fn default_project_uses_its_docker_vm_on_the_global_default_network() {
+        let (records, network) = default_inventory();
+        assert_eq!(
+            probe_project(
+                default_vm::PROJECT,
+                records.clone(),
+                network.clone(),
+                None,
+                2
+            )
+            .unwrap(),
+            Ipv4Addr::new(10, 169, 0, 10)
+        );
+        assert_eq!(
+            probe_project(default_vm::PROJECT, records, network, Some("old"), 2).unwrap(),
+            Ipv4Addr::new(10, 169, 0, 11)
+        );
+    }
+
+    #[test]
+    fn stack_projects_still_reject_attachments_without_project() {
+        let mut net = networks();
+        for list in ["attachments", "networks"] {
+            for entry in net[list].as_array_mut().unwrap() {
+                entry.as_object_mut().unwrap().remove("project");
+            }
+        }
+        assert!(probe(records(), net, None, 2).is_err());
+        assert!(owned_by(None, default_vm::PROJECT));
+        assert!(!owned_by(Some("lab"), default_vm::PROJECT));
+        assert!(!owned_by(None, "lab"));
     }
 
     #[test]

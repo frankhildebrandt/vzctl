@@ -356,6 +356,7 @@ private struct VMDetails: View {
             role("router", l("Router – verbindet Netze", "Router – connects networks"))
             role("docker", "Docker")
         }
+        if vm.isDocker || vm.hasWorkloads { TopologyDockerSection(model: model, vm: vm) }
         Section(l("Netzwerkkarten", "Interfaces")) {
             ForEach(Array(vm.nics.enumerated()), id: \.element.network) { index, nic in interface(index, nic) }
             TopologyAttachMenu(model: model, document: document, vm: vm)

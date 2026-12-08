@@ -39,6 +39,8 @@ final class TopologyEditorModel {
         case elements([TopologyElement])
         case rule(policy: String, index: Int)
         case interface(vm: String, network: String)
+        case container(vm: String, name: String)
+        case composeFile(vm: String, file: String)
         var id: String { String(describing: self) }
     }
 
@@ -396,6 +398,8 @@ final class TopologyEditorModel {
 
     func requestDeletion(rule index: Int, of policy: String) { if canEdit { deletion = .rule(policy: policy, index: index) } }
     func requestDetach(_ vm: String, from network: String) { if canEdit { deletion = .interface(vm: vm, network: network) } }
+    /// Asks before a container or Compose entry leaves the draft.
+    func requestRemoval(_ workload: Deletion) { if canEdit { deletion = workload } }
 
     func confirmDeletion(_ deletion: Deletion) {
         commitDrafts()
@@ -406,6 +410,8 @@ final class TopologyEditorModel {
             rules.remove(at: index)
             change { try $0.setAllow(policy, rules) }
         case let .interface(vm, network): change { try $0.detach(vm, from: network) }
+        case let .container(vm, name): change { try $0.removeContainer(name, from: vm) }
+        case let .composeFile(vm, file): change { try $0.removeComposeFile(file, from: vm) }
         }
     }
 

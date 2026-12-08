@@ -103,8 +103,8 @@ struct VzctlMacApp: App {
 }
 
 enum WorkspacePage: Hashable {
-    case dashboard, inventory, project(String), projectVMs(String), networks, containers, images
-    case recent, settings, doctor, errors, debug, uplink, topology
+    case dashboard, inventory, project(String), projectVMs(String), networks, containers, images, defaultDocker
+    case recent, settings, doctor, errors, debug, uplink, topology, sources
 
     var showsVMs: Bool {
         switch self {
@@ -274,6 +274,7 @@ private struct ProjectWindow: View {
         case .dashboard: "Dashboard"
         case .recent: l("Zuletzt geöffnet", "Recent projects")
         case .images: "Images"
+        case .defaultDocker: "Default-Docker"
         case .containers: l("Container", "Containers")
         case .networks: l("Netze", "Networks")
         case .doctor: "Doctor"
@@ -282,6 +283,7 @@ private struct ProjectWindow: View {
         case .debug: l("Projekt-Debug", "Project debug")
         case .topology: l("Topologie", "Topology")
         case .uplink: "OIDC"
+        case .sources: "Git-Sources"
         case .project: l("Betrieb", "Operations")
         default: shownVM(model) ?? (page == .inventory ? l("Alle VMs", "All VMs") : l("Virtuelle Maschinen", "Virtual machines"))
         }
@@ -320,6 +322,9 @@ private struct ProjectWindow: View {
         case .containers: ContainerResourcesView(project: model.selectedProject, client: client, terminals: terminals,
                                                   navigate: { navigate($0, model: model, project: model.selectedProject) }).id(refreshID)
         case .images: ImageResourceView(model: host.images)
+        case .defaultDocker:
+            DefaultDockerPage(client: client, terminals: terminals,
+                              navigate: { navigate($0, model: model, project: model.selectedProject) }).id(refreshID)
         case .topology:
             if let editor {
                 TopologyEditorView(model: editor, states: Dictionary(model.vms.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
@@ -349,6 +354,11 @@ private struct ProjectWindow: View {
             if let project = model.selectedProject {
                 UplinkPage(project: project, client: client).id(project.id)
             }
+        case .sources:
+            if let project = model.selectedProject {
+                SourcesPage(project: project, client: client,
+                            openOperations: { navigate(.project(project.id), model: model, project: project) }).id(project.id)
+            }
         }
     }
 
@@ -357,6 +367,9 @@ private struct ProjectWindow: View {
             return terminals.selected(.vm(vm))
         }
         if page == .containers, let containerTerminal, containerTerminal.projectID == model.selectedProject?.id {
+            return containerTerminal.tabID
+        }
+        if page == .defaultDocker, let containerTerminal, containerTerminal.projectID == DefaultDocker.project {
             return containerTerminal.tabID
         }
         return nil
@@ -573,7 +586,7 @@ private struct ProjectWindow: View {
         if page == .inventory { return shownVM(model) == nil ? "" : l("Alle VMs", "All VMs") }
         guard let project = model.selectedProject else { return "" }
         switch page {
-        case .dashboard, .recent, .settings, .images, .errors: return ""
+        case .dashboard, .recent, .settings, .images, .defaultDocker, .errors: return ""
         default: return project.name
         }
     }

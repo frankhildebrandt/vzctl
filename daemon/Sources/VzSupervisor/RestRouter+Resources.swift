@@ -102,7 +102,7 @@ extension RestRouter {
             if rest.count == 3 {
                 if method == "GET" {
                     return try workerJSON([
-                        "docker", "ps", "--project", project, "--all", "--format", "json",
+                        "docker", "ps", "--project", project, "--all", "--no-start", "--format", "json",
                     ])
                 }
                 if method == "POST" {
@@ -138,7 +138,7 @@ extension RestRouter {
                 let containerId = rest[3]
                 if method == "GET" {
                     return try workerJSON([
-                        "docker", "inspect", "--project", project, containerId, "--format", "json",
+                        "docker", "inspect", "--project", project, containerId, "--no-start", "--format", "json",
                     ])
                 }
             }

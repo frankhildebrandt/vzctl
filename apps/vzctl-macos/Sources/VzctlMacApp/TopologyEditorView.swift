@@ -242,10 +242,16 @@ struct TopologyDeletionSheet: View {
 
     var body: some View {
         ConfirmationSheet(id: "topology.confirm-delete", title: title, message: message,
-                          action: isDetach ? l("Trennen", "Detach") : l("Löschen", "Delete")) { model.confirmDeletion(deletion) }
+                          action: action) { model.confirmDeletion(deletion) }
     }
 
-    private var isDetach: Bool { if case .interface = deletion { true } else { false } }
+    private var action: String {
+        switch deletion {
+        case .interface: l("Trennen", "Detach")
+        case .container, .composeFile: l("Entfernen", "Remove")
+        case .elements, .rule: l("Löschen", "Delete")
+        }
+    }
 
     private var title: String {
         switch deletion {
@@ -254,6 +260,8 @@ struct TopologyDeletionSheet: View {
                 : l("\(elements.count) Elemente löschen?", "Delete \(elements.count) elements?")
         case .rule: l("Regel löschen?", "Delete rule?")
         case let .interface(vm, network): l("\(vm) von \(network) trennen?", "Detach \(vm) from \(network)?")
+        case let .container(vm, name): l("Container \(name) von \(vm) entfernen?", "Remove container \(name) from \(vm)?")
+        case let .composeFile(vm, file): l("\(file) von \(vm) entfernen?", "Remove \(file) from \(vm)?")
         }
     }
 
@@ -282,6 +290,13 @@ struct TopologyDeletionSheet: View {
         case let .interface(vm, network):
             let routes = document.routes.filter { $0.via == vm && ($0.from == network || $0.to == network) }.map(\.name)
             if !routes.isEmpty { lines.append(l("Diese Routen werden auch gelöscht: ", "These routes are deleted too: ") + routes.joined(separator: ", ")) }
+        case .container:
+            lines.append(l("Apply stoppt und löscht den Container. Volumes bleiben erhalten.",
+                           "Apply stops and deletes the container. Volumes are kept."))
+        case let .composeFile(vm, file):
+            let project = TopologyDocument.ComposeFile(file: file).projectName(vm: vm)
+            lines.append(l("Apply fährt das Compose-Projekt \(project) herunter (ohne Volumes). Die Datei bleibt erhalten.",
+                           "Apply takes the Compose project \(project) down (keeping volumes). The file stays."))
         }
         lines.append(l("Wirksam erst nach dem Speichern und Plan/Apply.", "Takes effect after saving and plan/apply."))
         return lines.joined(separator: "\n")

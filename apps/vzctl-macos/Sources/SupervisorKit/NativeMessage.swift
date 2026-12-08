@@ -62,6 +62,24 @@ public extension NativeLanguage {
         case "invalidTenant": self("Der Microsoft-Tenant fehlt.", "Enter a Microsoft tenant.")
         case "changed", "conflict": self("Die Datei wurde geändert. Bitte neu laden.", "The file has changed. Reload before saving.")
         case "busy": self("Die Datei wird gerade bearbeitet.", "Another writer is updating the file.")
+        case "source_busy": self("Eine Git-Prüfung oder ein Stack-Vorgang läuft. Versuche es gleich erneut.",
+                                 "A Git check or stack operation is running. Try again shortly.")
+        case "source_dirty": self("Speichere oder verwirf zuerst die Änderungen an getrackten Dateien.",
+                                  "Save or discard the changes to tracked files first.")
+        case "source_config_changed": self("Dieser Branch würde die aktive hypernetwork.config.yaml ändern oder entfernen.",
+                                           "This branch would change or remove the active hypernetwork.config.yaml.")
+        case "source_untracked": self("Eine ungetrackte Datei blockiert die Aktion. Verschiebe sie zuerst.",
+                                      "An untracked file blocks this action. Move it first.")
+        case "source_worktree": self("Die Git-Aktion für diesen Worktree ist fehlgeschlagen.",
+                                     "The Git action for this worktree failed.")
+        case "source_no_temporary_checkout":
+            self("Checke zuerst einen lokalen Branch aus, um temporär zu wechseln.",
+                 "Check out a local branch before switching temporarily.")
+        case "source_detached_commits":
+            self("Sichere die neuen Commits zuerst auf einem lokalen Branch.",
+                 "Save the new commits on a local branch before switching.")
+        case "source_temporary_checkout": self("Kehre für Git-Updates zuerst zum Ausgangsbranch zurück.",
+                                               "Return to the original branch before updating Git sources.")
         case "fileError": self("Die Datei konnte nicht gelesen oder geschrieben werden.", "The file could not be read or written.")
         case "invalidResponse": self("Unerwartete Antwort des Supervisors.", "Unexpected supervisor response.")
         case "invalidEventStream":

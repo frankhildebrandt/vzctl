@@ -142,8 +142,52 @@ SSE. stdout bleibt das JSON-Ergebnis.
 | `POST` | `/v1/stacks/{id}/up` | Body `{force?,resume?,abort?}` → Job |
 | `POST` | `/v1/stacks/{id}/apply` | Body `{force?,resume?,abort?}` → Job |
 | `POST` | `/v1/stacks/{id}/down` | Body `{purge?}` → Job |
+| `GET` | `/v1/stacks/{id}/sources` | Git-Sources: Watcher-Snapshot + Host-Schalter (siehe unten) |
+| `POST` | `/v1/stacks/{id}/sources/fetch` | Fetch beim nächsten Watcher-Zyklus, auch pausiert/ohne `poll` → `204` |
+| `POST` | `/v1/stacks/{id}/sources/update` | Body `{confirm?,trustHooks?}` → Job `stack.sources.update` |
+| `PUT` | `/v1/stacks/{id}/sources/settings` | Body `{autoApply?,pausedUntil?,trustedHooksHash?,dismissPending?}` → Snapshot |
+| `GET` | `/v1/stacks/{id}/sources/{name}/branches` | Lokale und bereits geholte Remote-Branches in `branches[]` mit `ref` und `name` |
+| `POST` | `/v1/stacks/{id}/sources/{name}/reset` | Body `{"confirm":true}` → Worktree zurücksetzen und Snapshot liefern |
+| `POST` | `/v1/stacks/{id}/sources/{name}/switch` | Body `{"ref":"refs/heads/topic"}` oder `{"ref":null}` für die Rückkehr → Snapshot |
 
 Stack-`id` ist ein stabiler Key (Default: Directory-Basename); Registry in SQLite.
+`DELETE /v1/stacks/{id}` entfernt auch die Source-Einstellungen des Stacks.
+
+#### Git-Sources
+
+`GET …/sources` liefert `autoApply`, `pausedUntil` (ISO-8601 oder `null`;
+`4001-…` = bis auf Weiteres), `trustedHooksHash`, `pending` (`result`,
+`reason`, `since`, `breaking[]`, `hooks_hash` oder `null`), `pollSeconds`,
+`lastFetchAt`, `lastError`, `updateJobId`, `sources[]` und `hooks` wie
+`vzctl stack sources status` (siehe [CLI-Contract](cli-contract-v1.md)),
+`hooksHash` und `activeJob` (wie im Status-Bundle; Operation `sources.update`).
+Ist ein Update-Job gerade fertig geworden, übernimmt der GET sein Ergebnis
+sofort (`pending`, Event `update_finished` genau einmal) und stößt eine neue
+Inspektion an. Die Schalter liegen in SQLite (`stack_sources`), nie in der
+Stack-YAML.
+
+`PUT …/sources/settings` ändert nur gesendete Felder: `autoApply` (bool),
+`pausedUntil` (ISO-8601, `"forever"` oder `null` = fortsetzen),
+`trustedHooksHash` (64 Hex oder `null`), `dismissPending: true` verwirft ein
+ausstehendes Update ohne Apply. Unbekannte Felder oder ungültige Werte → `400`.
+
+`POST …/sources/update` startet `vzctl stack sources update` als Job mit dem
+gespeicherten `trustedHooksHash`. `confirm: true` wendet auch breaking Pläne
+an und führt die aktuellen Hooks aus. `trustHooks` (64 Hex) speichert vorher
+den Hash der Hooks, die der Nutzer gesehen hat. Läuft schon ein Job des
+Stacks → `409`.
+
+Die Worktree-Routen gelten für deklarierte `path`-Sources am Wurzelverzeichnis
+eines Git-Worktrees. Reset verwirft
+vorgemerkte und lokale Änderungen an getrackten Dateien seit `HEAD` und
+schützt die aktive `hypernetwork.config.yaml`. Branchwechsel verlangen einen
+sauberen Worktree und dieselbe aktive YAML auf dem Zielbranch. Der temporäre
+Checkout erscheint im Snapshot als `temporary_branch` und `return_branch`.
+`fetch` kann weiter prüfen. `update` wartet bis zur Rückkehr. Sobald der
+Watcher den temporären Checkout kennt, erhalten manuelle Update-Anfragen
+`409 source_temporary_checkout`. Ein gleichzeitig aktiver
+Stack-Vorgang oder Watcher-Lauf kann die Worktree-Aktion mit `409 source_busy`
+abweisen.
 
 Die Topologie-Editoren laden YAML und Layout einzeln. Jeder erfolgreiche Datei-GET liefert die unveränderten UTF-8-Bytes und einen starken `ETag` (SHA-256 dieser Bytes, 64 kleine Hex-Zeichen in Anführungszeichen). Bei fehlendem Layout liefert GET 404 mit `not_found` für die konkrete Datei. Für diesen Zustand lautet die Revision `missing`.
 
@@ -235,6 +279,25 @@ destruktive Aktionen gesperrt.
 | `POST` | `…/start\|stop\|restart` | Lifecycle |
 | `POST` | `/v1/projects/{project}/containers` | Run with required `image`, optional `name`, and string arrays `env`, `ports`, `cmd`. Each command element is a separate guest argument. |
 
+Die `GET`-Routen lesen mit `--no-start`: Die Default-Docker-VM (Projekt
+`default`) wird dafür weder gestartet noch als benutzt gezählt; ist sie
+gestoppt, kommt `exit_code` 24. Run und Lifecycle bringen sie wie die CLI hoch.
+
+`GET /v1/projects/{project}/containers` liefert das Envelope von
+`vzctl docker ps --all --no-start --format json`; jede Zeile in `summary.containers` trägt
+zusätzlich ihre Herkunft (aus den Container-Labels):
+
+| Feld | Wann | Bedeutung |
+|---|---|---|
+| `source` | immer | `stack` (`vzctl.dev/managed=true`, aus `vms.*.containers`), `compose` (`com.docker.compose.project` gesetzt) oder `manual` |
+| `composeProject` | `compose` | Compose-Projektname; für Stack-Compose-Dateien `{vm}-{Dateiname ohne Endung}` |
+| `service` | `compose` | Compose-Service |
+| `builtFrom` | `stack` mit `build` | Build-Kontext relativ zur Config (`vzctl.dev/build-context`) |
+
+Die Felder sind additiv: Clients ignorieren unbekannte `source`-Werte bzw.
+behandeln sie wie `manual`. Container, die vor diesem Feld ohne Build-Label
+gestartet wurden, bekommen `builtFrom` erst beim nächsten Recreate.
+
 ### Host / Doctor / MCP / Certs / DNS / OIDC
 
 | Method | Path | Beschreibung |
@@ -253,6 +316,9 @@ destruktive Aktionen gesperrt.
 | `POST` | `/v1/dns/resolver` | Install macOS `/etc/resolver` (`config` and/or `project`) |
 | `DELETE` | `/v1/dns/resolver` | Uninstall resolver (query/body: `config` and/or `project`) |
 | `GET`/`PUT` | `/v1/oidc/uplink` | Host OIDC uplink |
+| `GET` | `/v1/docker/default` | Envelope von `vzctl docker default status`; zusätzlich `summary.controller` = `{lastStatus, lastAttemptAt}` des periodischen Wartungslaufs (`null` vor dem ersten Lauf; s. Event `docker.default.status.changed`) |
+| `POST` | `/v1/docker/default/{ensure,maintain,stop}` | Job `docker.default.{action}` → `202 {jobId}`; nur ein Default-VM-Job gleichzeitig (sonst `409`). `maintain` nimmt optional `{"now": true, "dryRun": true}` |
+| `GET`/`PUT` | `/v1/docker/default/config` | Einstellungen der Default-Docker-VM. `GET` = Envelope von `vzctl docker default config show` (`settings` wirksam, `overrides` = in der Datei gesetzte Schlüssel), `PUT` = JSON- oder YAML-Body an `… config replace --stdin`; ungültig → Envelope mit `exit_code` 3, Datei unverändert |
 | `GET` | `/v1/oidc/status` | OIDC status |
 | `PUT` | `/v1/projects/{project}/oidc/secret` | Project OIDC secret (`{project}`: `[A-Za-z0-9][A-Za-z0-9._-]{0,62}`, kein `..`; sonst `400`) |
 | `GET` | `/v1/projects/{project}/oidc/secret/capabilities` | Read-only. Antwort `{"staging":1}` für die gemeinsame Speicherung mit der Projekt-YAML. |

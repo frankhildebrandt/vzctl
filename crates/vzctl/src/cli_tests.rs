@@ -354,6 +354,100 @@ fn seal_writes_marker_locks_image_and_is_idempotent() {
     fs::remove_dir_all(directory).unwrap();
 }
 
+fn seal_alias(
+    images_directory: &Path,
+    alias: &str,
+    backend: &RecordingSealBackend,
+) -> ImageSealResult {
+    seal_image_in_dir(
+        &ImageSealOptions {
+            input: alias.to_string(),
+            tag: Some("v1".to_string()),
+            format: OutputFormat::Json,
+            force: false,
+        },
+        backend,
+        images_directory,
+    )
+    .unwrap()
+}
+
+#[test]
+fn seal_after_a_new_pull_keeps_the_sealed_tag_and_repairs_metadata() {
+    let directory = test_directory("image-reseal-after-pull");
+    let images_directory = canonical_images_directory(&directory);
+    prepare_pulled_test_alias(&images_directory, "lab-os");
+    let sealed = seal_alias(
+        &images_directory,
+        "lab-os",
+        &RecordingSealBackend::new("raw"),
+    );
+    fs::write(
+        images_directory.join("objects/newer.raw"),
+        b"newer upstream",
+    )
+    .unwrap();
+    // An older pull rewrote the manifest without its tags.
+    prepare_pulled_test_alias(&images_directory, "lab-os");
+
+    let unused = RecordingSealBackend::new("raw");
+    let repaired = seal_alias(&images_directory, "lab-os", &unused);
+    assert!(repaired.already_sealed);
+    assert!(unused.calls().is_empty());
+    assert_eq!(
+        fs::read(&repaired.source_path).unwrap(),
+        b"upstream base blocks"
+    );
+    assert_eq!(repaired.source_path, sealed.source_path);
+    assert!(crate::image::tagged_seal_ready(&images_directory, "lab-os", "v1").unwrap());
+    unlock_and_remove(&sealed.source_path, directory);
+}
+
+#[test]
+fn seal_replaces_a_stale_marker_of_an_overwritten_tag() {
+    let directory = test_directory("image-stale-marker");
+    let images_directory = canonical_images_directory(&directory);
+    prepare_pulled_test_alias(&images_directory, "lab-os");
+    let sealed = seal_alias(
+        &images_directory,
+        "lab-os",
+        &RecordingSealBackend::new("raw"),
+    );
+    // State left by the old bug: tag entry gone, sealed file writable, marker kept.
+    prepare_pulled_test_alias(&images_directory, "lab-os");
+    let mut writable = fs::metadata(&sealed.source_path).unwrap().permissions();
+    writable.set_mode(0o600);
+    fs::set_permissions(&sealed.source_path, writable).unwrap();
+
+    let backend = RecordingSealBackend::new("raw");
+    let resealed = seal_alias(&images_directory, "lab-os", &backend);
+    assert!(!resealed.already_sealed);
+    assert!(backend.calls().contains(&"customize"));
+    assert_eq!(
+        fs::metadata(&resealed.source_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o222,
+        0
+    );
+    assert!(crate::image::tagged_seal_ready(&images_directory, "lab-os", "v1").unwrap());
+    unlock_and_remove(&resealed.source_path, directory);
+}
+
+/// Seal paths are canonical; temp dirs on macOS live behind /var → /private/var.
+fn canonical_images_directory(directory: &Path) -> PathBuf {
+    fs::create_dir_all(directory.join("images")).unwrap();
+    fs::canonicalize(directory.join("images")).unwrap()
+}
+
+fn unlock_and_remove(sealed: &Path, directory: PathBuf) {
+    let mut writable = fs::metadata(sealed).unwrap().permissions();
+    writable.set_mode(0o600);
+    fs::set_permissions(sealed, writable).unwrap();
+    fs::remove_dir_all(directory).unwrap();
+}
+
 #[test]
 fn image_seal_json_matches_golden_contract() {
     let result = ImageSealResult {
@@ -720,6 +814,42 @@ fn vm_create_persists_mounts_in_manifest() {
     );
     let user_data = &backend.seeds()[0].2;
     assert!(user_data.contains("/usr/local/lib/vzctl/virtiofs-bind"));
+    assert!(
+        !user_data.contains("install-agent"),
+        "sealed bases must not get the first-boot agent install"
+    );
+    assert_eq!(backend.payloads(), vec![Vec::<String>::new()]);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn cloud_init_seed_ships_agent_payload_as_iso_files() {
+    let directory = test_directory("cidata-agent-payload");
+    let bundle = directory.join("bundle");
+    let seed = directory.join("seed");
+    fs::create_dir_all(&bundle).unwrap();
+    fs::create_dir_all(&seed).unwrap();
+    for (name, _) in crate::guest_utils::AGENT_PAYLOAD_FILES {
+        fs::write(bundle.join(name), format!("payload {name}")).unwrap();
+    }
+    let backend = RecordingVmDiskBackend::new("apfs");
+    cloud_init::write_cloud_init_iso(
+        &backend,
+        &seed,
+        &directory.join("cidata.iso"),
+        "instance-id: test\n",
+        "version: 2\n",
+        "#cloud-config\n",
+        Some(&bundle),
+    )
+    .unwrap();
+    let mut expected = crate::guest_utils::AGENT_PAYLOAD_FILES
+        .iter()
+        .map(|(name, _)| name.to_string())
+        .collect::<Vec<_>>();
+    expected.sort();
+    assert_eq!(backend.payloads(), vec![expected]);
+    assert!(!seed.exists(), "staging directory must be removed");
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -1262,13 +1392,13 @@ fn vm_create_json_matches_golden_contract() {
     let result = VmCreateResult {
         id: "web".to_string(),
         bundle_path: PathBuf::from("/state/vms/web"),
-        source: ImageSealResult {
+        source: vm_create::BaseImage::Sealed(ImageSealResult {
             name: "ubuntu-base".to_string(),
             source_path: PathBuf::from("/images/ubuntu-base.raw"),
             image_format: "raw".to_string(),
             marker_path: PathBuf::from("/images/ubuntu-base-abc.sealed.json"),
             already_sealed: true,
-        },
+        }),
         root_disk_path: PathBuf::from("/state/vms/web/disk.raw"),
         cidata_path: PathBuf::from("/state/vms/web/cidata.iso"),
         agent_token_path: PathBuf::from("/state/vms/web/agent.token"),
@@ -1426,11 +1556,115 @@ fn prepare_sealed_test_image(directory: &Path, images_directory: &Path) -> PathB
     image
 }
 
+/// Write a pulled (unbaked, unsealed) alias into a test image store.
+fn prepare_pulled_test_alias(images_directory: &Path, alias: &str) -> PathBuf {
+    fs::create_dir_all(images_directory.join("aliases")).unwrap();
+    fs::create_dir_all(images_directory.join("objects")).unwrap();
+    let digest = format!("{:0>64}", alias.len());
+    let relative = format!("objects/{alias}-{digest}.raw");
+    let object = images_directory.join(&relative);
+    fs::write(&object, b"upstream base blocks").unwrap();
+    fs::write(
+        images_directory.join(format!("aliases/{alias}.json")),
+        json!({
+            "apiVersion": "vzctl.dev/image-alias/v1",
+            "canonical_alias": alias,
+            "image": {"path": relative, "format": "raw", "sha256": digest},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    object
+}
+
+fn upstream_create_options(from: &str) -> VmCreateOptions {
+    VmCreateOptions {
+        id: "web".to_string(),
+        from: from.to_string(),
+        disk_gib: 1,
+        cpus: DEFAULT_VM_CPUS,
+        memory_mib: DEFAULT_VM_MEMORY_MIB,
+        roles: Vec::new(),
+        requested_network: None,
+        network: None,
+        networks: Vec::new(),
+        root_password: None,
+        cloud_init: None,
+        project: None,
+        mounts: Vec::new(),
+        format: OutputFormat::Json,
+    }
+}
+
+#[test]
+fn vm_create_from_clone_safe_upstream_installs_agent_from_seed() {
+    let directory = test_directory("vm-upstream");
+    let images_directory = directory.join("images");
+    let object = prepare_pulled_test_alias(&images_directory, "ubuntu-24.04");
+    let backend = RecordingVmDiskBackend::new("apfs");
+    let result = create_vm_bundle_in_dirs(
+        &upstream_create_options("ubuntu-24.04"),
+        &backend,
+        &images_directory,
+        &directory.join("vms"),
+    )
+    .unwrap();
+    let manifest: Value =
+        serde_json::from_str(&fs::read_to_string(result.bundle_path.join("vm.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest["base"]["source"], json!("upstream"));
+    assert_eq!(manifest["base"]["alias"], json!("ubuntu-24.04"));
+    assert_eq!(manifest["base"]["marker"], Value::Null);
+    let json = vm_create_json(&result);
+    assert_eq!(json["image"]["source"], json!("upstream"));
+    assert_eq!(
+        fs::metadata(&object).unwrap().permissions().mode() & 0o222,
+        0
+    );
+    let user_data = &backend.seeds()[0].2;
+    let bootcmd = user_data.find("bootcmd").expect("bootcmd present");
+    assert!(user_data[bootcmd..].contains("install-agent"));
+    assert!(
+        !user_data.contains("encoding: b64"),
+        "agent binaries must ship as ISO files, not base64 user-data"
+    );
+    assert!(backend.payloads()[0].contains(&"vzctl-agent".to_string()));
+    let mut writable = fs::metadata(&object).unwrap().permissions();
+    writable.set_mode(0o644);
+    fs::set_permissions(&object, writable).unwrap();
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn vm_create_rejects_pulled_image_that_is_not_clone_safe() {
+    let directory = test_directory("vm-not-clone-safe");
+    let images_directory = directory.join("images");
+    prepare_pulled_test_alias(&images_directory, "arch-latest");
+    let backend = RecordingVmDiskBackend::new("apfs");
+    let failure = create_vm_bundle_in_dirs(
+        &upstream_create_options("arch-latest"),
+        &backend,
+        &images_directory,
+        &directory.join("vms"),
+    )
+    .unwrap_err();
+    assert_eq!(failure.code, EXIT_IMAGE_STATE);
+    assert!(
+        failure.message.contains("not clone-safe"),
+        "{}",
+        failure.message
+    );
+    assert!(failure.message.contains("vzctl image seal arch-latest"));
+    assert!(backend.calls().is_empty());
+    fs::remove_dir_all(directory).unwrap();
+}
+
 struct RecordingVmDiskBackend {
     filesystem: String,
     fail_clone: bool,
     calls: RefCell<Vec<&'static str>>,
     seeds: RefCell<Vec<(String, String, String)>>,
+    payloads: RefCell<Vec<Vec<String>>>,
 }
 
 impl RecordingVmDiskBackend {
@@ -1440,6 +1674,7 @@ impl RecordingVmDiskBackend {
             fail_clone: false,
             calls: RefCell::new(Vec::new()),
             seeds: RefCell::new(Vec::new()),
+            payloads: RefCell::new(Vec::new()),
         }
     }
 
@@ -1449,6 +1684,7 @@ impl RecordingVmDiskBackend {
             fail_clone: true,
             calls: RefCell::new(Vec::new()),
             seeds: RefCell::new(Vec::new()),
+            payloads: RefCell::new(Vec::new()),
         }
     }
 
@@ -1458,6 +1694,10 @@ impl RecordingVmDiskBackend {
 
     fn seeds(&self) -> Vec<(String, String, String)> {
         self.seeds.borrow().clone()
+    }
+
+    fn payloads(&self) -> Vec<Vec<String>> {
+        self.payloads.borrow().clone()
     }
 }
 
@@ -1488,7 +1728,26 @@ impl VmDiskBackend for RecordingVmDiskBackend {
             fs::read_to_string(seed_directory.join("network-config"))?,
             fs::read_to_string(seed_directory.join("user-data"))?,
         ));
+        let payload = seed_directory.join("vzctl");
+        let mut names = Vec::new();
+        if payload.is_dir() {
+            for entry in fs::read_dir(payload)? {
+                names.push(entry?.file_name().to_string_lossy().into_owned());
+            }
+        }
+        names.sort();
+        self.payloads.borrow_mut().push(names);
         fs::write(destination, b"test NoCloud ISO")
+    }
+
+    fn agent_payload_dir(&self) -> Result<PathBuf, io::Error> {
+        let directory =
+            std::env::temp_dir().join(format!("vzctl-test-agent-payload-{}", std::process::id()));
+        fs::create_dir_all(&directory)?;
+        for (name, _) in crate::guest_utils::AGENT_PAYLOAD_FILES {
+            fs::write(directory.join(name), format!("payload {name}"))?;
+        }
+        Ok(directory)
     }
 }
 

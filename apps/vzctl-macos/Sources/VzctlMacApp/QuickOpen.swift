@@ -111,6 +111,7 @@ enum QuickOpenIndex {
             ("inventory", l("Alle VMs", "All VMs"), "desktopcomputer", .inventory, nil),
             ("networks", l("Alle Netze", "All Networks"), "network", .networks, nil),
             ("images", "Images", "externaldrive", .images, project),
+            ("default-docker", "Default-Docker", WorkspaceSymbol.container, .defaultDocker, project),
             ("recent", l("Zuletzt geöffnet", "Recent projects"), "clock", .recent, nil),
             ("doctor", "Doctor", "stethoscope", .doctor, project),
             ("errors", l("Fehler dieser Sitzung", "Session errors"), "exclamationmark.triangle", .errors, project),

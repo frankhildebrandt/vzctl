@@ -1,6 +1,10 @@
 //! Explicit offline staging. Promotion, trust propagation and service reload are separate.
 use super::*;
+use rcgen::CertifiedIssuer;
 use std::os::unix::fs::DirBuilderExt;
+use x509_parser::oid_registry::{
+    OID_X509_EXT_EXTENDED_KEY_USAGE, OID_X509_EXT_NAME_CONSTRAINTS, OID_X509_EXT_SUBJECT_ALT_NAME,
+};
 
 struct Artifact {
     relative: PathBuf,
@@ -147,8 +151,16 @@ pub(super) fn stage_with_snapshot_hook(
         .map_err(|_| "source certificate/key is not UTF-8 PEM".into())
     };
     let old_root = text(Path::new("ca/root/ca.crt"))?;
+    let old_root_der = profile::certificate_der(&old_root)?;
     let root_key_pem = text(Path::new("ca/root/ca.key"))?;
-    let mut params = profile::ca_pair(&old_root, &root_key_pem, false)?;
+    let (old_root_cert, root_key) = profile::ca_pair(&old_root_der, &root_key_pem, false)?;
+    let mut params = profile::reissue_params(
+        &old_root_cert,
+        &[
+            OID_X509_EXT_SUBJECT_ALT_NAME,
+            OID_X509_EXT_EXTENDED_KEY_USAGE,
+        ],
+    )?;
     if text(Path::new("ca/root/fingerprint"))?.trim() != fingerprint_pem(&old_root)
         || sources[Path::new("ca/trust/vzctl-local.crt")] != old_root.as_bytes()
     {
@@ -158,29 +170,13 @@ pub(super) fn stage_with_snapshot_hook(
     }
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
     params.use_authority_key_identifier_extension = true;
-    params.serial_number = Some(profile::successor_serial(&old_root)?);
-    // F58: constrain the root to vzctl's own zones. Every issued leaf must stay
-    // valid under the constrained root, so check SANs before staging.
+    params.serial_number = Some(profile::successor_serial(&old_root_der));
     params.name_constraints = Some(ca_name_constraints());
-    for entry in &entries {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let cert = text(&PathBuf::from("ca/issued").join(&name).join("cert.pem"))?;
-        for san in profile::leaf_dns_sans(&cert)? {
-            if !permitted_san(&san) {
-                return Err(format!(
-                    "issued certificate {name:?} has SAN {san:?} outside the permitted zones {}; remove that issued directory before upgrading",
-                    PERMITTED_DNS_ZONES.join(" / ")
-                ));
-            }
-        }
-    }
-    let root_key = KeyPair::from_pem(&root_key_pem).map_err(|_| "invalid root key")?;
-    let new_root = params
-        .self_signed(&root_key)
-        .map_err(|_| "cannot sign root candidate")?;
+    let new_root =
+        CertifiedIssuer::self_signed(params, root_key).map_err(|_| "cannot sign root candidate")?;
     let root_pem = new_root.pem();
-    profile::ca_pair(&root_pem, &root_key_pem, true)?;
-    profile::same_root_identity(&old_root, &root_pem)?;
+    let (new_root_cert, _) = profile::ca_pair(new_root.der(), &root_key_pem, true)?;
+    profile::same_root_identity(&old_root_cert, &new_root_cert)?;
     let mut artifacts = Vec::new();
     for (relative, data, private) in [
         ("ca/root/ca.crt", root_pem.as_bytes().to_vec(), false),
@@ -201,7 +197,7 @@ pub(super) fn stage_with_snapshot_hook(
     let mut identities = vec![json!({
         "certificate": "ca/root/ca.crt",
         "key": "ca/root/ca.key",
-        "public_key_sha256": digest(&root_key.public_key_der()),
+        "public_key_sha256": digest(&new_root.key().subject_public_key_info()),
         "old_fingerprint": fingerprint_pem(&old_root),
         "new_fingerprint": fingerprint_pem(&root_pem),
     })];
@@ -222,23 +218,36 @@ pub(super) fn stage_with_snapshot_hook(
                 .strip_prefix(&state)
                 .map_err(|_| "leaf outside state")?,
         )?;
+        let old_leaf_der = profile::certificate_der(&old_leaf)?;
         let key_pem = text(
             key_path
                 .strip_prefix(&state)
                 .map_err(|_| "key outside state")?,
         )?;
-        let mut params = profile::leaf_pair(&old_leaf, &key_pem, &old_root, false)?;
+        let (old_leaf_cert, key) =
+            profile::leaf_pair(&old_leaf_der, &key_pem, &old_root_cert, false)?;
+        for san in profile::leaf_dns_sans(&old_leaf_cert)? {
+            if !permitted_san(&san) {
+                return Err(format!(
+                    "issued certificate {name:?} has SAN {san:?} outside the permitted zones {}; remove that issued directory before upgrading",
+                    PERMITTED_DNS_ZONES.join(" / ")
+                ));
+            }
+        }
+        let mut params = profile::reissue_params(
+            &old_leaf_cert,
+            &[OID_X509_EXT_SUBJECT_ALT_NAME, OID_X509_EXT_NAME_CONSTRAINTS],
+        )?;
         params.is_ca = IsCa::ExplicitNoCa;
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         params.use_authority_key_identifier_extension = true;
-        let key = KeyPair::from_pem(&key_pem).map_err(|_| "invalid issued private key")?;
         let leaf = params
-            .signed_by(&key, &new_root, &root_key)
+            .signed_by(&key, &new_root)
             .map_err(|_| "cannot sign leaf candidate")?;
         let pem = leaf.pem();
-        profile::leaf_pair(&pem, &key_pem, &root_pem, true)?;
-        profile::same_leaf_identity(&old_leaf, &pem)?;
+        let (leaf_cert, _) = profile::leaf_pair(leaf.der(), &key_pem, &new_root_cert, true)?;
+        profile::same_leaf_identity(&old_leaf_cert, &leaf_cert)?;
         let mut metadata: Value = serde_json::from_slice(
             sources
                 .get(
@@ -274,7 +283,7 @@ pub(super) fn stage_with_snapshot_hook(
         identities.push(json!({
             "certificate": cert_path.strip_prefix(&state).map_err(|e| e.to_string())?,
             "key": key_path.strip_prefix(&state).map_err(|e| e.to_string())?,
-            "public_key_sha256": digest(&key.public_key_der()),
+            "public_key_sha256": digest(&key.subject_public_key_info()),
             "old_fingerprint": fingerprint_pem(&old_leaf),
             "new_fingerprint": fingerprint_pem(&pem),
         }));
