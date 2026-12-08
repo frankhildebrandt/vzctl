@@ -1,17 +1,9 @@
 import SupervisorKit
 import SwiftUI
 
-extension StackNextStep {
-    /// The card already carries the prominent button.
-    var offersAction: Bool {
-        switch self {
-        case .start, .startMissing, .apply, .recover: true
-        default: false
-        }
-    }
-}
-
-/// Says in one sentence where the stack stands and offers the step that follows.
+/// Says in one sentence where the stack stands and offers the step that
+/// follows. The title bar carries the full stack actions, so the card's
+/// button stays a plain shortcut rather than a second prominent call.
 struct NextStepCard: View {
     let step: StackNextStep
     let allows: (StackOperation) -> Bool
@@ -117,7 +109,6 @@ struct NextStepCard: View {
 
     private func primary(_ title: String, _ action: StackOperation) -> some View {
         Button(title, systemImage: action.symbol) { run(action) }
-            .buttonStyle(.borderedProminent).tint(palette.accent)
             .disabled(!allows(action))
             .accessibilityIdentifier("stack.next." + action.rawValue)
     }

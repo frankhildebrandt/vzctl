@@ -139,6 +139,10 @@ extension RestRouter {
         guard case let .object(obj) = result else {
             throw RestRouteError(502, .internalError, "invalid guest service response")
         }
+        // A capped body is invalid JSON for the caller; never pass it on as 200.
+        if case .bool(true)? = obj["truncated"] {
+            throw RestRouteError(502, .internalError, "guest service response exceeds the agent body cap")
+        }
         let status: Int
         if case let .number(value)? = obj["status"] {
             status = Int(value)

@@ -36,6 +36,9 @@ fn reference_environment_validates_and_plan_diff_are_read_only() {
         "cloud-init/router.yaml",
         "cloud-init/web.yaml",
         "cloud-init/docker.yaml",
+        "services/hello/Dockerfile",
+        "services/compose.yaml",
+        "services/demo.env",
         "README.md",
     ] {
         assert!(example.join(path).is_file(), "missing {path}");
@@ -120,6 +123,8 @@ fn reference_environment_validates_and_plan_diff_are_read_only() {
             "oidc",
             "resilience",
             "observability",
+            "docker_container",
+            "compose_project",
         ] {
             assert!(
                 actions.iter().any(|action| action["kind"] == kind),

@@ -42,8 +42,6 @@ struct TopologyEditorView: View {
 
     private func editor(_ document: TopologyDocument) -> some View {
         VStack(spacing: 0) {
-            TopologyBar(model: model)
-            Divider()
             TopologyMessages(model: model, showPlan: showPlan)
             GeometryReader { geometry in
                 if geometry.size.width >= 700 {
@@ -65,13 +63,18 @@ struct TopologyEditorView: View {
                 }
             }
         }
+        .toolbar { TopologyToolbar(model: model, l: l) }
     }
 
     private func inspector(_ document: TopologyDocument) -> some View {
         TopologyInspector(model: model, document: document, openVM: openVM)
     }
 
-    @ViewBuilder private func content(_ document: TopologyDocument) -> some View {
+    private func content(_ document: TopologyDocument) -> some View {
+        view(document).overlay(alignment: .bottomLeading) { TopologyCanvasControls(model: model) }
+    }
+
+    @ViewBuilder private func view(_ document: TopologyDocument) -> some View {
         switch model.view {
         case .list:
             keyboard(TopologyListView(model: model, document: document, states: states, openVM: openVM))
@@ -105,144 +108,6 @@ struct TopologyEditorView: View {
                 return .handled
             }
             .onAppear { contentFocused = true }
-    }
-}
-
-// MARK: - Bar
-
-private struct TopologyBar: View {
-    @Bindable var model: TopologyEditorModel
-    @Environment(\.workspacePalette) private var palette
-    @Environment(\.language) private var l
-
-    private enum Density { case full, medium, compact }
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            row(.full)
-            row(.medium)
-            row(.compact)
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 46)
-        .background(palette.surface)
-    }
-
-    private func row(_ density: Density) -> some View {
-        HStack(spacing: density == .compact ? 6 : 10) {
-            picker(icons: density == .compact)
-            Divider().frame(height: 18)
-            button(l("Netz", "Network"), "network.badge.shield.half.filled", "plus.rectangle.on.rectangle", id: "topology.add.net",
-                   help: l("Netz anlegen", "Create network"), titled: density == .full) { model.createNetwork() }
-            button("VM", "desktopcomputer", "plus.square", id: "topology.add.vm",
-                   help: l("VM anlegen", "Create VM"), titled: density == .full) { model.createVM() }
-                .disabled(model.document?.networks.isEmpty != false)
-            Divider().frame(height: 18)
-            icon(l("Widerrufen", "Undo"), "arrow.uturn.backward", id: "topology.undo") { model.undo() }
-                .keyboardShortcut("z", modifiers: .command)
-                .disabled(!model.canUndo || model.isTyping)
-            icon(l("Wiederholen", "Redo"), "arrow.uturn.forward", id: "topology.redo") { model.redo() }
-                .keyboardShortcut("z", modifiers: [.command, .shift])
-                .disabled(!model.canRedo || model.isTyping)
-            Spacer(minLength: 4)
-            problems(titled: density == .full)
-            if model.view == .map { zoom(density) }
-            icon(l("Eigenschaften ein- oder ausblenden", "Show or hide inspector"), "sidebar.trailing", id: "topology.inspector-toggle") {
-                model.inspectorVisible.toggle()
-            }
-            save(titled: density != .compact)
-        }
-    }
-
-    private func picker(icons: Bool) -> some View {
-        Picker(l("Ansicht", "View"), selection: $model.view) {
-            ForEach(TopologyView.allCases) { view in
-                if icons { Image(systemName: view.symbol).accessibilityLabel(view.label(l)).help(view.label(l)).tag(view) }
-                else { Text(view.label(l)).tag(view) }
-            }
-        }
-        .pickerStyle(.segmented).labelsHidden().fixedSize()
-        .accessibilityLabel(l("Ansicht", "View"))
-        .accessibilityIdentifier("topology.view")
-    }
-
-    private func button(_ title: String, _ symbol: String, _ compactSymbol: String, id: String, help: String, titled: Bool,
-                        action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            if titled { Label(title, systemImage: "plus").labelStyle(.titleAndIcon) }
-            else { HStack(spacing: 2) { Image(systemName: "plus"); Text(title).fixedSize() }.font(.callout) }
-        }
-        .help(help)
-        .accessibilityLabel(help)
-        .disabled(!model.canEdit)
-        .accessibilityIdentifier(id)
-    }
-
-    private func icon(_ title: String, _ symbol: String, id: String, action: @escaping () -> Void) -> some View {
-        Button(title, systemImage: symbol, action: action)
-            .labelStyle(.iconOnly).buttonStyle(.borderless)
-            .help(title)
-            .accessibilityIdentifier(id)
-    }
-
-    @ViewBuilder private func problems(titled: Bool) -> some View {
-        let errors = model.issues.filter { $0.severity == .error }.count
-        let warnings = model.issues.filter { $0.severity == .warning }.count
-        if errors + warnings > 0 {
-            Menu {
-                ForEach(model.issues) { issue in
-                    Button(issue.message.text(l)) { if let element = issue.element { model.reveal(element) } }
-                }
-            } label: {
-                Label("\(errors + warnings)", systemImage: errors > 0 ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(errors > 0 ? palette.danger : palette.warning)
-            }
-            .menuStyle(.button).buttonStyle(.borderless).fixedSize()
-            .help(l("Probleme", "Problems"))
-            .accessibilityLabel(l("\(errors + warnings) Probleme", "\(errors + warnings) problems"))
-            .accessibilityIdentifier("topology.problems")
-        } else if titled {
-            Label(l("Geprüft", "Checked"), systemImage: "checkmark.circle").font(.callout).foregroundStyle(palette.positive).fixedSize()
-        }
-    }
-
-    @ViewBuilder private func zoom(_ density: Density) -> some View {
-        if density == .full {
-            HStack(spacing: 4) {
-                icon(l("Verkleinern", "Zoom out"), "minus.magnifyingglass", id: "topology.zoom.out") { model.zoomOut() }
-                Button("\(Int((model.effectiveZoom * 100).rounded())) %") { model.actualSize() }
-                    .buttonStyle(.borderless).monospacedDigit().frame(minWidth: 44)
-                    .help(l("Originalgröße", "Actual size"))
-                    .accessibilityIdentifier("topology.zoom.actual")
-                icon(l("Vergrößern", "Zoom in"), "plus.magnifyingglass", id: "topology.zoom.in") { model.zoomIn() }
-                icon(l("Einpassen", "Fit"), "arrow.up.left.and.down.right.and.arrow.up.right.and.down.left", id: "topology.zoom.fit") { model.zoomToFit() }
-            }
-        } else {
-            Menu {
-                Button(l("Einpassen", "Fit")) { model.zoomToFit() }
-                Button(l("Originalgröße", "Actual size")) { model.actualSize() }
-                Button(l("Vergrößern", "Zoom in")) { model.zoomIn() }
-                Button(l("Verkleinern", "Zoom out")) { model.zoomOut() }
-            } label: { Image(systemName: "magnifyingglass") }
-            .menuStyle(.button).buttonStyle(.borderless).fixedSize()
-            .help("Zoom").accessibilityLabel("Zoom")
-            .accessibilityIdentifier("topology.zoom")
-        }
-    }
-
-    private func save(titled: Bool) -> some View {
-        Button { model.requestSave() } label: {
-            if model.saving { ProgressView().controlSize(.small) }
-            else if titled { Text(l("Speichern", "Save")) }
-            else { Image(systemName: "square.and.arrow.down") }
-        }
-        .buttonStyle(.borderedProminent)
-        .keyboardShortcut("s", modifiers: .command)
-        .disabled(!model.hasChanges || !model.canEdit)
-        .fixedSize()
-        .help(l("Änderungen ansehen und speichern", "Review and save changes"))
-        .accessibilityLabel(l("Speichern", "Save"))
-        .accessibilityIdentifier("topology.save")
     }
 }
 
@@ -294,7 +159,7 @@ struct TopologySaveReview: View {
 
     var body: some View {
         let changes = model.changes
-        let errors = model.issues.filter { $0.severity == .error }.count
+        let blocking = model.issues.filter { $0.severity == .error }
         VStack(alignment: .leading, spacing: 12) {
             Text(l("Änderungen speichern", "Save changes")).font(.title3.weight(.semibold))
             ScrollView {
@@ -314,10 +179,24 @@ struct TopologySaveReview: View {
             .frame(minHeight: 60, maxHeight: 260)
             .background(palette.surface, in: RoundedRectangle(cornerRadius: 8))
             .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(palette.line) }
-            if errors > 0 {
-                Label(errors == 1 ? l("1 Fehler ist noch offen.", "1 error is unresolved.")
-                      : l("\(errors) Fehler sind noch offen.", "\(errors) errors are unresolved."), systemImage: "exclamationmark.octagon.fill")
-                    .foregroundStyle(palette.danger)
+            if !blocking.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(blocking.count == 1 ? l("1 Fehler ist noch offen.", "1 error is unresolved.")
+                          : l("\(blocking.count) Fehler sind noch offen.", "\(blocking.count) errors are unresolved."),
+                          systemImage: "exclamationmark.octagon.fill")
+                        .foregroundStyle(palette.danger)
+                    ForEach(blocking.prefix(4)) { issue in
+                        Text("• " + issue.message.text(l)).font(.callout).foregroundStyle(palette.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if blocking.count > 4 {
+                        Text(l("… und \(blocking.count - 4) weitere", "… and \(blocking.count - 4) more")).font(.callout).foregroundStyle(palette.muted)
+                    }
+                    Text(l("vzctl validate lehnt die Datei mit diesen Fehlern ab.", "vzctl validate rejects the file with these errors."))
+                        .font(.callout).foregroundStyle(palette.muted)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("topology.save.errors")
             }
             Text(l("Laufende VMs ändern sich erst mit Plan/Apply.", "Running VMs change only with plan/apply."))
                 .font(.callout).foregroundStyle(palette.muted)
@@ -326,9 +205,22 @@ struct TopologySaveReview: View {
                 Button(l("Abbrechen", "Cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("topology.save.cancel")
-                Button(l("Speichern", "Save")) { dismiss(); model.startSave() }
+                if blocking.isEmpty {
+                    Button(l("Speichern", "Save")) { dismiss(); model.startSave() }
+                        .keyboardShortcut(.defaultAction)
+                        .accessibilityIdentifier("topology.save.confirm")
+                } else {
+                    // Saving an invalid file stays possible, but never by Return.
+                    Button(l("Trotzdem speichern", "Save Anyway")) { dismiss(); model.startSave() }
+                        .destructiveAction()
+                        .accessibilityIdentifier("topology.save.confirm")
+                    Button(l("Fehler ansehen", "Show Errors")) {
+                        dismiss()
+                        if let element = blocking.first(where: { $0.element != nil })?.element { model.reveal(element) }
+                    }
                     .keyboardShortcut(.defaultAction)
-                    .accessibilityIdentifier("topology.save.confirm")
+                    .accessibilityIdentifier("topology.save.review")
+                }
             }
         }
         .padding(20)
@@ -350,10 +242,16 @@ struct TopologyDeletionSheet: View {
 
     var body: some View {
         ConfirmationSheet(id: "topology.confirm-delete", title: title, message: message,
-                          action: isDetach ? l("Trennen", "Detach") : l("Löschen", "Delete")) { model.confirmDeletion(deletion) }
+                          action: action) { model.confirmDeletion(deletion) }
     }
 
-    private var isDetach: Bool { if case .interface = deletion { true } else { false } }
+    private var action: String {
+        switch deletion {
+        case .interface: l("Trennen", "Detach")
+        case .container, .composeFile: l("Entfernen", "Remove")
+        case .elements, .rule: l("Löschen", "Delete")
+        }
+    }
 
     private var title: String {
         switch deletion {
@@ -362,6 +260,8 @@ struct TopologyDeletionSheet: View {
                 : l("\(elements.count) Elemente löschen?", "Delete \(elements.count) elements?")
         case .rule: l("Regel löschen?", "Delete rule?")
         case let .interface(vm, network): l("\(vm) von \(network) trennen?", "Detach \(vm) from \(network)?")
+        case let .container(vm, name): l("Container \(name) von \(vm) entfernen?", "Remove container \(name) from \(vm)?")
+        case let .composeFile(vm, file): l("\(file) von \(vm) entfernen?", "Remove \(file) from \(vm)?")
         }
     }
 
@@ -390,6 +290,13 @@ struct TopologyDeletionSheet: View {
         case let .interface(vm, network):
             let routes = document.routes.filter { $0.via == vm && ($0.from == network || $0.to == network) }.map(\.name)
             if !routes.isEmpty { lines.append(l("Diese Routen werden auch gelöscht: ", "These routes are deleted too: ") + routes.joined(separator: ", ")) }
+        case .container:
+            lines.append(l("Apply stoppt und löscht den Container. Volumes bleiben erhalten.",
+                           "Apply stops and deletes the container. Volumes are kept."))
+        case let .composeFile(vm, file):
+            let project = TopologyDocument.ComposeFile(file: file).projectName(vm: vm)
+            lines.append(l("Apply fährt das Compose-Projekt \(project) herunter (ohne Volumes). Die Datei bleibt erhalten.",
+                           "Apply takes the Compose project \(project) down (keeping volumes). The file stays."))
         }
         lines.append(l("Wirksam erst nach dem Speichern und Plan/Apply.", "Takes effect after saving and plan/apply."))
         return lines.joined(separator: "\n")

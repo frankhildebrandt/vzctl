@@ -495,7 +495,12 @@ pub(super) fn apply_routes(environment: &Environment, socket_path: &Path) -> Res
         match rpc_call(
             socket_path,
             "route.apply",
-            json!({"project": environment.spec.project, "router": null, "policies": environment.spec.policies}),
+            json!({
+                "project": environment.spec.project,
+                "router": null,
+                "policies": environment.spec.policies,
+                "routes": environment.spec.routes,
+            }),
         ) {
             Ok(_) => return Ok(()),
             Err(error) => {

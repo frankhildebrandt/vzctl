@@ -1,0 +1,60 @@
+apiVersion: hypernetwork/v1
+kind: Environment
+metadata:
+  name: docker-build
+spec:
+  project: docker-build
+  domain: docker-build.vz.test
+  dns:
+    enabled: true
+    hostResolver: true
+    hostListen: "127.0.0.1:15353"
+    forward: { enabled: true, upstream: system }
+  images:
+    ubuntu-base:
+      from: ubuntu-latest
+      role: base
+      tag: v1
+  networks:
+    lan:
+      cidr: 10.90.0.0/24
+      mode: shared
+      natEgress: false
+    containers:
+      cidr: 10.95.0.0/24
+      mode: shared
+      natEgress: false
+      backend: docker
+  routes: []
+  policies: []
+  vms:
+    docker:
+      from: ubuntu-base
+      clone: linked
+      disk: 40G
+      networks:
+        - { name: lan, ip: 10.90.0.10 }
+        - { name: containers, ip: 10.95.0.2 }
+      roles: [docker, router]
+      composeFiles:
+        - compose.yaml
+        - file: build/compose.dev.yaml
+          profiles: [dev]
+          envFiles: [build/dev.env]
+          build: always
+      containers:
+        redis:
+          image: redis:7-alpine
+          ports: ["6379:6379"]
+          env:
+            REDIS_PASSWORD: dev
+          volumes:
+            - "./data/redis:/data"
+          restart: unless-stopped
+          command: ["redis-server", "--appendonly", "yes"]
+        api:
+          build:
+            context: build/api
+            target: runtime
+            args: { GREETING: hello }
+          ports: ["8080:8080"]

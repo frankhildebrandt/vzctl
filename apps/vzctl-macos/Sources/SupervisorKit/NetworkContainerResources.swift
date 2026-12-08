@@ -9,9 +9,14 @@ public struct NetworkResource: Identifiable, Sendable {
     public let attachments: Int?
     public let attachmentVMs: [String]
     public let isDefault: Bool
+    /// The registered stack whose hypernetwork.config.yaml declares this
+    /// network. Such networks change in the topology, not on the host page.
+    public let declaredIn: SupervisorProject?
     fileprivate let deleteID: String?
     public var id: String { [project, name].compactMap { $0 }.joined(separator: "/") }
-    public var canDelete: Bool { deleteID != nil && attachments == 0 }
+    public var canDelete: Bool { deleteID != nil && attachments == 0 && !isDefault && declaredIn == nil }
+    /// The supervisor cannot tell this row apart from another with the same name.
+    public var isAmbiguous: Bool { deleteID == nil || attachments == nil }
 }
 
 public struct NetworkResources: Sendable {
@@ -28,8 +33,23 @@ public struct ProjectContainer: Decodable, Identifiable, Sendable {
     public let state: String?
     public let ports: String?
     public let ip: String?
+    /// Origin from the container's labels; nil from CLIs older than this field.
+    public let source: ContainerSource?
+    public let composeProject: String?
+    public let service: String?
+    /// Config-relative build context of a stack container built from a Dockerfile.
+    public let builtFrom: String?
     public var running: Bool {
         [state, status].compactMap { $0?.lowercased() }.contains { $0 == "running" || $0.hasPrefix("up") }
+    }
+}
+
+/// Where a container comes from. Values a newer CLI adds read as `.manual`.
+public enum ContainerSource: String, Decodable, Sendable {
+    case stack, compose, manual
+
+    public init(from decoder: any Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .manual
     }
 }
 
@@ -147,7 +167,9 @@ extension SupervisorClient {
         if let project { scope = try await runtimeProject(for: project) } else { scope = nil }
         async let snapshot = get("/v1/nets", as: NetSnapshot.self)
         async let defaultNet = get("/v1/nets/default", as: Net?.self)
+        async let declarations = declaredNetworks(project)
         let (all, standard) = try await (snapshot, defaultNet)
+        let declared = await declarations
         // Resolve against the complete host inventory. Filtering first would
         // make an ambiguous legacy short name appear unique inside a project.
         let byName = Dictionary(grouping: all.networks.indices, by: { all.networks[$0].name })
@@ -178,15 +200,37 @@ extension SupervisorClient {
                 if let a = value.id, let b = net.id { return a == b && deleteID != nil }
                 return value.project == nil && net.project == nil && net.name == (value.id ?? value.name) && deleteID != nil
             } ?? false
+            let owner = net.project.flatMap { declared[$0] }.flatMap { $0.networks.contains(net.name) ? $0.registry : nil }
             return NetworkResource(name: net.name, project: net.project, cidr: net.cidr, backend: net.backend,
                                    state: net.runtime_state, attachments: ambiguous.contains(index) ? nil : counts[index, default: 0],
                                    attachmentVMs: attachedVMs[index, default: []].sorted(),
-                                   isDefault: isDefault, deleteID: deleteID)
+                                   isDefault: isDefault, declaredIn: owner, deleteID: deleteID)
         }
         let visibleDefault = standard.flatMap { net in
             net.project == nil || scope == nil || net.project == scope ? net : nil
         }
         return NetworkResources(networks: rows, defaultName: visibleDefault?.name, defaultCIDR: visibleDefault?.cidr)
+    }
+
+    /// Declared network names per runtime project (spec.project). A stack
+    /// whose configuration cannot be read is left out; its networks stay
+    /// orphan candidates, as before.
+    private func declaredNetworks(_ selected: SupervisorProject?) async -> [String: (registry: SupervisorProject, networks: Set<String>)] {
+        let stacks: [SupervisorProject]
+        if let selected { stacks = [selected] } else { stacks = (try? await listProjects()) ?? [] }
+        return await withTaskGroup(of: (String, SupervisorProject, Set<String>)?.self) { group in
+            for stack in stacks {
+                group.addTask {
+                    guard let config = try? await self.vmConfiguration(stack).config else { return nil }
+                    return (config.project, stack, Set(config.networks))
+                }
+            }
+            var result: [String: (registry: SupervisorProject, networks: Set<String>)] = [:]
+            for await entry in group {
+                if let (project, registry, networks) = entry { result[project] = (registry, networks) }
+            }
+            return result
+        }
     }
 
     public func deleteNetwork(_ row: NetworkResource) async throws {
@@ -196,6 +240,12 @@ extension SupervisorClient {
     }
 
     public func containerResources(project: SupervisorProject) async throws -> ContainerResources {
+        try await containerResources(scope: runtimeProject(for: project))
+    }
+
+    /// Containers of the one Docker VM of runtime project `scope`; a Docker
+    /// VM that is not running is reported, never started.
+    func containerResources(scope: String) async throws -> ContainerResources {
         struct VM: Decodable {
             let id: String?
             let vm_id: String?
@@ -203,7 +253,6 @@ extension SupervisorClient {
             let state: String?
         }
         struct Inventory: Decodable { let vms: [VM] }
-        let scope = try await runtimeProject(for: project)
         guard case let .json(data) = try await request(path: "/v1/vms") else { throw SupervisorProtocolError.unexpectedResponse }
         let decoder = JSONDecoder()
         let rows: [VM]

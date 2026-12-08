@@ -1,21 +1,66 @@
 @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap');
 
+/* Brand tokens for the Klon-V mark (branding/README.md). */
 :root {
+  color-scheme: light;
   --vz-bg: #f3efe6;
   --vz-bg-glow: #dff5ef;
   --vz-ink: #1c1915;
   --vz-muted: #5b564c;
   --vz-accent: #0f6a5a;
   --vz-accent-hover: #0c5649;
+  --vz-accent-high: #08453b;
+  --vz-accent-low: #cfe9e2;
+  --vz-on-accent: #ffffff;
   --vz-panel: #fffaf0;
   --vz-sidebar: #1c2b27;
   --vz-sidebar-text: #d7e8e2;
   --vz-sidebar-muted: #8aa69c;
+  --vz-sidebar-accent: #7dcfbc;
+  --vz-sidebar-current: rgba(15, 106, 90, 0.55);
+  --vz-code-dark: #0c1210;
   --vz-line: #ddd2c0;
   --vz-danger: #9b2c2c;
+  --vz-shadow: rgba(28, 25, 21, 0.45);
+  --vz-gray-1: #2c2924;
+  --vz-gray-2: #3f3a33;
+  --vz-gray-3: #5b564c;
+  --vz-gray-4: #8a8274;
+  --vz-gray-5: #cfc5b3;
+  --vz-gray-6: #ebe4d6;
+  --vz-gray-7: #f7f3ea;
   --vz-radius: 8px;
   --vz-font: 'IBM Plex Sans', 'Segoe UI', sans-serif;
   --vz-font-mono: 'IBM Plex Mono', ui-monospace, monospace;
   --vz-header-h: 3.5rem;
   --vz-max: 72rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --vz-bg: #141a18;
+    --vz-bg-glow: #17322b;
+    --vz-ink: #ecf2ef;
+    --vz-muted: #a9b8b2;
+    --vz-accent: #3db89a;
+    --vz-accent-hover: #5fcfb2;
+    --vz-accent-high: #a3e4d3;
+    --vz-accent-low: #173d34;
+    --vz-on-accent: #0d1412;
+    --vz-panel: #1d2422;
+    --vz-sidebar: #0f1513;
+    --vz-sidebar-current: rgba(61, 184, 154, 0.2);
+    --vz-code-dark: #0b100e;
+    --vz-line: #33403c;
+    --vz-danger: #f0a0a0;
+    --vz-shadow: rgba(0, 0, 0, 0.6);
+    --vz-gray-1: #e4ece8;
+    --vz-gray-2: #c8d3ce;
+    --vz-gray-3: #a9b8b2;
+    --vz-gray-4: #7d8c86;
+    --vz-gray-5: #3f4b47;
+    --vz-gray-6: #2a3330;
+    --vz-gray-7: #1d2422;
+  }
 }

@@ -14,6 +14,12 @@ struct VzctlMacApp: App {
     @StateObject private var updates = AppUpdates()
     @AppStorage(ShellPreference.menuBar) private var menuBar = true
 
+    /// The status item reports its visibility on every update. Storing an unchanged
+    /// value would invalidate the app again and spin the main thread.
+    private var menuBarInserted: Binding<Bool> {
+        Binding(get: { menuBar }, set: { if $0 != menuBar { menuBar = $0 } })
+    }
+
     private var monitor: HostMonitor? { (try? connection.get())?.monitor }
 
     var body: some Scene {
@@ -63,7 +69,7 @@ struct VzctlMacApp: App {
         .commandsRemoved()
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
-        MenuBarExtra(isInserted: $menuBar) {
+        MenuBarExtra(isInserted: menuBarInserted) {
             MenuBarContent(monitor: monitor, router: router)
                 .environment(\.language, preferences.language)
         } label: {
@@ -97,8 +103,8 @@ struct VzctlMacApp: App {
 }
 
 enum WorkspacePage: Hashable {
-    case dashboard, inventory, project(String), projectVMs(String), networks, containers, images
-    case recent, settings, doctor, errors, debug, uplink, topology
+    case dashboard, inventory, project(String), projectVMs(String), networks, containers, images, defaultDocker
+    case recent, settings, doctor, errors, debug, uplink, topology, sources
 
     var showsVMs: Bool {
         switch self {
@@ -132,7 +138,7 @@ private struct ProjectWindow: View {
     @State private var showingStatus = false
     @State private var refreshID = 0
     @State private var power: VMPower
-    @State private var section: VMSection = .live
+    @State private var section: VMSection = .logs
     @State private var planRequest: PlanRequest?
     @State private var stackRequest: StackRequest?
     @State private var quickOpen = false
@@ -250,7 +256,7 @@ private struct ProjectWindow: View {
 
     private func sheets(_ content: some View, model: ProjectWindowModel) -> some View {
         content
-            .onChange(of: model.selectedVMID) { section = .live }
+            .onChange(of: model.selectedVMID) { section = .logs }
             .sheet(isPresented: $quickOpen, onDismiss: runQuickChoice) {
                 QuickOpenView(entries: quickEntries(model)) { quickChoice = $0 }
             }
@@ -268,6 +274,7 @@ private struct ProjectWindow: View {
         case .dashboard: "Dashboard"
         case .recent: l("Zuletzt geöffnet", "Recent projects")
         case .images: "Images"
+        case .defaultDocker: "Default-Docker"
         case .containers: l("Container", "Containers")
         case .networks: l("Netze", "Networks")
         case .doctor: "Doctor"
@@ -276,8 +283,15 @@ private struct ProjectWindow: View {
         case .debug: l("Projekt-Debug", "Project debug")
         case .topology: l("Topologie", "Topology")
         case .uplink: "OIDC"
-        default: model.selectedProject?.name ?? l("Alle VMs", "All VMs")
+        case .sources: "Git-Sources"
+        case .project: l("Betrieb", "Operations")
+        default: shownVM(model) ?? (page == .inventory ? l("Alle VMs", "All VMs") : l("Virtuelle Maschinen", "Virtual machines"))
         }
+    }
+
+    /// The VM whose detail fills the page, if any.
+    private func shownVM(_ model: ProjectWindowModel) -> String? {
+        page.showsVMs && page != .debug && page != .topology ? model.selectedVMID : nil
     }
 
     @ViewBuilder private func pageContent(_ model: ProjectWindowModel) -> some View {
@@ -303,10 +317,14 @@ private struct ProjectWindow: View {
         case .inventory, .projectVMs:
             WorkspaceDetail(model: model, terminals: terminals, client: client, power: power, section: $section)
         case .networks: NetworkResourcesView(project: model.selectedProject, client: client,
-                                              navigate: { navigate($0, model: model, project: model.selectedProject) }).id(refreshID)
+                                              navigate: { navigate($0, model: model, project: model.selectedProject) },
+                                              openTopology: { navigate(.topology, model: model, project: $0) }).id(refreshID)
         case .containers: ContainerResourcesView(project: model.selectedProject, client: client, terminals: terminals,
                                                   navigate: { navigate($0, model: model, project: model.selectedProject) }).id(refreshID)
         case .images: ImageResourceView(model: host.images)
+        case .defaultDocker:
+            DefaultDockerPage(client: client, terminals: terminals,
+                              navigate: { navigate($0, model: model, project: model.selectedProject) }).id(refreshID)
         case .topology:
             if let editor {
                 TopologyEditorView(model: editor, states: Dictionary(model.vms.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
@@ -324,7 +342,7 @@ private struct ProjectWindow: View {
             }
         case .recent:
             RecentProjectsView { item in open(URL(fileURLWithPath: item.path, isDirectory: true), model: model) }
-        case .settings: HostSettingsView()
+        case .settings: HostSettingsView(client: client)
         case .errors: ErrorHistoryView()
         case .doctor: DoctorView(client: client, project: model.selectedProject)
         case .debug:
@@ -334,17 +352,24 @@ private struct ProjectWindow: View {
             }
         case .uplink:
             if let project = model.selectedProject {
-                Form { UplinkEditor(scope: .stack(URL(fileURLWithPath: project.path)), client: client) }
-                    .formStyle(.grouped).id(project.id)
+                UplinkPage(project: project, client: client).id(project.id)
+            }
+        case .sources:
+            if let project = model.selectedProject {
+                SourcesPage(project: project, client: client,
+                            openOperations: { navigate(.project(project.id), model: model, project: project) }).id(project.id)
             }
         }
     }
 
     private func visibleTerminal(_ model: ProjectWindowModel) -> UUID? {
-        if section == .live, (page == .inventory || page == model.selectedProject.map({ .projectVMs($0.id) })), let vm = model.selectedVMID {
+        if page == .inventory || page == model.selectedProject.map({ .projectVMs($0.id) }), let vm = model.selectedVMID {
             return terminals.selected(.vm(vm))
         }
         if page == .containers, let containerTerminal, containerTerminal.projectID == model.selectedProject?.id {
+            return containerTerminal.tabID
+        }
+        if page == .defaultDocker, let containerTerminal, containerTerminal.projectID == DefaultDocker.project {
             return containerTerminal.tabID
         }
         return nil
@@ -492,7 +517,7 @@ private struct ProjectWindow: View {
         actions.canOpenShell = vm.map { $0.isRunning && terminals.canOpenShell(on: $0.id) } ?? false
         actions.canGoBack = model.selectedVMID != nil || !backStack.isEmpty
         actions.canGoForward = !forwardStack.isEmpty
-        actions.hasTerminal = section == .live && !tabs.isEmpty
+        actions.hasTerminal = !tabs.isEmpty
         actions.readPlan = { details in
             if let project {
                 navigate(.project(project.id), model: model, project: project, plan: PlanRequest(details: details))
@@ -502,9 +527,9 @@ private struct ProjectWindow: View {
         actions.forward = { goForward(model) }
         actions.refresh = { refresh(model) }
         guard let vm, let scope else { return actions }
-        actions.openShell = { section = .live; terminals.openShell(on: vm.id) }
-        actions.openConsole = { section = .live; terminals.openConsole(on: vm.id) }
-        actions.showLogs = { section = .live; terminals.showLogs(vm.id) }
+        actions.openShell = { terminals.openShell(on: vm.id) }
+        actions.openConsole = { terminals.openConsole(on: vm.id) }
+        actions.showLogs = { section = .logs; terminals.hideTerminal(on: vm.id) }
         actions.closeTerminal = {
             if let tab = tabs.first(where: { $0.id == terminals.selected(scope) }) { terminals.remove(tab) }
         }
@@ -532,6 +557,7 @@ private struct ProjectWindow: View {
             Button(l("Zurück", "Back"), systemImage: "chevron.backward") { goBack(model) }
                 .disabled(model.selectedVMID == nil && backStack.isEmpty)
                 .help(l("Zurück (⌘[)", "Back (⌘[)"))
+                .accessibilityIdentifier("workspace.back")
             Button(l("Vorwärts", "Forward"), systemImage: "chevron.forward") { goForward(model) }
                 .disabled(forwardStack.isEmpty)
                 .help(l("Vorwärts (⌘])", "Forward (⌘])"))
@@ -555,13 +581,12 @@ private struct ProjectWindow: View {
         }
     }
 
+    /// Context of the title: the project, or the VM list a VM detail belongs to.
     private func subtitle(_ model: ProjectWindowModel) -> String {
-        if page.showsVMs, page != .debug, page != .topology, let vm = model.selectedVMID { return vm }
+        if page == .inventory { return shownVM(model) == nil ? "" : l("Alle VMs", "All VMs") }
         guard let project = model.selectedProject else { return "" }
         switch page {
-        case .project: return l("Betrieb", "Operations")
-        case .projectVMs: return l("Virtuelle Maschinen", "Virtual machines")
-        case .dashboard, .inventory, .recent: return ""
+        case .dashboard, .recent, .settings, .images, .defaultDocker, .errors: return ""
         default: return project.name
         }
     }

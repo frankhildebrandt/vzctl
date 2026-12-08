@@ -1,3 +1,4 @@
+import AppKit
 import SupervisorKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -66,6 +67,8 @@ struct ProfileImportButton: View {
     }
 }
 
+/// Recently opened project folders, including ones the supervisor does not
+/// know right now. A row opens the project or asks for a moved folder.
 struct RecentProjectsView: View {
     @Environment(RecentProjects.self) private var recent
     @Environment(\.language) private var l
@@ -74,25 +77,30 @@ struct RecentProjectsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             PageHeader(title: l("Zuletzt geöffnet", "Recent projects"), symbol: "clock",
-                       detail: l("Auch Projekte, die der Supervisor gerade nicht kennt.", "Including projects the supervisor does not currently know.")) {
-                ProfileImportButton()
-            }
+                       detail: l("Auch Projekte, die der Supervisor gerade nicht kennt.", "Including projects the supervisor does not currently know."))
             if recent.projects.isEmpty {
                 ContentUnavailableView(l("Keine zuletzt geöffneten Projekte", "No recent projects"), systemImage: "folder",
                                        description: Text(l("Öffne einen Ordner mit hypernetwork.config.yaml (⌘O).", "Open a folder with hypernetwork.config.yaml (⌘O).")))
                     .frame(maxHeight: .infinity)
             } else {
-                List(recent.projects) { project in RecentProjectRow(project: project, open: open) }
-                    .scrollContentBackground(.hidden)
+                ScrollView {
+                    WorkspaceListPanel {
+                        ForEach(recent.projects) { project in RecentProjectRow(project: project, open: open) }
+                    }
+                    .padding(.horizontal, 20).padding(.bottom, 20)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 
+/// One recent project. Its folder is checked whenever the app becomes active;
+/// a missing folder turns the row click into "Locate folder".
 private struct RecentProjectRow: View {
     @Environment(RecentProjects.self) private var recent
     @Environment(\.language) private var l
+    @Environment(\.workspacePalette) private var palette
     @Environment(\.scenePhase) private var phase
     let project: RecentProject
     let open: (RecentProject) -> Void
@@ -101,30 +109,15 @@ private struct RecentProjectRow: View {
     @State private var invalidFolder = false
 
     private var folder: URL { URL(fileURLWithPath: project.path, isDirectory: true) }
+    private var missing: Bool { available == false }
 
     var body: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: project.name).bold()
-                Text(verbatim: project.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                if available == false {
-                    Label(l("Projektordner fehlt oder ist ungültig", "Project folder missing or invalid"),
-                          systemImage: "folder.badge.questionmark")
-                }
-            }
-            Spacer()
-            if available == false {
-                Button(l("Ordner zuordnen …", "Locate folder…")) { choosing = true }
-                    .accessibilityIdentifier("recent.locate." + project.path)
-            } else {
-                Button(l("Öffnen", "Open")) {
-                    if RecentProject.isAvailable(folder) { open(project) } else { available = false }
-                }
-                .disabled(available != true)
-                .accessibilityIdentifier("recent.open." + project.path)
-            }
+        WorkspaceListRow(identifier: (missing ? "recent.locate." : "recent.open.") + project.path,
+                         open: missing ? { choosing = true } : openProject) {
+            label
+        } actions: {
+            menuItems
         }
-        .padding(.vertical, 4)
         .task(id: phase) {
             let folder = self.folder
             let exists = await Task.detached { RecentProject.isAvailable(folder) }.value
@@ -138,5 +131,39 @@ private struct RecentProjectRow: View {
         .alert(l("Ordner nicht zugeordnet", "Folder could not be located"), isPresented: $invalidFolder) {
             Button("OK") {}
         } message: { Text(l.message("invalidFolder")) }
+    }
+
+    private var label: some View {
+        HStack(spacing: 10) {
+            WorkspaceRowSymbol(symbol: missing ? "folder.badge.questionmark" : "folder")
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: project.name).font(.body.weight(.medium)).foregroundStyle(palette.ink)
+                Text(verbatim: project.path).font(.callout).foregroundStyle(palette.muted)
+                    .lineLimit(1).truncationMode(.middle)
+                if missing {
+                    Text(l("Projektordner fehlt oder ist ungültig", "Project folder missing or invalid"))
+                        .font(.callout).foregroundStyle(palette.warning)
+                }
+            }
+        }
+        .help(project.path)
+    }
+
+    @ViewBuilder private var menuItems: some View {
+        if missing {
+            Button(l("Ordner zuordnen …", "Locate folder…"), systemImage: "folder.badge.questionmark") { choosing = true }
+        } else {
+            Button(l("Öffnen", "Open"), systemImage: WorkspaceSymbol.project, action: openProject)
+            Button(l("Im Finder zeigen", "Show in Finder"), systemImage: "folder") {
+                NSWorkspace.shared.activateFileViewerSelecting([folder])
+            }
+        }
+        Divider()
+        Button(l("Pfad kopieren", "Copy path"), systemImage: "doc.on.doc") { ProjectFolder.copy(project.path) }
+    }
+
+    /// The folder may have gone since the last check; then the row says so.
+    private func openProject() {
+        if RecentProject.isAvailable(folder) { open(project) } else { available = false }
     }
 }

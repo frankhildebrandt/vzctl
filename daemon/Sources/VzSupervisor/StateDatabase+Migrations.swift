@@ -12,6 +12,7 @@ extension StateDatabase {
         [
             (1, migrateBaseSchema),
             (2, migrateNetworkIdentity),
+            (3, migrateStackSources),
         ]
     }
 

@@ -1,5 +1,6 @@
 import SupervisorKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum VMEditorMode: String, Identifiable {
     case create, resources, replace, mount
@@ -30,6 +31,8 @@ struct VMEditor: View {
     let vmID: String?
     let stack: VMStack?
     let inspection: VMInspection?
+    /// Host folder or project volume a new mount starts with, e.g. after a drop.
+    var initialSource: String?
     let submit: (String, VMEditFields) async throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var key = ""
@@ -45,6 +48,7 @@ struct VMEditor: View {
     @State private var target = ""
     @State private var tag = ""
     @State private var readOnly = false
+    @State private var choosing = false
     @State private var confirming = false
     @State private var busy = false
     @State private var error: NativeMessage?
@@ -83,12 +87,23 @@ struct VMEditor: View {
                             Text(l("Volume wählen", "Choose a volume")).tag("")
                             ForEach((stack?.config.volumes.keys.sorted() ?? []), id: \.self) { Text($0).tag($0) }
                         }
+                        if let path = stack?.config.volumes[source] {
+                            Text(path).font(.caption.monospaced()).foregroundStyle(.secondary).truncationMode(.middle).lineLimit(1)
+                        }
                         if stack?.config.volumes.isEmpty == true {
                             Text(l("Zuerst ein Volume unter spec.volumes im Projekt anlegen.", "First add a volume under spec.volumes in the project."))
                         }
                     } else {
-                        TextField(l("Host-Verzeichnis", "Host directory"), text: $source, prompt: Text(l("/Pfad/zum/Ordner", "/path/to/folder")))
-                            .accessibilityIdentifier("vm.editor.source")
+                        LabeledContent(l("Host-Verzeichnis", "Host directory")) {
+                            HStack {
+                                TextField(l("Host-Verzeichnis", "Host directory"), text: $source,
+                                          prompt: Text(l("/Pfad/zum/Ordner", "/path/to/folder")))
+                                    .labelsHidden()
+                                    .accessibilityIdentifier("vm.editor.source")
+                                Button(l("Wählen …", "Choose…")) { choosing = true }
+                                    .accessibilityIdentifier("vm.editor.choose")
+                            }
+                        }
                         TextField("Tag (optional)", text: $tag)
                             .accessibilityIdentifier("vm.editor.tag")
                     }
@@ -148,7 +163,16 @@ struct VMEditor: View {
             image = declaration?.from ?? (declared ? stack?.config.images.first ?? "" : "ubuntu-latest")
             network = declared ? stack?.config.networks.first ?? "" : ""
             if declared, mode == .mount { source = stack?.config.volumes.keys.sorted().first ?? "" }
+            if mode == .mount, let initialSource {
+                source = initialSource
+                target = MountBinding.suggestedTarget(for: initialSource)
+            }
             roles = inspection?.roles.joined(separator: ", ") ?? ""
+        }
+        .fileImporter(isPresented: $choosing, allowedContentTypes: [.folder]) { result in
+            guard case .success(let url) = result else { return }
+            source = url.path
+            if target.isEmpty { target = MountBinding.suggestedTarget(for: url.path) }
         }
         .sheet(isPresented: $confirming) {
             ConfirmationSheet(id: "vm.confirm", title: l("VM ersetzen?", "Replace VM?"), message: l("\(id) erhält eine neue Definition. ", "\(id) will receive a new definition. ") +

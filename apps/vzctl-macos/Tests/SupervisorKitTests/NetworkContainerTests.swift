@@ -46,6 +46,29 @@ private func client(_ fixture: WireFixture) throws -> SupervisorClient {
     #expect(fixture.requests.last?.path == "/v1/nets/blue%2Fempty?project=blue")
 }
 
+@Test func declaredAndDefaultNetworksAreNotDeletableOnTheHostPage() async throws {
+    let rows = #"{"networks":[{"id":"shared","name":"shared"},{"id":"blue/lan","project":"blue","name":"lan"},{"id":"blue/old","project":"blue","name":"old"}],"attachments":[]}"#
+    let fixture = try WireFixture { request, _ in
+        switch request.path {
+        case "/v1/stacks": .http(200, #"{"stacks":[{"id":"blue-registry","path":"/lab/a","name":"same"}]}"#)
+        case "/v1/stacks/blue-registry/vm-config":
+            .http(200, #"{"project":"blue","images":[],"networks":["lan"],"volumes":{},"vms":{}}"#)
+        case "/v1/nets": .http(200, rows)
+        case "/v1/nets/default": .http(200, #"{"id":"shared","name":"shared","cidr":"10.80.0.0/24"}"#)
+        default: .http(404, #"{"error":{"code":"not_found"}}"#)
+        }
+    }
+    defer { fixture.close() }
+    let all = try await client(fixture).networkResources(project: nil)
+    let byID = Dictionary(uniqueKeysWithValues: all.networks.map { ($0.id, $0) })
+    let shared = try #require(byID["shared"])
+    let lan = try #require(byID["blue/lan"])
+    let old = try #require(byID["blue/old"])
+    #expect(shared.isDefault && !shared.canDelete && !shared.isAmbiguous)
+    #expect(lan.declaredIn?.id == "blue-registry" && !lan.canDelete)
+    #expect(old.declaredIn == nil && old.canDelete)
+}
+
 @Test func emptyNetworkStoreAndMissingDefaultAreNormal() async throws {
     let fixture = try WireFixture { request, _ in .http(200, request.path == "/v1/nets" ? "[]" : "null") }
     defer { fixture.close() }
@@ -92,6 +115,33 @@ private func client(_ fixture: WireFixture) throws -> SupervisorClient {
     #expect(value.container(matching: "0123456789") == nil)
     #expect(value.container(matching: "0123456789ab" + String(repeating: "1", count: 52))?.id == "0123456789ab")
     #expect(!fixture.requests.contains { $0.path == "/v1/projects/blue/containers" })
+}
+
+@Test func containerRowsCarryTheirOrigin() async throws {
+    let rows = #"""
+    {"summary":{"containers":[
+      {"id":"a","source":"stack","builtFrom":"build/api"},
+      {"id":"b","source":"compose","composeProject":"docker-compose","service":"web"},
+      {"id":"c","source":"manual"},
+      {"id":"d","source":"future"},
+      {"id":"e"}]}}
+    """#
+    let fixture = try WireFixture { request, _ in
+        switch request.path {
+        case "/v1/stacks/red-registry/status": .http(200, redStatus)
+        case "/v1/vms": .http(200, #"[{"vm_id":"red/c","roles":["docker"],"state":"running"}]"#)
+        case "/v1/projects/red/containers": .http(200, rows)
+        default: .http(404, "{}")
+        }
+    }
+    defer { fixture.close() }
+    let resources = try await client(fixture).containerResources(project: red)
+    let containers = resources.containers
+    #expect(containers.map(\.source) == [.stack, .compose, .manual, .manual, nil])
+    #expect(resources.groups.map(\.origin) == [.stack, .compose("docker-compose"), .manual, .unknown])
+    #expect(resources.groups[2].containers.map(\.id) == ["c", "d"])
+    #expect(containers[0].builtFrom == "build/api")
+    #expect(containers[1].composeProject == "docker-compose" && containers[1].service == "web")
 }
 
 @Test func dockerMutationsAndInspectUseExactScopedIDAndRunOptions() async throws {

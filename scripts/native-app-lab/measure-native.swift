@@ -226,8 +226,35 @@ struct WindowUI {
 
     func openLogs(_ project: String, source: String) throws {
         try press("workspace.vm." + project + "/host")
-        try press("workspace.source." + source)
+        try chooseSource(source)
         _ = try control("workspace.log")
+    }
+
+    /// The source is a pop-up button; its menu items carry the source names.
+    func chooseSource(_ source: String) throws {
+        try choose(source, in: control("logs.source"))
+    }
+
+    /// Opens a pop-up or pull-down menu and presses the item titled `title`.
+    /// Items exist in AX only while the menu is open, below its button.
+    func choose(_ title: String, in menu: AXUIElement) throws {
+        let opened = AXUIElementPerformAction(menu, kAXPressAction as CFString)
+        guard opened == .success || opened == .cannotComplete else { throw Failure("Cannot open the menu for " + title) }
+        let item = try waitFor("menu item " + title) {
+            find(in: menu) { read($0, kAXRoleAttribute) as? String == "AXMenuItem" && read($0, kAXTitleAttribute) as? String == title }
+        }
+        guard AXUIElementPerformAction(item, kAXPressAction as CFString) == .success else { throw Failure("Cannot choose " + title) }
+    }
+
+    /// Presses an item of the global "+" menu in the title bar.
+    func add(_ title: String) throws {
+        let menu = try waitFor("title bar add menu") {
+            find(in: root) { node in
+                ["AXMenuButton", "AXPopUpButton"].contains(read(node, kAXRoleAttribute) as? String ?? "")
+                    && hasLabel(node, "Hinzufügen") && read(node, kAXEnabledAttribute) as? Bool != false
+            }
+        }
+        try choose(title, in: menu)
     }
 
     func visibleLogRows(prefix: String, phase: String) throws -> [RenderedLogRow] {
@@ -482,7 +509,7 @@ func checkOperations(_ ui: WindowUI, lab: URL) throws {
         throw Failure("Displayed job does not match running supervisor job at checkpoint")
     }
     try ui.press("workspace.dashboard")
-    _ = try ui.control("dashboard.create")
+    _ = try ui.control("dashboard.vms")
     try ui.press(project)
     guard try jobLabel() == before, try !enabled("stack.apply") else { throw Failure("Lost or duplicated active job") }
     try visible("Lab-Phase")
@@ -505,7 +532,7 @@ func checkOperations(_ ui: WindowUI, lab: URL) throws {
     try visible("Abgeschlossen")
     try visible("Kein offener Vorgang")
     try ui.press("workspace.dashboard")
-    try ui.press("dashboard.create")
+    try ui.add("Projekt anlegen …")
     var pid: pid_t = 0
     guard AXUIElementGetPid(ui.root, &pid) == .success else { throw Failure("Missing application PID") }
     func key(_ code: CGKeyCode, text: String? = nil) {
@@ -595,6 +622,14 @@ func management(_ ui: WindowUI, lab: URL, unitsOnly: Bool = false) throws {
         guard AXUIElementPerformAction(node, kAXPressAction as CFString) == .success else { throw Failure(title) }
         Thread.sleep(forTimeInterval: 0.3)
     }
+    // The title bar shares "Stoppen …"/"Neustarten …" between VM and unit actions.
+    func pressID(_ id: String) throws {
+        let node = try waitFor(id, seconds: 8) {
+            find(in: modalRoot()) { read($0, kAXIdentifierAttribute) as? String == id && read($0, kAXEnabledAttribute) as? Bool != false }
+        }
+        guard AXUIElementPerformAction(node, kAXPressAction as CFString) == .success else { throw Failure(id) }
+        Thread.sleep(forTimeInterval: 0.3)
+    }
     func setField(_ key: String, _ value: String, element: AXUIElement? = nil) throws {
         let node = try element ?? ui.control(key)
         var pid: pid_t = 0
@@ -677,6 +712,33 @@ func management(_ ui: WindowUI, lab: URL, unitsOnly: Bool = false) throws {
             }
         }
 
+        // Unit actions act on the selected table row.
+        func selectUnit(_ name: String) throws {
+            let row = try waitFor("table row " + name, seconds: 8) {
+                find(in: modalRoot()) { node in
+                    read(node, kAXRoleAttribute) as? String == kAXRowRole
+                        && find(in: node) { read($0, kAXIdentifierAttribute) as? String == "vm.services.unit." + name } != nil
+                }
+            }
+            if AXUIElementSetAttributeValue(row, kAXSelectedAttribute as CFString, kCFBooleanTrue) == .success { return }
+            var table: AXUIElement? = row
+            while let node = table, ![kAXTableRole, kAXOutlineRole].contains(read(node, kAXRoleAttribute) as? String ?? "") {
+                table = read(node, kAXParentAttribute).map { $0 as! AXUIElement }
+            }
+            guard let table, AXUIElementSetAttributeValue(table, kAXSelectedRowsAttribute as CFString, [row] as CFArray) == .success
+            else { throw Failure("Cannot select unit " + name) }
+        }
+        func isEnabled(_ id: String) -> Bool {
+            find(in: modalRoot()) { read($0, kAXIdentifierAttribute) as? String == id }
+                .map { read($0, kAXEnabledAttribute) as? Bool == true } ?? false
+        }
+        func chooseType(_ title: String) throws {
+            try ui.choose(title, in: waitFor("unit type menu") {
+                find(in: modalRoot()) { read($0, kAXIdentifierAttribute) as? String == "vm.services.type" }
+            })
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+
         func answer(_ id: String) throws {
             let target = try waitFor("exact unit confirmation") {
                 hasText("lab.service auf " + project + "/host")
@@ -688,24 +750,29 @@ func management(_ ui: WindowUI, lab: URL, unitsOnly: Bool = false) throws {
             try waitUntil("unit confirmation dismissed") { !hasText("Dienst steuern?") && hasText("lab.service") }
         }
 
-        try pressTitle("Dienste")
+        try pressID("vm.section.services")
         let services: Set<String> = ["lab.service", "other.service", "completed.service"]
         try expectUnits(services, total: 3, running: 2)
         try setField("unit search", "mEsSpRoBe", element: searchField())
         try expectUnits(["lab.service"], total: 3, running: 2)
         guard try actions().isEmpty else { throw Failure("Expected a fresh private unit fixture") }
-        try pressTitle("Neustarten")
+        try selectUnit("lab.service")
+        try pressID("vm.services.restart")
         try answer("vm.confirm.accept")
         let restarted = "restart lab.service\n"
         try waitUntil("confirmed unit restart") { try actions() == restarted }
 
-        try pressTitle("Stoppen")
+        try selectUnit("lab.service")
+        try pressID("vm.services.stop")
         try answer("vm.confirm.cancel")
         guard try actions() == restarted, try state(of: "lab.service") == "active" else { throw Failure("Cancel stopped the unit") }
 
-        try pressTitle("Stoppen")
+        try selectUnit("lab.service")
+        try pressID("vm.services.stop")
         try answer("vm.confirm.accept")
-        try waitUntil("visible stopped unit") { hasText("inactive/dead") && hasText("Starten") }
+        try waitUntil("visible stopped unit") { hasText("inactive/dead") }
+        try selectUnit("lab.service")
+        try waitUntil("start offered for the stopped unit") { isEnabled("vm.services.start") && !isEnabled("vm.services.stop") }
         guard try actions() == restarted + "stop lab.service\n", try state(of: "lab.service") == "inactive",
               try state(of: "other.service") == "active" else { throw Failure("Unexpected unit controls in " + project) }
         try expectUnits(["lab.service"], total: 3, running: 1)
@@ -719,15 +786,19 @@ func management(_ ui: WindowUI, lab: URL, unitsOnly: Bool = false) throws {
         try expectUnits(["lab.service", "completed.service"], total: 3, running: 1)
         try setField("unit search", "mEsSpRoBe", element: searchField())
         try expectUnits(["lab.service"], total: 3, running: 1)
-        try pressTitle("Timer")
+        try chooseType("Timer")
         try expectUnits(["interval.timer", "paused.timer"], total: 2, running: 1)
         guard try read(searchField(), kAXValueAttribute) as? String == "" else { throw Failure("Type switch retained the unit query") }
         try pressTitle("Aktiv (1)")
         try setField("unit search", "Labortimer", element: searchField())
         try expectUnits(["interval.timer"], total: 2, running: 1)
+        // The reset action belongs to the no-match state.
+        try setField("unit search", "mEsSpRoBe", element: searchField())
+        try expectUnits([], total: 2, running: 1)
         try pressTitle("Filter zurücksetzen")
         try expectUnits(["interval.timer", "paused.timer"], total: 2, running: 1)
-        try pressTitle("Sockets")
+        guard try read(searchField(), kAXValueAttribute) as? String == "" else { throw Failure("Reset retained the unit query") }
+        try chooseType("Sockets")
         try expectUnits(["listen.socket"], total: 1, running: 1)
         guard try actions() == restarted + "stop lab.service\n" else { throw Failure("Filtering dispatched a unit control action") }
         print("units,project=\(project),description-and-state=passed,counts=passed,no-matches=passed,type-reset=passed,timer=waiting,socket=listening,stop-cancel=active,stop-confirm=inactive,actions=restart+stop")
@@ -738,7 +809,7 @@ func management(_ ui: WindowUI, lab: URL, unitsOnly: Bool = false) throws {
         try ui.press("workspace.vm.edge-dmz/host")
         try ui.press("vm.manage")
         try checkUnits("edge-dmz")
-        try ui.press("vm.manage.close")
+        try ui.press("vm.section.logs")
         return
     }
 
@@ -778,14 +849,14 @@ func management(_ ui: WindowUI, lab: URL, unitsOnly: Bool = false) throws {
             return try config(project)["host"]?["cpus"] as? Int == Int(count) && resources?["cpus"] as? Int == Int(count)
         }
         try checkUnits(project)
-        try ui.press("vm.manage.close")
+        try ui.press("vm.section.logs")
     }
     guard try config("edge-dmz")["host"]?["cpus"] as? Int == 3 else { throw Failure("Other host changed") }
 
     try ui.chooseProject("edge-dmz")
     try ui.press("workspace.vm.edge-dmz/web")
     try ui.press("vm.manage")
-    try pressTitle("Mounts")
+    try pressID("vm.section.mounts")
     try ui.press("vm.mount")
     try setField("vm.editor.target", "/mnt/native-test")
     try ui.press("vm.editor.save")
@@ -794,8 +865,7 @@ func management(_ ui: WindowUI, lab: URL, unitsOnly: Bool = false) throws {
         let actual = try get("/v1/vms/edge-dmz%2Fweb/mounts")["mounts"] as? [[String: Any]]
         return desired?.first?["target"] as? String == "/mnt/native-test" && actual?.first?["target"] as? String == "/mnt/native-test"
     }
-    _ = try ui.control("vm.resources")
-    try pressTitle("Mounts")
+    // Saving stays on the Mounts tab, which then shows the declared card.
     try ui.press("vm.unmount.lab-share")
     try ui.press("vm.confirm.accept")
     try waitUntil("unmount YAML and manifest") {
@@ -804,7 +874,7 @@ func management(_ ui: WindowUI, lab: URL, unitsOnly: Bool = false) throws {
         return desired?.isEmpty == true && actual?.isEmpty == true
     }
     try confirmStopped(lab)
-    try ui.press("vm.manage.close")
+    try ui.press("vm.section.logs")
     try ui.press("workspace.back")
     print("management,create+replace+delete=YAML,confirm-cancel=preserved,resources=3/4,systemd=2,mount+unmount=YAML+manifest,web=stopped")
 }
@@ -887,6 +957,30 @@ func pageUpInLogs(_ app: AXUIElement, ui: WindowUI, prefix: String) throws {
         }
         return "role=\(role), id=\(id), target window=\(targetWindowIsFocused()), foreground=\(foreground), app=\(pid), row AX=\(row)"
     }
+    // Tells missing accessibility rows from rows that moved or were not drawn.
+    func viewportDiagnostic(_ ys: [CGFloat]) -> String {
+        let hits = ys.map { y -> String in
+            var hit: AXUIElement?
+            let result = AXUIElementCopyElementAtPosition(app, Float(bounds.midX), Float(y), &hit)
+            guard result == .success, let hit else { return "AX\(result.rawValue)" }
+            return logIndex(of: hit, prefix: prefix).map(String.init) ?? (read(hit, kAXRoleAttribute) as? String ?? "?")
+        }
+        func scan(_ keys: [String]) -> String {
+            var pending = [logs], seen = Set<AXUIElement>(), rows: [String] = []
+            while let node = pending.popLast(), seen.count < 400 {
+                guard seen.insert(node).inserted else { continue }
+                if read(node, kAXRoleAttribute) as? String == kAXButtonRole {
+                    let y = logFrame(node).map { String(Int($0.minY)) } ?? "-"
+                    rows.append("\(logIndex(of: node, prefix: prefix) ?? -1)@\(y)")
+                } else {
+                    for key in keys { pending += (read(node, key) as? [AXUIElement] ?? []).reversed() }
+                }
+            }
+            return "\(rows.count)[" + rows.prefix(40).joined(separator: " ") + "]"
+        }
+        return "viewport=\(Int(bounds.minY))..\(Int(bounds.maxY)), hits=\(hits), children=\(scan([kAXChildrenAttribute])), "
+            + "visible=\(scan([kAXVisibleChildrenAttribute]))"
+    }
     if focusedLogControl() == nil {
         _ = AXUIElementSetAttributeValue(logs, kAXFocusedAttribute as CFString, kCFBooleanTrue)
     }
@@ -915,7 +1009,8 @@ func pageUpInLogs(_ app: AXUIElement, ui: WindowUI, prefix: String) throws {
     do {
         _ = try waitFor("earlier log rows after Page Up", seconds: 15) {
             let rows = visibleRows()
-            after = points.map { point in rows.first { $0.frame.minY <= point.y && point.y < $0.frame.maxY }?.index }
+            // A point can fall into the spacing between two rows.
+            after = points.map { point in rows.min { abs($0.frame.midY - point.y) < abs($1.frame.midY - point.y) }?.index }
             let earlier = zip(points, after).enumerated().compactMap { offset, pair -> (point: Int, old: Int, new: Int)? in
                 let (old, new) = pair
                 guard let new, new < old.index else { return nil }
@@ -926,7 +1021,7 @@ func pageUpInLogs(_ app: AXUIElement, ui: WindowUI, prefix: String) throws {
             return ui.root
         }
     } catch {
-        throw Failure("After Page Up: \(points.map(\.index)) -> \(after); \(focusDiagnostic())")
+        throw Failure("After Page Up: \(points.map(\.index)) -> \(after); \(focusDiagnostic()); \(viewportDiagnostic(points.map(\.y)))")
     }
 }
 

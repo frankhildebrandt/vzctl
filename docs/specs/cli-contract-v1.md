@@ -219,7 +219,7 @@ Ein Helper mit `state=failed` beendet `await_agents` sofort; dessen
 `last_error` wird auf eine Zeile und 160 Zeichen begrenzt sowie um mögliche
 Secrets bereinigt ausgegeben.
 
-### `vzctl stack init|vm|net|volume|mount`
+### `vzctl stack init|vm|net|volume|mount|container|compose`
 
 ```bash
 vzctl stack init [DIR] --name <project> [--cidr CIDR] [--force] [-C path] [--format human|json]
@@ -233,6 +233,12 @@ vzctl stack volume add <name> <path> [-C path] [--format human|json]
 vzctl stack volume remove <name> [-C path] [--format human|json]
 vzctl stack mount add <vm> --source <volume> --target <path> [--read-only] [-C path] [--format human|json]
 vzctl stack mount remove <vm> --target <path> [-C path] [--format human|json]
+vzctl stack container add <vm> <name> (--image IMG | --build CTX [--dockerfile F] [--build-arg K=V]… [--target T])
+  [-p SPEC]… [-e K=V]… [-v SPEC]… [--restart POLICY] [-C path] [--format human|json]
+vzctl stack container remove <vm> <name> [-C path] [--format human|json]
+vzctl stack compose add <vm> <file> [--profile P]… [--env-file F]… [--build missing|always|never]
+  [-C path] [--format human|json]
+vzctl stack compose remove <vm> <file> [-C path] [--format human|json]
 ```
 
 `stack init` schreibt nur `hypernetwork.config.yaml` (UI-Scaffold-Parität, kein
@@ -253,10 +259,23 @@ Repo (`.gitignore`-Eintrag `.hypernetwork.config.yaml.lock`). `stack vm add` ver
 Volume-Pfade müssen existierende Verzeichnisse sein (relativ zur Config oder
 absolut).
 
+`stack container|compose` ändern `vms.<vm>.containers` bzw.
+`vms.<vm>.composeFiles` einer VM mit `roles: [docker]`. `container add` braucht
+genau eine Quelle (`--image` oder `--build`); `--dockerfile`, `--target` und
+`--build-arg` nur mit `--build`. Build-Kontext, Dockerfile, Compose- und
+Env-Dateien müssen existieren (relativ zur Config). `compose add` schreibt die
+Kurzform (nur Pfad), solange keine Option gesetzt ist, sonst die Langform
+(`file`, `profiles`, `envFiles`, `build`); dieselbe Datei zweimal ist ein
+Fehler. Container und Compose-Projekte laufen erst mit `vzctl apply` an bzw.
+werden dort entfernt.
+
 JSON-Payloads: `stack.init` → `path`, `name`, `project`; `stack.vm.add` →
 `path`, `vm`, `ip`; Remove-Commands → `path` plus entfernter Key (`vm`,
 `network`, `volume`); Mount-Commands → `path`, `vm`, `source`, `target`,
-optional `readOnly`. Exitcodes: `0`, `2`, `3`.
+optional `readOnly`; `stack.container.add` → `path`, `vm`, `container`, `spec`;
+`stack.container.remove` → `path`, `vm`, `container`; `stack.compose.add` →
+`path`, `vm`, `composeFile` (String oder Objekt); `stack.compose.remove` →
+`path`, `vm`, `composeFile`. Exitcodes: `0`, `2`, `3`.
 
 ### `vzctl stack status|watch`
 
@@ -293,6 +312,55 @@ beschränkt; das globale Runtime-Default-Netz wird dadurch nicht neu bewertet.
 `stack.watch` korreliert periodische Status-Ticks mit `events.subscribe` und
 schreibt NDJSON auf stdout. `--filter` ist eine Komma-Liste von Globs
 (`vm.*`, `probe.*`, `stack.status`). Ctrl-C beendet mit Exit `0`.
+
+### `vzctl stack sources`
+
+```bash
+vzctl stack sources status|fetch|pull [name…] [-C path] [--format human|json]
+vzctl stack sources update [name…] [--confirm] [--trusted-hooks HASH] [-C path] [--format human|json]
+vzctl stack sources branches|reset <name> [-C path] [--format human|json]
+vzctl stack sources switch <name> (--branch <ref> | --return) [-C path] [--format human|json]
+```
+
+Git-Sources aus `spec.sources` (siehe [hypernetwork-v1.md](hypernetwork-v1.md)).
+`status` liest nur lokale Refs, `fetch` holt den Remote (managed Klone werden
+dabei angelegt), `pull` macht nur `merge --ff-only`. Git läuft nie interaktiv
+(`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, SSH `BatchMode=yes`) und mit Timeout.
+Auth kommt aus dem ssh-agent des LaunchAgents (`SSH_AUTH_SOCK` von launchd)
+oder dem Keychain-Credential-Helper.
+
+`sources[]` je Source: `name`, `kind` (`path`|`url`), `dir`, `tracking`
+(`auto` oder Branch), `branch`, `head`, `upstream`, `ahead`, `behind`, `dirty`
+(nur getrackte Dateien), `commits[]` (neue Upstream-Commits, max. 20: `sha`,
+`subject`, `author`, `date`), `error?` und `state`:
+`up_to_date|update_available|dirty|diverged|detached|wrong_branch|no_upstream|missing|error`.
+`status`/`fetch` liefern zusätzlich `hooks` (deklarierte Hooks je Source) und
+`hooks_hash` (SHA-256 über alle Hooks, `null` ohne Hooks) und `poll_seconds`
+(kürzestes `poll` aller Sources, `null` = kein Polling).
+`pull` liefert `pulled[]` mit `result` `pulled|skipped|failed`.
+
+`branches`, `reset` und `switch` gelten für `path`-Sources am Wurzelverzeichnis
+eines Git-Worktrees. `branches`
+liefert lokal bekannte Branches als `branches[]` mit vollständigem `ref`
+(`refs/heads/…` oder `refs/remotes/…`) und lesbarem `name`. `reset` stellt
+Index und getrackte Dateien aus dem aktuellen `HEAD` wieder her. Die aktive
+Stack-YAML, Commits und ungetrackte Dateien bleiben erhalten.
+
+`switch --branch` nimmt einen vollständigen Branch-Ref und öffnet dessen
+Commit mit detached `HEAD`. Ausgangspunkt ist ein lokaler Branch oder ein
+bereits temporärer Checkout. Der Worktree muss sauber sein und die aktive
+Stack-YAML erhalten bleiben. `switch --return` stellt den ursprünglichen
+Branch wieder her. Der temporäre Checkout meldet `temporary_branch` und
+`return_branch` im Status und pausiert `sources update` bis zur Rückkehr.
+
+`update` = fetch → pull → Gate → `preApply` → `apply` → `postApply`. Ohne
+`--confirm` wird nur angewendet, was gerade gepullt wurde, und nur wenn der
+Plan keine `breaking`-Actions hat und `hooks_hash` gleich `--trusted-hooks` ist.
+`result`: `up_to_date|blocked|awaiting_confirmation|applied` (+ `reason`,
+`breaking[]`, `hooks_hash`, `hooks_trusted`, `pulled[]`, `sources[]`).
+`--confirm` wendet auch ohne neue Commits an (`apply --force`) und führt die
+aktuellen Hooks aus. Fehler (Pull, Hook, Apply) → Exit `24` mit
+`summary.message`. Exitcodes: `0`, `2`, `3`, `24`.
 
 ### `vzctl validate`
 
@@ -349,11 +417,18 @@ Customize-Backend (lokal oder Builder-Appliance) `12` und die
 commandspezifischen Fehler `13`–`15`.
 Details stehen im [Image Seal Contract v1](../images/seal-contract-v1.md).
 
-### `vzctl vm create <id> --from <sealed> --disk <GiB> [--cpus N] [--memory <SIZE>] [--network <name>] [--project P] [--root-password-file <path>|--root-password-stdin] --format json`
+### `vzctl vm create <id> --from <image> --disk <GiB> [--cpus N] [--memory <SIZE>] [--network <name>] [--project P] [--root-password-file <path>|--root-password-stdin] --format json`
 
 `--disk` legt die nutzbare Root-Kapazität fest. vzctl erstellt auf APFS einen
 isolierten Linked Clone, dessen unveränderte Blöcke mit dem sealed Base geteilt
 bleiben, und erweitert Partition sowie Root-Dateisystem beim ersten Boot.
+`--from` akzeptiert ein sealed Image (Pfad oder Alias mit sealed Tag) oder
+einen gepullten, clone-safe Alias bzw. dessen Pull-Objekt. `image.source` ist
+`sealed` (mit `marker`) oder `upstream` (mit `alias`, `sha256`,
+`marker: null`); `vm.json` speichert dasselbe Objekt unter `base`. Bei
+`upstream` liegt das Agent-Payload als Dateien unter `vzctl/` auf
+`cidata.iso` und installiert sich beim ersten Boot. Ein gepullter, nicht
+clone-safe Alias endet mit Exit `15` und Hinweis auf `image bake`/`image seal`.
 `--data-disk` bleibt als veralteter CLI-Alias für `--disk` akzeptiert.
 
 Payloads: `vm`, `network`, `image`, `disks`, `identity`, `cloud_init` und `warnings`;
@@ -599,6 +674,10 @@ nicht. `status` liest den aktiven nftables-Status über Helper und Guest-Agent.
 
 Das v1-Ergebnis enthält `routers[]`, `summary.changed` und pro Router
 `active`, `forward_policy`, `policies[]`, `rules[]` und `policy_changes[]`.
+Mit `spec.project` senden `plan`/`apply` auch `spec.routes` mit (RPC-Parameter
+`routes`). Das Ergebnis enthält dann zusätzlich `members[]` mit `vm_id`,
+`routes[]` (`destination`, `via`) und bei `apply` `changed`; ohne Member-VMs
+fehlt das Feld. Siehe [routes.md](../routes.md#member-routen).
 Exit `18` steht für Route-/Guest-Apply-/Statusfehler, Exit `3` für ungültige
 Konfiguration, Rollen oder Topologien.
 
@@ -672,7 +751,11 @@ vzctl port list [--project <name>] [--stack <name>] [--format human|json]
 Strukturierte Verben (`ps`, `inspect`, `start`, `stop`, `restart`, `run`) liefern
 bei `--format json` ein CLI-v1-Envelope (`command`: `docker.*`, Container-Liste
 unter `summary.containers`, Inspect unter `summary.inspect`, Run unter
-`summary.container_id`). `run` startet immer detached (`-d`).
+`summary.container_id`). `run` startet immer detached (`-d`). Jede
+`ps`-Zeile trägt `source` (`stack` | `compose` | `manual`) und je nach Herkunft
+`composeProject`, `service` oder `builtFrom`; die menschliche Ausgabe zeigt das
+als Spalte `SOURCE` (`compose:{project}`). Details:
+[Supervisor REST v1](supervisor-rest-v1.md#docker).
 
 Passthrough (`--` oder unbekannte Args) bleibt: lokales `docker`-Binary mit Context
 `vzctl-{project}` (SSH). Exitcode folgt dem docker-Prozess; Setup-Fehler vor
@@ -701,20 +784,22 @@ erkennt Manipulation/Austausch, ersetzt aber keine Developer-ID-Signatur.
 
 ```bash
 vzctl services status [--format human|json]
-vzctl services start  [all|net|edge|supervisor] [--format human|json]
-vzctl services stop   [all|net|edge|supervisor] [--format human|json]
-vzctl services restart [all|net|edge|supervisor] [--format human|json]
+vzctl services start  [all|core|net|edge|supervisor|mcp] [--format human|json]
+vzctl services stop   [all|core|net|edge|supervisor|mcp] [--format human|json]
+vzctl services restart [all|core|net|edge|supervisor|mcp] [--format human|json]
 ```
 
-Steuert die drei User-LaunchAgents `com.vzctl.net`, `com.vzctl.edge` und
-`com.vzctl.supervisor` (Plists unter `~/Library/LaunchAgents/`). Default-Ziel
-ist `all`. `dns-bind` (Root-LaunchDaemon) bleibt unter `vzctl dns
-install-bind-helper`.
+Steuert die User-LaunchAgents `com.vzctl.net`, `com.vzctl.edge`,
+`com.vzctl.supervisor` und `com.vzctl.mcp` (Plists unter
+`~/Library/LaunchAgents/`). Default-Ziel ist `all` = `core` plus `mcp`, sofern
+dessen Plist installiert ist; `core` = net, edge, supervisor. Der MCP-Server
+nutzt intern immer `core`, damit er sich nie selbst beendet. `dns-bind`
+(Root-LaunchDaemon) bleibt unter `vzctl dns install-bind-helper`.
 
-Start-Reihenfolge: `vz-net` → `vz-edge` → `vz-supervisor`. Stop bei `all`/`net`:
-VM-Helper graceful stoppen, dann `supervisor` → `edge` → `net` (`launchctl
-bootout`; **kein** `kickstart -k` auf `vz-net`). `restart net` recycelt danach
-auch `edge` und `supervisor`.
+Start-Reihenfolge: `vz-net` → `vz-edge` → `vz-supervisor` → `vzctl-mcp`. Stop bei
+`all`/`core`/`net`: VM-Helper graceful stoppen, dann `mcp` → `supervisor` →
+`edge` → `net` (`launchctl bootout`; **kein** `kickstart -k` auf `vz-net`).
+`restart net` recycelt danach auch `edge` und `supervisor`.
 
 Kanonische Commands: `services.status`, `services.start`, `services.stop`,
 `services.restart`. Payload `services[]` mit `id`, `label`, `loaded`,
@@ -724,13 +809,42 @@ Kanonische Commands: `services.status`, `services.start`, `services.stop`,
 Exitcodes: Usage `2`, unbekannter Service-Name `3`, fehlende LaunchAgents
 `12`, Lifecycle-Fehler `25`. Nicht-macOS: `12`.
 
+### `vzctl mcp status|token`
+
+```bash
+vzctl mcp status [--format human|json]
+vzctl mcp token list [--format human|json]
+vzctl mcp token create --name <name> [--scope read|control|admin] [--format human|json]
+vzctl mcp token revoke <id> [--format human|json]
+```
+
+Verwaltet die Zugriffstoken des MCP-HTTP-Dienstes (`com.vzctl.mcp`,
+Spec [vzctl-mcp-v1](vzctl-mcp-v1.md)). Einziger Schreiber des Token-Stores
+`$VZCTL_STATE_DIR/mcp/tokens.json` (0600, nur SHA-256 der Secrets); REST
+`/v1/mcp*` und die native App rufen diesen Command.
+
+Kanonische Commands und Payload:
+
+| Command | Payload |
+|---|---|
+| `mcp.status` | `mcp{url, listen, protocol_version, service{label, installed, loaded}, token_count}` |
+| `mcp.token.list` | `tokens[]{id, name, scope, created_unix}` |
+| `mcp.token.create` | `token{id, name, scope, created_unix, secret}` — `secret` erscheint nur hier, einmalig; `summary.changed=true` |
+| `mcp.token.revoke` | `token{id}`, `summary.changed=true` |
+
+Default-Scope bei `create` ist `read`. Namen sind 1–64 Zeichen (Buchstaben,
+Ziffern, Leerzeichen, `-`, `_`, `.`) und eindeutig. Exitcodes: Usage `2`,
+ungültiger Name/Scope, doppelter Name oder unbekannte ID `3`, Store-I/O `12`.
+
 ### `vzctl skill [--install-local|--install-global]`
 
-Kanonischer Command: `skill`. Ohne Flags schreibt stdout den gebündelten
-Agent-Skill inklusive aller Anhänge (`SKILL.md`, `yaml.md`, `cli.md`,
-`example.yaml`), jeweils mit einem Header `===== <datei> =====`.
-`--install-local` schreibt bzw. aktualisiert `./.agents/skills/vzctl/`,
-`--install-global` schreibt `~/.agents/skills/vzctl/` (`HOME`). Beide
+Kanonischer Command: `skill`. Ohne Flags schreibt stdout alle gebündelten
+Agent-Skills (`vzctl`, `vzctl-services`, `vzctl-stacks`, `vzctl-vm-debug`,
+`vzctl-images`) inklusive Anhänge, jeweils mit einem Header
+`===== <skill>/<datei> =====`. `--install-local` schreibt bzw. aktualisiert
+`./.agents/skills/<skill>/`, `--install-global` schreibt
+`~/.agents/skills/<skill>/` (`HOME`). Dieselben Dateien liefert `vzctl-mcp`
+über die MCP-Skills-Extension aus. Beide
 Install-Flags zusammen oder unbekannte Optionen liefern Exit `2`.
 `--help` druckt die Usage nach stdout, Exit `0`.
 Fehlendes `HOME` oder Schreibfehler beim Install liefern Exit `3`.
@@ -793,11 +907,55 @@ Hinweis auf Auth Code + PKCE und liefert Exit `2`.
 `docker [--project P] [--format human|json] ps|inspect|start|stop|restart|run`
 verwendet den verwalteten SSH-Kontext. Strukturierte Verben liefern den
 Standard-Envelope mit kanonischem `command=docker.<verb>` und ihrem Payload.
-Exitcodes: `0`, `2` (Usage), `3` (Projekt nicht ermittelbar), `24` (Docker-/Kontextfehler). Startet Docker erfolgreich, wird dessen Prozess-Exitcode
+Ohne `--project` gilt `spec.project` aus `./hypernetwork.config.yaml`, sonst das reservierte Projekt
+`default` (Default-Docker-VM `default/docker` im globalen Default-Netz).
+`--no-start` nutzt die Default-Docker-VM nur, wenn sie läuft (sonst Exit `24`),
+und zählt nicht als Nutzung für Idle-Stop; vor einem `--` wirkt es wie die
+anderen globalen Flags.
+Exitcodes: `0`, `2` (Usage), `24` (Docker-/Kontextfehler). Startet Docker erfolgreich, wird dessen Prozess-Exitcode
 auch bei strukturierten Verben unverändert in Prozess und Envelope übernommen;
 der Payload dieser Verben liegt unter `summary`.
 Der ausdrücklich gewählte Passthrough `docker [--project P] -- <docker-args...>`
 übernimmt Ausgabe und Exitcode der Docker-CLI; dafür gilt kein vzctl-JSON-Envelope.
+
+`docker default config show|set <key> <value>|unset <key>|replace --stdin [--format json]`
+liest und ändert die Host-Einstellungen der Default-Docker-VM
+(`$VZCTL_STATE_DIR/config/default-docker.yaml`). Kommandos
+`docker.default.config.{show,set,unset,replace}`; Payload unter `summary`:
+`{path, exists, settings, overrides}` (`overrides` = die in der Datei gesetzten
+Schlüssel, `{}` ohne Datei). `settings` ist die vollständige, kanonische Form
+(fehlende Schlüssel = Defaults) und wird von `replace` unverändert angenommen.
+`set` nimmt Punkt-Schlüssel (`autosize.memory`) und liest den Wert als YAML
+(`auto`, `4`, `[2GiB, 12GiB]`). Exitcodes: `0`, `2` (Usage), `3` (ungültig;
+`summary.issues` je `key: Meldung`, Datei unverändert), `24` (IO).
+
+`docker default ensure|start|stop|status [--format json]` steuert die
+Default-Docker-VM; Kommandos `docker.default.{ensure,start,stop,status}`.
+Vor dem Start einer gestoppten VM wendet `ensure`/`start` die gelernte Größe an
+(Schritt `resize`).
+`ensure` legt die VM bei Bedarf an, startet sie und wartet auf Guest-Agent und
+`docker info`; `start` tut dasselbe ohne Anlegen. Payload `{message, vmId, was,
+steps}` (`was`: `missing|stopped|starting|running`, `steps` aus
+`create|resize|start|wait|waitStopped`). `stop` ist graceful und idempotent (`{message, vmId, was}`).
+`status` liefert `{vmId, state, enabled, image, idleStop, idleStopAt, resources:
+{configured, active, learned}, activity: {lastUsed}, maintenance: {lastPrune,
+lastTrim, lastRun}}`; `idleStopAt` ist der früheste Idle-Stop (letzte Nutzung
++ `idleStop`) einer laufenden VM, sonst `null`;
+`active` und `learned` (`{cpus, memory, disk, reasons}`, die Größe beim nächsten
+Start) sind `null`, solange die VM fehlt; `lastRun` ist der letzte `maintain`-Payload. Fortschritt steht auf stderr. Strukturierte `docker`-Verben ohne Stack
+rufen vorher `ensure` auf (außer mit `--no-start`) und übernehmen dessen Exitcode. Exitcodes: `0`, `2`
+(Usage), `3` (ungültige Einstellungen), `10` (Supervisor), `12` (`enabled:
+false`), `24` (Lifecycle, Timeout, `start` ohne VM). Eine VM, die gerade stoppt,
+wird abgewartet und dann gestartet.
+
+`docker default maintain [--now] [--dry-run] [--format json]` (Kommando
+`docker.default.maintain`) prunt fällig oder mit `--now`, trimmt danach und
+stoppt eine idle VM. Payload `{message, vmId, at, dryRun, skipped, actions,
+keptBecause, reclaimed: {dockerBytes, hostBytes}}`; `skipped` ist
+`stopped|missing|starting|stopping|disabled` oder `null`, `actions` aus
+`prune|trim|stop`. Übersprungen ist Erfolg. `--dry-run` schreibt nichts.
+Exitcodes: `0`, `2` (Usage), `3` (ungültige Einstellungen), `10` (Supervisor),
+`18` (Gast-Befehl gescheitert), `24` (Lifecycle/IO).
 
 ### `vzctl debug`
 

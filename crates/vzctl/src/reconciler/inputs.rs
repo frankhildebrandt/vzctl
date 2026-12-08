@@ -31,7 +31,11 @@ pub(super) fn append_input_resources(
             paths.insert(base.join(path));
         }
         for compose in &vm.compose_files {
-            collect_compose_inputs(&base.join(compose), &mut paths)?;
+            collect_compose_inputs(&base.join(compose.file()), &mut paths)?;
+            paths.extend(compose.env_files().iter().map(|file| base.join(file)));
+        }
+        for build in vm.containers.values().filter_map(|c| c.build.as_ref()) {
+            paths.insert(base.join(&build.context).join(build.dockerfile()));
         }
     }
     if let Some(oidc) = &environment.spec.oidc {

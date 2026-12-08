@@ -314,8 +314,8 @@ public final class ProjectWindowModel {
                 do {
                     try await api.subscribeLogs(vmID: id, source: name, onDisconnect: { [weak self] error in
                         await self?.disconnected(error, generation: generation)
-                    }, onSnapshot: { [weak self] snapshot in
-                        try await self?.receive(snapshot: snapshot, generation: generation)
+                    }, onOpen: { [weak self] in
+                        try await self?.opened(generation: generation)
                     }, onLine: { [weak self] line in
                         try await self?.receive(line: line, generation: generation)
                     })
@@ -360,26 +360,39 @@ public final class ProjectWindowModel {
         self[keyPath: state] = next
     }
 
-    private func receive(snapshot: [GuestLogLine], generation: UUID) throws {
+    /// A (re)connected stream replays its tail next. Known lines stay, so a
+    /// reconnect neither blanks the view nor counts the replay as new.
+    private func opened(generation: UUID) throws {
         try Task.checkCancellation()
         guard streamID == generation else { throw CancellationError() }
         cancelHistoryRequest()
-        var seen = Set<GuestLogLine.ID>()
-        lines = Array(snapshot.filter { seen.insert($0.id).inserted }.suffix(400))
         logState = .ready
     }
 
     private func receive(line: GuestLogLine, generation: UUID) throws {
         try Task.checkCancellation()
         guard streamID == generation else { throw CancellationError() }
+        guard !isKnown(line) else { return }
+        // Only a new line proves recovery; a replay may precede the same failure.
         lastStreamIssue = nil
-        // The socket is already open during the snapshot. Its queued events
-        // may even predate the first row of the latest 400-line snapshot.
-        if let index = line.index,
-           let previous = lines.last(where: { $0.session == line.session && $0.index != nil })?.index,
-           index <= previous { return }
         if lines.count == 400 { lines.removeFirst() }
         lines.append(line)
         if !isFollowingLogs { unseenLogCount += 1 }
+    }
+
+    /// Replays repeat lines already shown. Publisher indexes only grow within
+    /// a session, so an older index is a replayed or evicted line.
+    private func isKnown(_ line: GuestLogLine) -> Bool {
+        switch line.id {
+        case .cursor:
+            return lines.contains { $0.id == line.id }
+        case .indexed(let session, let index):
+            let previous = lines.last { shown in
+                if case .indexed(session, _) = shown.id { true } else { false }
+            }
+            return previous?.index.map { index <= $0 } ?? false
+        case .unindexed:
+            return false
+        }
     }
 }

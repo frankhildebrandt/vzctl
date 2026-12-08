@@ -71,7 +71,9 @@ pub(crate) fn command(args: impl Iterator<Item = String>, socket_path: &Path) ->
                 .iter()
                 .map(|router| router["rules"].as_array().map(Vec::len).unwrap_or(0))
                 .sum::<usize>();
-            let envelope = success_envelope(options.action.command(), routers, changed, rule_count);
+            let mut envelope =
+                success_envelope(options.action.command(), routers, changed, rule_count);
+            add_members(&mut envelope, &result["members"]);
             match options.format {
                 Format::Json => println!("{envelope}"),
                 Format::Human => print_human(&envelope),
@@ -232,7 +234,23 @@ fn request_params(options: &Options) -> Result<Value, Failure> {
         .cloned()
         .unwrap_or_else(|| json!([]));
     validate_policies(&policies)?;
-    Ok(json!({"project":project,"router":router,"policies":policies}))
+    let mut params = json!({"project":project,"router":router,"policies":policies});
+    if project.is_some() {
+        params["routes"] = member_routes(&root)?;
+    }
+    Ok(params)
+}
+
+/// `spec.routes` of a stack config; the supervisor plans member routes from it.
+fn member_routes(root: &Value) -> Result<Value, Failure> {
+    let routes = root
+        .pointer("/spec/routes")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    if !routes.is_array() {
+        return Err(Failure::new(EXIT_INVALID_INPUT, "routes must be an array"));
+    }
+    Ok(routes)
 }
 
 fn validate_policies(policies: &Value) -> Result<(), Failure> {
@@ -376,6 +394,34 @@ fn print_human(envelope: &Value) {
             );
         }
     }
+    for member in envelope["members"].as_array().into_iter().flatten() {
+        let routes = member["routes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|route| {
+                format!(
+                    "{} via {}",
+                    route["destination"].as_str().unwrap_or("?"),
+                    route["via"].as_str().unwrap_or("?")
+                )
+            })
+            .collect::<Vec<_>>();
+        println!(
+            "  {}: {}{}",
+            member["vm_id"].as_str().unwrap_or("?"),
+            if routes.is_empty() {
+                "no member routes".to_string()
+            } else {
+                routes.join(", ")
+            },
+            match member["changed"].as_bool() {
+                Some(true) => ", changed",
+                Some(false) => ", unchanged",
+                None => "",
+            }
+        );
+    }
 }
 
 fn success_envelope(command: &str, routers: Vec<Value>, changed: bool, rule_count: usize) -> Value {
@@ -394,6 +440,25 @@ fn success_envelope(command: &str, routers: Vec<Value>, changed: bool, rule_coun
         },
         "routers": routers,
     })
+}
+
+/// Adds the supervisor's per-VM member routes; omitted when there are none
+/// (e.g. `route status`), keeping the router-only envelope unchanged.
+fn add_members(envelope: &mut Value, members: &Value) {
+    let Some(members) = members.as_array().filter(|members| !members.is_empty()) else {
+        return;
+    };
+    let routes = members
+        .iter()
+        .map(|member| member["routes"].as_array().map(Vec::len).unwrap_or(0))
+        .sum::<usize>();
+    envelope["members"] = Value::Array(members.clone());
+    if let Some(message) = envelope["summary"]["message"].as_str() {
+        envelope["summary"]["message"] = json!(format!(
+            "{message}, {routes} member route(s) on {} VM(s)",
+            members.len()
+        ));
+    }
 }
 
 fn emit_failure(format: Format, command: &str, failure: &Failure) {
@@ -440,6 +505,33 @@ mod tests {
         options.action = Action::Status;
         options.router = None;
         assert!(request_params(&options).is_ok());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn project_route_requests_carry_member_routes() {
+        let path =
+            std::env::temp_dir().join(format!("vz-route-members-{}.yaml", std::process::id()));
+        fs::write(
+            &path,
+            "spec:\n  project: lab\n  routes:\n    - { name: a-b, from: a, to: b, via: r }\n",
+        )
+        .unwrap();
+        let mut options = Options {
+            action: Action::Apply,
+            router: None,
+            config: Some(path.clone()),
+            format: Format::Json,
+        };
+        let params = request_params(&options).unwrap();
+        assert_eq!(params["routes"][0]["via"], "r");
+        fs::write(&path, "spec:\n  project: lab\n").unwrap();
+        assert_eq!(request_params(&options).unwrap()["routes"], json!([]));
+        fs::write(&path, "spec:\n  project: lab\n  routes: {}\n").unwrap();
+        assert!(request_params(&options).is_err());
+        fs::write(&path, "policies: []\n").unwrap();
+        options.router = Some("manual-router".into());
+        assert!(request_params(&options).unwrap().get("routes").is_none());
         fs::remove_file(path).unwrap();
     }
 
@@ -512,6 +604,22 @@ spec:
         assert_eq!(
             validate_policies(&policies).unwrap_err().code,
             EXIT_INVALID_INPUT
+        );
+    }
+
+    #[test]
+    fn member_routes_extend_the_envelope_only_when_present() {
+        let mut envelope = success_envelope("route.apply", vec![], true, 0);
+        add_members(&mut envelope, &json!([]));
+        assert!(envelope.get("members").is_none());
+        add_members(
+            &mut envelope,
+            &json!([{"vm_id":"lab/a","routes":[{"destination":"10.2.0.0/24","via":"10.1.0.2"}],"changed":true}]),
+        );
+        assert_eq!(envelope["members"][0]["vm_id"], "lab/a");
+        assert_eq!(
+            envelope["summary"]["message"],
+            "0 router configuration(s), 0 active allow rule(s), 1 member route(s) on 1 VM(s)"
         );
     }
 

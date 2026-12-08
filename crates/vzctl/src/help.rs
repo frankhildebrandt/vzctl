@@ -86,6 +86,7 @@ pub(crate) fn print_topic(topic: &str) -> bool {
         "oidc" => print_oidc(),
         "events" => print_events(),
         "skill" => print_skill(),
+        "mcp" => print_mcp(),
         _ => return false,
     }
     true
@@ -113,9 +114,10 @@ Commands:
   net, route       Networks and guest forwarding
   dns, docker, port, debug
   doctor, diagnose, version, services, certs, oidc, events, status
+  mcp              MCP server access tokens and endpoint
   kubernetes       Pinned K3s clusters and manifest reconciliation
   controller       Service claims, bindings and reconciliation
-  skill            Print or install the agent skill
+  skill            Print or install the agent skills
 
 Most commands accept --format human|json.
 Run `vzctl <command> help` for flags. Exit codes: `vzctl help exit-codes`."
@@ -164,6 +166,9 @@ vzctl stack — write hypernetwork.config.yaml (source of truth)
   init [DIR] --name <project> [--cidr CIDR] [--force] [-C path]
   status [-C dir] [--format human|json] [--verbose]
   watch [-C dir] [--filter glob] [--interval sec]
+  sources status|fetch|pull [name…] [-C path]
+  sources branches|reset <name> [-C path]
+  sources switch <name> (--branch <ref> | --return) [-C path]
   vm add <name> [-C path] [--from image-key|pull-alias] [--network net] [--ip addr]
        [--disk SIZE] [--cpus N] [--memory SIZE] [--role router|docker] [--cloud-init path]
   vm remove <name> [-C path]
@@ -176,10 +181,19 @@ vzctl stack — write hypernetwork.config.yaml (source of truth)
   volume remove <name> [-C path]
   mount add <vm> --source <volume> --target <path> [--read-only] [-C path]
   mount remove <vm> --target <path> [-C path]
+  container add <vm> <name> (--image IMG | --build CTX [--dockerfile F] [--build-arg K=V]
+       [--target T]) [-p SPEC] [-e K=V] [-v SPEC] [--restart POLICY] [-C path]
+  container remove <vm> <name> [-C path]
+  compose add <vm> <file> [--profile P] [--env-file F] [--build missing|always|never] [-C path]
+  compose remove <vm> <file> [-C path]
 
 Mutations validate then write atomically. Default directory is `.`.
+`container`/`compose` need a VM with the docker role; repeat -p/-e/-v/--build-arg,
+--profile and --env-file. `vzctl apply` builds, (re)creates and removes them.
 `status` aggregates VM/agent/DNS/route health (exit 0 ok, 1 degraded, 2 critical).
 `watch` emits NDJSON from status ticks plus event-like probe codes.
+`sources` reports Git sources (spec.sources); `pull` only fast-forwards clean,
+non-diverged checkouts and never resets or forces.
 `--format human|json` is accepted except on `watch`, which always emits NDJSON."
     );
 }
@@ -380,9 +394,12 @@ vzctl docker — Docker via SSH context vzctl-{{project}} (not TCP 2375)
   vzctl docker [--project P] [--format human|json] run --image <img> [--name N]
        [-e K=V]... [-p host:guest]... [-- <cmd>...]
   vzctl docker [--project P] [--] <docker-args...>
+  vzctl docker default ensure|start|stop|status
+  vzctl docker default maintain [--now] [--dry-run]
+  vzctl docker default config show|set <key> <value>|unset <key>|replace --stdin
 
 Structured verbs return a JSON envelope. Unknown args pass through to docker.
-VM needs roles: [docker]. Infer project from the stack when `--project` is omitted."
+VM needs roles: [docker]. Without --project: spec.project of ./hypernetwork.config.yaml,\nelse the default Docker VM default/docker, created and started on demand.\n--no-start uses it only when it runs and does not count as use for idle-stop."
     );
 }
 
@@ -422,14 +439,33 @@ vzctl version
 fn print_services() {
     println!(
         "\
-vzctl services — host LaunchAgents (vz-net, vz-edge, vz-supervisor)
+vzctl services — host LaunchAgents (vz-net, vz-edge, vz-supervisor, vzctl-mcp)
 
   status [--format human|json]
-  start|stop|restart [all|net|edge|supervisor] [--format human|json]
+  start|stop|restart [all|core|net|edge|supervisor|mcp] [--format human|json]
 
-Default target is all. Start order: net → edge → supervisor.
-Stop all/net: helpers graceful, then supervisor → edge → net (no SIGKILL on vz-net).
+Default target is all (core + mcp when installed); core = net, edge, supervisor.
+Start order: net → edge → supervisor → mcp.
+Stop all/core/net: helpers graceful, then mcp → supervisor → edge → net (no SIGKILL on vz-net).
 dns-bind (root) is `vzctl dns install-bind-helper`, not this command."
+    );
+}
+
+fn print_mcp() {
+    println!(
+        "\
+vzctl mcp — MCP server (vzctl-mcp) endpoint and access tokens
+
+  status [--format human|json]
+  token list [--format human|json]
+  token create --name <name> [--scope read|control|admin] [--format human|json]
+  token revoke <id> [--format human|json]
+
+Scopes: read = status/logs, control = lifecycle/apply/exec,
+admin = host services, delete/purge, generic vzctl. Default scope: read.
+The secret is printed once; only its SHA-256 is stored (0600).
+HTTP agent: com.vzctl.mcp on 127.0.0.1:7319 (vzctl services start mcp).
+stdio clients run `vzctl-mcp` directly and need no token."
     );
 }
 
@@ -479,8 +515,8 @@ fn print_skill() {
 vzctl skill — agent skill for hypercontainers
 
   (no flags)          Print SKILL.md and attachments to stdout
-  --install-local     Write/update ./.agents/skills/vzctl
-  --install-global    Write/update ~/.agents/skills/vzctl"
+  --install-local     Write/update ./.agents/skills/<skill> for every bundled skill
+  --install-global    Write/update ~/.agents/skills/<skill> for every bundled skill"
     );
 }
 
