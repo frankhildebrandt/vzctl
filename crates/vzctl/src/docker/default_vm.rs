@@ -24,7 +24,6 @@ mod sizing;
 mod state_file;
 mod status;
 mod store;
-mod units;
 
 #[cfg(test)]
 mod lifecycle_tests;

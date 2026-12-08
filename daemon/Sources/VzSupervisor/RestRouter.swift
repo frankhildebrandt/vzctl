@@ -8,6 +8,8 @@ final class RestRouter: @unchecked Sendable {
     let database: StateDatabase
     let stateDirectory: URL
     let statusCache = RestStatusCache()
+    /// Set by the supervisor; `nil` answers source routes with 503.
+    var sourceWatcher: SourceWatcher?
 
     init(jobs: RestJobRunner, database: StateDatabase, stateDirectory: URL) {
         self.jobs = jobs

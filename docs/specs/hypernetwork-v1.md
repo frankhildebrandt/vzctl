@@ -289,6 +289,43 @@ observability:
 read-only Debug-Queries via Via-VM — siehe [debug-sources-v1.md](debug-sources-v1.md).
 `vzctl stack status` führt die Probes aus.
 
+## Git-Sources (optional)
+
+Git-Checkouts, die der Supervisor beobachtet und per Fast-Forward
+aktualisiert: das Stack-Repo selbst und beliebige Kind-Repos
+(Epic [#289](https://github.com/frankhildebrandt/vzctl/issues/289)).
+
+```yaml
+sources:
+  self:                         # Stack-Repo selbst
+    path: .                     # lokaler Checkout, relativ zur Config
+    branch: auto                # Default bei path: Branch des Checkouts
+    poll: 5m                    # fehlt = nur manuell prüfen
+    hooks:
+      preApply: ["make lab-prepare"]
+      postApply: ["make lab-update"]
+  app:
+    url: git@github.com:org/app.git   # managed Klon unter projects/{project}/sources/app
+    branch: main                      # Pflicht bei url
+    poll: 10m
+```
+
+- Source-Key: 1–32 Zeichen `[a-z0-9-]`, beginnt alphanumerisch (dient als
+  Verzeichnisname des managed Klons).
+- Genau eins von `path` oder `url`. `url`: `https://`, `ssh://`, `file:///`
+  oder scp-artig `user@host:path`, nie mit Passwort/Token.
+- `branch`: gültiger Git-Branch-Name oder `auto`; `auto` nur bei `path`.
+- `poll`: Dauer `30s`–`24h` (`s|m|h|d`).
+- `hooks.preApply`/`hooks.postApply`: je max. 16 Shell-Befehle, laufen im
+  Checkout-Verzeichnis — erst nach Host-Freigabe.
+- Ein fehlender Checkout ist kein Config-Fehler, sondern Runtime-Zustand
+  `missing`.
+- Auto-Apply, Pause und Hook-Freigabe stehen bewusst **nicht** in der YAML:
+  sie liegen host-seitig beim Supervisor, damit ein Umschalten den Checkout
+  nicht dirty macht.
+- Updates sind nur Fast-Forward bei sauberem Working Tree; nie `reset` oder
+  `force`.
+
 ## Semantische Regeln
 
 - Image-, Network-, Route-, Policy- und VM-Referenzen müssen existieren.

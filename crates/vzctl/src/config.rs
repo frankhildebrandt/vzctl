@@ -7,12 +7,16 @@ mod cli;
 mod containers;
 mod mutate;
 mod schema;
+mod sources;
 mod validation;
 mod writer;
 
 #[cfg(test)]
 pub(crate) use writer::serialize_environment_yaml;
-pub(crate) use writer::{update_environment_file, update_file_locked, write_environment_atomic};
+pub(crate) use writer::{
+    update_environment_file, update_file_locked, write_durable, write_environment_atomic,
+    ConfigLock,
+};
 
 const CONFIG_FILE: &str = "hypernetwork.config.yaml";
 
@@ -41,6 +45,7 @@ pub(crate) use schema::{
     PortForward, ProbeExpect, Protocol, ResilienceConfig, Spec, SqlDataSourceTypeConfig, VmConfig,
     VmLogsConfig, VmMount, VmNetwork, VIRTIOFS_DEVICE_TAG,
 };
+pub(crate) use sources::{SourceConfig, SourceHooks, AUTO_BRANCH};
 #[cfg(test)]
 pub(crate) use validation::validate_source;
 pub(crate) use validation::{

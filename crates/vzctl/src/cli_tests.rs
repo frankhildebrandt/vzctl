@@ -354,6 +354,100 @@ fn seal_writes_marker_locks_image_and_is_idempotent() {
     fs::remove_dir_all(directory).unwrap();
 }
 
+fn seal_alias(
+    images_directory: &Path,
+    alias: &str,
+    backend: &RecordingSealBackend,
+) -> ImageSealResult {
+    seal_image_in_dir(
+        &ImageSealOptions {
+            input: alias.to_string(),
+            tag: Some("v1".to_string()),
+            format: OutputFormat::Json,
+            force: false,
+        },
+        backend,
+        images_directory,
+    )
+    .unwrap()
+}
+
+#[test]
+fn seal_after_a_new_pull_keeps_the_sealed_tag_and_repairs_metadata() {
+    let directory = test_directory("image-reseal-after-pull");
+    let images_directory = canonical_images_directory(&directory);
+    prepare_pulled_test_alias(&images_directory, "lab-os");
+    let sealed = seal_alias(
+        &images_directory,
+        "lab-os",
+        &RecordingSealBackend::new("raw"),
+    );
+    fs::write(
+        images_directory.join("objects/newer.raw"),
+        b"newer upstream",
+    )
+    .unwrap();
+    // An older pull rewrote the manifest without its tags.
+    prepare_pulled_test_alias(&images_directory, "lab-os");
+
+    let unused = RecordingSealBackend::new("raw");
+    let repaired = seal_alias(&images_directory, "lab-os", &unused);
+    assert!(repaired.already_sealed);
+    assert!(unused.calls().is_empty());
+    assert_eq!(
+        fs::read(&repaired.source_path).unwrap(),
+        b"upstream base blocks"
+    );
+    assert_eq!(repaired.source_path, sealed.source_path);
+    assert!(crate::image::tagged_seal_ready(&images_directory, "lab-os", "v1").unwrap());
+    unlock_and_remove(&sealed.source_path, directory);
+}
+
+#[test]
+fn seal_replaces_a_stale_marker_of_an_overwritten_tag() {
+    let directory = test_directory("image-stale-marker");
+    let images_directory = canonical_images_directory(&directory);
+    prepare_pulled_test_alias(&images_directory, "lab-os");
+    let sealed = seal_alias(
+        &images_directory,
+        "lab-os",
+        &RecordingSealBackend::new("raw"),
+    );
+    // State left by the old bug: tag entry gone, sealed file writable, marker kept.
+    prepare_pulled_test_alias(&images_directory, "lab-os");
+    let mut writable = fs::metadata(&sealed.source_path).unwrap().permissions();
+    writable.set_mode(0o600);
+    fs::set_permissions(&sealed.source_path, writable).unwrap();
+
+    let backend = RecordingSealBackend::new("raw");
+    let resealed = seal_alias(&images_directory, "lab-os", &backend);
+    assert!(!resealed.already_sealed);
+    assert!(backend.calls().contains(&"customize"));
+    assert_eq!(
+        fs::metadata(&resealed.source_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o222,
+        0
+    );
+    assert!(crate::image::tagged_seal_ready(&images_directory, "lab-os", "v1").unwrap());
+    unlock_and_remove(&resealed.source_path, directory);
+}
+
+/// Seal paths are canonical; temp dirs on macOS live behind /var → /private/var.
+fn canonical_images_directory(directory: &Path) -> PathBuf {
+    fs::create_dir_all(directory.join("images")).unwrap();
+    fs::canonicalize(directory.join("images")).unwrap()
+}
+
+fn unlock_and_remove(sealed: &Path, directory: PathBuf) {
+    let mut writable = fs::metadata(sealed).unwrap().permissions();
+    writable.set_mode(0o600);
+    fs::set_permissions(sealed, writable).unwrap();
+    fs::remove_dir_all(directory).unwrap();
+}
+
 #[test]
 fn image_seal_json_matches_golden_contract() {
     let result = ImageSealResult {

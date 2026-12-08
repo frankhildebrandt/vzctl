@@ -936,15 +936,15 @@ pub(crate) fn seal_image_in_dir(
         )
     })?;
 
-    let source_path =
+    let (source_path, fresh) =
         match image::prepare_alias_for_seal(images_dir, &options.input, &tag, options.force)
             .map_err(|error| Failure::new(EXIT_IMAGE_STATE, error))?
         {
-            Some(path) => path,
+            Some(target) => (target.path, target.fresh),
             None => {
                 // Direct path input: tag still required for marker/manifest bookkeeping
                 // when the path is under the images store; otherwise treat as raw path seal.
-                resolve_image_input(&options.input, images_dir)?
+                (resolve_image_input(&options.input, images_dir)?, false)
             }
         };
     let source_path = fs::canonicalize(&source_path).map_err(|error| {
@@ -966,6 +966,9 @@ pub(crate) fn seal_image_in_dir(
         .unwrap_or("image")
         .to_string();
     let marker_path = seal_marker_path(images_dir, &source_path);
+    if fresh {
+        remove_stale_seal_marker(&marker_path)?;
+    }
     if marker_path.exists() && !options.force {
         let mut result = read_existing_seal(&marker_path, &source_path, name)?;
         result.already_sealed = true;
@@ -1127,6 +1130,21 @@ pub(crate) fn stable_path_hash(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf29ce484222325, |hash, byte| {
         (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
     })
+}
+
+/// A freshly materialized alias tag was never sealed; a marker left from an
+/// earlier seal of the same path would block it forever.
+fn remove_stale_seal_marker(marker_path: &Path) -> Result<(), Failure> {
+    match fs::remove_file(marker_path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(Failure::new(
+            EXIT_IMAGE_STATE,
+            format!(
+                "cannot remove stale seal marker {}: {error}",
+                marker_path.display()
+            ),
+        )),
+        _ => Ok(()),
+    }
 }
 
 pub(crate) fn read_existing_seal(

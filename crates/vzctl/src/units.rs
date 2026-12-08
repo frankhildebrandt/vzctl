@@ -1,9 +1,9 @@
-//! Sizes and durations as written in `default-docker.yaml` (`4GiB`, `60G`,
+//! Sizes and durations as written in host and stack configs (`4GiB`, `60G`,
 //! `30m`, `168h`). Every value formats back to the text it parses from.
 use std::time::Duration;
 
 /// `512MiB`, `4GiB`, `4G`, `1TiB` (binary units) → MiB.
-pub(super) fn parse_mib(text: &str) -> Option<u64> {
+pub(crate) fn parse_mib(text: &str) -> Option<u64> {
     let (number, unit) = split_number(text)?;
     let factor = match unit.to_ascii_lowercase().as_str() {
         "m" | "mi" | "mib" => 1,
@@ -15,7 +15,7 @@ pub(super) fn parse_mib(text: &str) -> Option<u64> {
 }
 
 /// `4GiB` for whole GiB, else `1536MiB`.
-pub(super) fn format_mib(mib: u64) -> String {
+pub(crate) fn format_mib(mib: u64) -> String {
     if mib.is_multiple_of(1024) {
         format!("{}GiB", mib / 1024)
     } else {
@@ -24,17 +24,17 @@ pub(super) fn format_mib(mib: u64) -> String {
 }
 
 /// `60G`, `60GiB`, `1T` → whole GiB.
-pub(super) fn parse_gib(text: &str) -> Option<u64> {
+pub(crate) fn parse_gib(text: &str) -> Option<u64> {
     let mib = parse_mib(text)?;
     mib.is_multiple_of(1024).then_some(mib / 1024)
 }
 
-pub(super) fn format_gib(gib: u64) -> String {
+pub(crate) fn format_gib(gib: u64) -> String {
     format!("{gib}G")
 }
 
 /// `0`, `90s`, `30m`, `24h`, `7d`.
-pub(super) fn parse_duration(text: &str) -> Option<Duration> {
+pub(crate) fn parse_duration(text: &str) -> Option<Duration> {
     if text == "0" {
         return Some(Duration::ZERO);
     }
@@ -50,7 +50,7 @@ pub(super) fn parse_duration(text: &str) -> Option<Duration> {
 }
 
 /// The largest of `h`, `m`, `s` that divides the value; `0` for zero.
-pub(super) fn format_duration(duration: Duration) -> String {
+pub(crate) fn format_duration(duration: Duration) -> String {
     match duration.as_secs() {
         0 => "0".into(),
         secs if secs.is_multiple_of(3600) => format!("{}h", secs / 3600),

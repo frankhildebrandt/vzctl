@@ -1,3 +1,4 @@
+mod sources;
 mod vm_config;
 mod workloads;
 
@@ -83,6 +84,7 @@ pub(crate) fn command(args: impl Iterator<Item = String>, socket_path: &Path) ->
         Some("net") => net_command(&args[1..], requested_format),
         Some("volume") => volume_command(&args[1..], requested_format),
         Some("mount") => mount_command(&args[1..], requested_format),
+        Some("sources") => sources::command(&args[1..], requested_format),
         Some("status") => crate::observability::stack_status_command(&args[1..], socket_path),
         Some("watch") => crate::observability::stack_watch_command(&args[1..], socket_path),
         Some(other) => {
@@ -1192,7 +1194,7 @@ fn emit_failure(format: Format, command: &str, failure: &Failure) {
 }
 
 fn usage() -> &'static str {
-    "usage: vzctl stack init|status|watch|vm|net|volume|mount|container|compose …"
+    "usage: vzctl stack init|status|watch|sources|vm|net|volume|mount|container|compose …"
 }
 
 fn vm_usage() -> &'static str {

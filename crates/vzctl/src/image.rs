@@ -357,12 +357,17 @@ fn pull_with_verification(
             .as_deref()
             .unwrap_or(entry.release)
             .to_string();
-        let manifest = alias_manifest(
-            entry,
-            &source,
-            &normalized_digest,
-            &relative_object,
-            &release,
+        let previous = store::read_alias_manifest(images_dir, entry.canonical)
+            .map_err(|error| Failure::new(EXIT_IMAGE_STATE, error))?;
+        let manifest = keep_tagged_products(
+            alias_manifest(
+                entry,
+                &source,
+                &normalized_digest,
+                &relative_object,
+                &release,
+            ),
+            previous.as_ref(),
         );
         for registered_alias in entry.aliases {
             write_json_atomic(
@@ -1247,6 +1252,21 @@ fn unchanged_result(
     }))
 }
 
+/// Tagged bakes and seals are artifacts of their own (configs pin them by
+/// tag). A new upstream object must not drop them, or their seal markers
+/// are orphaned and the next seal of the tag overwrites the sealed image.
+fn keep_tagged_products(mut manifest: Value, previous: Option<&Value>) -> Value {
+    let Some(previous) = previous else {
+        return manifest;
+    };
+    for key in ["tags", "baked", "baked_image", "sealed", "sealed_image"] {
+        if let Some(value) = previous.get(key) {
+            manifest[key] = value.clone();
+        }
+    }
+    manifest
+}
+
 fn alias_manifest(
     entry: &CatalogEntry,
     source: &ResolvedSource,
@@ -1726,7 +1746,8 @@ mod tests {
 
         let sealed = prepare_alias_for_seal(&directory, "test-short", "v1", false)
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .path;
         assert_eq!(fs::read(&sealed).unwrap(), b"pristine");
         assert_eq!(sealed, directory.join("sealed/test-latest@v1.raw"));
         fs::write(&sealed, b"sealed-and-cleaned").unwrap();
@@ -1763,6 +1784,22 @@ mod tests {
         assert!(unchanged.sealed);
         assert_eq!(unchanged.image_path, object_path);
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_new_pull_keeps_tagged_products() {
+        let previous = json!({
+            "image": {"path": "objects/old.raw"},
+            "sealed": true,
+            "sealed_image": {"path": "sealed/test@v1.raw"},
+            "tags": {"v1": {"sealed": true, "sealed_image": {"path": "sealed/test@v1.raw"}}},
+        });
+        let fresh = json!({"image": {"path": "objects/new.raw"}, "sealed": false, "tags": {}});
+        let merged = keep_tagged_products(fresh.clone(), Some(&previous));
+        assert_eq!(merged["image"]["path"], "objects/new.raw");
+        assert_eq!(merged["tags"]["v1"]["sealed"], true);
+        assert_eq!(merged["sealed"], true);
+        assert_eq!(keep_tagged_products(fresh.clone(), None), fresh);
     }
 
     #[test]

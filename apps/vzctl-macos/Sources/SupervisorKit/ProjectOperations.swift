@@ -199,7 +199,7 @@ public final class ProjectOperations {
         job = nil
         jobID = active.jobId
         Task {
-            await follow(active.jobId, journalID: journalID, expectedKind: "stack." + active.operation.route)
+            await follow(active.jobId, journalID: journalID, expectedKind: active.operation.jobKind)
             await finishMonitoring()
         }
     }
