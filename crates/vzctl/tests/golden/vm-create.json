@@ -30,6 +30,7 @@
     "automatic": true
   },
   "image": {
+    "source": "sealed",
     "name": "ubuntu-base",
     "path": "/images/ubuntu-base.raw",
     "marker": "/images/ubuntu-base-abc.sealed.json",

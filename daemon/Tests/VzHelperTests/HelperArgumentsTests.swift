@@ -211,3 +211,20 @@ import Testing
     }
 }
 
+@Test func virtiofsShareUpdateKeepsUnchangedDirectoryHandles() throws {
+    let source = FileManager.default.temporaryDirectory
+    let baseline = VirtioFSMountSpec(name: "baseline", sourceURL: source, target: "/srv/baseline", readOnly: true)
+    let extra = VirtioFSMountSpec(name: "extra", sourceURL: source, target: "/srv/extra", readOnly: true)
+    let initial = try VirtioFSShare.makeShare(mounts: [baseline], bundleURL: source)
+    let expanded = try VirtioFSShare.makeShare(mounts: [baseline, extra], bundleURL: source, retaining: initial.directories)
+    let retained = try #require(expanded.directories["baseline"])
+    #expect(retained === initial.directories["baseline"])
+    let reduced = try VirtioFSShare.makeShare(mounts: [baseline], bundleURL: source, retaining: expanded.directories)
+    #expect(reduced.directories["baseline"] === retained)
+    #expect(reduced.directories["extra"] == nil)
+
+    let writable = VirtioFSMountSpec(name: "baseline", sourceURL: source, target: baseline.target, readOnly: false)
+    let replaced = try VirtioFSShare.makeShare(mounts: [writable], bundleURL: source, retaining: reduced.directories)
+    #expect(replaced.directories["baseline"] !== retained)
+    #expect(replaced.directories["baseline"]?.isReadOnly == false)
+}

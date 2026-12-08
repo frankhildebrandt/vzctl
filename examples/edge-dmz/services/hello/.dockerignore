@@ -1,0 +1,3 @@
+# The build context travels over SSH on every apply: send only what the image needs.
+*
+!index.html

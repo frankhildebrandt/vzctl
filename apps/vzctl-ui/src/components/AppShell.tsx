@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useState, type MouseEvent, type ReactNode } from "react";
+import { BrandMark } from "@/components/BrandMark";
 import { ChromeProvider } from "@/components/Chrome";
 import { isDemoMode } from "@/lib/demo";
 import { useT } from "@/lib/i18n";
@@ -31,11 +32,15 @@ export function AppShell({ children }: { children: ReactNode }) {
                 aria-label={t("shell.dashboardAria")}
               >
                 <span className="sidebar-logo">{t("shell.backDashboard")}</span>
-                <span className="sidebar-tag">{t("shell.brand")}</span>
+                <span className="sidebar-tag">
+                  <BrandMark />
+                  {t("shell.brand")}
+                </span>
               </Link>
             ) : (
               <div className="sidebar-brand" data-tauri-drag-region>
                 <span className="sidebar-logo" data-tauri-drag-region>
+                  <BrandMark />
                   {t("shell.brand")}
                 </span>
                 <span className="sidebar-tag" data-tauri-drag-region>

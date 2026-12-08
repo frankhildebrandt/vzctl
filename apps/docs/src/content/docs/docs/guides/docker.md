@@ -1,6 +1,6 @@
 ---
 title: Docker
-description: Docker-Role, SSH-Context und deklarative Container.
+description: Docker-Role, SSH-Context, deklarative Container und die Default-Docker-VM.
 ---
 
 VMs mit `roles: [docker]` bekommen eine Docker-Engine und einen SSH-basierten
@@ -29,14 +29,89 @@ vms:
   docker:
     roles: [docker]
     composeFiles:
-      - compose.yaml
+      - compose.yaml                  # Kurzform
+      - file: services/compose.yaml   # Langform
+        profiles: [demo]
+        envFiles: [services/demo.env]
+        build: missing                # missing | always | never
     containers:
       redis:
         image: redis:7-alpine
         ports: ["6379:6379"]
+      hello:
+        build:                        # Image aus Dockerfile statt image
+          context: services/hello
+          dockerfile: Dockerfile      # optional, relativ zu context
 ```
 
-Ensure-only: managed Container anlegen/recreaten; manuelle Container bleiben unberührt.
+Apply legt managed Container an, recreatet geänderte und entfernt gelöschte; manuelle Container bleiben unberührt. Entfernte Compose-Einträge enden mit `compose down` (Volumes bleiben). Container-Änderungen berühren die Docker-VM nicht.
+
+## Dockerfile-Builds
+
+- Gebaut wird auf dem Host über den Context `vzctl-{project}`. Der Build-Kontext
+  geht bei jedem Apply per SSH an die Docker-VM – eine `.dockerignore` hält ihn klein.
+- Die Docker-VM ist `linux/arm64`; Basis-Images brauchen eine arm64-Variante.
+- Recreate nur bei neuer Image-ID; der BuildKit-Cache macht unveränderte Builds schnell.
+
+## Bearbeiten über CLI und App
+
+```bash
+vzctl stack container add docker hello --build services/hello
+vzctl stack container add docker cache --image redis:7-alpine -p 6379:6379
+vzctl stack compose add docker services/compose.yaml --profile demo --env-file services/demo.env
+vzctl stack container remove docker cache
+```
+
+In der App: Topologie → VM mit Rolle `docker` → „Docker Compose“ und „Container“.
+Beide schreiben `hypernetwork.config.yaml`; gestartet wird mit Apply.
+`vzctl docker ps` und die Container-Seite der App zeigen die Herkunft
+(Stack, Compose-Projekt, manuell).
+
+## Default-Docker-VM
+
+Ohne Stack braucht Docker keine eigene VM: `vzctl docker` ohne `--project` und
+ohne `./hypernetwork.config.yaml` nutzt die Host-VM `default/docker` im
+Default-Netz. Sie wird beim ersten Aufruf angelegt (bei `auto` mit 2 vCPU,
+4 GiB, 60G) und bei Bedarf gestartet. Der Projektname `default` ist dafür
+reserviert.
+
+```bash
+vzctl docker run --image nginx:alpine --name web -p 8080:80
+vzctl docker ps
+vzctl docker default ensure|start|stop|status
+vzctl docker default maintain --now      # jetzt aufräumen
+```
+
+**Aufräumen** macht der Supervisor selbst (alle 60 s geprüft, Prune standardmäßig
+täglich): gestoppte Container älter als 24 h, dangling Images und Build-Cache
+älter als 7 Tage. **Nie** gelöscht werden Volumes und benutzte Images.
+Danach gibt `fstrim` den freien Platz an macOS zurück.
+
+**Idle-Stop:** Laufen keine Container, ist der Gast ruhig und die letzte Nutzung
+länger als `idleStop` (30m) her, stoppt die VM graceful. Gestoppt ist normal;
+der nächste `vzctl docker`-Aufruf startet sie wieder.
+
+**Autosizing:** Größen auf `auto` lernt die VM aus ihren Tagesspitzen der
+letzten 7 Tage (p95 × 1,25, innerhalb von `autosize`); ein OOM-Kill hebt den
+RAM an. Angewendet wird das vor dem nächsten Start, die Disk wächst nur.
+
+**Grenze:** Ein direktes `docker --context vzctl-default` startet die VM nicht
+und zählt nicht als Nutzung. Vorher `vzctl docker default ensure` aufrufen oder
+`idleStop: 0` setzen.
+
+Einstellungen stehen in `~/Library/Application Support/vzctl/config/default-docker.yaml`
+(nur gesetzte Schlüssel):
+
+```bash
+vzctl docker default config show
+vzctl docker default config set memory 8GiB      # fest statt auto
+vzctl docker default config set idleStop 0       # nie automatisch stoppen
+vzctl docker default config unset memory         # zurück auf auto
+```
+
+In der App: **Host → Default-Docker** zeigt Zustand, Größen, Aufräum-Verlauf und
+Container; Stoppen und „Jetzt aufräumen“ fragen nach. Die Werte stehen unter
+**Einstellungen → Default-Docker-VM**. Details: `docs/docker.md` im Repository.
 
 ## `backend: docker`
 

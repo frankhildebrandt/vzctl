@@ -1,0 +1,7 @@
+# Started by `vzctl apply` as Compose project `docker-compose` (profile `demo`).
+services:
+  whoami:
+    image: traefik/whoami:v1.10
+    profiles: [demo]
+    environment:
+      WHOAMI_NAME: ${WHOAMI_NAME:-whoami}

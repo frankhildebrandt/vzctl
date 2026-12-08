@@ -1,17 +1,10 @@
 use std::env;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::exit::{EXIT_INVALID_INPUT, EXIT_USAGE};
 
-const SKILL_DIR_NAME: &str = "vzctl";
-const FILES: &[(&str, &str)] = &[
-    ("SKILL.md", include_str!("../skill/SKILL.md")),
-    ("yaml.md", include_str!("../skill/yaml.md")),
-    ("cli.md", include_str!("../skill/cli.md")),
-    ("example.yaml", include_str!("../skill/example.yaml")),
-];
+use vzctl_skills::FILES;
 
 #[derive(Debug, Eq, PartialEq)]
 enum Action {
@@ -21,7 +14,7 @@ enum Action {
     InstallGlobal,
 }
 
-/// Print or install the bundled vzctl agent skill and its attachments.
+/// Print or install the bundled vzctl agent skills and their attachments.
 pub(crate) fn command(args: impl Iterator<Item = String>) -> ExitCode {
     match parse_action(args) {
         Ok(Action::Help) => {
@@ -68,48 +61,43 @@ fn parse_action(args: impl Iterator<Item = String>) -> Result<Action, String> {
     }
 }
 
-/// Dump each bundled file to stdout with a `===== name =====` separator.
+/// Dump each bundled file to stdout with a `===== skill/path =====` separator.
 fn print_skill() {
-    for (index, (name, body)) in FILES.iter().enumerate() {
+    for (index, file) in FILES.iter().enumerate() {
         if index > 0 {
             println!();
         }
-        println!("===== {name} =====");
-        print!("{body}");
-        if !body.ends_with('\n') {
+        println!("===== {}/{} =====", file.skill, file.path);
+        print!("{}", file.body);
+        if !file.body.ends_with('\n') {
             println!();
         }
     }
 }
 
 fn local_skill_dir() -> PathBuf {
-    PathBuf::from(".agents").join("skills").join(SKILL_DIR_NAME)
+    PathBuf::from(".agents").join("skills")
 }
 
 fn global_skill_dir() -> Result<PathBuf, String> {
     let home = env::var_os("HOME").ok_or("HOME is not set")?;
-    Ok(PathBuf::from(home)
-        .join(".agents")
-        .join("skills")
-        .join(SKILL_DIR_NAME))
+    Ok(PathBuf::from(home).join(".agents").join("skills"))
 }
 
-/// Write bundled skill files into `dir`, creating parent directories as needed.
-fn install(dir: &Path) -> ExitCode {
-    if let Err(error) = fs::create_dir_all(dir) {
-        eprintln!("cannot create {}: {error}", dir.display());
-        return ExitCode::from(EXIT_INVALID_INPUT);
-    }
-    for (name, body) in FILES {
-        let path = dir.join(name);
-        if let Err(error) = fs::write(&path, body) {
-            eprintln!("cannot write {}: {error}", path.display());
-            return ExitCode::from(EXIT_INVALID_INPUT);
+/// Write every bundled skill below `root` as `<root>/<skill>/...`.
+fn install(root: &Path) -> ExitCode {
+    match vzctl_skills::write_all(root) {
+        Ok(folders) => {
+            for folder in folders {
+                println!("wrote {}", folder.display());
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("cannot write skills to {}: {error}", root.display());
+            ExitCode::from(EXIT_INVALID_INPUT)
         }
     }
-    let names: Vec<&str> = FILES.iter().map(|(name, _)| *name).collect();
-    println!("wrote {} to {}", names.join(", "), dir.display());
-    ExitCode::SUCCESS
 }
 
 #[cfg(test)]
@@ -155,8 +143,8 @@ mod tests {
     fn bundled_files_use_skill_frontmatter() {
         let skill = FILES
             .iter()
-            .find(|(name, _)| *name == "SKILL.md")
-            .map(|(_, body)| *body)
+            .find(|file| file.skill == "vzctl" && file.path == "SKILL.md")
+            .map(|file| file.body)
             .unwrap();
         assert!(skill.contains("name: vzctl"));
         assert!(skill.contains("hypernetwork.config.yaml"));
@@ -164,7 +152,9 @@ mod tests {
 
     #[test]
     fn bundled_example_validates() {
-        crate::config::validate_source(include_str!("../skill/example.yaml"))
-            .expect("bundled example.yaml must validate");
+        crate::config::validate_source(include_str!(
+            "../../vzctl-skills/skills/vzctl/example.yaml"
+        ))
+        .expect("bundled example.yaml must validate");
     }
 }

@@ -4,6 +4,15 @@ import Testing
 import VzDaemonKit
 @testable import VzHelper
 
+@Test func helperUsesDedicatedLogDirectoryWhenConfigured() throws {
+    let lab = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let logs = lab.appendingPathComponent("private-logs", isDirectory: true)
+    #expect(try StatePaths.logsDirectory(environment: ["VZCTL_LOGS_DIR": logs.path]) == logs.standardizedFileURL)
+    let library = try FileManager.default.url(for: .libraryDirectory, in: .userDomainMask,
+                                              appropriateFor: nil, create: false)
+    #expect(try StatePaths.logsDirectory(environment: [:]) == library.appendingPathComponent("Logs/vzctl", isDirectory: true))
+}
+
 // MARK: - Graceful stop timeout (F76)
 
 struct HelperStopTimeoutTests {

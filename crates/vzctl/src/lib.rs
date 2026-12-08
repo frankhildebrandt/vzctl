@@ -51,6 +51,7 @@ mod image;
 mod ingress;
 mod iwatch_bin;
 mod kubernetes;
+mod mcp;
 mod mounts;
 mod network;
 mod observability;
@@ -63,10 +64,12 @@ mod route;
 mod services;
 mod sha_crypt;
 mod skill;
+mod sources;
 mod stack;
 mod supervisor_rpc;
 #[cfg(test)]
 mod test_env;
+mod units;
 mod vm;
 
 const DEFAULT_MIN_FREE_GIB: u64 = 20;
@@ -175,7 +178,7 @@ impl CloneMode {
 struct VmCreateResult {
     id: String,
     bundle_path: PathBuf,
-    source: ImageSealResult,
+    source: vm_create::BaseImage,
     root_disk_path: PathBuf,
     cidata_path: PathBuf,
     agent_token_path: PathBuf,
@@ -235,6 +238,8 @@ trait VmDiskBackend {
         seed_directory: &Path,
         destination: &Path,
     ) -> Result<(), io::Error>;
+    /// Directory with the guest-agent payload for first-boot installs.
+    fn agent_payload_dir(&self) -> Result<PathBuf, io::Error>;
 }
 
 struct LibguestfsBackend;
@@ -371,13 +376,14 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
         Some("debug") => help::with_help("debug", args, |args| {
             debug::command(args, &supervisor_socket_path())
         }),
-        Some("docker") => help::with_help("docker", args, |args| {
-            docker::command(args, &state_dir(), &supervisor_socket_path())
-        }),
+        Some("docker") => {
+            help::with_help("docker", args, |args| docker::command(args, &state_dir()))
+        }
         Some("port") => help::with_help("port", args, |args| {
             port::command(args, &supervisor_socket_path())
         }),
         Some("services") => help::with_help("services", args, services::command),
+        Some("mcp") => help::with_help("mcp", args, mcp::command),
         Some("skill") => help::with_help("skill", args, skill::command),
         Some("certs") => help::with_help("certs", args, |args| certs::command(args, &state_dir())),
         Some("oidc") => help::with_help("oidc", args, |args| {

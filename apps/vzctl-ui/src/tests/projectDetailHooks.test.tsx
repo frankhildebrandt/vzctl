@@ -3,6 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "@/lib/api";
+import { rememberProject } from "@/lib/projects";
 import { useStackConfirm } from "@/components/project-detail/useStackConfirm";
 import {
   useStackOperations,
@@ -45,7 +47,7 @@ async function settle() { await act(async () => { await new Promise((resolve) =>
 
 describe("useStackOperations", () => {
   let ops: StackOperations;
-  function Probe({ path }: { path: string }) { ops = useStackOperations(path); return null; }
+  function Probe({ path }: { path: string }) { ops = useStackOperations(path, "registry-" + path); return null; }
   async function mount(path = "/stacks/edge") {
     await act(async () => root.render(<QueryClientProvider client={client}><Probe path={path} /></QueryClientProvider>));
     await settle();
@@ -58,6 +60,56 @@ describe("useStackOperations", () => {
     expect(ops.result).toEqual({ kind: "status", raw: '{"status":"ok"}' });
     expect(ops.busyLabel).toBeNull();
     expect(ops.busy).toBe(false);
+  });
+
+  it("follows only the exact active project job, through completion, with no second mutation", async () => {
+    const path = "/lab/one";
+    const announcement = { jobId: "job/1", projectId: "registry-" + path, projectPath: path,
+      operation: "purge", status: "running" };
+    const getJob = vi.spyOn(api, "get").mockResolvedValue({
+      jobId: "job/1", kind: "stack.down", status: "running", progress: { percent: 40 }, log: ["worker"],
+    });
+    try {
+      mocks.runVzctl.mockResolvedValue(JSON.stringify({ activeJob: announcement }));
+      vi.mocked(rememberProject).mockClear();
+      await mount(path);
+      expect(getJob).toHaveBeenCalledExactlyOnceWith("/v1/jobs/job%2F1");
+      expect(ops.observed?.job?.progress?.percent).toBe(40);
+      expect(ops.observed?.active && ops.busy).toBe(true);
+      await act(async () => ops.run({ command: "down" }));
+      expect(mocks.runVzctl.mock.calls.every(([, cmd]) => cmd === "status")).toBe(true);
+      expect(rememberProject).not.toHaveBeenCalled();
+      getJob.mockResolvedValue({ jobId: "job/1", kind: "stack.down", status: "succeeded", log: ["finished"] });
+      mocks.runVzctl.mockResolvedValue(JSON.stringify({ activeJob: null }));
+      await act(async () => {
+        await client.invalidateQueries({ queryKey: ["stack-observed-job"] });
+        await ops.statusQuery.refetch();
+      });
+      await settle();
+      expect(ops.observed?.active).toBe(false);
+      expect(ops.observed?.job?.log).toEqual(["finished"]);
+      await mount("/lab/two");
+      expect(ops.observed).toBeNull();
+      getJob.mockClear();
+      mocks.runVzctl.mockResolvedValue(JSON.stringify({ activeJob: { ...announcement, projectPath: "/lab/two" } }));
+      await act(async () => { await ops.statusQuery.refetch(); });
+      await settle();
+      expect(ops.observed).toBeNull();
+      expect(getJob).not.toHaveBeenCalled();
+    } finally { getJob.mockRestore(); }
+  });
+
+  it("rejects a job detail belonging to an image operation", async () => {
+    const path = "/lab/one";
+    mocks.runVzctl.mockResolvedValue(JSON.stringify({ activeJob: {
+      jobId: "wrong", projectId: "registry-" + path, projectPath: path, operation: "apply", status: "queued",
+    } }));
+    const getJob = vi.spyOn(api, "get").mockResolvedValue({ jobId: "wrong", kind: "image.pull", status: "running" });
+    try {
+      await mount(path);
+      expect(ops.observed?.error?.message).toContain("Unexpected supervisor job");
+      expect(ops.observed?.job).toBeUndefined();
+    } finally { getJob.mockRestore(); }
   });
 
   it("opens vmnet-orphan recovery when up fails on an orphaned CIDR", async () => {

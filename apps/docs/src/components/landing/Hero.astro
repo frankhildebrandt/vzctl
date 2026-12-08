@@ -1,4 +1,8 @@
 ---
+import { Image } from 'astro:assets';
+import operations from '../../assets/app/betrieb.webp';
+import operationsDark from '../../assets/app/betrieb-dunkel.webp';
+
 const base = import.meta.env.BASE_URL;
 
 function href(path: string) {
@@ -33,7 +37,7 @@ function href(path: string) {
 
   <div class="hero__inner">
     <div class="hero__brand">
-      <img src={`${base}icon.png`} alt="" width="56" height="56" />
+      <img src={`${base}favicon.svg`} alt="" width="56" height="56" />
       <span>vzctl</span>
     </div>
     <h1 class="hero__title">Hypernetwork für macOS-VMs</h1>
@@ -52,4 +56,22 @@ function href(path: string) {
       >
     </div>
   </div>
+
+  <figure class="hero__shot">
+    {
+      [
+        { src: operations, theme: 'light' },
+        { src: operationsDark, theme: 'dark' },
+      ].map(({ src, theme }) => (
+        <Image
+          class={`hero__shot-${theme}`}
+          src={src}
+          widths={[720, 1100, 1600, 2200]}
+          sizes="(max-width: 1100px) 100vw, 1100px"
+          alt="Die macOS-App von vzctl: Betrieb des Projekts edge-dmz mit laufendem Apply, Fortschrittslog, VMs und Ingress-Adressen"
+          loading="eager"
+        />
+      ))
+    }
+  </figure>
 </section>

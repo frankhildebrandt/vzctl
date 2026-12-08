@@ -15,8 +15,11 @@ enum StatePaths {
         ).appendingPathComponent("vzctl", isDirectory: true)
     }
 
-    static func logsDirectory() throws -> URL {
-        try FileManager.default.url(
+    static func logsDirectory(environment: [String: String] = ProcessInfo.processInfo.environment) throws -> URL {
+        if let override = environment["VZCTL_LOGS_DIR"], !override.isEmpty {
+            return URL(fileURLWithPath: override, isDirectory: true).standardizedFileURL
+        }
+        return try FileManager.default.url(
             for: .libraryDirectory,
             in: .userDomainMask,
             appropriateFor: nil,

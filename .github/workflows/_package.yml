@@ -1,0 +1,160 @@
+# Baustein, keine eigene Pipeline: wird von pr.yml und dev.yml aufgerufen.
+# scripts/smoke-package-runner.sh hängt an den Job-Namen package-smoke/-upgrade.
+name: Paketabnahme (Baustein)
+
+on:
+  workflow_call:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+  HOMEBREW_NO_ENV_HINTS: "1"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package-smoke:
+    name: Dev-Pakete bauen und installieren
+    runs-on: macos-26
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      RELEASE_TAG: dev
+      QEMU_IMG_BUILD: source
+      APPLE_SIGNING_IDENTITY: ""
+      APPLE_INSTALLER_SIGNING_IDENTITY: ""
+      SWIFT_FLAGS: -Xswiftc -warnings-as-errors
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchains and caches
+        uses: ./.github/actions/setup
+        with:
+          go: "true"
+          rust: package
+          swift: package
+          swift-packages: daemon apps/vzctl-macos
+
+      - name: Vendor cache key
+        id: vendor-key
+        # The bundled Homebrew dylibs depend on the runner image.
+        run: echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+
+      - name: Vendor cache (Caddy, Dex, qemu-img)
+        id: vendor
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            daemon/Vendor/caddy
+            daemon/Vendor/dex
+            daemon/Vendor/qemu-img
+          key: vendor-${{ steps.vendor-key.outputs.image }}-${{ hashFiles('scripts/fetch-*.sh') }}
+
+      - name: Build vendored dependencies (qemu-img from pinned source)
+        if: steps.vendor.outputs.cache-hit != 'true'
+        run: |
+          for formula in meson ninja pkg-config glib; do
+            brew list --versions "$formula" >/dev/null 2>&1 || brew install "$formula"
+          done
+          make vendor
+
+      - name: Save vendor cache
+        if: steps.vendor.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            daemon/Vendor/caddy
+            daemon/Vendor/dex
+            daemon/Vendor/qemu-img
+          key: ${{ steps.vendor.outputs.cache-primary-key }}
+
+      - name: Build release binaries
+        run: |
+          make release
+          scripts/sign-macos.sh vendor
+
+      - name: Build and inspect the release package
+        run: |
+          scripts/package-release-macos.sh build-apps
+          scripts/package-release-macos.sh package
+
+      - name: DMG launch and clean install
+        run: scripts/smoke-package-runner.sh | tee dist/install-smoke.log
+
+      - name: Keep candidate artefacts and evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-smoke-${{ github.sha }}
+          path: |
+            dist/*.tar.gz
+            dist/*.dmg
+            dist/*.pkg
+            dist/*.sha256
+            dist/*.log
+          if-no-files-found: warn
+          retention-days: 7
+
+  package-upgrade:
+    name: Upgrade von Tauri ${{ matrix.tag }}
+    needs: package-smoke
+    runs-on: macos-26
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tag: v0.2.0-alpha3
+            commit: 10ebc52d21509347d20dad5fede11f05cfbf7fcc
+            sha256: 69b73354b68c8b747f0cef62c241ff8bf5237b174689fd64caf67fce74b9a70e
+          - tag: v0.3.0-alpha4
+            commit: d050883f0d3636593718797a75f39071acd9f4bc
+            sha256: 2b48d870322338ffc40835fcf44eca867eccc0d37340b21fb267edd1723bffef
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.commit }}
+          path: historical-source
+          sparse-checkout: examples/edge-dmz
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: package-smoke-${{ github.sha }}
+          path: dist
+      - name: Fetch and verify the published installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.tag }}
+          DIGEST: ${{ matrix.sha256 }}
+        run: |
+          pkg="vzctl-$TAG-darwin-arm64.pkg"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$pkg" --dir "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"
+          printf '%s  %s\n' "$DIGEST" "$pkg" | shasum -a 256 --check
+      - name: Register projects in the old installation and verify each switch
+        env:
+          TAG: ${{ matrix.tag }}
+        run: |
+          bash scripts/smoke-package-runner.sh --upgrade-from "$RUNNER_TEMP/vzctl-$TAG-darwin-arm64.pkg" \
+            "$GITHUB_WORKSPACE/historical-source/examples/edge-dmz" | tee "$RUNNER_TEMP/upgrade.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: package-upgrade-${{ matrix.tag }}-${{ github.sha }}
+          path: ${{ runner.temp }}/upgrade.log
+          if-no-files-found: warn
+          retention-days: 7

@@ -14,14 +14,23 @@ fn skill_prints_skill_and_attachments() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("===== SKILL.md ====="));
+    assert!(stdout.contains("===== vzctl/SKILL.md ====="));
     assert!(stdout.contains("name: vzctl"));
-    assert!(stdout.contains("===== yaml.md ====="));
+    assert!(stdout.contains("===== vzctl/yaml.md ====="));
     assert!(stdout.contains("apiVersion: hypernetwork/v1"));
-    assert!(stdout.contains("===== cli.md ====="));
+    assert!(stdout.contains("===== vzctl/cli.md ====="));
     assert!(stdout.contains("vzctl validate"));
-    assert!(stdout.contains("===== example.yaml ====="));
+    assert!(stdout.contains("===== vzctl/mcp.md ====="));
+    assert!(stdout.contains("===== vzctl/example.yaml ====="));
     assert!(stdout.contains("domain: demo.vz.test"));
+    for skill in [
+        "vzctl-services",
+        "vzctl-stacks",
+        "vzctl-vm-debug",
+        "vzctl-images",
+    ] {
+        assert!(stdout.contains(&format!("===== {skill}/SKILL.md =====")));
+    }
 }
 
 #[test]
@@ -31,7 +40,7 @@ fn skill_help_lists_install_flags() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("--install-local"));
     assert!(stdout.contains("--install-global"));
-    assert!(stdout.contains(".agents/skills/vzctl"));
+    assert!(stdout.contains(".agents/skills/<skill>"));
 }
 
 #[test]
@@ -79,6 +88,10 @@ fn skill_install_local_writes_agents_skills() {
     assert!(skill_dir.join("yaml.md").is_file());
     assert!(skill_dir.join("cli.md").is_file());
     assert!(skill_dir.join("example.yaml").is_file());
+    assert!(skill_dir.join("mcp.md").is_file());
+    assert!(root
+        .join(".agents/skills/vzctl-services/SKILL.md")
+        .is_file());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains(".agents/skills/vzctl"));
 

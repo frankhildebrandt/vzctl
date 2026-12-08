@@ -1,3 +1,5 @@
+# Pipeline 3 von 3: prüft, baut, signiert und veröffentlicht einen Tag.
+# Prüfung und Build laufen parallel; veröffentlicht wird nur, wenn beide grün sind.
 name: Release
 
 # Releases are built and published only by this workflow (docs/specs/macos-packaging-v1.md).
@@ -27,29 +29,20 @@ env:
   VZCTL_RELEASE: "1"
 
 jobs:
-  build:
-    name: Build, sign and attest
+  verify:
+    name: Verify tag
     runs-on: macos-26
-    timeout-minutes: 150
+    timeout-minutes: 90
     permissions:
       contents: read
-      id-token: write
-      attestations: write
-    outputs:
-      signing: ${{ steps.signing.outputs.mode }}
-      notarized: ${{ steps.signing.outputs.notarized }}
+    env:
+      # Must match _checks.yml, otherwise the Rust caches are not found.
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: "-D warnings"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      SWIFT_FLAGS: "-Xswiftc -warnings-as-errors"
 
     steps:
-      - name: Validate tag
-        run: |
-          case "${RELEASE_TAG}" in
-            v[0-9]*) ;;
-            *) echo "::error::release tag must look like v<semver>, got ${RELEASE_TAG}"; exit 1 ;;
-          esac
-          case "${RELEASE_TAG}" in
-            *[!A-Za-z0-9._+-]*) echo "::error::invalid characters in ${RELEASE_TAG}"; exit 1 ;;
-          esac
-
       - name: Checkout tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,55 +56,103 @@ jobs:
           go-version: "1.26.x"
           cache: false
 
-      - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+
+      # Nothing built in this job is shipped, so it may read the caches of main.
+      - name: Rust cache (read-only)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          node-version: "22"
-          # No dependency cache in the release job: build from the lockfiles only.
+          shared-key: core
+          save-if: false
+
+      - name: Prepare strict X.509 verification
+        run: |
+          brew list --versions openssl@3 >/dev/null 2>&1 || brew install openssl@3
+          openssl_prefix="$(brew --prefix openssl@3)"
+          printf 'VZCTL_TEST_OPENSSL=%s/bin/openssl\n' "${openssl_prefix}" >> "$GITHUB_ENV"
+
+      - name: Rust formatting and tests
+        timeout-minutes: 15
+        run: make fmt-check test-cli
+
+      - name: Swift and daemon script tests
+        timeout-minutes: 8
+        env:
+          LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
+        run: make test-daemon
+
+      - name: Native macOS app and supervisor client tests
+        timeout-minutes: 8
+        run: make test-native
+
+      - name: Remaining CI contracts and builds
+        timeout-minutes: 25
+        run: make test-agent test-packaging build validate
+
+      - name: Release lint gates
+        timeout-minutes: 15
+        run: make lint
+
+  build:
+    name: Build, sign and attest
+    runs-on: macos-26
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      app_signing: ${{ steps.assessment.outputs.app_signing }}
+      installer_signing: ${{ steps.assessment.outputs.installer_signing }}
+      gatekeeper: ${{ steps.assessment.outputs.gatekeeper }}
+      apps_notarized: ${{ steps.app_ticket.outputs.notarized }}
+      packages_notarized: ${{ steps.tickets.outputs.notarized }}
+      commit: ${{ steps.checkout.outputs.commit }}
+
+    steps:
+      - name: Validate tag
+        run: |
+          case "${RELEASE_TAG}" in
+            v[0-9]*) ;;
+            *) echo "::error::release tag must look like v<semver>, got ${RELEASE_TAG}"; exit 1 ;;
+          esac
+          case "${RELEASE_TAG}" in
+            *[!A-Za-z0-9._+-]*) echo "::error::invalid characters in ${RELEASE_TAG}"; exit 1 ;;
+          esac
+
+      - name: Checkout tag
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - name: Check release tag against component versions
+        run: python3 scripts/package-metadata.py --check-source-versions . "${RELEASE_TAG}"
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # macOS 26 dyld requires LC_UUID; Go <1.24 omits it → abort trap in tests.
+          go-version: "1.26.x"
+          # No caches in this job: what is signed and attested comes from the lockfiles only.
+          cache: false
 
       - name: Rust toolchain (rust-toolchain.toml)
         run: |
           rustup show active-toolchain || rustup toolchain install
           rustc --version
 
-      - name: Build tools (OpenSSL for tests, meson/ninja/glib for qemu-img)
+      - name: Build tools (meson/ninja/glib for qemu-img)
         run: |
-          for formula in openssl@3 meson ninja pkg-config glib; do
+          for formula in meson ninja pkg-config glib; do
             brew list --versions "${formula}" >/dev/null 2>&1 || brew install "${formula}"
           done
-          openssl_prefix="$(brew --prefix openssl@3)"
-          printf 'VZCTL_TEST_OPENSSL=%s/bin/openssl\n' "${openssl_prefix}" >> "$GITHUB_ENV"
-
-      - name: CI gates
-        env:
-          RUSTFLAGS: "-D warnings"
-          SWIFT_FLAGS: "-Xswiftc -warnings-as-errors"
-        run: make ci lint
-
-      - name: Detect signing mode
-        id: signing
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-        run: |
-          if [ -n "${APPLE_CERTIFICATE}" ] && [ -n "${APPLE_SIGNING_IDENTITY}" ]; then
-            echo "mode=developer-id" >> "$GITHUB_OUTPUT"
-            if [ -n "${APPLE_API_KEY}" ] || [ -n "${APPLE_ID}" ]; then
-              echo "notarized=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "notarized=false" >> "$GITHUB_OUTPUT"
-              echo "::warning title=NOT notarized::No notary credentials; artefacts are Developer-ID signed but not notarized."
-            fi
-          else
-            echo "mode=adhoc" >> "$GITHUB_OUTPUT"
-            echo "notarized=false" >> "$GITHUB_OUTPUT"
-            echo "::warning title=UNSIGNED (ad-hoc) release::Signing secrets are missing. This release is ad-hoc signed, has no hardened runtime and is not notarized. Gatekeeper blocks it on other Macs."
-          fi
 
       - name: Import signing certificates
-        if: steps.signing.outputs.mode == 'developer-id'
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -120,6 +161,10 @@ jobs:
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
         run: |
           set -euo pipefail
+          if [[ -z "$APPLE_CERTIFICATE" || -z "$APPLE_SIGNING_IDENTITY" ]]; then
+            echo "::warning title=Ad-hoc release::Apps will be signed ad hoc and installers will be unsigned."
+            exit 0
+          fi
           keychain="${RUNNER_TEMP}/vzctl-signing.keychain-db"
           keychain_password="$(openssl rand -hex 24)"
           security create-keychain -p "${keychain_password}" "${keychain}"
@@ -149,33 +194,33 @@ jobs:
       - name: Build and sign release binaries
         run: make release
 
-      - name: Third-party notices
-        run: make third-party-licenses
-
-      - name: Build and sign UI app
-        run: make ui-build
-
       - name: Build vendored runtime dependencies (pinned; qemu-img from source)
         env:
           QEMU_IMG_BUILD: source
         run: |
           make vendor
           scripts/sign-macos.sh vendor
-          scripts/sign-macos.sh verify
 
-      - name: Notarize app
+      - name: Build and verify signed release apps with their third-party notices
+        env:
+          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+        run: scripts/package-release-macos.sh build-apps
+
+      - name: Notarize release apps
+        id: app_ticket
         env:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: scripts/sign-macos.sh notarize apps/vzctl-ui/src-tauri/target/release/bundle/macos/vzctl.app
+        run: scripts/package-release-macos.sh notarize-apps
 
-      - name: Package tar.gz / pkg / dmg
-        run: ./scripts/package-macos.sh
+      - name: Build release TAR, PKG and DMG files
+        run: scripts/package-release-macos.sh build-packages
 
       - name: Notarize pkg and dmg
+        id: tickets
         env:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
@@ -183,10 +228,16 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          if [[ -z ${APPLE_INSTALLER_SIGNING_IDENTITY:-} ]]; then
+            echo "::warning title=Unsigned installer::PKG and DMG notarization skipped."
+            echo "notarized=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           shopt -s nullglob
           scripts/sign-macos.sh notarize dist/*.pkg dist/*.dmg
           # Stapling changed the files: refresh their checksums.
-          for file in dist/*.pkg dist/*.dmg; do
+          cd dist
+          for file in *.pkg *.dmg; do
             shasum -a 256 "${file}" > "${file}.sha256"
           done
 
@@ -195,6 +246,7 @@ jobs:
 
       - name: Checksums
         working-directory: dist
+        shell: bash
         run: |
           shasum -a 256 ./*.tar.gz ./*.pkg ./*.dmg | sed 's| \./| |' > SHA256SUMS
           cat SHA256SUMS
@@ -219,6 +271,35 @@ jobs:
             rm -f "${APPLE_API_KEY_PATH}"
           fi
 
+      - name: Inspect final release files and assess Gatekeeper on macOS 26
+        id: assessment
+        env:
+          APPS_NOTARIZED: ${{ steps.app_ticket.outputs.notarized }}
+          PACKAGES_NOTARIZED: ${{ steps.tickets.outputs.notarized }}
+        run: scripts/package-release-macos.sh assess "$APPS_NOTARIZED" "$PACKAGES_NOTARIZED"
+
+      - name: Sign the native Sparkle appcast
+        env:
+          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          GATEKEEPER: ${{ steps.assessment.outputs.gatekeeper }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # A manually dispatched build may target a release before Sparkle.
+          if [[ ! -f scripts/sparkle_update.py || -z "${SPARKLE_PUBLIC_KEY}${SPARKLE_PRIVATE_KEY}" ]]; then
+            exit 0
+          fi
+          if [[ -z "$SPARKLE_PUBLIC_KEY" || -z "$SPARKLE_PRIVATE_KEY" || "$GATEKEEPER" != accepted ]]; then
+            echo "::error::Sparkle publication requires both EdDSA keys and a Gatekeeper-accepted installer."
+            exit 1
+          fi
+          python3 scripts/sparkle_update.py publish \
+            apps/vzctl-macos/.build/artifacts/sparkle/Sparkle/bin/sign_update \
+            apps/vzctl-macos/.build/vzctl.app/Contents/Info.plist \
+            "dist/vzctl-${RELEASE_TAG}-darwin-arm64-native.pkg" \
+            dist/appcast.xml "$GH_REPO" "$RELEASE_TAG"
+
       - name: Upload workflow artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -229,11 +310,12 @@ jobs:
             dist/*.dmg
             dist/*.sha256
             dist/SHA256SUMS
+            dist/appcast.xml
           if-no-files-found: error
 
   publish:
     name: Publish GitHub release
-    needs: build
+    needs: [verify, build]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -250,18 +332,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          SIGNING: ${{ needs.build.outputs.signing }}
-          NOTARIZED: ${{ needs.build.outputs.notarized }}
+          APP_SIGNING: ${{ needs.build.outputs.app_signing }}
+          INSTALLER_SIGNING: ${{ needs.build.outputs.installer_signing }}
+          GATEKEEPER: ${{ needs.build.outputs.gatekeeper }}
+          APPS_NOTARIZED: ${{ needs.build.outputs.apps_notarized }}
+          PACKAGES_NOTARIZED: ${{ needs.build.outputs.packages_notarized }}
+          BUILT_COMMIT: ${{ needs.build.outputs.commit }}
         run: |
           set -euo pipefail
           shopt -s nullglob
           assets=(dist/*.tar.gz dist/*.pkg dist/*.dmg dist/*.sha256 dist/SHA256SUMS)
+          if [[ -f dist/appcast.xml ]]; then assets+=(dist/appcast.xml); fi
           if [ "${#assets[@]}" -eq 0 ]; then
             echo "::error::no release assets"
             exit 1
           fi
-          notes="Built by the Release workflow from ${RELEASE_TAG} (${GITHUB_SHA}). Signing: ${SIGNING}; notarized: ${NOTARIZED}. The corresponding source of the bundled GPL/LGPL components is the *-corresponding-source.tar.gz asset."
-          if [ "${SIGNING}" != "developer-id" ]; then
+          notes="Built by the Release workflow from ${RELEASE_TAG} (${BUILT_COMMIT}). App signing: ${APP_SIGNING}. Installer signing: ${INSTALLER_SIGNING}. Notarized apps: ${APPS_NOTARIZED}. Notarized PKG/DMG: ${PACKAGES_NOTARIZED}. Gatekeeper: ${GATEKEEPER}. The corresponding source of the bundled GPL/LGPL components is the *-corresponding-source.tar.gz asset."
+          notes+=" Before installing, let jobs finish, shut down running guests and quit vzctl."
+          if [ "${APP_SIGNING}" = adhoc ]; then
             notes="> [!WARNING]
           > UNSIGNED (ad-hoc) build: no Developer ID signature, no hardened runtime, not notarized.
 
@@ -271,8 +359,23 @@ jobs:
           if [[ "${RELEASE_TAG#v}" == *-* ]]; then
             release_flags+=(--prerelease)
           fi
-          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+          previous="$RUNNER_TEMP/previous-release.json"
+          updated="$RUNNER_TEMP/updated-notes.md"
+          if gh release view "${RELEASE_TAG}" --json body,assets > "$previous"; then
+            if [[ ! -f dist/appcast.xml ]] && jq -e 'any(.assets[]; .name == "appcast.xml")' "$previous" >/dev/null; then
+              echo "::error::Rebuilding a Sparkle release requires signing its replacement appcast."
+              exit 1
+            fi
             echo "release ${RELEASE_TAG} exists; re-uploading assets"
+            # Replace our generated header; keep GitHub's changelog and editorial notes.
+            RELEASE_HEADER="$notes" python3 - "$previous" "$updated" <<'PY'
+          import json, os, pathlib, re, sys
+          body = json.loads(pathlib.Path(sys.argv[1]).read_text())["body"] or ""
+          body = body.replace("\r\n", "\n")
+          header = r"^(?:> \[!WARNING\]\n> UNSIGNED \(ad-hoc\) build:[^\n]*\n\n)?Built by the Release workflow from [^\n]*(?:\n+|$)"
+          body = re.sub(header, "", body, count=1)
+          pathlib.Path(sys.argv[2]).write_text(os.environ["RELEASE_HEADER"] + "\n\n" + body)
+          PY
           else
             gh release create "${RELEASE_TAG}" \
               --verify-tag \
@@ -283,6 +386,9 @@ jobs:
               "${release_flags[@]}"
           fi
           gh release upload "${RELEASE_TAG}" "${assets[@]}" --clobber
+          if [[ -f "$updated" ]]; then
+            gh release edit "${RELEASE_TAG}" --notes-file "$updated"
+          fi
           if [ "$(gh release view "${RELEASE_TAG}" --json isDraft --jq .isDraft)" = "true" ]; then
             gh release edit "${RELEASE_TAG}" --draft=false
           fi

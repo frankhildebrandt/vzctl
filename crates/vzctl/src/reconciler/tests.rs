@@ -53,6 +53,67 @@ fn scoped_network_environment() -> Environment {
 }
 
 #[test]
+fn apply_delete_and_forced_recreate_respect_bundle_mutation_lock() {
+    let _env = crate::test_env::lock();
+    let state = std::env::temp_dir().join(format!(
+        "vz-apply-lock-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let previous = std::env::var_os("VZCTL_STATE_DIR");
+    std::env::set_var("VZCTL_STATE_DIR", &state);
+    let mut environment = scoped_network_environment();
+    environment.spec.vms.retain(|name, _| name == "kube-server");
+    let id = "kube-lab/kube-server";
+    let bundle = state.join("vms").join(id);
+    fs::create_dir_all(&bundle).unwrap();
+    let manifest = bundle.join("vm.json");
+    let original = br#"{"managed-by":"vzctl","identity":{"instance_id":"original"}}"#;
+    fs::write(&manifest, original).unwrap();
+    let held = crate::vm::lock_bundle(id).unwrap();
+    for action in ["delete", "update"] {
+        let plan = Plan {
+            actions: vec![PlanAction {
+                action,
+                kind: "vm".into(),
+                name: id.into(),
+                breaking: true,
+                reason: "fixture".into(),
+            }],
+            desired: vec![],
+        };
+        let (result, calls) = network_rpc_requests(json!({}), |socket| {
+            ensure_vms(
+                &environment,
+                true,
+                &plan,
+                &state,
+                socket,
+                &mut ProgressReporter::new(ProgressMode::Off, None, &[]),
+            )
+        });
+        assert!(result
+            .unwrap_err()
+            .message
+            .contains("cannot lock VM bundle"));
+        assert!(
+            calls.is_empty(),
+            "Apply must not stop another operation's VM"
+        );
+        assert_eq!(fs::read(&manifest).unwrap(), original);
+    }
+    drop(held);
+    match previous {
+        Some(path) => std::env::set_var("VZCTL_STATE_DIR", path),
+        None => std::env::remove_var("VZCTL_STATE_DIR"),
+    }
+    fs::remove_dir_all(state).unwrap();
+}
+
+#[test]
 fn stack_route_apply_always_transmits_its_project_scope() {
     let mut environment = scoped_network_environment();
     environment.spec.policies = serde_json::from_value(json!([{
@@ -65,6 +126,7 @@ fn stack_route_apply_always_transmits_its_project_scope() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0]["method"], "route.apply");
     assert_eq!(requests[0]["params"]["project"], environment.spec.project);
+    assert_eq!(requests[0]["params"]["routes"], json!([]));
 }
 
 #[test]
@@ -75,7 +137,7 @@ fn apply_reuses_pinned_sealed_image_with_old_or_missing_guest_toolkit() {
         config::ImageConfig {
             from: "test-base".into(),
             role: config::ImageRole::Base,
-            tag: "pinned".into(),
+            tag: Some("pinned".into()),
         },
     )]);
     let directory = std::env::temp_dir().join(format!(
@@ -114,6 +176,61 @@ fn apply_reuses_pinned_sealed_image_with_old_or_missing_guest_toolkit() {
         assert_eq!(fs::read(&raw).unwrap(), b"immutable sealed bytes");
         assert_eq!(fs::read(&alias).unwrap(), original);
     }
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn apply_pulls_untagged_images_without_bake_or_seal() {
+    let mut environment = scoped_network_environment();
+    environment.spec.images = BTreeMap::from([(
+        "base".into(),
+        config::ImageConfig {
+            from: "ubuntu-24.04".into(),
+            role: config::ImageRole::Base,
+            tag: None,
+        },
+    )]);
+    let directory = std::env::temp_dir().join(format!(
+        "vzctl-upstream-image-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(directory.join("aliases")).unwrap();
+    let mut steps = Vec::new();
+    vm::ensure_images_from_cache(
+        &environment,
+        &directory,
+        &mut ProgressReporter::new(ProgressMode::Off, None, &[]),
+        |args, _| {
+            steps.push(args.join(" "));
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(steps, ["image pull ubuntu-24.04 --format json"]);
+
+    fs::create_dir_all(directory.join("objects")).unwrap();
+    fs::write(directory.join("objects/up.raw"), b"upstream").unwrap();
+    fs::write(
+        directory.join("aliases/ubuntu-24.04.json"),
+        json!({
+            "apiVersion":"vzctl.dev/image-alias/v1",
+            "canonical_alias":"ubuntu-24.04",
+            "image":{"path":"objects/up.raw","format":"raw"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    vm::ensure_images_from_cache(
+        &environment,
+        &directory,
+        &mut ProgressReporter::new(ProgressMode::Off, None, &[]),
+        |_, _| panic!("pulled upstream image must not trigger pull, bake, or seal"),
+    )
+    .unwrap();
     fs::remove_dir_all(directory).unwrap();
 }
 

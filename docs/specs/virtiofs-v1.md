@@ -10,7 +10,9 @@ Host→Guest directory sharing for vzctl via Apple Virtualization
 - Guest mounts the device at `/mnt/vzctl`, then bind-mounts
   `/mnt/vzctl/<name>` → `<target>`.
 - Live updates use `VZVirtioFileSystemDevice.share` swap (no Helper restart)
-  plus Guest-Agent `fs.mount` / `fs.unmount`.
+  plus Guest-Agent `fs.mount` / `fs.unmount`. The Helper keeps the existing
+  `VZSharedDirectory` handles for unchanged exports and reapplies guest
+  binds after a swap so other mounts remain readable.
 - Docker-role VMs additionally get an automatic share `project` → absolute
   hypernetwork config directory, bind-mounted at the **same absolute path** in
   the guest (see [docker.md](../docker.md)).
