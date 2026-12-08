@@ -313,6 +313,38 @@ beschränkt; das globale Runtime-Default-Netz wird dadurch nicht neu bewertet.
 schreibt NDJSON auf stdout. `--filter` ist eine Komma-Liste von Globs
 (`vm.*`, `probe.*`, `stack.status`). Ctrl-C beendet mit Exit `0`.
 
+### `vzctl stack sources`
+
+```bash
+vzctl stack sources status|fetch|pull [name…] [-C path] [--format human|json]
+vzctl stack sources update [name…] [--confirm] [--trusted-hooks HASH] [-C path] [--format human|json]
+```
+
+Git-Sources aus `spec.sources` (siehe [hypernetwork-v1.md](hypernetwork-v1.md)).
+`status` liest nur lokale Refs, `fetch` holt den Remote (managed Klone werden
+dabei angelegt), `pull` macht nur `merge --ff-only`. Git läuft nie interaktiv
+(`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, SSH `BatchMode=yes`) und mit Timeout.
+Auth kommt aus dem ssh-agent des LaunchAgents (`SSH_AUTH_SOCK` von launchd)
+oder dem Keychain-Credential-Helper.
+
+`sources[]` je Source: `name`, `kind` (`path`|`url`), `dir`, `tracking`
+(`auto` oder Branch), `branch`, `head`, `upstream`, `ahead`, `behind`, `dirty`
+(nur getrackte Dateien), `commits[]` (neue Upstream-Commits, max. 20: `sha`,
+`subject`, `author`, `date`), `error?` und `state`:
+`up_to_date|update_available|dirty|diverged|detached|wrong_branch|no_upstream|missing|error`.
+`status`/`fetch` liefern zusätzlich `hooks` (deklarierte Hooks je Source) und
+`hooks_hash` (SHA-256 über alle Hooks, `null` ohne Hooks).
+`pull` liefert `pulled[]` mit `result` `pulled|skipped|failed`.
+
+`update` = fetch → pull → Gate → `preApply` → `apply` → `postApply`. Ohne
+`--confirm` wird nur angewendet, was gerade gepullt wurde, und nur wenn der
+Plan keine `breaking`-Actions hat und `hooks_hash` gleich `--trusted-hooks` ist.
+`result`: `up_to_date|blocked|awaiting_confirmation|applied` (+ `reason`,
+`breaking[]`, `hooks_hash`, `hooks_trusted`, `pulled[]`, `sources[]`).
+`--confirm` wendet auch ohne neue Commits an (`apply --force`) und führt die
+aktuellen Hooks aus. Fehler (Pull, Hook, Apply) → Exit `24` mit
+`summary.message`. Exitcodes: `0`, `2`, `3`, `24`.
+
 ### `vzctl validate`
 
 ```bash

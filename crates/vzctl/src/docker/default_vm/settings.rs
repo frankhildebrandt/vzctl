@@ -1,6 +1,6 @@
 //! Host settings of the default Docker VM (`config/default-docker.yaml`).
 //! Missing keys use the defaults below; `auto` sizes are learned (D8).
-use super::units::{format_duration, format_gib, format_mib};
+use crate::units::{format_duration, format_gib, format_mib};
 use serde_json::{json, Value as JsonValue};
 use std::time::Duration;
 

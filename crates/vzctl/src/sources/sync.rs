@@ -1,0 +1,132 @@
+//! Network and write operations on checkouts: fetch (cloning a missing managed
+//! source) and fast-forward pull. Never resets, forces or touches dirty trees.
+use super::checkout::{Checkout, Origin};
+use super::git::{git, git_global, LOCAL_TIMEOUT, NETWORK_TIMEOUT};
+use super::inspect::{inspect, SourceState, SourceStatus};
+use serde::Serialize;
+use std::fs;
+
+/// Fetches the source's remote and returns the fresh status. A missing
+/// managed clone is cloned; a missing local checkout is only reported.
+pub(crate) fn fetch(checkout: &Checkout) -> SourceStatus {
+    let result = match (&checkout.origin, checkout.dir.exists()) {
+        (Origin::Managed { url }, false) => clone(checkout, url),
+        (_, true) => git(
+            &checkout.dir,
+            &["fetch", "--quiet", "--prune"],
+            NETWORK_TIMEOUT,
+        )
+        .and_then(|_| align_managed_branch(checkout)),
+        (Origin::Local, false) => Ok(()),
+    };
+    match result {
+        Ok(()) => inspect(checkout),
+        Err(error) => SourceStatus::failed(checkout, error),
+    }
+}
+
+fn clone(checkout: &Checkout, url: &str) -> Result<(), String> {
+    let branch = checkout
+        .branch
+        .as_deref()
+        .ok_or("managed source needs a fixed branch")?;
+    if let Some(parent) = checkout.dir.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+    }
+    let dir = checkout.dir.to_string_lossy();
+    git_global(
+        &["clone", "--quiet", "--branch", branch, "--", url, &dir],
+        NETWORK_TIMEOUT,
+    )
+    .map(|_| ())
+}
+
+/// A managed clone follows its configured branch after a config change.
+/// Switching only happens on a clean tree; a local checkout is never switched.
+fn align_managed_branch(checkout: &Checkout) -> Result<(), String> {
+    let (Origin::Managed { .. }, Some(branch)) = (&checkout.origin, &checkout.branch) else {
+        return Ok(());
+    };
+    let status = inspect(checkout);
+    if status.state != SourceState::WrongBranch || status.dirty {
+        return Ok(());
+    }
+    git(&checkout.dir, &["switch", "--quiet", branch], LOCAL_TIMEOUT).map(|_| ())
+}
+
+/// What a fast-forward attempt did.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PullResult {
+    Pulled,
+    /// Nothing to pull, or the state forbids it (dirty, diverged, …).
+    Skipped,
+    /// An update was available but `git merge --ff-only` failed.
+    Failed,
+}
+
+/// Result of a fast-forward attempt for one source.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct PullOutcome {
+    pub(crate) name: String,
+    pub(crate) result: PullResult,
+    pub(crate) from: Option<String>,
+    pub(crate) to: Option<String>,
+    /// Why nothing was pulled (state or git error).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<String>,
+}
+
+/// Fast-forwards the checkout to its upstream if — and only if — the status
+/// says an update is available (clean, not diverged, on the right branch).
+pub(crate) fn pull(checkout: &Checkout) -> PullOutcome {
+    let before = inspect(checkout);
+    let mut outcome = PullOutcome {
+        name: checkout.name.clone(),
+        result: PullResult::Skipped,
+        from: before.head.clone(),
+        to: before.head.clone(),
+        reason: None,
+    };
+    if before.state != SourceState::UpdateAvailable {
+        outcome.reason = Some(skip_reason(&before));
+        return outcome;
+    }
+    match git(
+        &checkout.dir,
+        &["merge", "--ff-only", "--quiet", "@{upstream}"],
+        LOCAL_TIMEOUT,
+    ) {
+        Ok(_) => {
+            outcome.result = PullResult::Pulled;
+            outcome.to = inspect(checkout).head;
+        }
+        Err(error) => {
+            outcome.result = PullResult::Failed;
+            outcome.reason = Some(error);
+        }
+    }
+    outcome
+}
+
+fn skip_reason(status: &SourceStatus) -> String {
+    match status.state {
+        SourceState::UpToDate => "up to date".into(),
+        SourceState::Dirty => "local changes in tracked files".into(),
+        SourceState::Diverged => format!(
+            "diverged ({} ahead, {} behind); merge manually",
+            status.ahead, status.behind
+        ),
+        SourceState::Detached => "detached HEAD".into(),
+        SourceState::WrongBranch => format!(
+            "checked out {} instead of {}",
+            status.branch.as_deref().unwrap_or("?"),
+            status.tracking
+        ),
+        SourceState::NoUpstream => "branch has no upstream".into(),
+        SourceState::Missing => "checkout missing".into(),
+        SourceState::Error => status.error.clone().unwrap_or_else(|| "git error".into()),
+        SourceState::UpdateAvailable => "update available".into(),
+    }
+}
