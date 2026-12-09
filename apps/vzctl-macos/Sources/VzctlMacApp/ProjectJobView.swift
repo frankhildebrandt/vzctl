@@ -80,7 +80,7 @@ struct ProjectJobView: View {
 
     private var heading: some View {
         Label {
-            Text("Job · " + operation).font(.headline)
+            Text(l("Auftrag", "Job") + " · " + operation).font(.headline)
         } icon: {
             Image(systemName: "terminal").foregroundStyle(palette.accent)
         }

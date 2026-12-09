@@ -87,7 +87,7 @@ struct DashboardProjectRow: View {
 
     @ViewBuilder private var date: some View {
         if let openedAt {
-            Text(openedAt, format: .dateTime.year().month().day().hour().minute())
+            Text(openedAt, format: .dateTime.year().month().day().hour().minute().locale(l.locale))
                 .font(.caption).foregroundStyle(palette.muted)
         }
     }

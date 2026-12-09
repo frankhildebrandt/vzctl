@@ -146,6 +146,16 @@ private struct SettingsFixture {
     }
 }
 
+@Test(arguments: [
+    (["fr-CH", "de-CH", "en-US"], NativeLanguage.deDE),
+    (["en-GB", "de-DE"], NativeLanguage.enUS),
+    (["fr-CH"], NativeLanguage.enUS),
+    ([], NativeLanguage.enUS),
+])
+func systemLanguageUsesTheFirstSupportedPreference(languages: [String], expected: NativeLanguage) {
+    #expect(NativeLanguage.preferred(for: languages) == expected)
+}
+
 @Test func secretRotationRepairsModeAndANewCustomReferenceIsRejected() async throws {
     let f = try SettingsFixture()
     defer { f.close() }

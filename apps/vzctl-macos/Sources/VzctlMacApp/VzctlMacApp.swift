@@ -35,7 +35,7 @@ struct VzctlMacApp: App {
                 .environment(session)
                 .environmentObject(updates)
                 .environment(\.language, preferences.language)
-                .environment(\.locale, Locale(identifier: preferences.language("de-DE", "en-US")))
+                .environment(\.locale, preferences.language.locale)
                 .workspaceAppearance(preferences.theme)
         }
         .defaultSize(width: 1100, height: 730)
@@ -56,13 +56,14 @@ struct VzctlMacApp: App {
                 .environment(session)
                 .environmentObject(updates)
                 .environment(\.language, preferences.language)
-                .environment(\.locale, Locale(identifier: preferences.language("de-DE", "en-US")))
+                .environment(\.locale, preferences.language.locale)
                 .workspaceAppearance(preferences.theme)
         }
         .defaultSize(width: 1100, height: 730)
         Window(preferences.language("Tastaturkürzel", "Keyboard Shortcuts"), id: "shortcuts") {
             ShortcutsWindow()
                 .environment(\.language, preferences.language)
+                .environment(\.locale, preferences.language.locale)
                 .workspaceAppearance(preferences.theme)
         }
         .windowResizability(.contentSize)
@@ -72,9 +73,11 @@ struct VzctlMacApp: App {
         MenuBarExtra(isInserted: menuBarInserted) {
             MenuBarContent(monitor: monitor, router: router)
                 .environment(\.language, preferences.language)
+                .environment(\.locale, preferences.language.locale)
         } label: {
             MenuBarLabel(monitor: monitor)
                 .environment(\.language, preferences.language)
+                .environment(\.locale, preferences.language.locale)
         }
         .onChange(of: menuBar, initial: true) { _, shown in
             // The status item reports on the host even without an open window.
@@ -283,7 +286,7 @@ private struct ProjectWindow: View {
         case .debug: l("Projekt-Debug", "Project debug")
         case .topology: l("Topologie", "Topology")
         case .uplink: "OIDC"
-        case .sources: "Git-Sources"
+        case .sources: l("Git-Quellen", "Git sources")
         case .project: l("Betrieb", "Operations")
         default: shownVM(model) ?? (page == .inventory ? l("Alle VMs", "All VMs") : l("Virtuelle Maschinen", "Virtual machines"))
         }

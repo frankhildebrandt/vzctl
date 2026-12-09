@@ -52,7 +52,8 @@ struct ImageResourceView: View {
             Button(l("Ersetzen", "Replace"), role: .destructive) { model.start(operation, confirmed: true) }
                 .accessibilityIdentifier("images.replacement.confirm")
         } message: { operation in
-            Text(l("\(operation.action.title) ersetzt die vorhandenen Artefakte für \(operation.target).", "\(operation.action.title) will replace the existing artifacts for \(operation.target)."))
+            Text(l("Die vorhandenen Artefakte für \(operation.target) werden ersetzt.",
+                   "The existing artifacts for \(operation.target) will be replaced."))
         }
     }
 
@@ -117,14 +118,26 @@ struct ImageResourceView: View {
 
     private func actionButton(_ action: ImageAction) -> some View {
         let offer = model.proposal(action, alias: alias, tag: tag)
-        let title = action.title + (offer?.replacesTag == true ? " …" : "")
-        return Button(title, systemImage: action.symbol) {
+        let title = action.label(l)
+        return Button(title + (offer?.replacesTag == true ? l(" …", "…") : ""), systemImage: action.symbol) {
             guard let offer else { return }
             if offer.replacesTag { replacement = offer } else { model.start(offer) }
         }
         .disabled(offer == nil)
-        .help(offer.map { "\(title) · \($0.target)" } ?? action.title)
+        .help(offer.map { "\(title) · \($0.target)" } ?? title)
         .accessibilityIdentifier("images." + action.rawValue)
+    }
+}
+
+extension ImageAction {
+    func label(_ l: NativeLanguage) -> String {
+        let german = switch self {
+        case .pull: "Laden"
+        case .bake: "Backen"
+        case .seal: "Versiegeln"
+        case .rebake: "Neu backen"
+        }
+        return l(german, title)
     }
 }
 

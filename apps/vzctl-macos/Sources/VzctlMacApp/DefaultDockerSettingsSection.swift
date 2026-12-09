@@ -37,7 +37,7 @@ struct DefaultDockerSettingsSection: View {
         bounds(l("Autosizing CPUs", "Autosize CPUs"), draft.autosize.cpus)
         bounds(l("Autosizing Speicher", "Autosize memory"), draft.autosize.memory)
         bounds(l("Autosizing Disk", "Autosize disk"), draft.autosize.disk)
-        TextField("Idle-Stop", text: draft.idleStop)
+        TextField(l("Stopp bei Inaktivität", "Idle stop"), text: draft.idleStop)
         TextField(l("Aufräumen alle", "Prune every"), text: draft.prune.every)
         TextField(l("Gestoppte Container nach", "Stopped containers after"), text: draft.prune.stoppedContainersAfter)
         TextField(l("Build-Cache nach", "Build cache after"), text: draft.prune.buildCacheAfter)

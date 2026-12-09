@@ -38,7 +38,7 @@ struct ContainerDeclarationSheet: View {
                 TextField(l("Ports (je Zeile, z. B. 8080:80)", "Ports (per line, e.g. 8080:80)"), text: $draft.ports, axis: .vertical)
                 TextField(l("Umgebung (KEY=VALUE je Zeile)", "Environment (KEY=VALUE per line)"), text: $draft.env, axis: .vertical)
                 TextField(l("Volumes (je Zeile, host:container)", "Volumes (per line, host:container)"), text: $draft.volumes, axis: .vertical)
-                Picker("Restart", selection: $draft.restart) {
+                Picker(l("Neustart", "Restart"), selection: $draft.restart) {
                     Text(l("Standard", "Default")).tag("")
                     ForEach(["no", "always", "on-failure", "unless-stopped"], id: \.self) { Text($0).tag($0) }
                     if !["", "no", "always", "on-failure", "unless-stopped"].contains(draft.restart) { Text(draft.restart).tag(draft.restart) }

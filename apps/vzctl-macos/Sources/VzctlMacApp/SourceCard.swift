@@ -103,7 +103,7 @@ struct SourceCard: View {
                     Text(commit.sha.prefix(7)).font(.caption.monospaced()).foregroundStyle(palette.muted)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(commit.subject).lineLimit(2)
-                        Text(commit.author + " · " + Self.when(commit.date)).font(.caption).foregroundStyle(palette.muted)
+                        Text(commit.author + " · " + when(commit.date)).font(.caption).foregroundStyle(palette.muted)
                     }
                 }
                 .textSelection(.enabled)
@@ -111,9 +111,9 @@ struct SourceCard: View {
         }
     }
 
-    private static func when(_ text: String) -> String {
+    private func when(_ text: String) -> String {
         guard let date = ISO8601DateFormatter().date(from: text) else { return text }
-        return date.formatted(.relative(presentation: .named))
+        return date.formatted(.relative(presentation: .named).locale(l.locale))
     }
 }
 
@@ -132,7 +132,7 @@ struct SourceStatePill: View {
         case .updateAvailable: l("Update verfügbar", "Update available")
         case .dirty: l("Lokale Änderungen", "Local changes")
         case .diverged: l("Abgewichen", "Diverged")
-        case .detached: "Detached HEAD"
+        case .detached: l("HEAD ohne Branch", "Detached HEAD")
         case .wrongBranch: l("Anderer Branch", "Other branch")
         case .noUpstream: l("Kein Upstream", "No upstream")
         case .missing: l("Fehlt", "Missing")

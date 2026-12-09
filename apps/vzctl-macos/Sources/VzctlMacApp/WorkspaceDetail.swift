@@ -9,10 +9,10 @@ enum VMSection: String, CaseIterable {
         switch self {
         case .logs: "Logs"
         case .overview: l("Übersicht", "Overview")
-        case .mounts: "Mounts"
+        case .mounts: l("Einbindungen", "Mounts")
         case .services: l("Dienste", "Services")
         case .serial: l("Serielles Log", "Serial log")
-        case .inspect: "Inspect"
+        case .inspect: l("Details", "Inspect")
         }
     }
 

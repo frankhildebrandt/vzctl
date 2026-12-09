@@ -57,7 +57,7 @@ struct SourcesNotices: View {
 
     private func paused(_ until: Date) -> String {
         guard until.timeIntervalSinceNow < 365 * 86_400 else { return l("Pausiert bis auf Weiteres.", "Paused until resumed.") }
-        let time = until.formatted(date: .abbreviated, time: .shortened)
+        let time = until.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: l.locale))
         return l("Pausiert bis \(time). Es wird nicht automatisch geprüft oder aktualisiert.",
                  "Paused until \(time). No automatic checks or updates.")
     }

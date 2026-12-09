@@ -50,7 +50,7 @@ private extension WindowUI {
                 return UUID(uuidString: jobID) != nil && !previousIDs.contains(jobID)
             }
         }
-        try label("Job · " + title)
+        try label("Auftrag · " + title)
         return jobID
     }
 }

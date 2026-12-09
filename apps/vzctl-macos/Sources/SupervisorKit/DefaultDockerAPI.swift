@@ -56,7 +56,10 @@ extension SupervisorClient {
         }
         let job = try await waitForJob(jobID)
         guard job.status == .succeeded else {
-            throw NativeMessage(verbatim: job.error ?? job.log.last ?? "default Docker VM job failed")
+            if let detail = job.error ?? job.log.last {
+                throw NativeMessage(verbatim: detail)
+            }
+            throw NativeMessage("Der Auftrag für die Default-Docker-VM ist fehlgeschlagen.", "The default Docker VM job failed.")
         }
     }
 

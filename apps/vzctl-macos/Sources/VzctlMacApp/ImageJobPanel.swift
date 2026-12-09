@@ -11,7 +11,7 @@ struct ImageJobPanel: View {
         if let operation = model.operation, let state = model.runState {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Label("\(operation.action.title) · \(operation.target)", systemImage: "terminal").font(.headline)
+                    Label("\(operation.action.label(l)) · \(operation.target)", systemImage: "terminal").font(.headline)
                     Spacer()
                     if model.busy { ProgressView().controlSize(.small) }
                     Text(state.label(l)).accessibilityIdentifier("images.job.status")

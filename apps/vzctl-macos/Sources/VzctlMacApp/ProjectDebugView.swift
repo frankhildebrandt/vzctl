@@ -136,7 +136,7 @@ struct ProjectDebugView: View {
             Button(l("Quellen laden", "Reload sources"), systemImage: "arrow.clockwise") { Task { await loadSources() } }
                 .disabled(busy).help(l("Debugquellen neu laden", "Reload the debug sources"))
                 .accessibilityIdentifier("debug.reload")
-            Button("Debug Doctor", systemImage: "stethoscope") { Task { await check() } }
+            Button(l("Debug-Diagnose", "Debug Doctor"), systemImage: "stethoscope") { Task { await check() } }
                 .disabled(busy || stopped)
                 .help(l("Erreichbarkeit der Debugquellen prüfen", "Check that the debug sources are reachable"))
                 .accessibilityIdentifier("debug.doctor")

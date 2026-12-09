@@ -89,7 +89,7 @@ private struct MCPServerStatus: View {
     @Environment(\.workspacePalette) private var palette
 
     var body: some View {
-        LabeledContent("Endpoint") {
+        LabeledContent(l("Endpunkt", "Endpoint")) {
             Text(verbatim: status.url).textSelection(.enabled).accessibilityIdentifier("mcp.url")
         }
         LabeledContent(l("Dienst", "Service")) {
@@ -118,7 +118,8 @@ private struct MCPTokenRow: View {
                 .accessibilityIdentifier("mcp.token.revoke." + token.id)
         } label: {
             Text(token.name)
-            Text(verbatim: token.scope.rawValue + " · " + token.created.formatted(date: .abbreviated, time: .shortened))
+            let created = token.created.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: l.locale))
+            Text(verbatim: token.scope.rawValue + " · " + created)
         }
         .accessibilityIdentifier("mcp.token." + token.id)
     }
