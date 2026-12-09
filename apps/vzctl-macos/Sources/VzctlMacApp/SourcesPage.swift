@@ -30,7 +30,7 @@ struct SourcesPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            PageHeader(title: "Git-Sources", symbol: WorkspaceSymbol.sources, detail: detail) { actions }
+            PageHeader(title: l("Git-Quellen", "Git sources"), symbol: WorkspaceSymbol.sources, detail: detail) { actions }
             if let error = model.actionError ?? model.readError {
                 ResourceMessage(error: error)
                     .fixedSize(horizontal: false, vertical: true)
@@ -40,7 +40,7 @@ struct SourcesPage: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         if let sources = model.sources { content(sources, width: area.size.width - 40) }
-                        else if model.readError == nil { ProgressView(l("Lade Git-Sources …", "Loading Git sources…")) }
+                        else if model.readError == nil { ProgressView(l("Lade Git-Quellen …", "Loading Git sources…")) }
                     }
                     .frame(maxWidth: .infinity, alignment: .topLeading)
                     .padding(.horizontal, 20).padding(.bottom, 20)
@@ -69,7 +69,8 @@ struct SourcesPage: View {
     private var detail: String? {
         guard let sources = model.sources, !sources.sources.isEmpty else { return nil }
         guard let fetched = sources.lastFetchAt else { return l("Noch nicht geprüft", "Not checked yet") }
-        return l("Zuletzt geprüft ", "Last checked ") + fetched.formatted(.relative(presentation: .named))
+        let when = fetched.formatted(.relative(presentation: .named).locale(l.locale))
+        return l("Zuletzt geprüft \(when)", "Last checked \(when)")
     }
 
     @ViewBuilder private var actions: some View {
@@ -116,7 +117,7 @@ struct SourcesPage: View {
 
     @ViewBuilder private func content(_ sources: StackSources, width: CGFloat) -> some View {
         if sources.sources.isEmpty {
-            ContentUnavailableView(l("Keine Git-Sources", "No Git sources"), systemImage: WorkspaceSymbol.sources,
+            ContentUnavailableView(l("Keine Git-Quellen", "No Git sources"), systemImage: WorkspaceSymbol.sources,
                                    description: Text(l("Trage Repositories unter spec.sources in hypernetwork.config.yaml ein.",
                                                        "Add repositories under spec.sources in hypernetwork.config.yaml.")))
         } else {
@@ -179,7 +180,9 @@ struct SourcesPage: View {
         guard let seconds else {
             return l("Keine regelmäßige Prüfung (kein poll gesetzt).", "No periodic check (no poll set).")
         }
-        let interval = Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide))
+        let interval = Duration.seconds(seconds).formatted(
+            .units(allowed: [.hours, .minutes, .seconds], width: .wide).locale(l.locale)
+        )
         return l("Prüft alle \(interval).", "Checks every \(interval).")
     }
 

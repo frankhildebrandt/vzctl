@@ -43,12 +43,12 @@ struct VMMetricsStrip: View {
     var body: some View {
         let stats = history.latest
         HStack(spacing: 16) {
-            Sparkline(label: "CPU", value: Self.percent(stats?.cpu.percent), values: history.cpu, ceiling: 100,
-                      spoken: stats?.cpu.percent.map { String(format: "CPU %.1f %%", $0) } ?? "CPU")
-            Sparkline(label: "RAM", value: Self.percent(stats.flatMap(VMMetricHistory.ramPercent)), values: history.ram,
+            Sparkline(label: "CPU", value: percent(stats?.cpu.percent), values: history.cpu, ceiling: 100,
+                      spoken: stats?.cpu.percent.map { String(format: "CPU %.1f %%", locale: l.locale, $0) } ?? "CPU")
+            Sparkline(label: "RAM", value: percent(stats.flatMap(VMMetricHistory.ramPercent)), values: history.ram,
                       ceiling: 100, spoken: ramDetail(stats))
                 .help(ramDetail(stats))
-            Sparkline(label: "IOPS", value: stats.flatMap(VMMetricHistory.iops).map { String(format: "%.1f/s", $0) } ?? "—",
+            Sparkline(label: "IOPS", value: stats.flatMap(VMMetricHistory.iops).map { String(format: "%.1f/s", locale: l.locale, $0) } ?? "—",
                       values: history.iops, ceiling: nil, spoken: iopsDetail(stats))
                 .help(l("Lese- und Schreibvorgänge pro Sekunde", "Read and write operations per second"))
         }
@@ -75,11 +75,11 @@ struct VMMetricsStrip: View {
     /// Read and write rates apart, e.g. "IOPS ↓ 3.5 ↑ 4.5".
     private func iopsDetail(_ stats: VMStats?) -> String {
         guard let disk = stats?.disk, disk.read_iops != nil || disk.write_iops != nil else { return "IOPS" }
-        return String(format: "IOPS ↓ %.1f ↑ %.1f", disk.read_iops ?? 0, disk.write_iops ?? 0)
+        return String(format: "IOPS ↓ %.1f ↑ %.1f", locale: l.locale, disk.read_iops ?? 0, disk.write_iops ?? 0)
     }
 
-    private static func percent(_ value: Double?) -> String {
-        value.map { String(format: "%.0f %%", $0) } ?? "—"
+    private func percent(_ value: Double?) -> String {
+        value.map { String(format: "%.0f %%", locale: l.locale, $0) } ?? "—"
     }
 }
 

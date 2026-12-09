@@ -22,13 +22,14 @@ struct DefaultDockerStatusPanel: View {
             }
             LabeledContent(l("Eingestellt", "Configured")) { Text(verbatim: sizeText(status.resources.configured)) }
             LabeledContent(l("Zuletzt benutzt", "Last used")) { Text(verbatim: relative(status.activity.lastUsed)) }
-            LabeledContent("Idle-Stop") { Text(verbatim: idleStopText) }
+            LabeledContent(l("Stopp bei Inaktivität", "Idle stop")) { Text(verbatim: idleStopText) }
             LabeledContent(l("Aufgeräumt", "Pruned")) { Text(verbatim: relative(status.maintenance.lastPrune)) }
             LabeledContent("Trim") { Text(verbatim: relative(status.maintenance.lastTrim)) }
             if let reclaimed = status.maintenance.lastRun?.reclaimed, reclaimed.dockerBytes + reclaimed.hostBytes > 0 {
                 LabeledContent(l("Freigegeben", "Reclaimed")) {
-                    Text(verbatim: reclaimed.dockerBytes.formatted(.byteCount(style: .file)) + " Docker · "
-                         + reclaimed.hostBytes.formatted(.byteCount(style: .file)) + " Host")
+                    let format = ByteCountFormatStyle(style: .file, locale: l.locale)
+                    Text(verbatim: reclaimed.dockerBytes.formatted(format) + " Docker · "
+                         + reclaimed.hostBytes.formatted(format) + " Host")
                 }
             }
             if let outcome = status.controller?.lastStatus, outcome.state == "Degraded" {
@@ -63,14 +64,14 @@ struct DefaultDockerStatusPanel: View {
     private var idleStopText: String {
         if status.idleStop == "0" { return l("aus", "off") }
         if let at = Self.date(status.idleStopAt) {
-            return l("frühestens \(at.formatted(date: .omitted, time: .shortened))",
-                     "at the earliest \(at.formatted(date: .omitted, time: .shortened))")
+            let time = at.formatted(Date.FormatStyle(time: .shortened, locale: l.locale))
+            return l("frühestens \(time)", "at the earliest \(time)")
         }
         return l("nach \(status.idleStop ?? "?") ohne Nutzung", "after \(status.idleStop ?? "?") unused")
     }
 
     private func relative(_ text: String?) -> String {
-        Self.date(text)?.formatted(.relative(presentation: .named)) ?? "—"
+        Self.date(text)?.formatted(.relative(presentation: .named).locale(l.locale)) ?? "—"
     }
 
     /// RFC 3339 from the CLI, with or without fractional seconds.

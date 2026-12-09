@@ -32,7 +32,7 @@ struct ComposeDeclarationSheet: View {
                     TextField(l("Env-Dateien (je Zeile)", "Env files (per line)"), text: $draft.envFiles, axis: .vertical)
                     Button(l("Hinzufügen …", "Add…")) { choose(.envFile) }
                 }
-                Picker("Build", selection: $draft.build) {
+                Picker(l("Image bauen", "Build image"), selection: $draft.build) {
                     Text(l("Nur fehlende Images", "Missing images only")).tag(TopologyDocument.ComposeBuild.missing)
                     Text(l("Immer bauen", "Always build")).tag(TopologyDocument.ComposeBuild.always)
                     Text(l("Nie bauen", "Never build")).tag(TopologyDocument.ComposeBuild.never)

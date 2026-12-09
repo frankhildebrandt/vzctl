@@ -3,10 +3,18 @@ import Observation
 
 public enum NativeLanguage: String, CaseIterable, Sendable {
     case system, deDE, enUS
+
     public var usesGerman: Bool {
-        self == .deDE || (self == .system && Locale.preferredLanguages.first?.lowercased().hasPrefix("de") == true)
+        self == .deDE || (self == .system && Self.preferred(for: Locale.preferredLanguages) == .deDE)
     }
+
+    public var locale: Locale { Locale(identifier: self("de-DE", "en-US")) }
+
     public func callAsFunction(_ german: String, _ english: String) -> String { usesGerman ? german : english }
+
+    static func preferred(for languages: [String]) -> Self {
+        Bundle.preferredLocalizations(from: ["en", "de"], forPreferences: languages).first == "de" ? .deDE : .enUS
+    }
 }
 
 public enum NativeTheme: String, CaseIterable, Sendable {
