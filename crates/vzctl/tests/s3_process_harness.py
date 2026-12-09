@@ -74,10 +74,11 @@ while not pathlib.Path({str(pid_path)!r}).exists(): time.sleep(.005)
 '''
         if mode == 'overflow':
             code += 'while True: os.write(2,b"x"*65536)\n'
+            refused(code, 'InvalidProviderResponse')
         else:
             # Parent exits but grandchild retains both pipes and ignores TERM.
             code += 'sys.exit(0)\n'
-        refused(code, 'ProviderTimeout' if mode == 'timeout' else 'InvalidProviderResponse', .25)
+            refused(code, 'ProviderTimeout', 1)
         pid = int(pid_path.read_text())
         # A killed descendant releases its actual kernel lock even when an init
         # process has not reaped its zombie yet. No host process inventory needed.
