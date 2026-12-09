@@ -604,7 +604,47 @@ fn ca_rollout_uses_primary_agent_method_without_fallback() {
         Ok(json!({"installed": true, "fingerprint": fingerprint}))
     })
     .unwrap();
-    assert_eq!(methods, vec!["vm.agent.ca_inject"]);
+    assert_eq!(methods, vec!["vm.exec", "vm.agent.ca_inject"]);
+}
+
+#[test]
+fn ca_rollout_skips_vms_that_already_trust_the_ca() {
+    let targets = vec!["demo/web".to_string()];
+    let mut methods = Vec::new();
+    rollout_ca_to_vms(&targets, "pem", &"c".repeat(64), |method, _| {
+        methods.push(method.to_string());
+        Ok(json!({"exit": 0, "stdout": "present\n"}))
+    })
+    .unwrap();
+    assert_eq!(methods, vec!["vm.exec"]);
+}
+
+#[test]
+fn ca_rollout_stops_before_writing_when_the_guest_is_full() {
+    let targets = vec!["neti/main-node".to_string()];
+    let mut methods = Vec::new();
+    let failure = rollout_ca_to_vms(&targets, "pem", &"d".repeat(64), |method, _| {
+        methods.push(method.to_string());
+        Ok(json!({"exit": 0, "stdout": "space / 12 900\nspace /var/lib/vzctl 12 900\n"}))
+    })
+    .unwrap_err();
+    assert_eq!(methods, vec!["vm.exec"]);
+    assert!(failure.message.contains("neti/main-node: not enough space"));
+    assert!(failure.message.contains("/: 12 KiB free, 4096 KiB needed"));
+}
+
+#[test]
+fn ca_preflight_reads_space_inodes_and_unknown_values() {
+    assert_eq!(evaluate_ca_preflight("present\n"), CaPreflight::Present);
+    assert_eq!(
+        evaluate_ca_preflight("space / 8000000 500000\nspace /var/lib/vzctl - -\n"),
+        CaPreflight::Ready
+    );
+    assert_eq!(
+        evaluate_ca_preflight("space / 8000000 3\n"),
+        CaPreflight::Short("/: 3 inodes free, 64 needed".into())
+    );
+    assert_eq!(evaluate_ca_preflight(""), CaPreflight::Ready);
 }
 
 #[test]
@@ -628,7 +668,8 @@ fn ca_rollout_falls_back_and_aggregates_vm_failures() {
     assert!(failure.message.contains("demo/web"));
     assert!(failure.message.contains("update failed"));
     assert!(!failure.message.contains("demo/db:"));
-    assert_eq!(calls.len(), 4);
+    // Per VM: preflight, ca_inject and the fallback.
+    assert_eq!(calls.len(), 6);
 }
 
 fn resource(kind: &str, name: &str, spec: &str, state: &str) -> Resource {
@@ -851,6 +892,41 @@ fn resume_keeps_original_down_purge_context() {
         }
     });
     assert_eq!(journal_context(&state).unwrap(), (Mode::Down, true));
+}
+
+#[test]
+fn plan_reports_whether_an_incomplete_journal_is_resumable() {
+    let state = json!({"journal": {
+        "id": "433a912c", "generation": 99, "step": "ensure_ca_rollout", "status": "failed",
+        "error": "No space left on device", "updated_at": "2026-12-09T08:03:27Z",
+        "payload": r#"{"desired_hash":"abc","mode":"apply","purge":false}"#
+    }});
+    let same = journal_summary(&state, "abc");
+    assert_eq!(same["resumable"], true);
+    assert_eq!(same["mode"], "apply");
+    assert!(journal_hint(&same).unwrap().contains("apply --resume"));
+
+    let changed = journal_summary(&state, "def");
+    assert_eq!(changed["resumable"], false);
+    let hint = journal_hint(&changed).unwrap();
+    assert!(hint.contains("433a912c at ensure_ca_rollout (failed): No space left"));
+    assert!(hint.contains("resume is not possible"));
+
+    assert!(journal_summary(&json!({"journal": null}), "abc").is_null());
+    assert!(journal_hint(&json!({"id": "x", "status": "done"})).is_none());
+}
+
+#[test]
+fn abort_reason_needs_abort() {
+    let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+    let options = parse(
+        "apply",
+        args(&["--abort", "--reason", "superseded"]).into_iter(),
+    )
+    .unwrap();
+    assert_eq!(options.abort_reason.as_deref(), Some("superseded"));
+    let failure = parse("apply", args(&["--reason", "x"]).into_iter()).unwrap_err();
+    assert_eq!(failure.code, EXIT_USAGE);
 }
 
 #[test]

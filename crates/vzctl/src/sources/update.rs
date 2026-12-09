@@ -1,9 +1,11 @@
-//! `stack sources update`: fetch → fast-forward → gate → preApply → apply →
-//! postApply. Without `confirm` the gate stops before anything runs when the
-//! plan has breaking actions or the hooks are not trusted by the host.
+//! `stack sources update`: fetch → fast-forward → gate → preApply → recover
+//! journal → apply → postApply. Without `confirm` the gate stops before
+//! anything runs when the plan has breaking actions or the hooks are not
+//! trusted by the host.
 use super::checkout::Checkout;
 use super::hooks::{self, Phase};
 use super::process;
+use super::recovery::{self, Journal, Recovery};
 use super::sync::{fetch, pull, PullOutcome, PullResult};
 use super::worktree::lock_updates;
 use super::{inspect, SourceStatus};
@@ -46,6 +48,9 @@ pub(crate) struct UpdateReport {
     pub(crate) result: UpdateResult,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reason: Option<String>,
+    /// What the update did with an incomplete journal before applying.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) recovery: Option<String>,
     pub(crate) pulled: Vec<PullOutcome>,
     /// Breaking plan actions that need confirmation.
     pub(crate) breaking: Vec<Value>,
@@ -98,6 +103,7 @@ pub(crate) fn update(request: &UpdateRequest) -> UpdateReport {
     let mut report = UpdateReport {
         result: UpdateResult::UpToDate,
         reason: None,
+        recovery: None,
         pulled,
         breaking: Vec::new(),
         hooks_hash: None,
@@ -117,6 +123,7 @@ fn blocked(reason: String, sources: Vec<SourceStatus>) -> UpdateReport {
     UpdateReport {
         result: UpdateResult::Blocked,
         reason: Some(reason),
+        recovery: None,
         pulled: Vec::new(),
         breaking: Vec::new(),
         hooks_hash: None,
@@ -149,11 +156,12 @@ fn continue_after_pull(
     report.hooks_trusted =
         report.hooks_hash.is_none() || report.hooks_hash.as_deref() == request.trusted_hooks;
 
-    let breaking = if request.confirm || !pulled_any {
-        Vec::new()
+    let plan = if request.confirm || !pulled_any {
+        Value::Null
     } else {
-        breaking_actions(request.config_file)?
+        run_vzctl(request.config_file, vec!["plan".into()], PLAN_TIMEOUT)?
     };
+    let breaking = breaking_actions(&plan);
     match gate(
         request.confirm,
         pulled_any,
@@ -166,11 +174,14 @@ fn continue_after_pull(
         }
         Gate::Wait(reason) => {
             report.result = UpdateResult::AwaitingConfirmation;
-            report.reason = Some(reason);
+            report.reason = Some(match Journal::from_plan(&plan) {
+                Some(journal) => format!("{reason}; {}", journal.describe()),
+                None => reason,
+            });
             report.breaking = breaking;
         }
         Gate::Apply => {
-            apply_with_hooks(request, &environment)?;
+            report.recovery = apply_with_hooks(request, &environment)?;
             report.result = UpdateResult::Applied;
         }
     }
@@ -194,25 +205,45 @@ fn blocked_reason(fetched: &[SourceStatus]) -> Option<String> {
     (!blocked.is_empty()).then(|| blocked.join(", "))
 }
 
-fn apply_with_hooks(request: &UpdateRequest, environment: &Environment) -> Result<(), String> {
+/// Returns what was done with an incomplete journal, if there was one. The
+/// journal is judged after preApply, because hooks may change referenced
+/// inputs and with them the desired hash.
+fn apply_with_hooks(
+    request: &UpdateRequest,
+    environment: &Environment,
+) -> Result<Option<String>, String> {
     hooks::run_phase(Phase::PreApply, environment, request.checkouts)?;
-    let mut args = vec!["apply".to_string()];
-    if request.confirm {
-        args.push("--force".into());
+    let plan = run_vzctl(request.config_file, vec!["plan".into()], PLAN_TIMEOUT)?;
+    let journal = Journal::from_plan(&plan);
+    let recovery = recovery::decide(journal.as_ref());
+    let note = journal.map(|journal| recovery_note(&recovery, &journal));
+    if let Some(note) = &note {
+        eprintln!("{note}");
     }
-    run_vzctl(request.config_file, args, APPLY_TIMEOUT)?;
-    hooks::run_phase(Phase::PostApply, environment, request.checkouts)
+    for args in recovery::apply_commands(&recovery, request.confirm)? {
+        run_vzctl(request.config_file, args, APPLY_TIMEOUT)?;
+    }
+    hooks::run_phase(Phase::PostApply, environment, request.checkouts)?;
+    Ok(note)
 }
 
-fn breaking_actions(config_file: &Path) -> Result<Vec<Value>, String> {
-    let envelope = run_vzctl(config_file, vec!["plan".into()], PLAN_TIMEOUT)?;
-    Ok(envelope["actions"]
+fn recovery_note(recovery: &Recovery, journal: &Journal) -> String {
+    let action = match recovery {
+        Recovery::Resume => "resuming it",
+        Recovery::Supersede => "aborting it as superseded and applying again",
+        Recovery::Fresh | Recovery::Refuse(_) => "leaving it untouched",
+    };
+    format!("{}: {action}", journal.describe())
+}
+
+fn breaking_actions(plan: &Value) -> Vec<Value> {
+    plan["actions"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|action| action["breaking"] == true)
         .cloned()
-        .collect())
+        .collect()
 }
 
 /// Runs `vzctl <args> -C <config> --format json`; progress (stderr) passes

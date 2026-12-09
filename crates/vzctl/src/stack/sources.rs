@@ -273,7 +273,10 @@ impl Context<'_> {
             );
         }
         let result = serde_json::to_value(report.result).unwrap_or_default();
-        let message = format!("{}{}", result.as_str().unwrap_or("?"), suffix(&reason));
+        let mut message = format!("{}{}", result.as_str().unwrap_or("?"), suffix(&reason));
+        if let Some(recovery) = &report.recovery {
+            message.push_str(&format!("\n{recovery}"));
+        }
         let mut payload = serde_json::to_value(&report).unwrap_or_default();
         payload["project"] = json!(self.environment.spec.project);
         emit_success(self.format, self.label, payload, message);

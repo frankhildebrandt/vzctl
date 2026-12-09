@@ -299,6 +299,16 @@ where
     let pem_b64 = base64::engine::general_purpose::STANDARD.encode(pem.as_bytes());
     let mut failures = Vec::new();
     for vm_id in targets {
+        match ca_preflight(vm_id, fingerprint, &mut call) {
+            CaPreflight::Present => continue,
+            CaPreflight::Short(detail) => {
+                failures.push(format!(
+                    "{vm_id}: not enough space for the CA ({detail}); free space in the guest and run `vzctl apply --resume`"
+                ));
+                continue;
+            }
+            CaPreflight::Ready => {}
+        }
         let primary = call(
             "vm.agent.ca_inject",
             json!({
