@@ -1,8 +1,8 @@
 import SupervisorKit
 import SwiftUI
 
-/// What needs attention on the sources page: a running or pending update,
-/// another stack job, a pause and the watcher's last error.
+/// What needs attention on the sources page: a running, gated or failed
+/// update, another stack job, a pause and the watcher's last error.
 struct SourcesNotices: View {
     @Environment(\.language) private var l
     @Environment(\.workspacePalette) private var palette
@@ -23,7 +23,13 @@ struct SourcesNotices: View {
                 Button(l("Details", "Details")) { openOperations() }
             }
         }
-        if let confirmation = sources.confirmation, !model.updating { pending(confirmation) }
+        if let confirmation = sources.confirmation, !model.updating {
+            if confirmation.cause == .failed {
+                SourcesFailureNotice(model: model, confirmation: confirmation)
+            } else {
+                awaiting(confirmation)
+            }
+        }
         if sources.hasTemporaryCheckout {
             notice(l("Git-Updates pausieren, solange ein temporärer Branch aktiv ist.",
                      "Git updates are paused while a temporary branch is active."),
@@ -37,13 +43,10 @@ struct SourcesNotices: View {
         }
     }
 
-    private func pending(_ confirmation: StackSourcesConfirmation) -> some View {
-        let title = confirmation.cause == .awaiting
-            ? l("Update wartet auf Bestätigung. Auto-Apply ruht bis dahin.",
-                "Update awaits confirmation. Auto-apply rests until then.")
-            : l("Letztes Update fehlgeschlagen. Auto-Apply ruht bis zu einem erfolgreichen Update.",
-                "Last update failed. Auto-apply rests until an update succeeds.")
-        return notice(title, symbol: "exclamationmark.circle", color: palette.warning) {
+    private func awaiting(_ confirmation: StackSourcesConfirmation) -> some View {
+        notice(l("Update wartet auf Bestätigung. Auto-Apply ruht bis dahin.",
+                 "Update awaits confirmation. Auto-apply rests until then."),
+               symbol: "exclamationmark.circle", color: palette.warning) {
             Button(l("Prüfen und anwenden …", "Review and apply…")) { model.confirming = confirmation }
                 .disabled(!model.canUpdate)
                 .accessibilityIdentifier("sources.pending.review")

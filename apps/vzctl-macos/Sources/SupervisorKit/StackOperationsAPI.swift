@@ -34,7 +34,15 @@ public struct StackPlan: Decodable, Sendable {
         public let action, kind, name, reason: String
         public let breaking: Bool
     }
+    /// Incomplete apply journal, as `plan`/`diff` report it.
+    public struct Journal: Decodable, Sendable, Equatable {
+        public let id, step, status: String
+        public let error: String?
+        /// The desired config still matches: `apply --resume` can continue it.
+        public let resumable: Bool
+    }
     public let actions: [Action]
+    public var journal: Journal? = nil
 }
 
 public struct StackStatus: Decodable, Sendable {

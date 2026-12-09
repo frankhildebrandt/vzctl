@@ -16,7 +16,11 @@ public final class StackSourcesModel {
     public private(set) var checking = false
     /// Set when the user's own update stopped at the gate; the page presents it.
     public var confirming: StackSourcesConfirmation?
+    /// The incomplete journal behind a failed update, if any.
+    public private(set) var journal: StackPlan.Journal?
     private let api: any StackSourcesAPI
+    /// Pending marker and stack job the journal was read for.
+    @ObservationIgnored private var journalKey: String?
     @ObservationIgnored private var fetchBaseline: Date??
     @ObservationIgnored private var checkDeadline = Date.distantPast
     @ObservationIgnored private var ownJob: String?
@@ -66,6 +70,7 @@ public final class StackSourcesModel {
             guard !Task.isCancelled, revision == current else { return }
             apply(latest)
             readError = nil
+            await readJournal(for: latest)
         } catch {
             if !Task.isCancelled, revision == current { readError = NativeMessage(error) }
         }
@@ -79,7 +84,31 @@ public final class StackSourcesModel {
         if let confirmation = latest.confirmation, confirmation.cause == .awaiting { confirming = confirmation }
     }
 
+    /// Reads the journal only for a failed update, and again only when the
+    /// failure or the stack job changed: `diff` runs a CLI worker. A failed
+    /// read keeps the last journal and is retried on the next refresh.
+    private func readJournal(for latest: StackSources) async {
+        guard let pending = latest.pending, pending.failed else {
+            journal = nil
+            journalKey = nil
+            return
+        }
+        let key = "\(pending.since ?? "")|\(latest.activeJob?.jobId ?? "")"
+        guard key != journalKey else { return }
+        do {
+            journal = try await api.stackJournal(stackID)
+            journalKey = key
+        } catch {}
+    }
+
     // MARK: Actions
+
+    /// `apply --resume` or `apply --abort` for the journal a failed update left.
+    public func recoverJournal(_ operation: StackOperation) async {
+        guard journal != nil, !stackBusy, operation == .resume || operation == .abort else { return }
+        if operation == .resume, journal?.resumable != true { return }
+        await perform { _ = try await api.recoverStackJournal(stackID, operation) }
+    }
 
     /// Asks the watcher to fetch now; `checking` ends with its next fetch.
     public func check() async {

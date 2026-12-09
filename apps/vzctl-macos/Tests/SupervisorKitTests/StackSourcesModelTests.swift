@@ -69,9 +69,63 @@ private final class FakeSources: StackSourcesAPI, @unchecked Sendable {
         lock.withLock { switches.append((source, ref)) }
         return try await stackSources(stackID)
     }
+
+    var journal: StackPlan.Journal?
+    private(set) var journalReads = 0
+    private(set) var recoveries: [StackOperation] = []
+
+    func stackJournal(_ stackID: String) async throws -> StackPlan.Journal? {
+        lock.withLock { journalReads += 1; return journal }
+    }
+
+    func recoverStackJournal(_ stackID: String, _ operation: StackOperation) async throws -> String {
+        lock.withLock { recoveries.append(operation); return "job-r\(recoveries.count)" }
+    }
+}
+
+private let failed = #"{"result":"failed","reason":"vzctl apply failed: incomplete journal j1","since":"2026-12-09T10:25:28Z"}"#
+
+private func journal(resumable: Bool) -> StackPlan.Journal {
+    let json = #"{"id":"j1","step":"ensure_ca_rollout","status":"failed","error":"No space left on device","resumable":\#(resumable)}"#
+    return try! JSONDecoder().decode(StackPlan.Journal.self, from: Data(json.utf8))
 }
 
 @MainActor struct StackSourcesModelTests {
+    @Test func failedUpdateReadsItsJournalOncePerFailure() async {
+        let api = FakeSources(snapshot(state: "up_to_date", pending: failed))
+        api.journal = journal(resumable: false)
+        let model = StackSourcesModel(stackID: "s1", api: api)
+        await model.refresh()
+        await model.refresh()
+        #expect(model.journal?.id == "j1")
+        #expect(model.journal?.resumable == false)
+        #expect(api.journalReads == 1)
+
+        api.then(snapshot(state: "up_to_date"))
+        await model.refresh()
+        #expect(model.journal == nil)
+    }
+
+    @Test func resumeNeedsAResumableJournalButDiscardAlwaysWorks() async {
+        let api = FakeSources(snapshot(state: "up_to_date", pending: failed))
+        api.journal = journal(resumable: false)
+        let model = StackSourcesModel(stackID: "s1", api: api)
+        await model.refresh()
+        await model.recoverJournal(.resume)
+        #expect(api.recoveries.isEmpty)
+        await model.recoverJournal(.abort)
+        #expect(api.recoveries == [.abort])
+    }
+
+    @Test func aResumableJournalCanBeResumed() async {
+        let api = FakeSources(snapshot(state: "up_to_date", pending: failed))
+        api.journal = journal(resumable: true)
+        let model = StackSourcesModel(stackID: "s1", api: api)
+        await model.refresh()
+        await model.recoverJournal(.resume)
+        #expect(api.recoveries == [.resume])
+    }
+
     @Test func updateWithoutPendingStartsAGatedUpdate() async {
         let api = FakeSources(snapshot(), snapshot(activeJob: "job-1"))
         let model = StackSourcesModel(stackID: "s1", api: api)
