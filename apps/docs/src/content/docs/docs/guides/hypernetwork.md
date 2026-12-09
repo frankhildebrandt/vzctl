@@ -55,7 +55,7 @@ spec:
 | `down --purge` | harte Entfernung |
 | `adopt` | report-only (stale Locks melden) |
 
-Unvollständige Apply-Journals: `--resume` oder `--abort`.
+Unvollständige Apply-Journals: `--resume` (nur bei unveränderter Config) oder `--abort`. `vzctl plan` zeigt, welcher Weg geht. Git-Updates (`stack sources update`) setzen ein Journal selbst fort oder verwerfen es als veraltet.
 
 ## Wichtige Felder
 

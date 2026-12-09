@@ -140,7 +140,7 @@ Hints sind actionable (z. B. `vm agent upgrade`, Resolver installieren).
 ```bash
 vzctl plan|diff [-C <directory|config>] [--format human|json]
 vzctl up [-C <directory|config>] [--force] [--progress plain|ui|off] [--format human|json]
-vzctl apply [-C <directory|config>] [--force|--resume|--abort] [--progress plain|ui|off] [--format human|json]
+vzctl apply [-C <directory|config>] [--force|--resume|--abort [--reason <text>]] [--progress plain|ui|off] [--format human|json]
 vzctl down [-C <directory|config>] [--purge] [--progress plain|ui|off] [--format human|json]
 vzctl adopt [-C <directory|config>] [--format human|json]
 ```
@@ -173,6 +173,10 @@ Exitcodes für `adopt`: `0`, `2`, `3`, `10`.
 Das JSON-Envelope enthält `stack_id`, optional `journal` und `actions[]` mit
 `action`, `kind`, `name`, `breaking` und `reason`. Ein unveränderter Plan bzw.
 ein wiederholtes erfolgreiches `apply` liefert `actions=[]`, Exit `0`.
+Bei `plan`/`diff` ist `journal` das unvollständige Journal (`id`, `generation`,
+`step`, `status`, `error`, `mode`, `updated_at`, `resumable`) oder `null`.
+`resumable` ist `true`, solange der Desired-Hash noch dem des Journals
+entspricht; sonst geht nur `--abort`. Human-Output nennt den nächsten Schritt.
 
 Plan-/Diff-Kategorien umfassen auch `port`, `volume`, `certs`, `ingress`, `oidc`,
 `resilience`, `observability` und `input` (Fingerprint einer referenzierten Datei).
@@ -190,10 +194,13 @@ erneuert die Lease nicht über Deadline + 60 s hinaus. Ein Journal-Step, den die
 aktuelle Version nicht kennt, wird bei `--resume` mit Exit `5` abgelehnt
 (`--abort` verwenden).
 
-Ein incomplete Journal blockiert neue Operationen mit Exit `5`.
+Ein incomplete Journal blockiert neue Operationen mit Exit `5`. Die Meldung
+beginnt stabil mit `incomplete journal <id> at <step>`, nennt Status und Fehler
+und ob Resume möglich ist (Config unverändert) oder nur `--abort`.
 `apply --resume` setzt beim gespeicherten Step und derselben Desired-Generation
 fort; `apply --abort` markiert die Operation als abgebrochen und gibt nur die
-Lease frei. Eine aktive Lease eines anderen Holders liefert Exit `6`. Fehler
+Lease frei. `--reason <text>` (nur mit `--abort`) speichert den Grund als
+`error` des Journals. Eine aktive Lease eines anderen Holders liefert Exit `6`. Fehler
 innerhalb eines Reconciler-Steps bleiben als `failed` resumierbar und liefern
 Exit `24`, soweit das aufgerufene Primitive keinen spezifischeren v1-Exitcode
 liefert.
@@ -353,11 +360,18 @@ Stack-YAML erhalten bleiben. `switch --return` stellt den ursprünglichen
 Branch wieder her. Der temporäre Checkout meldet `temporary_branch` und
 `return_branch` im Status und pausiert `sources update` bis zur Rückkehr.
 
-`update` = fetch → pull → Gate → `preApply` → `apply` → `postApply`. Ohne
-`--confirm` wird nur angewendet, was gerade gepullt wurde, und nur wenn der
-Plan keine `breaking`-Actions hat und `hooks_hash` gleich `--trusted-hooks` ist.
-`result`: `up_to_date|blocked|awaiting_confirmation|applied` (+ `reason`,
+`update` = fetch → pull → Gate → `preApply` → Journal-Recovery → `apply` →
+`postApply`. Ohne `--confirm` wird nur angewendet, was gerade gepullt wurde,
+und nur wenn der Plan keine `breaking`-Actions hat und `hooks_hash` gleich
+`--trusted-hooks` ist. Die Recovery liest nach `preApply` das Journal aus
+`plan`: gleicher Desired-Hash → `apply --resume`; geänderte Config →
+`apply --abort --reason "superseded: …"`, dann `apply`; ein offenes `down`
+bleibt unangetastet und das Update scheitert mit Hinweis. Netze, VMs und CA
+werden dabei nicht neu erzeugt. `result`:
+`up_to_date|blocked|awaiting_confirmation|applied` (+ `reason`, `recovery`,
 `breaking[]`, `hooks_hash`, `hooks_trusted`, `pulled[]`, `sources[]`).
+`recovery` beschreibt, was mit einem Journal geschah. Ein `apply`-Fehler
+beginnt mit `vzctl apply failed:`.
 `--confirm` wendet auch ohne neue Commits an (`apply --force`) und führt die
 aktuellen Hooks aus. Fehler (Pull, Hook, Apply) → Exit `24` mit
 `summary.message`. Exitcodes: `0`, `2`, `3`, `24`.

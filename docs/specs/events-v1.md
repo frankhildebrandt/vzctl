@@ -196,8 +196,8 @@ Lauf meldet `Degraded` mit `reason` (`MaintainFailed`,
 Der `SourceWatcher` des Supervisors prüft registrierte Stacks alle 30 s. Ein
 Stack wird neu inspiziert (`vzctl stack sources status`), wenn sich seine
 Config ändert. Alle `poll_seconds` (kürzestes `poll` seiner Sources) wird
-gefetcht, außer der Stack ist pausiert. Ist Auto-Apply an, kein Update
-ausstehend und ein Update verfügbar, startet er einen Job
+gefetcht, außer der Stack ist pausiert. Ist Auto-Apply an, kein zu bestätigendes
+Update ausstehend und ein Update verfügbar, startet er einen Job
 `stack sources update`.
 
 | Event | `data` |
@@ -205,10 +205,17 @@ ausstehend und ein Update verfügbar, startet er einen Job
 | `stack.sources.status_changed` | `stackId`, `sources[]` (`name`, `state`, `head`, `ahead`, `behind`, `error?`) – nur bei semantischer Änderung |
 | `stack.sources.update_available` | `stackId` – beim Übergang zu mindestens einer Source `update_available` |
 | `stack.sources.update_finished` | `stackId`, `jobId`, `result` (`applied`, `awaiting_confirmation`, `up_to_date`, `blocked`, `failed`), `reason` |
+| `stack.sources.pending_cleared` | `stackId`, `reason` – ein fehlgeschlagenes Apply wurde automatisch erledigt |
 
 Endet ein Update mit `awaiting_confirmation` oder `failed`, merkt sich der
-Supervisor das als `pending`. Auto-Apply startet für diesen Stack erst wieder,
-wenn ein bestätigtes Update `applied` meldet.
+Supervisor das als `pending`. Bei `awaiting_confirmation` startet Auto-Apply
+erst wieder, wenn ein bestätigtes Update `applied` meldet. `failed` blockiert
+nur bis zu neuen Commits; deren Update übernimmt die Journal-Recovery. Ein
+`failed`, dessen Grund mit `vzctl apply failed` beginnt, löscht der Watcher
+nach einer Inspektion oder einem Fetch selbst, wenn alle Sources
+`up_to_date` sind und `vzctl plan` weder Journal noch Actions meldet.
+Hook-Fehler und verlorene Jobs bleiben sichtbar, weil `plan` nicht sieht, ob
+gepullte Commits deployt wurden.
 
 ## Reservierte v1-Namen
 
