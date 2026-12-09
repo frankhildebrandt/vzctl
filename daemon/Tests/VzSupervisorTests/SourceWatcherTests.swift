@@ -16,6 +16,8 @@ struct SourceWatcherTests {
         var job: SourceWatcher.JobOutcome = .running
         var settings = StackSourcesSettings()
         var events: [String] = []
+        /// `plan` envelope: no drift and no incomplete journal unless a test says so.
+        var plan: JSONValue = .object(["status": .string("ok"), "actions": .array([]), "journal": .null])
 
         let stack = StackRegistryRecord(id: "s1", path: "/tmp/lab", name: "lab", openedAt: "")
 
@@ -49,6 +51,9 @@ struct SourceWatcherTests {
                 startUpdate: { [self] _, confirm, trusted in
                     lock.withLock { updates.append((confirm, trusted)) }
                     return "job-\(lock.withLock { updates.count })"
+                },
+                plan: { [self] _, _ in
+                    lock.withLock { calls.append("plan"); return plan }
                 },
                 jobOutcome: { [self] _ in lock.withLock { job } },
                 settings: { [self] _ in lock.withLock { settings } },
@@ -179,6 +184,97 @@ struct SourceWatcherTests {
         let pending = fake.lock.withLock { fake.settings.pending }
         #expect(pending?.objectFields?["result"] == .string("failed"))
         #expect(pending?.objectFields?["reason"] == .string("hook postApply of self failed (exit 2)"))
+    }
+
+    @Test func failedUpdateDoesNotBlockNewCommits() {
+        let fake = Fake()
+        fake.state = "update_available"
+        fake.settings.autoApply = true
+        fake.settings.pending = .object(["result": .string("failed"), "reason": .string("incomplete journal j1")])
+        let service = watcher(fake)
+        cycle(service, at: 1000)
+        #expect(fake.updates.count == 1)
+        #expect(fake.updates.first?.confirm == false)
+    }
+
+    @Test func failedApplyClearsOnceTheStackCaughtUp() {
+        let fake = Fake()
+        fake.settings.pending = .object([
+            "result": .string("failed"),
+            "reason": .string("vzctl apply failed: incomplete journal j1 at ensure_ca_rollout"),
+        ])
+        fake.plan = .object([
+            "status": .string("ok"), "actions": .array([]),
+            "journal": .object(["id": .string("j1"), "resumable": .bool(true)]),
+        ])
+        let service = watcher(fake)
+        cycle(service, at: 1000)
+        #expect(fake.count("plan") == 1)
+        #expect(fake.lock.withLock { fake.settings.pending } != nil) // journal still incomplete
+
+        fake.lock.withLock { fake.plan = .object(["status": .string("ok"), "actions": .array([]), "journal": .null]) }
+        cycle(service, at: 1300)
+        #expect(fake.lock.withLock { fake.settings.pending } == nil)
+        #expect(fake.events.contains("stack.sources.pending_cleared"))
+    }
+
+    @Test func failedHooksAreNeverClearedAutomatically() {
+        let fake = Fake()
+        fake.settings.pending = .object([
+            "result": .string("failed"), "reason": .string("hook postApply of self failed (exit 2)"),
+        ])
+        let service = watcher(fake)
+        cycle(service, at: 1000)
+        #expect(fake.count("plan") == 0)
+        #expect(fake.lock.withLock { fake.settings.pending } != nil)
+    }
+
+    @Test func driftOrAGatedUpdateIsNeverClearedAutomatically() {
+        let fake = Fake()
+        fake.settings.pending = .object(["result": .string("failed"), "reason": .string("vzctl apply failed: x")])
+        fake.plan = .object([
+            "status": .string("ok"), "journal": .null,
+            "actions": .array([.object(["action": .string("update"), "kind": .string("vm")])]),
+        ])
+        let service = watcher(fake)
+        cycle(service, at: 1000)
+        #expect(fake.lock.withLock { fake.settings.pending } != nil)
+
+        fake.lock.withLock {
+            fake.settings.pending = .object(["result": .string("awaiting_confirmation")])
+            fake.plan = .object(["status": .string("ok"), "actions": .array([]), "journal": .null])
+        }
+        cycle(service, at: 1300)
+        #expect(fake.count("plan") == 1)
+        #expect(fake.lock.withLock { fake.settings.pending } != nil)
+    }
+
+    @Test func updateJobLostWithTheSupervisorEndsAsFailed() {
+        let fake = Fake()
+        let started = Date(timeIntervalSince1970: 1_765_000_000)
+        fake.settings.updateJob = StackSourcesUpdateJob(id: "job-old", startedAt: started)
+        fake.job = .lost
+        let service = watcher(fake)
+        cycle(service, at: 1000)
+        let settings = fake.lock.withLock { fake.settings }
+        #expect(settings.updateJob == nil)
+        #expect(settings.pending?.objectFields?["result"] == .string("failed"))
+        let reason = settings.pending?.objectFields?["reason"]?.stringValue ?? ""
+        #expect(reason.contains("supervisor stopped"))
+        #expect(reason.contains(ISO8601DateFormatter().string(from: started)))
+        #expect(settings.pending?.objectFields?["since"]?.stringValue != nil)
+    }
+
+    @Test func startedUpdateJobIsPersistedUntilCollected() {
+        let fake = Fake()
+        fake.state = "update_available"
+        fake.settings.autoApply = true
+        let service = watcher(fake)
+        cycle(service, at: 1000)
+        #expect(fake.lock.withLock { fake.settings.updateJob?.id } == "job-1")
+        fake.lock.withLock { fake.job = .succeeded(.object(["result": .string("applied")])) }
+        cycle(service, at: 1010)
+        #expect(fake.lock.withLock { fake.settings.updateJob } == nil)
     }
 
     @Test func snapshotCombinesSettingsAndLastStatus() {

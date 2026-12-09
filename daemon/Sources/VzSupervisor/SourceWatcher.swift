@@ -2,13 +2,16 @@ import Foundation
 import VzDaemonKit
 
 /// Paces Git source checks of registered stacks: re-inspects a stack when its
-/// config changes, fetches every `poll_seconds`, and starts an update job when
-/// auto-apply is on. Every Git decision belongs to `vzctl stack sources …`.
+/// config changes, fetches every `poll_seconds`, starts an update job when
+/// auto-apply is on, and clears a failed update once the stack has caught up.
+/// Every Git and journal decision belongs to `vzctl stack sources …`.
 final class SourceWatcher: @unchecked Sendable {
     enum JobOutcome: Equatable, Sendable {
         case running
         case succeeded(JSONValue?)
         case failed(String)
+        /// The job runner no longer knows the job: the supervisor stopped while it ran.
+        case lost
     }
 
     /// Side effects, injectable for tests.
@@ -21,6 +24,8 @@ final class SourceWatcher: @unchecked Sendable {
         var run: @Sendable (_ action: String, _ stackPath: String, _ cancelled: @escaping @Sendable () -> Bool) throws -> JSONValue
         /// Starts `stack sources update` as a REST job and returns its id.
         var startUpdate: @Sendable (_ stack: StackRegistryRecord, _ confirm: Bool, _ trustedHooks: String?) throws -> String
+        /// Envelope of `vzctl plan -C <path> --format json` (drift and incomplete journal).
+        var plan: @Sendable (_ stackPath: String, _ cancelled: @escaping @Sendable () -> Bool) throws -> JSONValue
         var jobOutcome: @Sendable (_ jobID: String) -> JobOutcome
         var settings: @Sendable (_ stackID: String) -> StackSourcesSettings
         var saveSettings: @Sendable (_ settings: StackSourcesSettings, _ stackID: String) -> Void
@@ -39,6 +44,8 @@ final class SourceWatcher: @unchecked Sendable {
         var lastFetchAt: Date?
         var lastError: String?
         var updateJob: String?
+        /// The persisted update job was adopted after a (re)start.
+        var restored = false
     }
 
     private let lock = NSLock()
@@ -140,7 +147,10 @@ final class SourceWatcher: @unchecked Sendable {
         }
         let trusted = trustHooks ?? backend.settings(stack.id).trustedHooksHash
         let job = try backend.startUpdate(stack, confirm, trusted)
-        if let trustHooks { _ = updateSettings(stackID: stack.id) { $0.trustedHooksHash = trustHooks } }
+        _ = updateSettings(stackID: stack.id) { settings in
+            if let trustHooks { settings.trustedHooksHash = trustHooks }
+            settings.updateJob = StackSourcesUpdateJob(id: job, startedAt: Date())
+        }
         mutate(stack.id) { $0.updateJob = job }
         return job
     }
@@ -164,22 +174,55 @@ final class SourceWatcher: @unchecked Sendable {
     // MARK: - Cycle
 
     private func cycle(_ stack: StackRegistryRecord, now: Date) {
+        restoreUpdateJob(stack)
         collectFinishedUpdate(stack)
         let stamp = backend.configStamp(stack.path)
-        if state(stack.id).inspectedStamp != .some(stamp) {
-            inspect(stack, stamp: stamp)
-        }
+        let inspects = state(stack.id).inspectedStamp != .some(stamp)
+        if inspects { inspect(stack, stamp: stamp) }
         let settings = backend.settings(stack.id)
         let current = state(stack.id)
         let due = current.interval.map { _ in current.nextFetch <= now && !settings.isPaused(at: now) } ?? false
-        guard due || current.fetchRequested else { return }
-        refresh(stack, action: "fetch")
-        mutate(stack.id) { tracked in
-            tracked.fetchRequested = false
-            tracked.lastFetchAt = now
-            tracked.nextFetch = now.addingTimeInterval(tracked.interval ?? 0)
+        let fetches = due || current.fetchRequested
+        if fetches {
+            refresh(stack, action: "fetch")
+            mutate(stack.id) { tracked in
+                tracked.fetchRequested = false
+                tracked.lastFetchAt = now
+                tracked.nextFetch = now.addingTimeInterval(tracked.interval ?? 0)
+            }
+            autoUpdate(stack, settings: settings, now: now)
         }
-        autoUpdate(stack, settings: settings, now: now)
+        if inspects || fetches { clearSettledFailure(stack) }
+    }
+
+    /// The tracked job lives in memory; after a restart the persisted one is
+    /// adopted once, so a job lost with the old process is collected as failed.
+    private func restoreUpdateJob(_ stack: StackRegistryRecord) {
+        guard !state(stack.id).restored else { return }
+        let persisted = backend.settings(stack.id).updateJob
+        mutate(stack.id) { tracked in
+            tracked.restored = true
+            if tracked.updateJob == nil { tracked.updateJob = persisted?.id }
+        }
+    }
+
+    /// A failed apply needs no attention once the stack caught up by other
+    /// means: every source up to date, no incomplete journal and no drift.
+    private func clearSettledFailure(_ stack: StackRegistryRecord) {
+        let current = state(stack.id)
+        guard SourceWatcherSnapshot.clearsWhenSettled(backend.settings(stack.id).pending),
+              current.updateJob == nil,
+              SourceWatcherSnapshot.allUpToDate(current.status),
+              let plan = try? backend.plan(stack.path, { [self] in lock.withLock { stopped } }),
+              SourceWatcherSnapshot.isSettled(plan)
+        else { return }
+        _ = updateSettings(stackID: stack.id) { settings in
+            if SourceWatcherSnapshot.clearsWhenSettled(settings.pending) { settings.pending = nil }
+        }
+        event("stack.sources.pending_cleared", [
+            "stackId": .string(stack.id),
+            "reason": .string("sources up to date, no incomplete journal and no drift"),
+        ])
     }
 
     private func inspect(_ stack: StackRegistryRecord, stamp: Date?) {
@@ -207,7 +250,8 @@ final class SourceWatcher: @unchecked Sendable {
 
     private func autoUpdate(_ stack: StackRegistryRecord, settings: StackSourcesSettings, now: Date) {
         let current = state(stack.id)
-        guard settings.autoApply, !settings.isPaused(at: now), settings.pending == nil,
+        guard settings.autoApply, !settings.isPaused(at: now),
+              !SourceWatcherSnapshot.blocksAutoApply(settings.pending),
               current.updateJob == nil, SourceWatcherSnapshot.hasUpdate(current.status),
               !SourceWatcherSnapshot.hasTemporaryCheckout(current.status)
         else { return }
@@ -215,16 +259,19 @@ final class SourceWatcher: @unchecked Sendable {
     }
 
     /// Records the result of a finished update job once (cycle and REST may
-    /// race): a gated or failed update stays pending until a confirmed update
-    /// applies it. Returns whether this call recorded it.
+    /// race): a gated update stays pending until a confirmed update applies
+    /// it; a failed one until an update succeeds or the stack caught up.
+    /// Returns whether this call recorded it.
     @discardableResult
     private func collectFinishedUpdate(_ stack: StackRegistryRecord) -> Bool {
         guard let job = state(stack.id).updateJob else { return false }
         let outcome = backend.jobOutcome(job)
         guard outcome != .running, claim(job, of: stack.id) else { return false }
-        let finished = SourceWatcherSnapshot.finishedUpdate(outcome, at: Date())
+        let started = backend.settings(stack.id).updateJob.flatMap { $0.id == job ? $0 : nil }
+        let finished = SourceWatcherSnapshot.finishedUpdate(outcome, startedAt: started?.startedAt, at: Date())
         _ = updateSettings(stackID: stack.id) { settings in
             if let pending = finished.pending { settings.pending = pending }
+            if settings.updateJob?.id == job { settings.updateJob = nil }
         }
         event("stack.sources.update_finished", [
             "stackId": .string(stack.id), "jobId": .string(job),

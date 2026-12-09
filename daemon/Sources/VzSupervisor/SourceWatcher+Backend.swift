@@ -23,6 +23,12 @@ extension SourceWatcher.Backend {
                 let scope = RestStackJobScope(projectID: stack.id, projectPath: stack.path, operation: "sources.update")
                 return try jobs.start(kind: "stack.sources.update", arguments: arguments, stack: scope)
             },
+            plan: { path, cancelled in
+                try runEnvelope(
+                    ["plan", "-C", path, "--format", "json"], jobs: jobs, stateDirectory: stateDirectory,
+                    timeout: 60, cancelled: cancelled
+                )
+            },
             jobOutcome: { id in outcome(of: jobs.get(id)) },
             settings: { id in (try? database.stackSourcesSettings(stackID: id)) ?? StackSourcesSettings() },
             saveSettings: { settings, id in try? database.saveStackSourcesSettings(settings, stackID: id) }
@@ -33,24 +39,36 @@ extension SourceWatcher.Backend {
         action: String, path: String, jobs: RestJobRunner, stateDirectory: URL,
         cancelled: @escaping @Sendable () -> Bool
     ) throws -> JSONValue {
+        try runEnvelope(
+            ["stack", "sources", action, "-C", path, "--format", "json"], jobs: jobs, stateDirectory: stateDirectory,
+            timeout: action == "fetch" ? fetchTimeout : 60, cancelled: cancelled
+        )
+    }
+
+    /// Runs `vzctl <arguments>` and returns its JSON envelope; a `fail` envelope throws its message.
+    private static func runEnvelope(
+        _ arguments: [String], jobs: RestJobRunner, stateDirectory: URL,
+        timeout: TimeInterval, cancelled: @escaping @Sendable () -> Bool
+    ) throws -> JSONValue {
+        let command = arguments.prefix(while: { $0 != "-C" }).joined(separator: " ")
         let result = try JobProcessRunner.run(
             executable: jobs.resolveVzctl(),
-            arguments: ["stack", "sources", action, "-C", path, "--format", "json"],
+            arguments: arguments,
             environment: RestJobRunner.jobEnvironment(stateDirectory: stateDirectory),
-            timeout: action == "fetch" ? fetchTimeout : 60, cancelled: cancelled
+            timeout: timeout, cancelled: cancelled
         )
         guard let data = result.stdout.data(using: .utf8),
               let envelope = try? JSONDecoder().decode(JSONValue.self, from: data)
-        else { throw ReconcileRPCError.invalid("stack sources \(action) returned no JSON") }
+        else { throw ReconcileRPCError.invalid("\(command) returned no JSON") }
         guard envelope.objectFields?["status"]?.stringValue == "ok" else {
             let message = envelope.objectFields?["summary"]?.objectFields?["message"]?.stringValue
-            throw ReconcileRPCError.invalid(message ?? "stack sources \(action) failed")
+            throw ReconcileRPCError.invalid(message ?? "\(command) failed")
         }
         return envelope
     }
 
     private static func outcome(of job: RestJob?) -> SourceWatcher.JobOutcome {
-        guard let job else { return .failed("update job is no longer known") }
+        guard let job else { return .lost }
         switch job.status {
         case .queued, .running: return .running
         case .succeeded: return .succeeded(job.result)

@@ -10,7 +10,7 @@ import VzDaemonKit
 /// `sqlite3_errmsg` always describes the caller's own failure.
 final class StateDatabase: @unchecked Sendable {
     /// `PRAGMA user_version` written by the newest migration.
-    static let schemaVersion: Int32 = 3
+    static let schemaVersion: Int32 = 4
     static let busyTimeoutMilliseconds: Int32 = 5_000
 
     private(set) var handle: OpaquePointer?
