@@ -46,7 +46,7 @@ final class SupervisorReporter: @unchecked Sendable {
                 return lastError != message
             }
             if shouldLog {
-                fputs("supervisor unavailable; retrying: \(message)\n", stderr)
+                DaemonLog.error("helper \(vmID): supervisor unavailable; retrying: \(message)")
             }
         }
     }
@@ -69,7 +69,7 @@ final class SupervisorReporter: @unchecked Sendable {
         do {
             _ = try send(request)
         } catch {
-            fputs("supervisor unavailable; clock correction report deferred\n", stderr)
+            DaemonLog.error("helper \(vmID): supervisor unavailable; clock correction report deferred")
         }
     }
 
