@@ -20,6 +20,36 @@ enum SourceWatcherSnapshot {
         sources(status).contains { $0.objectFields?["temporary_branch"]?.stringValue != nil }
     }
 
+    static func allUpToDate(_ status: JSONValue?) -> Bool {
+        let sources = sources(status)
+        return !sources.isEmpty && sources.allSatisfy { $0.objectFields?["state"]?.stringValue == "up_to_date" }
+    }
+
+    static func isFailed(_ pending: JSONValue?) -> Bool {
+        pending?.objectFields?["result"]?.stringValue == "failed"
+    }
+
+    /// Only a failed `vzctl apply` (prefix set by `stack sources update`) is
+    /// fully answered by `plan`. A failed hook or a lost job may have left
+    /// pulled commits undeployed, which no drift check can see.
+    static func clearsWhenSettled(_ pending: JSONValue?) -> Bool {
+        isFailed(pending) && pending?.objectFields?["reason"]?.stringValue?.hasPrefix("vzctl apply failed") == true
+    }
+
+    /// A gated update waits for the user. A failed one does not block new
+    /// commits: their update recovers the journal (resume or supersede).
+    static func blocksAutoApply(_ pending: JSONValue?) -> Bool {
+        pending != nil && !isFailed(pending)
+    }
+
+    /// `plan` shows neither drift nor an incomplete journal.
+    static func isSettled(_ plan: JSONValue) -> Bool {
+        let fields = plan.objectFields ?? [:]
+        guard (fields["journal"] ?? .null) == .null else { return false }
+        if case let .array(actions)? = fields["actions"] { return actions.isEmpty }
+        return false
+    }
+
     /// The parts of a status worth an event: per source state, position and error.
     static func semantic(_ status: JSONValue?) -> JSONValue {
         .array(sources(status).map { source in
@@ -31,11 +61,15 @@ enum SourceWatcherSnapshot {
         })
     }
 
-    static func finishedUpdate(_ outcome: SourceWatcher.JobOutcome, at now: Date) -> Finished {
+    static func finishedUpdate(_ outcome: SourceWatcher.JobOutcome, startedAt: Date?, at now: Date) -> Finished {
         switch outcome {
         case .running:
             return Finished(result: "running", reason: nil, pending: nil)
         case let .failed(error):
+            return Finished(result: "failed", reason: error, pending: .some(marker("failed", reason: error, at: now)))
+        case .lost:
+            let started = startedAt.map { " (started \(ISO8601DateFormatter().string(from: $0)))" } ?? ""
+            let error = "update job was lost: the supervisor stopped while it ran\(started); check the stack, then update again"
             return Finished(result: "failed", reason: error, pending: .some(marker("failed", reason: error, at: now)))
         case let .succeeded(payload):
             let fields = payload?.objectFields ?? [:]

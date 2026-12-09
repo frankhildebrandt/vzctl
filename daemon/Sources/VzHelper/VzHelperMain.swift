@@ -262,15 +262,12 @@ enum VzHelperMain {
                 bundleURL: options.bundleURL
             )
             if vmnetNICs.isEmpty {
-                fputs(
-                    "vmnet attachments: none (NAT fallback for standalone helper)\n",
-                    stderr
-                )
+                DaemonLog.error("vmnet attachments: none (NAT fallback for standalone helper)")
             } else {
                 let summary = vmnetNICs
                     .map { "\($0.networkName)=\($0.ip)" }
                     .joined(separator: ",")
-                fputs("vmnet attachments: \(summary)\n", stderr)
+                DaemonLog.error("vmnet attachments: \(summary)")
             }
             let created = try VirtualMachineRuntime(options: options, vmnetNICs: vmnetNICs)
             runtime = created
@@ -445,18 +442,12 @@ enum VzHelperMain {
                 return
             } catch {
                 lastError = error
-                fputs(
-                    "mounts apply attempt=\(attempt) failed: \(error)\n",
-                    stderr
-                )
+                DaemonLog.error("mounts apply attempt=\(attempt) failed: \(error)")
                 try? await Task.sleep(for: .seconds(2))
             }
         }
         if let lastError {
-            fputs(
-                "mounts apply gave up after \(attempt) attempts: \(lastError)\n",
-                stderr
-            )
+            DaemonLog.error("mounts apply gave up after \(attempt) attempts: \(lastError)")
         }
     }
 
@@ -480,7 +471,7 @@ enum VzHelperMain {
                 reporter.reportClockCorrection(result, reason: reason)
             }
         } catch {
-            fputs("time_hint reason=\(reason.rawValue) failed: \(error)\n", stderr)
+            DaemonLog.error("time_hint reason=\(reason.rawValue) failed: \(error)")
         }
     }
 

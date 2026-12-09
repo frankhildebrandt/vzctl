@@ -193,8 +193,7 @@ final class HostGatewayIngressProxy: @unchecked Sendable {
 
     /// Writes a timestamped ingress diagnostic line to stderr (edge.error.log).
     static func log(_ message: String) {
-        let stamp = Date().formatted(.iso8601.time(includingFractionalSeconds: true))
-        fputs("\(stamp) ingress \(message)\n", stderr)
+        DaemonLog.error("ingress \(message)")
     }
 
     func list() -> [Binding] {

@@ -1,10 +1,12 @@
 // Apply orchestration; domain operations live in the modules below.
 mod adopt;
+mod ca_preflight;
 mod containers;
 mod deadline;
 mod guest;
 mod inputs;
 mod io;
+mod journal;
 mod lease;
 mod network;
 mod plan;
@@ -13,10 +15,12 @@ mod vm;
 mod workloads;
 
 use adopt::*;
+use ca_preflight::*;
 use containers::*;
 use guest::*;
 use inputs::*;
 use io::*;
+use journal::*;
 use lease::*;
 use network::*;
 use plan::*;
@@ -87,6 +91,8 @@ struct Options {
     force: bool,
     resume: bool,
     abort: bool,
+    /// Recorded as the aborted journal's error (`apply --abort --reason`).
+    abort_reason: Option<String>,
     purge: bool,
     progress: ProgressMode,
 }
@@ -220,7 +226,7 @@ fn run(
         let journal = rpc(
             socket_path,
             "stack.abort",
-            json!({"stack_id": stack_id, "holder": holder}),
+            json!({"stack_id": stack_id, "holder": holder, "reason": options.abort_reason}),
         )?;
         return Ok(json!({
             "message": "incomplete apply aborted; drift remains visible",
@@ -258,6 +264,7 @@ fn run(
         let plan = build_plan(effective_mode, desired, actual);
         let mut output = plan_output(&stack_id, &plan);
         output["resource_budget"] = json!(resource_budget);
+        output["journal"] = journal_summary(&state, &desired_digest);
         return Ok(output);
     }
     if options.mode == Mode::Adopt {
@@ -622,6 +629,7 @@ fn parse(mode: &str, mut args: impl Iterator<Item = String>) -> Result<Options, 
     let mut force = false;
     let mut resume = false;
     let mut abort = false;
+    let mut abort_reason = None;
     let mut purge = false;
     let mut progress_explicit: Option<ProgressMode> = None;
     while let Some(argument) = args.next() {
@@ -651,6 +659,12 @@ fn parse(mode: &str, mut args: impl Iterator<Item = String>) -> Result<Options, 
             "--force" if matches!(mode, Mode::Apply | Mode::Up) => force = true,
             "--resume" if mode == Mode::Apply => resume = true,
             "--abort" if mode == Mode::Apply => abort = true,
+            "--reason" if mode == Mode::Apply => {
+                abort_reason = Some(
+                    args.next()
+                        .ok_or_else(|| Failure::new(EXIT_USAGE, "--reason requires a text"))?,
+                );
+            }
             "--purge" if mode == Mode::Down => purge = true,
             _ => {
                 return Err(Failure::new(
@@ -666,6 +680,9 @@ fn parse(mode: &str, mut args: impl Iterator<Item = String>) -> Result<Options, 
             "apply accepts only one of --resume or --abort",
         ));
     }
+    if abort_reason.is_some() && !abort {
+        return Err(Failure::new(EXIT_USAGE, "--reason requires --abort"));
+    }
     Ok(Options {
         mode,
         config,
@@ -673,6 +690,7 @@ fn parse(mode: &str, mut args: impl Iterator<Item = String>) -> Result<Options, 
         force,
         resume,
         abort,
+        abort_reason,
         purge,
         progress: resolve_progress_mode(
             progress_explicit,
@@ -736,6 +754,9 @@ fn emit_success(options: &Options, output: &Value) {
         Format::Json => println!("{envelope}"),
         Format::Human => {
             println!("{}", output["message"].as_str().unwrap_or("ok"));
+            if let Some(hint) = journal_hint(&output["journal"]) {
+                println!("{hint}");
+            }
             for action in output["actions"].as_array().into_iter().flatten() {
                 println!(
                     "{} {} {}{}",

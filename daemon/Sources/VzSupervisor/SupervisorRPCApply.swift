@@ -139,7 +139,11 @@ extension SupervisorServer {
                 let params = try objectParams(request.params, context: "stack.abort")
                 let stackID = try requiredReconcileString("stack_id", from: params)
                 let holder = try requiredReconcileString("holder", from: params)
-                let journal = try database.abortApply(stackID: stackID, holder: holder)
+                let journal = try database.abortApply(
+                    stackID: stackID,
+                    holder: holder,
+                    reason: optionalReconcileString("reason", from: params)
+                )
                 emit(type: "apply.finished", data: [
                     "invocation_id": .string(journal.id),
                     "mode": .string("abort"),

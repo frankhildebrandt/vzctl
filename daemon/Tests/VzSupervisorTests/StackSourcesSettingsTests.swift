@@ -12,14 +12,16 @@ struct StackSourcesSettingsTests {
 
         #expect(try database.stackSourcesSettings(stackID: "s1") == StackSourcesSettings())
         let pending: JSONValue = .object(["result": .string("awaiting_confirmation")])
+        let job = StackSourcesUpdateJob(id: "job-1", startedAt: Date(timeIntervalSince1970: 1_765_000_000))
         let saved = StackSourcesSettings(
-            autoApply: true, pausedUntil: .distantFuture, trustedHooksHash: "abc", pending: pending
+            autoApply: true, pausedUntil: .distantFuture, trustedHooksHash: "abc", pending: pending, updateJob: job
         )
         try database.saveStackSourcesSettings(saved, stackID: "s1")
         let loaded = try database.stackSourcesSettings(stackID: "s1")
         #expect(loaded.autoApply)
         #expect(loaded.trustedHooksHash == "abc")
         #expect(loaded.pending == pending)
+        #expect(loaded.updateJob == job)
         #expect(loaded.isPaused(at: Date()))
 
         try database.deleteStackSourcesSettings(stackID: "s1")

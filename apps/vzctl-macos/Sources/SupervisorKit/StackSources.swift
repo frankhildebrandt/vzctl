@@ -57,6 +57,7 @@ public struct StackSources: Decodable, Sendable, Equatable {
         }
 
         public var awaitsConfirmation: Bool { result == "awaiting_confirmation" }
+        public var failed: Bool { result == "failed" }
     }
 
     public let autoApply: Bool

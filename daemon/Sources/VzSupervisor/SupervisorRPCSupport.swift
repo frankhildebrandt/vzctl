@@ -172,10 +172,9 @@ extension SupervisorServer {
         let code: Int
         let message: String
         switch error {
-        case let ReconcileDatabaseError.incomplete(journal):
+        case let ReconcileDatabaseError.incomplete(journal, resumable):
             code = 5
-            message = "incomplete journal \(journal.id) at \(journal.step); "
-                + "run `vzctl apply --resume` or `vzctl apply --abort`"
+            message = Self.incompleteJournalMessage(journal, resumable: resumable)
         case let ReconcileDatabaseError.leaseHeld(lease):
             code = 6
             message = "stack lease held by \(lease.holder) until \(lease.expiresAtText)"
@@ -202,6 +201,16 @@ extension SupervisorServer {
             error: JSONRPCError(code: code, message: message),
             id: request.id ?? .null
         )
+    }
+
+    /// Keeps the stable prefix `incomplete journal <id> at <step>` that clients
+    /// parse, then says why it stopped and whether resume can work.
+    static func incompleteJournalMessage(_ journal: JournalRecord, resumable: Bool) -> String {
+        let cause = journal.error.map { " (\(journal.status): \($0))" } ?? " (\(journal.status))"
+        let next = resumable
+            ? "config unchanged: run `vzctl apply --resume` or `vzctl apply --abort`"
+            : "config changed since, resume is not possible: run `vzctl apply --abort`, then apply again"
+        return "incomplete journal \(journal.id) at \(journal.step)\(cause); \(next)"
     }
 
     func objectParams(

@@ -30,7 +30,11 @@ extension StateDatabase {
                     {
                         throw ReconcileDatabaseError.leaseHeld(currentLease)
                     }
-                    guard resume else { throw ReconcileDatabaseError.incomplete(current) }
+                    guard resume else {
+                        throw ReconcileDatabaseError.incomplete(
+                            current, resumable: current.desiredHash == desiredHash
+                        )
+                    }
                     guard current.desiredHash == desiredHash else {
                         throw ReconcileDatabaseError.generationChanged
                     }
@@ -156,7 +160,9 @@ extension StateDatabase {
         }
     }
 
-    func abortApply(stackID: String, holder: String) throws -> JournalRecord {
+    /// Closes the incomplete journal as `aborted`; `reason` (e.g. superseded by
+    /// a config change) is kept as its error so the history explains why.
+    func abortApply(stackID: String, holder: String, reason: String? = nil) throws -> JournalRecord {
         try reconcileLock.withLock {
             try withTransaction {
                 guard let current = try incompleteJournal(stackID: stackID) else {
@@ -167,7 +173,7 @@ extension StateDatabase {
                 {
                     throw ReconcileDatabaseError.leaseHeld(currentLease)
                 }
-                try updateJournal(id: current.id, step: current.step, status: "aborted", error: nil)
+                try updateJournal(id: current.id, step: current.step, status: "aborted", error: reason)
                 try deleteLease(stackID: stackID, holder: nil)
                 return try journal(id: current.id)!
             }
@@ -335,7 +341,8 @@ extension StateDatabase {
 }
 
 enum ReconcileDatabaseError: Error {
-    case incomplete(JournalRecord)
+    /// `resumable`: the caller's desired hash still matches the journal's.
+    case incomplete(JournalRecord, resumable: Bool)
     case leaseHeld(LeaseRecord)
     case generationChanged
     case noIncomplete

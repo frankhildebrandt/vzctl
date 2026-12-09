@@ -6,6 +6,7 @@ mod git;
 mod hooks;
 mod inspect;
 mod process;
+mod recovery;
 mod sync;
 mod temporary;
 mod update;

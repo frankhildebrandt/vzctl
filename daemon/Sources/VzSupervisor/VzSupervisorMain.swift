@@ -52,13 +52,12 @@ enum VzSupervisorMain {
                     terminate.cancel()
                     server.stop()
                 }
-                print("listening: \(server.socketPath)")
-                print("api: \(server.apiListenDescription)")
-                print("state: \(server.databasePath)")
-                fflush(stdout)
+                DaemonLog.info("listening: \(server.socketPath)")
+                DaemonLog.info("api: \(server.apiListenDescription)")
+                DaemonLog.info("state: \(server.databasePath)")
                 try server.run()
             } catch {
-                fputs("error: \(error)\n", stderr)
+                DaemonLog.error("error: \(error)")
                 exit(1)
             }
         case "help", "-h", "--help":

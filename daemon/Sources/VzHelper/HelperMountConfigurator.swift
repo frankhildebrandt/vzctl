@@ -150,10 +150,7 @@ enum HelperMountConfigurator {
         } catch let GuestAgentError.remote(code, _, _) where code == "unsupported" {
             // Sealed images may still ship agents without fs.mount; CLI falls
             // back to exec+virtiofs-bind — match that here for boot apply.
-            fputs(
-                "fs.mount unsupported (agent=\(hello.version)); falling back to exec bind\n",
-                stderr
-            )
+            DaemonLog.error("fs.mount unsupported (agent=\(hello.version)); falling back to exec bind")
         }
         try execVirtiofsBind(
             client: client,
@@ -176,10 +173,7 @@ enum HelperMountConfigurator {
             try client.fsUnmount(name: mount.name, target: mount.target)
             return
         } catch let GuestAgentError.remote(code, _, _) where code == "unsupported" {
-            fputs(
-                "fs.unmount unsupported (agent=\(hello.version)); falling back to exec unmount\n",
-                stderr
-            )
+            DaemonLog.error("fs.unmount unsupported (agent=\(hello.version)); falling back to exec unmount")
         }
         try execVirtiofsBind(
             client: client,

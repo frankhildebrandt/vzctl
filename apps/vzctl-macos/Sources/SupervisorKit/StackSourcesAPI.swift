@@ -10,6 +10,10 @@ public protocol StackSourcesAPI: Sendable {
     func stackSourceBranches(_ stackID: String, source: String) async throws -> [StackSourceBranch]
     func resetStackSource(_ stackID: String, source: String) async throws -> StackSources
     func switchStackSource(_ stackID: String, source: String, ref: String?) async throws -> StackSources
+    /// Incomplete apply journal of the stack, `nil` when there is none.
+    func stackJournal(_ stackID: String) async throws -> StackPlan.Journal?
+    /// Starts `apply --resume` or `apply --abort` as a stack job.
+    func recoverStackJournal(_ stackID: String, _ operation: StackOperation) async throws -> String
 }
 
 extension SupervisorClient: StackSourcesAPI {
@@ -52,6 +56,15 @@ extension SupervisorClient: StackSourcesAPI {
     public func stackSourceBranches(_ stackID: String, source: String) async throws -> [StackSourceBranch] {
         struct BranchList: Decodable, Sendable { let branches: [StackSourceBranch] }
         return try await get(sourcesRoute(stackID, "/\(Self.segment(source))/branches"), as: BranchList.self).branches
+    }
+
+    public func stackJournal(_ stackID: String) async throws -> StackPlan.Journal? {
+        try await stackPlan(stackID).journal
+    }
+
+    public func recoverStackJournal(_ stackID: String, _ operation: StackOperation) async throws -> String {
+        guard operation == .resume || operation == .abort else { throw SupervisorProtocolError.unexpectedResponse }
+        return try await startStackOperation(operation, projectID: stackID)
     }
 
     public func resetStackSource(_ stackID: String, source: String) async throws -> StackSources {

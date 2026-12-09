@@ -250,12 +250,10 @@ fn removed_legacy_workloads_are_deleted_without_touching_the_vm() {
     }
 }
 
-#[test]
-fn plan_uses_cli_v1_envelope_and_is_read_only() {
-    let state = state_directory();
-    let socket = state.join("vz.sock");
-    let listener = UnixListener::bind(&socket).unwrap();
-    let server = thread::spawn(move || {
+/// Answers the two read-only RPCs of `plan`; `journal` is the incomplete journal.
+fn serve_plan_rpcs(state: &std::path::Path, journal: Value) -> thread::JoinHandle<()> {
+    let listener = UnixListener::bind(state.join("vz.sock")).unwrap();
+    thread::spawn(move || {
         for method in ["stack.inspect", "net.list"] {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = String::new();
@@ -265,22 +263,24 @@ fn plan_uses_cli_v1_envelope_and_is_read_only() {
             let request: Value = serde_json::from_str(&request).unwrap();
             assert_eq!(request["method"], method);
             let result = if method == "stack.inspect" {
-                json!({"resources": [], "journal": null, "lease": null})
+                json!({"resources": [], "journal": journal, "lease": null})
             } else {
                 json!({"networks": [], "attachments": []})
             };
             writeln!(
                 stream,
                 "{}",
-                json!({
-                    "jsonrpc": "2.0",
-                    "result": result,
-                    "id": 1,
-                })
+                json!({"jsonrpc": "2.0", "result": result, "id": 1})
             )
             .unwrap();
         }
-    });
+    })
+}
+
+#[test]
+fn plan_uses_cli_v1_envelope_and_is_read_only() {
+    let state = state_directory();
+    let server = serve_plan_rpcs(&state, Value::Null);
 
     let output = Command::new(env!("CARGO_BIN_EXE_vzctl"))
         .args(["plan", "-C"])
@@ -316,6 +316,37 @@ fn plan_uses_cli_v1_envelope_and_is_read_only() {
         );
     }
     assert_eq!(envelope["actions"][0]["action"], "create");
+}
+
+#[test]
+fn plan_reports_a_stale_incomplete_journal_as_not_resumable() {
+    let state = state_directory();
+    let server = serve_plan_rpcs(
+        &state,
+        json!({
+            "id": "433a912c", "stack_id": "x", "generation": 99, "step": "ensure_ca_rollout",
+            "status": "failed", "error": "No space left on device",
+            "payload": r#"{"desired_hash":"outdated","mode":"apply","purge":false}"#,
+            "created_at": "2026-12-09T08:02:57Z", "updated_at": "2026-12-09T08:03:27Z"
+        }),
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_vzctl"))
+        .args(["plan", "-C"])
+        .arg(fixture())
+        .args(["--format", "json"])
+        .env("VZCTL_STATE_DIR", &state)
+        .output()
+        .unwrap();
+    server.join().unwrap();
+    fs::remove_dir_all(&state).unwrap();
+
+    assert!(output.status.success(), "{output:?}");
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let journal = &envelope["journal"];
+    assert_eq!(journal["id"], "433a912c");
+    assert_eq!(journal["step"], "ensure_ca_rollout");
+    assert_eq!(journal["error"], "No space left on device");
+    assert_eq!(journal["resumable"], false);
 }
 
 #[test]

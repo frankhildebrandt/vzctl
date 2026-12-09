@@ -157,14 +157,17 @@ Stack-`id` ist ein stabiler Key (Default: Directory-Basename); Registry in SQLit
 
 `GET …/sources` liefert `autoApply`, `pausedUntil` (ISO-8601 oder `null`;
 `4001-…` = bis auf Weiteres), `trustedHooksHash`, `pending` (`result`,
-`reason`, `since`, `breaking[]`, `hooks_hash` oder `null`), `pollSeconds`,
+`reason`, `since`, `breaking[]`, `hooks_hash` oder `null`; `since` ist der
+Zeitpunkt der Erfassung), `pollSeconds`,
 `lastFetchAt`, `lastError`, `updateJobId`, `sources[]` und `hooks` wie
 `vzctl stack sources status` (siehe [CLI-Contract](cli-contract-v1.md)),
 `hooksHash` und `activeJob` (wie im Status-Bundle; Operation `sources.update`).
 Ist ein Update-Job gerade fertig geworden, übernimmt der GET sein Ergebnis
 sofort (`pending`, Event `update_finished` genau einmal) und stößt eine neue
-Inspektion an. Die Schalter liegen in SQLite (`stack_sources`), nie in der
-Stack-YAML.
+Inspektion an. Die Schalter und der laufende Update-Job (`update_job_id`,
+`update_job_started_at`, Schema v4) liegen in SQLite (`stack_sources`), nie in
+der Stack-YAML. Kennt der Supervisor nach einem Neustart den gespeicherten Job
+nicht mehr, endet er als `failed` mit Grund und Startzeit.
 
 `PUT …/sources/settings` ändert nur gesendete Felder: `autoApply` (bool),
 `pausedUntil` (ISO-8601, `"forever"` oder `null` = fortsetzen),

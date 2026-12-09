@@ -214,7 +214,7 @@ Draft 7 to stdout and cannot be combined with `-C` or `--format`."
 fn print_reconcile(mode: &str) {
     let extra = match mode {
         "up" => " [--force] [--progress plain|ui|off]",
-        "apply" => " [--force|--resume|--abort] [--progress plain|ui|off]",
+        "apply" => " [--force|--resume|--abort [--reason <text>]] [--progress plain|ui|off]",
         "down" => " [--purge] [--progress plain|ui|off]",
         _ => "",
     };
@@ -226,7 +226,7 @@ fn print_reconcile(mode: &str) {
             "Create missing resources and start stopped VMs. Does not delete. `--force` skips confirmations."
         }
         "apply" => {
-            "Reconcile drift. Breaking VM/net recreate needs confirm or `--force`.\nIncomplete journal: `--resume` or `--abort` (exit 5). Lease held: exit 6.\nStep timeout (exit 24): `VZCTL_STEP_TIMEOUT[_<STEP>]=<seconds>`, 0 disables."
+            "Reconcile drift. Breaking VM/net recreate needs confirm or `--force`.\nIncomplete journal: `--resume` (config unchanged, see `plan`) or `--abort` (exit 5). Lease held: exit 6.\nStep timeout (exit 24): `VZCTL_STEP_TIMEOUT[_<STEP>]=<seconds>`, 0 disables."
         }
         "down" => {
             "Graceful stop in reverse dependsOn order. `--purge` SIGKILLs helpers and deletes managed resources."
