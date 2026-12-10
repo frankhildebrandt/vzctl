@@ -21,6 +21,9 @@
   "overrides": {
     "@expressive-code/core": {
       "postcss-nested": "7.0.2"
+    },
+    "svgo": {
+      "css-what": "8.1.0"
     }
   }
 }
