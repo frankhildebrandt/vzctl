@@ -45,6 +45,8 @@ Die Quellinstallation aus `.t3/worktrees`, `.codex/worktrees` und temporären
 macOS-Verzeichnissen erfordert `make install ALLOW_EPHEMERAL=1`. `vzctl --version` zeigt den gebauten
 Git-Commit und den Quellpfad. `vzctl doctor` prüft den Checkout für lokale
 Entwicklungs-Fallbacks.
+Mit `CARGO_TARGET_DIR` verwenden Build, Signierung, Installation und Paketierung
+denselben Cargo-Artefaktordner. Relative Pfade beziehen sich auf das Repository.
 
 Falls `~/.local/bin` noch nicht im `PATH` liegt:
 

@@ -170,7 +170,7 @@ class PackagingTests(unittest.TestCase):
                      "launchctl", "ditto", "otool", "pkgbuild", "hdiutil", "codesign",
                      "pkgutil", "syspolicy_check", "spctl"]:
             self.executable(self.tools / name, f"#!{sys.executable}\n{FAKE_TOOL}")
-        self.env = dict(os.environ, PACKAGE_TEST_ROOT=str(self.root),
+        self.env = dict(os.environ, PACKAGE_TEST_ROOT=str(self.root), CARGO_TARGET_DIR="target",
                         APPLE_SIGNING_IDENTITY="", APPLE_INSTALLER_SIGNING_IDENTITY="",
                         PATH=f"{self.tools}:{os.environ['PATH']}", RELEASE_TAG="dev")
         for path in ["scripts/package-macos.sh", "scripts/package-metadata.py", "scripts/sparkle_update.py",
@@ -280,20 +280,26 @@ class PackagingTests(unittest.TestCase):
         for name in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "Makefile",
                      "daemon/Package.swift", "daemon/scripts/install.sh"]:
             shutil.copy2(ROOT / name, self.project / name)
-        target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
+        target = self.root / "cargo target"
         build_env = dict(os.environ, CARGO_TARGET_DIR=str(target))
         subprocess.run(["cargo", "build", "--locked", "--release", "-p", "vzctl", "--bin", "vzctl"],
                        cwd=self.project, env=build_env, check=True)
-        shutil.copy2(target / "release/vzctl", self.project / "target/release/vzctl")
+        for name in ["vzctl-mcp", "vzctl-oidc-simple"]:
+            (self.project / "target/release" / name).rename(target / "release" / name)
         # No real VM or launch agent can be affected by this install.
         self.executable(self.project / "daemon/scripts/stop-vz-helpers.sh", "#!/bin/sh\nexit 0\n")
         home = self.root / "home with spaces"
         state = self.root / "state"
-        env = dict(self.env, HOME=str(home), VZCTL_STATE_DIR=str(state), ALLOW_EPHEMERAL="1")
+        env = dict(self.env, HOME=str(home), VZCTL_STATE_DIR=str(state),
+                   CARGO_TARGET_DIR=str(target), ALLOW_EPHEMERAL="1")
         subprocess.run(["make", "-o", "release", "-o", "package-ui", "install", "ACTIVATE=0",
                         f"PREFIX={home}/.local", f"STATE_DIR={state}", f"APPLICATIONS_DIR={home}/Applications"],
                        cwd=self.project, env=env, check=True, stdout=subprocess.DEVNULL)
         cli = home / ".local/bin/vzctl"
+        self.assertEqual(cli.with_name("vzctl-mcp").read_bytes(),
+                         (target / "release/vzctl-mcp").read_bytes())
+        self.assertEqual((state / "bin/vzctl-oidc-simple").read_bytes(),
+                         (target / "release/vzctl-oidc-simple").read_bytes())
         expected = str(self.project.resolve())
         version = subprocess.check_output([cli, "--version", "--format", "json"], env=env)
         self.assertEqual(json.loads(version)["version"]["source_root"], expected)
@@ -310,7 +316,7 @@ class PackagingTests(unittest.TestCase):
         self.assertIn(expected, failed["message"])
         self.assertIn("make install", failed["message"])
         subprocess.run(["cargo", "test", "--locked", "-p", "vzctl", "--test", "installed_guest_utils"],
-                       cwd=ROOT, env=dict(build_env, VZCTL_TEST_INSTALLED_CLI=str(cli)), check=True)
+                       cwd=ROOT, env=dict(os.environ, VZCTL_TEST_INSTALLED_CLI=str(cli)), check=True)
 
     def sign_app(self, app):
         subprocess.run(["codesign", "--force", "--sign", "-", app], check=True, capture_output=True)
@@ -331,6 +337,7 @@ class PackagingTests(unittest.TestCase):
 
     def make_install(self, **env):
         # `-o package-ui` keeps the prebuilt fixture app; no swift build runs.
+        env.setdefault("CARGO_TARGET_DIR", "target")
         return subprocess.run([
             "make", "-o", "release", "-o", "package-ui", "install",
             f"APPLICATIONS_DIR={self.applications}", f"PREFIX={self.root}/prefix",
@@ -343,6 +350,40 @@ class PackagingTests(unittest.TestCase):
                                    capture_output=True, text=True)
         self.assertEqual((diff.returncode, signature.returncode), (0, 0), diff.stdout + signature.stderr)
         self.assertEqual(list(self.applications.iterdir()), [installed])
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires plutil")
+    def test_external_target_is_signed_installed_and_packaged_with_stale_local_binaries(self):
+        relative = "../cargo cache"
+        target = (self.project / relative).resolve()
+        fresh = self.root / "build inputs"
+        shutil.copytree(self.project / "target/release", fresh)
+        for name in RUST_BINARIES:
+            self.executable(self.project / "target/release" / name, "#!/bin/sh\necho stale\n")
+        self.executable(self.tools / "cargo", """#!/bin/sh
+set -eu
+mkdir -p "$CARGO_TARGET_DIR/release"
+cp "$BUILD_INPUTS/"* "$CARGO_TARGET_DIR/release/"
+""")
+        shutil.copy2(ROOT / "Makefile", self.project)
+        shutil.copy2(ROOT / "daemon/scripts/install.sh", self.project / "daemon/scripts")
+        self.executable(self.project / "daemon/scripts/stop-vz-helpers.sh", "#!/bin/sh\nexit 0\n")
+        home = self.root / "home with spaces"
+        state = self.root / "state"
+        env = dict(self.env, HOME=str(home), BUILD_INPUTS=str(fresh), ALLOW_EPHEMERAL="1",
+                   VZCTL_STATE_DIR=str(state))
+        install = subprocess.run(["make", "-o", "package-ui", "install", f"CARGO_TARGET_DIR={relative}",
+                                  "SWIFT=true", "ACTIVATE=0", f"STATE_DIR={state}"],
+                                 cwd=self.project, env=env, text=True, capture_output=True, timeout=90)
+        self.assertEqual(install.returncode, 0, install.stderr)
+        signed = {pathlib.Path(call[-1]).resolve() for call in self.calls() if call[0] == "codesign"}
+        package = self.package(CARGO_TARGET_DIR=str(target))
+        self.assertEqual(package.returncode, 0, package.stderr)
+        for name in RUST_BINARIES:
+            self.assertIn(target / "release" / name, signed)
+            bindir = state / "bin" if name == "vzctl-oidc-simple" else home / ".local/bin"
+            self.assertEqual((bindir / name).read_bytes(), (fresh / name).read_bytes())
+            payload = self.root / "captured-payload/usr/local/bin" / name
+            self.assertEqual(payload.read_bytes(), (fresh / name).read_bytes())
 
     @unittest.skipUnless(sys.platform == "darwin", "requires ditto and codesign")
     def test_make_install_drops_obsolete_resource_on_update(self):
