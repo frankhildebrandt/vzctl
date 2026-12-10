@@ -170,7 +170,10 @@ class PackagingTests(unittest.TestCase):
                      "launchctl", "ditto", "otool", "pkgbuild", "hdiutil", "codesign",
                      "pkgutil", "syspolicy_check", "spctl"]:
             self.executable(self.tools / name, f"#!{sys.executable}\n{FAKE_TOOL}")
-        self.env = dict(os.environ, PACKAGE_TEST_ROOT=str(self.root), CARGO_TARGET_DIR="target",
+        self.install_env = dict(os.environ, CARGO_TARGET_DIR="target")
+        for key in ("MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS"):
+            self.install_env.pop(key, None)
+        self.env = dict(self.install_env, PACKAGE_TEST_ROOT=str(self.root),
                         APPLE_SIGNING_IDENTITY="", APPLE_INSTALLER_SIGNING_IDENTITY="",
                         PATH=f"{self.tools}:{os.environ['PATH']}", RELEASE_TAG="dev")
         for path in ["scripts/package-macos.sh", "scripts/package-metadata.py", "scripts/sparkle_update.py",
@@ -337,12 +340,11 @@ class PackagingTests(unittest.TestCase):
 
     def make_install(self, **env):
         # `-o package-ui` keeps the prebuilt fixture app; no swift build runs.
-        env.setdefault("CARGO_TARGET_DIR", "target")
         return subprocess.run([
             "make", "-o", "release", "-o", "package-ui", "install",
             f"APPLICATIONS_DIR={self.applications}", f"PREFIX={self.root}/prefix",
             f"STATE_DIR={self.root}/state", "ACTIVATE=0",
-        ], cwd=self.project, env=dict(os.environ, **env), capture_output=True, text=True, timeout=30)
+        ], cwd=self.project, env=dict(self.install_env, **env), capture_output=True, text=True, timeout=30)
 
     def assert_installed_app(self, source, installed):
         diff = subprocess.run(["diff", "-qr", source, installed], capture_output=True, text=True)
@@ -469,9 +471,7 @@ exec /bin/mv "$@"
         self.assertTrue(next((self.project / "dist").glob("*.pkg")).name.endswith("-native.pkg"))
 
     def test_make_package_builds_the_native_app(self):
-        env = self.env.copy()
-        for key in ("MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS"):
-            env.pop(key, None)
+        env = self.env
         shutil.copy2(ROOT / "Makefile", self.project)
         make = ["make", "-o", "release", "-o", "vendor", "package"]
         result = subprocess.run([*make, "-n"], cwd=self.project, env=env,
