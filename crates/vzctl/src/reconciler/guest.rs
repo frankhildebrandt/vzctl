@@ -417,12 +417,12 @@ pub(super) fn ensure_guest_utils(
         rpc(socket_path, method, params).map_err(|failure| failure.message)
     })
     .map_err(|error| Failure::new(EXIT_OPERATION, error.message))?;
-    let upgraded = results
-        .iter()
-        .filter(|result| result["status"].as_str() == Some("upgraded"))
-        .count();
-    if upgraded > 0 {
-        progress.log(format!("guest utils upgraded on {upgraded} VM(s)"));
+    for result in results {
+        if result["agent_restarted"] == true {
+            if let Some(vm) = result["vm_id"].as_str() {
+                progress.log(format!("{vm}: guest utils upgraded, vzctl-agent restarted"));
+            }
+        }
     }
     Ok(())
 }

@@ -70,19 +70,8 @@ pub(super) fn ensure_oidc_guarded(
                 &oidc.users,
             )
             .map_err(|e| Failure::new(EXIT_OPERATION, format!("oidc-simple config: {e}")))?;
-            let binary = state_dir.join("bin").join("vzctl-oidc-simple");
-            let binary = if binary.exists() {
-                binary
-            } else {
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../target/debug/vzctl-oidc-simple")
-            };
-            let binary = if binary.exists() {
-                binary
-            } else {
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../target/release/vzctl-oidc-simple")
-            };
+            let binary = crate::hostbin::resolve("vzctl-oidc-simple")
+                .map_err(|error| Failure::new(EXIT_OPERATION, error))?;
             guard()?;
             rpc(
                 socket_path,
@@ -137,12 +126,8 @@ pub(super) fn ensure_oidc_guarded(
             )
             .map_err(|e| Failure::new(EXIT_OPERATION, format!("dex config: {e}")))?;
 
-            let binary = state_dir.join("bin").join("dex");
-            let binary = if binary.exists() {
-                binary
-            } else {
-                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../daemon/Vendor/dex/dex")
-            };
+            let binary = crate::hostbin::resolve("dex")
+                .map_err(|error| Failure::new(EXIT_OPERATION, error))?;
             guard()?;
             rpc(
                 socket_path,
@@ -199,12 +184,8 @@ pub(super) fn ensure_ingress_guarded(
     let rendered = crate::ingress::render(environment, &networks, &attachments, &state_dir)
         .map_err(|e| Failure::new(EXIT_OPERATION, format!("caddyfile: {e}")))?;
 
-    let binary = state_dir.join("bin").join("caddy");
-    let binary = if binary.exists() {
-        binary
-    } else {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../daemon/Vendor/caddy/caddy")
-    };
+    let binary =
+        crate::hostbin::resolve("caddy").map_err(|error| Failure::new(EXIT_OPERATION, error))?;
     let host_entries: Vec<Value> = rendered
         .hosts
         .iter()

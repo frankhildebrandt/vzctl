@@ -93,10 +93,11 @@ def validate(root, tag, app):
     check_native_notices(root, app / "Contents/Resources")
     if not (app / "Contents/Frameworks/Sparkle.framework/Sparkle").is_file():
         raise ValueError(f"{app.name}: missing Sparkle framework")
+    release = pathlib.Path(os.environ.get("CARGO_TARGET_DIR") or "target") / "release"
     binaries = {
-        "vzctl": ("target/release/vzctl", ["version", "--format", "human"]),
-        "vzctl-mcp": ("target/release/vzctl-mcp", ["--version"]),
-        "vzctl-oidc-simple": ("target/release/vzctl-oidc-simple", ["--version"]),
+        "vzctl": (release / "vzctl", ["version", "--format", "human"]),
+        "vzctl-mcp": (release / "vzctl-mcp", ["--version"]),
+        "vzctl-oidc-simple": (release / "vzctl-oidc-simple", ["--version"]),
     }
     for name in ["vz-net", "vz-edge", "vz-supervisor", "vz-helper", "vz-dns-bind"]:
         binaries[name] = (f"daemon/.build/release/{name}", ["version"])

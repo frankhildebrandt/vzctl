@@ -682,7 +682,7 @@ pub(crate) fn bake_image(options: &ImageBakeOptions) -> Result<image::BakeResult
 
     match backend_kind {
         builder::ImageBackendKind::Local => {
-            bake_with_virt_customize(&target, &staging)?;
+            bake_with_virt_customize(&target, staging.path())?;
         }
         builder::ImageBackendKind::Builder => {
             if progress {
@@ -694,14 +694,13 @@ pub(crate) fn bake_image(options: &ImageBakeOptions) -> Result<image::BakeResult
                 appliance: &appliance,
                 target_raw: &target,
                 runbook: &runbook,
-                staging_dir: Some(&staging),
+                staging_dir: Some(staging.path()),
                 timeout: builder::default_timeout(),
                 progress,
             })?;
         }
     }
 
-    let _ = fs::remove_dir_all(&staging);
     image::mark_aliases_baked(&images, &target, &options.tag, &agent_version)
         .map_err(|error| Failure::new(EXIT_IMAGE_STATE, error))?;
     Ok(image::BakeResult {
@@ -1484,12 +1483,8 @@ impl ImageSealBackend for BuilderVmBackend {
 }
 
 pub(crate) fn inspect_image_format(path: &Path) -> Result<String, Failure> {
-    let qemu = hostbin::resolve("qemu-img").ok_or_else(|| {
-        Failure::new(
-            EXIT_UNAVAILABLE,
-            "qemu-img is required to inspect images; run make vendor-qemu-img (or set VZCTL_QEMU_IMG)",
-        )
-    })?;
+    let qemu =
+        hostbin::resolve("qemu-img").map_err(|error| Failure::new(EXIT_UNAVAILABLE, error))?;
     let output = Command::new(qemu)
         .args(["info", "--output=json"])
         .arg(path)

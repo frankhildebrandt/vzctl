@@ -208,6 +208,7 @@ jobs:
       - name: Toolchains and caches (CLI, daemon)
         uses: ./.github/actions/setup
         with:
+          go: "true"
           rust: core
           swift: daemon
           swift-packages: daemon

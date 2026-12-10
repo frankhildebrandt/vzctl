@@ -66,8 +66,9 @@ sign() {
 }
 
 release_binaries() {
-  local name
-  for name in $RUST_BINARIES; do printf '%s\n' "$ROOT/target/release/$name"; done
+  local name target=${CARGO_TARGET_DIR:-target}
+  [[ $target == /* ]] || target="$ROOT/$target"
+  for name in $RUST_BINARIES; do printf '%s\n' "$target/release/$name"; done
   for name in $VIRT_BINARIES $PLAIN_DAEMON_BINARIES; do printf '%s\n' "$ROOT/daemon/.build/release/$name"; done
 }
 

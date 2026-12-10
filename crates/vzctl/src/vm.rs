@@ -132,6 +132,7 @@ enum Operation {
         group_value: Option<String>,
         filters: Vec<(String, String)>,
         restart: bool,
+        wait_service: Duration,
     },
     Mount {
         id: String,
@@ -325,6 +326,7 @@ fn execute(options: &Options, socket_path: &Path) -> Result<Value, Failure> {
             group_value,
             filters,
             restart,
+            wait_service,
         } => logs_vm(
             &LogsRequest {
                 id,
@@ -332,6 +334,7 @@ fn execute(options: &Options, socket_path: &Path) -> Result<Value, Failure> {
                 follow: *follow,
                 list_sources: *list_sources,
                 restart: *restart,
+                wait_service: *wait_service,
                 query: LogQuery {
                     tail: *tail,
                     q: q.as_deref(),

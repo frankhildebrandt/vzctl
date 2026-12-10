@@ -100,7 +100,7 @@ fn doctor_options_accept_json_and_disk_override() {
 fn version_json_matches_golden_contract() {
     let expected: Value =
         serde_json::from_str(include_str!("../tests/golden/version.json")).unwrap();
-    assert_eq!(version_json("0.0.1"), expected);
+    assert_eq!(version_json("0.0.1", "abc123", "/src/vzctl"), expected);
 }
 
 #[test]

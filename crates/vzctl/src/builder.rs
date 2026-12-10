@@ -51,7 +51,7 @@ pub fn virt_customize_available() -> bool {
 }
 
 pub fn qemu_img_available() -> bool {
-    let Some(path) = crate::hostbin::resolve("qemu-img") else {
+    let Ok(path) = crate::hostbin::resolve("qemu-img") else {
         return false;
     };
     Command::new(path)
@@ -161,12 +161,8 @@ fn provision_builder_image(images_dir: &Path, progress: bool) -> Result<PathBuf,
 }
 
 fn resize_raw(path: &Path, size: &str) -> Result<(), Failure> {
-    let qemu = crate::hostbin::resolve("qemu-img").ok_or_else(|| {
-        Failure::new(
-            12,
-            "qemu-img is required to provision the builder appliance; run make vendor-qemu-img",
-        )
-    })?;
+    let qemu = crate::hostbin::resolve("qemu-img")
+        .map_err(|error| Failure::new(EXIT_UNAVAILABLE, error))?;
     let status = Command::new(qemu)
         .args(["resize", "-f", "raw"])
         .arg(path)

@@ -192,7 +192,10 @@ final class SourceWatcher: @unchecked Sendable {
             }
             autoUpdate(stack, settings: settings, now: now)
         }
-        if inspects || fetches { clearSettledFailure(stack) }
+        if inspects || fetches {
+            let refreshed = state(stack.id)
+            if refreshed.lastError == nil { clearSettledFailure(stack, sources: refreshed.status) }
+        }
     }
 
     /// The tracked job lives in memory; after a restart the persisted one is
@@ -208,17 +211,18 @@ final class SourceWatcher: @unchecked Sendable {
 
     /// A failed apply needs no attention once the stack caught up by other
     /// means: every source up to date, no incomplete journal and no drift.
-    private func clearSettledFailure(_ stack: StackRegistryRecord) {
-        let current = state(stack.id)
-        guard SourceWatcherSnapshot.clearsWhenSettled(backend.settings(stack.id).pending),
-              current.updateJob == nil,
-              SourceWatcherSnapshot.allUpToDate(current.status),
+    private func clearSettledFailure(_ stack: StackRegistryRecord, sources: JSONValue?, afterUpdate: Bool = false) {
+        let pending = backend.settings(stack.id).pending
+        guard SourceWatcherSnapshot.clearsWhenSettled(pending, afterUpdate: afterUpdate),
+              state(stack.id).updateJob == nil,
+              SourceWatcherSnapshot.allUpToDate(sources),
               let plan = try? backend.plan(stack.path, { [self] in lock.withLock { stopped } }),
               SourceWatcherSnapshot.isSettled(plan)
         else { return }
-        _ = updateSettings(stackID: stack.id) { settings in
-            if SourceWatcherSnapshot.clearsWhenSettled(settings.pending) { settings.pending = nil }
+        let updated = updateSettings(stackID: stack.id) { settings in
+            if settings.pending == pending, settings.updateJob == nil { settings.pending = nil }
         }
+        guard updated.pending == nil else { return }
         event("stack.sources.pending_cleared", [
             "stackId": .string(stack.id),
             "reason": .string("sources up to date, no incomplete journal and no drift"),
@@ -277,6 +281,9 @@ final class SourceWatcher: @unchecked Sendable {
             "stackId": .string(stack.id), "jobId": .string(job),
             "result": .string(finished.result), "reason": finished.reason.map(JSONValue.string) ?? .null,
         ])
+        if finished.result == "up_to_date", case let .succeeded(payload) = outcome {
+            clearSettledFailure(stack, sources: payload, afterUpdate: true)
+        }
         return true
     }
 

@@ -1,9 +1,15 @@
 SHELL := /bin/sh
 
 CARGO ?= cargo
+RELEASE_FEATURES := --features vzctl/packaged
 SWIFT ?= swift
 SWIFT_FLAGS ?=
-CARGO_DEBUG_BIN := $(abspath $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR),target))/debug
+CARGO_OUTPUT := $(or $(CARGO_TARGET_DIR),target)
+ifeq ($(filter /%,$(firstword $(CARGO_OUTPUT))),)
+CARGO_OUTPUT := $(CURDIR)/$(CARGO_OUTPUT)
+endif
+CARGO_DEBUG_BIN := $(CARGO_OUTPUT)/debug
+CARGO_RELEASE_BIN := $(CARGO_OUTPUT)/release
 VZCTL_TEST_CLI ?= $(CARGO_DEBUG_BIN)/vzctl
 GO ?= go
 GO_TEST_FLAGS ?=
@@ -52,7 +58,7 @@ build-agent: ## Guest-Agent (Go) bauen
 ci: fmt-check test build validate ## Verträge, Tests, Builds und Schema prüfen
 
 release: ## Release-Binaries bauen und signieren (Developer ID via APPLE_SIGNING_IDENTITY, sonst ad hoc)
-	$(CARGO) build --workspace --release
+	$(CARGO) build --workspace --release $(RELEASE_FEATURES)
 	$(SWIFT) build $(SWIFT_FLAGS) --package-path daemon --configuration release
 	scripts/sign-macos.sh binaries
 
@@ -105,19 +111,20 @@ install-qemu-img: ## Vendored qemu-img nach Application Support/vzctl/libexec/ k
 	@ditto daemon/Vendor/qemu-img "$(QEMU_IMG_LIBEXEC)"
 	@echo "installed: $(QEMU_IMG_LIBEXEC)/qemu-img"
 
+install: RELEASE_FEATURES :=
 install: release package-ui ## CLI, Daemons und native App installieren/aktualisieren
 	PREFIX="$(PREFIX)" BINDIR="$(BINDIR)" \
 		LAUNCH_AGENTS_DIR="$(LAUNCH_AGENTS_DIR)" LOG_DIR="$(LOG_DIR)" \
-		ACTIVATE="$(ACTIVATE)" MCP_SOURCE=target/release/vzctl-mcp daemon/scripts/install.sh \
-		target/release/vzctl \
+		ACTIVATE="$(ACTIVATE)" MCP_SOURCE="$(CARGO_RELEASE_BIN)/vzctl-mcp" daemon/scripts/install.sh \
+		"$(CARGO_RELEASE_BIN)/vzctl" \
 		daemon/.build/release/vz-net \
 		daemon/.build/release/vz-edge \
 		daemon/.build/release/vz-supervisor \
 		daemon/.build/release/vz-helper \
 		daemon/.build/release/vz-dns-bind
 	@mkdir -p "$(RUNTIME_BIN)"
-	@if [ -x target/release/vzctl-oidc-simple ]; then \
-		install -m 755 target/release/vzctl-oidc-simple "$(RUNTIME_BIN)/vzctl-oidc-simple"; \
+	@if [ -x "$(CARGO_RELEASE_BIN)/vzctl-oidc-simple" ]; then \
+		install -m 755 "$(CARGO_RELEASE_BIN)/vzctl-oidc-simple" "$(RUNTIME_BIN)/vzctl-oidc-simple"; \
 		echo "installed: $(RUNTIME_BIN)/vzctl-oidc-simple"; \
 	fi
 	@if [ -x "$(CADDY_VENDOR)" ] && [ -x "$(DEX_VENDOR)" ]; then \

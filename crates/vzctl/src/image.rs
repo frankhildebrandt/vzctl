@@ -1019,12 +1019,8 @@ fn decode(program: &str, source: &Path, destination: &Path) -> Result<(), Failur
 }
 
 fn qemu_convert(source: &Path, destination: &Path) -> Result<(), Failure> {
-    let qemu = crate::hostbin::resolve("qemu-img").ok_or_else(|| {
-        Failure::new(
-            EXIT_UNAVAILABLE,
-            "qemu-img is required for image normalization; run make vendor-qemu-img (or set VZCTL_QEMU_IMG)",
-        )
-    })?;
+    let qemu = crate::hostbin::resolve("qemu-img")
+        .map_err(|error| Failure::new(EXIT_UNAVAILABLE, error))?;
     let mut command = Command::new(qemu);
     command.arg("convert");
     if progress_enabled() {

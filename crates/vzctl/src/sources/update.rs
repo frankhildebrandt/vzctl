@@ -1,4 +1,4 @@
-//! `stack sources update`: fetch → fast-forward → gate → preApply → recover
+//! `stack sources update`: fetch → fast-forward → gate → preflight → preApply → recover
 //! journal → apply → postApply. Without `confirm` the gate stops before
 //! anything runs when the plan has breaking actions or the hooks are not
 //! trusted by the host.
@@ -115,7 +115,13 @@ pub(crate) fn update(request: &UpdateRequest) -> UpdateReport {
         report.result = UpdateResult::Failed;
         report.reason = Some(error);
     }
-    report.sources = request.checkouts.iter().map(inspect).collect();
+    // On a no-op, keep the fetch status. Local refs can look current after a
+    // network error and must not clear a previous update failure.
+    report.sources = if report.result == UpdateResult::UpToDate {
+        fetched
+    } else {
+        request.checkouts.iter().map(inspect).collect()
+    };
     report
 }
 
@@ -212,18 +218,25 @@ fn apply_with_hooks(
     request: &UpdateRequest,
     environment: &Environment,
 ) -> Result<Option<String>, String> {
+    if !environment.spec.vms.is_empty() {
+        crate::guest_utils::preflight(&crate::state_dir())
+            .map_err(|error| format!("guest-utils preflight failed before preApply: {error}"))?;
+    }
     hooks::run_phase(Phase::PreApply, environment, request.checkouts)?;
     let plan = run_vzctl(request.config_file, vec!["plan".into()], PLAN_TIMEOUT)?;
     let journal = Journal::from_plan(&plan);
     let recovery = recovery::decide(journal.as_ref());
-    let note = journal.map(|journal| recovery_note(&recovery, &journal));
+    let note = journal
+        .as_ref()
+        .map(|journal| recovery_note(&recovery, journal));
     if let Some(note) = &note {
         eprintln!("{note}");
     }
     for args in recovery::apply_commands(&recovery, request.confirm)? {
         run_vzctl(request.config_file, args, APPLY_TIMEOUT)?;
     }
-    hooks::run_phase(Phase::PostApply, environment, request.checkouts)?;
+    hooks::run_phase(Phase::PostApply, environment, request.checkouts)
+        .map_err(|error| recovery::post_apply_error(&recovery, journal.as_ref(), error))?;
     Ok(note)
 }
 
