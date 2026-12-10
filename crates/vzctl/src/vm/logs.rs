@@ -19,6 +19,7 @@ pub(super) struct LogsRequest<'a> {
     pub(super) follow: bool,
     pub(super) list_sources: bool,
     pub(super) restart: bool,
+    pub(super) wait_service: Duration,
     pub(super) query: LogQuery<'a>,
 }
 
@@ -315,6 +316,39 @@ pub(super) fn restart_guest_log_source(
     Ok(())
 }
 
+/// Retry only a registry miss. Any upstream response means the POST reached the service.
+fn restart_registered_source(
+    id: &str,
+    source: &str,
+    socket_path: &Path,
+    wait: Duration,
+) -> Result<(), Failure> {
+    let started = Instant::now();
+    loop {
+        let error = match restart_guest_log_source(id, source, socket_path) {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
+        if started.elapsed() >= wait
+            || error.code != EXIT_GUEST
+            || error.message != "guest agent not_found: service not found"
+        {
+            return Err(error);
+        }
+        let health = rpc(socket_path, "vm.agent.health", json!({ "vm_id": id }));
+        let uptime = health.ok().and_then(|health| health["uptime_ms"].as_u64());
+        let delay = Duration::from_secs(5).min(wait.saturating_sub(started.elapsed()));
+        if delay.is_zero()
+            || !uptime.is_some_and(|ms| {
+                Duration::from_millis(ms).saturating_add(delay) <= Duration::from_secs(120)
+            })
+        {
+            return Err(error);
+        }
+        thread::sleep(delay);
+    }
+}
+
 pub(super) fn guest_logs_vm(
     request: &LogsRequest<'_>,
     socket_path: &Path,
@@ -335,7 +369,7 @@ pub(super) fn guest_logs_vm(
                 format!("cannot restart journald source {source}"),
             ));
         }
-        restart_guest_log_source(id, source, socket_path)?;
+        restart_registered_source(id, source, socket_path, request.wait_service)?;
         if !follow {
             return Ok(json!({
                 "apiVersion": API_VERSION,

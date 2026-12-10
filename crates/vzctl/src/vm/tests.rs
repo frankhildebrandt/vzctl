@@ -616,6 +616,7 @@ fn parse_logs_and_redact() {
             group_value: None,
             filters: vec![],
             restart: false,
+            wait_service: Duration::ZERO,
         }
     );
     assert_eq!(options.format, Format::Json);
@@ -697,6 +698,8 @@ fn parse_logs_and_redact() {
             "--source".into(),
             "app".into(),
             "--restart".into(),
+            "--wait-service".into(),
+            "90".into(),
         ]
         .into_iter(),
         false,
@@ -706,9 +709,10 @@ fn parse_logs_and_redact() {
         restart.operation,
         Operation::Logs {
             restart: true,
+            wait_service,
             source: ref name,
             ..
-        } if name == "app"
+        } if name == "app" && wait_service == Duration::from_secs(90)
     ));
 
     let serial_restart = parse(
@@ -768,6 +772,7 @@ fn logs_reads_serial_tail() {
             follow: false,
             list_sources: false,
             restart: false,
+            wait_service: Duration::ZERO,
             query: LogQuery {
                 tail: 3,
                 ..LogQuery::default()

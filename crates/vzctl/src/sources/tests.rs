@@ -279,3 +279,28 @@ fn unreachable_remote_reports_error_without_prompting() {
     assert_eq!(status.state, SourceState::Error);
     assert!(status.error.is_some());
 }
+
+#[test]
+fn idle_update_keeps_failed_fetch_visible_when_local_refs_match() {
+    let fixture = fixture();
+    let config_file = fixture.root.join("hypernetwork.config.yaml");
+    fs::write(
+        &config_file,
+        include_bytes!("../../tests/fixtures/validate/valid-docker-backend.yaml"),
+    )
+    .unwrap();
+    sh(
+        &fixture.work,
+        &["remote", "set-url", "origin", "/nonexistent/remote.git"],
+    );
+    let checkouts = [local(&fixture.work, None)];
+
+    let report = update(&UpdateRequest {
+        config_file: &config_file,
+        all_checkouts: &checkouts,
+        checkouts: &checkouts,
+        confirm: false,
+        trusted_hooks: None,
+    });
+    assert_eq!(report.sources[0].state, SourceState::Error);
+}

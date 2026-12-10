@@ -205,7 +205,7 @@ Update ausstehend und ein Update verfügbar, startet er einen Job
 | `stack.sources.status_changed` | `stackId`, `sources[]` (`name`, `state`, `head`, `ahead`, `behind`, `error?`) – nur bei semantischer Änderung |
 | `stack.sources.update_available` | `stackId` – beim Übergang zu mindestens einer Source `update_available` |
 | `stack.sources.update_finished` | `stackId`, `jobId`, `result` (`applied`, `awaiting_confirmation`, `up_to_date`, `blocked`, `failed`), `reason` |
-| `stack.sources.pending_cleared` | `stackId`, `reason` – ein fehlgeschlagenes Apply wurde automatisch erledigt |
+| `stack.sources.pending_cleared` | `stackId`, `reason` – der Watcher hat den Fehlermarker nach einem leeren Plan entfernt |
 
 Endet ein Update mit `awaiting_confirmation` oder `failed`, merkt sich der
 Supervisor das als `pending`. Bei `awaiting_confirmation` startet Auto-Apply
@@ -214,8 +214,12 @@ nur bis zu neuen Commits; deren Update übernimmt die Journal-Recovery. Ein
 `failed`, dessen Grund mit `vzctl apply failed` beginnt, löscht der Watcher
 nach einer Inspektion oder einem Fetch selbst, wenn alle Sources
 `up_to_date` sind und `vzctl plan` weder Journal noch Actions meldet.
-Hook-Fehler und verlorene Jobs bleiben sichtbar, weil `plan` nicht sieht, ob
-gepullte Commits deployt wurden.
+Scheitert ein `postApply` nach erfolgreichem `apply --resume`, nennt der
+Marker das abgeschlossene Journal und den Hook. Ein späterer Update-Lauf
+mit Ergebnis `up_to_date`, aktuellen Sources und leerem Plan räumt ihn auf.
+Ein erfolgreich angewendetes Update mit erfolgreichen Hooks räumt ihn
+ebenfalls auf. Andere Hook-Fehler und verlorene Jobs bleiben bis zu einem
+erfolgreichen Apply oder bis zum manuellen Verwerfen sichtbar.
 
 ## Reservierte v1-Namen
 

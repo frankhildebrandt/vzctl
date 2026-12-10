@@ -218,7 +218,7 @@ struct SourceWatcherTests {
         #expect(fake.events.contains("stack.sources.pending_cleared"))
     }
 
-    @Test func failedHooksAreNeverClearedAutomatically() {
+    @Test func failedHookWithoutCompletedResumeStaysPending() {
         let fake = Fake()
         fake.settings.pending = .object([
             "result": .string("failed"), "reason": .string("hook postApply of self failed (exit 2)"),
@@ -227,6 +227,54 @@ struct SourceWatcherTests {
         cycle(service, at: 1000)
         #expect(fake.count("plan") == 0)
         #expect(fake.lock.withLock { fake.settings.pending } != nil)
+    }
+
+    @Test func postApplyAfterResumeSurvivesFreshFetchesAndAnUnsettledUpdate() throws {
+        let fake = Fake()
+        let service = watcher(fake)
+        cycle(service, at: 1000)
+        _ = try service.startUpdate(fake.stack, confirm: false)
+        let reason = "vzctl apply --resume completed journal j1. hook postApply of self failed (exit 2): make restart"
+        fake.job = .failed(reason)
+        cycle(service, at: 1300) // Both the job and a poll are due.
+        #expect(fake.settings.pending?.objectFields?["reason"] == .string(reason))
+        #expect(fake.count("plan") == 0)
+
+        cycle(service, at: 1600)
+        #expect(fake.settings.pending != nil)
+        #expect(fake.count("plan") == 0)
+
+        _ = try service.startUpdate(fake.stack, confirm: false)
+        var outcome = fake.payload().objectFields ?? [:]
+        outcome["result"] = .string("up_to_date")
+        fake.job = .succeeded(.object(outcome))
+        fake.plan = .object(["journal": .object(["id": .string("j2")]), "actions": .array([])])
+        cycle(service, at: 1610)
+        #expect(fake.settings.pending != nil)
+        #expect(fake.count("plan") == 1)
+        fake.plan = .object(["journal": .null, "actions": .array([])])
+        cycle(service, at: 1900)
+        #expect(fake.settings.pending != nil)
+        #expect(fake.count("plan") == 1)
+    }
+
+    @Test(arguments: ["applied", "up_to_date"])
+    func successfulFollowUpResolvesResumedHookFailureWithoutPolling(result: String) throws {
+        let fake = Fake()
+        fake.poll = nil
+        fake.settings.pending = .object([
+            "result": .string("failed"),
+            "reason": .string("vzctl apply --resume completed journal j1. hook postApply of self failed"),
+        ])
+        let service = watcher(fake)
+        cycle(service, at: 1000)
+        #expect(fake.settings.pending != nil)
+        _ = try service.startUpdate(fake.stack, confirm: result == "applied")
+        var outcome = fake.payload().objectFields ?? [:]
+        outcome["result"] = .string(result)
+        fake.job = .succeeded(.object(outcome))
+        cycle(service, at: 1010)
+        #expect(fake.settings.pending == nil)
     }
 
     @Test func driftOrAGatedUpdateIsNeverClearedAutomatically() {
@@ -293,7 +341,8 @@ struct SourceWatcherTests {
         fake.state = "update_available"
         fake.settings.autoApply = true
         let service = watcher(fake)
-        cycle(service, at: 1000)
+        // snapshot schedules its follow-up using the wall clock.
+        service.runCycle()
         fake.lock.withLock { fake.job = .failed("apply failed") }
         let snapshot = service.snapshot(fake.stack).objectFields ?? [:]
         #expect(snapshot["pending"]?.objectFields?["result"] == .string("failed"))

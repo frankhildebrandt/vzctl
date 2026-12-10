@@ -511,6 +511,7 @@ pub(super) fn parse_logs(args: Vec<String>) -> Result<Options, Failure> {
     let mut group_value = None;
     let mut filters = Vec::new();
     let mut restart = false;
+    let mut wait_service = None;
     let mut index = 1;
     while index < args.len() {
         match args[index].as_str() {
@@ -552,6 +553,16 @@ pub(super) fn parse_logs(args: Vec<String>) -> Result<Options, Failure> {
             "--restart" => {
                 restart = true;
                 index += 1;
+            }
+            "--wait-service" => {
+                let seconds = args
+                    .get(index + 1)
+                    .ok_or_else(|| usage("--wait-service requires seconds"))?;
+                wait_service =
+                    Some(Duration::from_secs(seconds.parse().map_err(|_| {
+                        usage(format!("invalid --wait-service value: {seconds}"))
+                    })?));
+                index += 2;
             }
             "--q" => {
                 let value = args
@@ -622,6 +633,9 @@ pub(super) fn parse_logs(args: Vec<String>) -> Result<Options, Failure> {
             "vm logs --restart requires --source <name>",
         ));
     }
+    if wait_service.is_some() && !restart {
+        return Err(usage("--wait-service requires --restart"));
+    }
     Ok(Options {
         operation: Operation::Logs {
             id,
@@ -635,6 +649,7 @@ pub(super) fn parse_logs(args: Vec<String>) -> Result<Options, Failure> {
             group_value,
             filters,
             restart,
+            wait_service: wait_service.unwrap_or_default(),
         },
         format,
     })

@@ -124,12 +124,14 @@ Reconciler-Flags liefern `2`, widersprüchliche `--resume --abort` liefern `3`.
 
 ### `vzctl version --format json`
 
-Payload: `version.cli`. Erfolg ist `status=ok`, Exit `0`.
+Das Objekt `version` enthält `cli`, `commit` und `source_root`.
+Außerhalb eines Git-Checkouts lautet der Commit `unknown`.
+`vzctl --version` zeigt die Herkunft auch im Textformat an. Erfolg ist `status=ok`, Exit `0`.
 
 ### `vzctl doctor --format json`
 
 Payload: `checks[]` mit stabilen Check-IDs. Die Summary enthält `ok`,
-`warnings` und `failures`. Exitcodes: `0`, `3`, `10`, `11`.
+`warnings` und `failures`. Exitcodes: `0`, `3`, `10`, `11`, `12`.
 
 `vzctl doctor --stack|-C <dir>` erweitert die Checks um Stack-Observability
 (VMs running, Agent health, Guest-DNS-Probe, deklarative YAML-Probes).
@@ -360,10 +362,11 @@ Stack-YAML erhalten bleiben. `switch --return` stellt den ursprünglichen
 Branch wieder her. Der temporäre Checkout meldet `temporary_branch` und
 `return_branch` im Status und pausiert `sources update` bis zur Rückkehr.
 
-`update` = fetch → pull → Gate → `preApply` → Journal-Recovery → `apply` →
+`update` = fetch → pull → Gate → Guest-Utils-Preflight → `preApply` → Journal-Recovery → `apply` →
 `postApply`. Ohne `--confirm` wird nur angewendet, was gerade gepullt wurde,
 und nur wenn der Plan keine `breaking`-Actions hat und `hooks_hash` gleich
-`--trusted-hooks` ist. Die Recovery liest nach `preApply` das Journal aus
+`--trusted-hooks` ist. Vor dem ersten Hook prüft der Preflight die Agent-Version
+und das Staging im State-Verzeichnis. Die Recovery liest nach `preApply` das Journal aus
 `plan`: gleicher Desired-Hash → `apply --resume`; geänderte Config →
 `apply --abort --reason "superseded: …"`, dann `apply`; ein offenes `down`
 bleibt unangetastet und das Update scheitert mit Hinweis. Netze, VMs und CA
@@ -371,7 +374,9 @@ werden dabei nicht neu erzeugt. `result`:
 `up_to_date|blocked|awaiting_confirmation|applied` (+ `reason`, `recovery`,
 `breaking[]`, `hooks_hash`, `hooks_trusted`, `pulled[]`, `sources[]`).
 `recovery` beschreibt, was mit einem Journal geschah. Ein `apply`-Fehler
-beginnt mit `vzctl apply failed:`.
+beginnt mit `vzctl apply failed:`. Scheitert ein `postApply` nach erfolgreichem
+Resume, beginnt die Fehlermeldung mit `vzctl apply --resume completed journal <id>.`
+und nennt den fehlgeschlagenen Hook.
 `--confirm` wendet auch ohne neue Commits an (`apply --force`) und führt die
 aktuellen Hooks aus. Fehler (Pull, Hook, Apply) → Exit `24` mit
 `summary.message`. Exitcodes: `0`, `2`, `3`, `24`.
@@ -551,7 +556,7 @@ fehlendes/ungültiges Manifest `16`.
 ```bash
 vzctl vm inspect <id> [--format human|json]
 vzctl vm logs <id> [-f|--follow] [--tail N] [--format human|json]
-             [--source NAME|--list-sources] [--restart]
+             [--source NAME|--list-sources] [--restart [--wait-service SEKUNDEN]]
              [--q QUERY] [--min-level L] [--group-field F] [--group-value V]
              [--filter k=v]...
 vzctl vm exec <id> [-i|--interactive] [-t|--tty] [--cwd PATH] [--env K=V]... [--timeout-ms N] [--] <cmd> [args...]
@@ -599,6 +604,11 @@ Filter `--q`, `--min-level`, `--group-field`/`--group-value`, wiederholbares
 → Exit `18`, Helper fehlt → Exit `10`. Filter ohne `--source` (≠ serial) → Exit
 `3`. `--list-sources` listet `{name, kind}` (`iwatch` | `journald`). `--restart`
 nur für `iwatch` (journald → Exit `3`); sendet `POST /api/restart` an die Quelle.
+Mit `--wait-service 90` wartet die CLI bis zu 90 Sekunden auf die Registrierung.
+Sie wiederholt nur den Agent-Fehler `not_found: service not found` im Abstand
+von fünf Sekunden, solange der Agent laut `health.uptime_ms` vor höchstens
+zwei Minuten gestartet ist. Standard ist 0 Sekunden. HTTP- und
+Verbindungsfehler werden sofort gemeldet.
 Mit `-f` danach Follow. JSON-Snapshot: `source` plus `lines[]` im iwatch-
 `LineEvent`-Format. Follow+JSON bleibt Exit `3`.
 
@@ -637,10 +647,11 @@ Agent-/Guest-Fehler `18`.
 (`/usr/local/lib/vzctl/*`), sudoers und systemd-Unit auf den Host-Stand aus
 `guest-agent/VERSION` (ohne Re-Bake). `--all` wählt alle laufenden VMs aus dem
 Supervisor. Das JSON-Envelope enthält `results[]` mit `status` `unchanged` oder
-`upgraded` sowie `summary.bundle_id` / `summary.agent_version`. Fehlender
-laufender Helper/Agent liefert Exit `18`; fehlender Go-Build für den Host-Cache
-Exit `12`. Der Apply-Step `ensure_guest_utils` ruft dieselbe Rollout-Logik für
-alle Stack-VMs auf.
+`upgraded` sowie `summary.bundle_id` / `summary.agent_version`. Ein Upgrade
+meldet `agent_restarted: true`, sobald der neu gestartete Agent antwortet.
+Ein fehlender laufender Helper/Agent liefert Exit `18`, fehlgeschlagenes
+Staging des eingebetteten Agenten Exit `12`. Der Apply-Step `ensure_guest_utils`
+ruft dieselbe Rollout-Logik für alle Stack-VMs auf.
 
 ### `vzctl net create|attach|list|detach|delete|default`
 

@@ -85,7 +85,13 @@ fn run_hook(phase: Phase, checkout: &Checkout, command: &str) -> Result<(), Stri
         .env("VZCTL_HOOK_PHASE", phase.label())
         .stdout(Stdio::from(std::io::stderr()))
         .stderr(Stdio::inherit());
-    let finished = process::run(&mut shell, HOOK_TIMEOUT)?;
+    let finished = process::run(&mut shell, HOOK_TIMEOUT).map_err(|error| {
+        format!(
+            "hook {} of {} failed ({error}): {command}",
+            phase.label(),
+            checkout.name
+        )
+    })?;
     if finished.success {
         Ok(())
     } else {

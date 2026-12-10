@@ -29,11 +29,11 @@ enum SourceWatcherSnapshot {
         pending?.objectFields?["result"]?.stringValue == "failed"
     }
 
-    /// Only a failed `vzctl apply` (prefix set by `stack sources update`) is
-    /// fully answered by `plan`. A failed hook or a lost job may have left
-    /// pulled commits undeployed, which no drift check can see.
-    static func clearsWhenSettled(_ pending: JSONValue?) -> Bool {
-        isFailed(pending) && pending?.objectFields?["reason"]?.stringValue?.hasPrefix("vzctl apply failed") == true
+    /// A postApply failure after resume needs a subsequent up-to-date update.
+    /// A passive source check can settle an ordinary apply failure.
+    static func clearsWhenSettled(_ pending: JSONValue?, afterUpdate: Bool) -> Bool {
+        guard isFailed(pending), let reason = pending?.objectFields?["reason"]?.stringValue else { return false }
+        return afterUpdate ? reason.hasPrefix("vzctl apply --resume completed journal ") : reason.hasPrefix("vzctl apply failed")
     }
 
     /// A gated update waits for the user. A failed one does not block new

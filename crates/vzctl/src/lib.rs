@@ -322,16 +322,27 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
     match args.next().as_deref() {
         None => help::command(std::iter::empty()),
         Some(command) if help::is_help(command) => help::command(args),
-        Some("version") => help::with_help("version", args, |args| {
+        Some(command @ ("version" | "--version")) => help::with_help("version", args, |args| {
             let args: Vec<_> = args.collect();
             let json = json_requested(&args);
             match parse_format_options(args.into_iter(), "version") {
                 Ok(OutputFormat::Human) => {
                     println!("vzctl {}", env!("CARGO_PKG_VERSION"));
+                    if command == "--version" {
+                        println!("commit {}", hostbin::BUILD_COMMIT);
+                        println!("source root {}", hostbin::BUILD_ROOT);
+                    }
                     ExitCode::SUCCESS
                 }
                 Ok(OutputFormat::Json) => {
-                    println!("{}", version_json(env!("CARGO_PKG_VERSION")));
+                    println!(
+                        "{}",
+                        version_json(
+                            env!("CARGO_PKG_VERSION"),
+                            hostbin::BUILD_COMMIT,
+                            hostbin::BUILD_ROOT
+                        )
+                    );
                     ExitCode::SUCCESS
                 }
                 Err(error) => emit_command_failure(json, "version", EXIT_USAGE, &error),
@@ -462,7 +473,7 @@ fn parse_format_options(
     Ok(format)
 }
 
-fn version_json(version: &str) -> Value {
+fn version_json(version: &str, commit: &str, source_root: &str) -> Value {
     json!({
         "apiVersion": CLI_API_VERSION,
         "command": "version",
@@ -473,6 +484,8 @@ fn version_json(version: &str) -> Value {
         },
         "version": {
             "cli": version,
+            "commit": commit,
+            "source_root": source_root,
         },
     })
 }

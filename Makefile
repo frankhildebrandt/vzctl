@@ -1,6 +1,7 @@
 SHELL := /bin/sh
 
 CARGO ?= cargo
+RELEASE_FEATURES := --features vzctl/packaged
 SWIFT ?= swift
 SWIFT_FLAGS ?=
 CARGO_DEBUG_BIN := $(abspath $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR),target))/debug
@@ -52,7 +53,7 @@ build-agent: ## Guest-Agent (Go) bauen
 ci: fmt-check test build validate ## Verträge, Tests, Builds und Schema prüfen
 
 release: ## Release-Binaries bauen und signieren (Developer ID via APPLE_SIGNING_IDENTITY, sonst ad hoc)
-	$(CARGO) build --workspace --release
+	$(CARGO) build --workspace --release $(RELEASE_FEATURES)
 	$(SWIFT) build $(SWIFT_FLAGS) --package-path daemon --configuration release
 	scripts/sign-macos.sh binaries
 
@@ -105,6 +106,7 @@ install-qemu-img: ## Vendored qemu-img nach Application Support/vzctl/libexec/ k
 	@ditto daemon/Vendor/qemu-img "$(QEMU_IMG_LIBEXEC)"
 	@echo "installed: $(QEMU_IMG_LIBEXEC)/qemu-img"
 
+install: RELEASE_FEATURES :=
 install: release package-ui ## CLI, Daemons und native App installieren/aktualisieren
 	PREFIX="$(PREFIX)" BINDIR="$(BINDIR)" \
 		LAUNCH_AGENTS_DIR="$(LAUNCH_AGENTS_DIR)" LOG_DIR="$(LOG_DIR)" \

@@ -7,6 +7,8 @@
     "message": "vzctl 0.0.1"
   },
   "version": {
-    "cli": "0.0.1"
+    "cli": "0.0.1",
+    "commit": "abc123",
+    "source_root": "/src/vzctl"
   }
 }

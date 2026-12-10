@@ -76,7 +76,10 @@ pub(crate) fn doctor(options: DoctorOptions) -> ExitCode {
         .and_then(|value| value.parse().ok())
         .unwrap_or(DEFAULT_DNS_PORT);
 
-    let mut checks = vec![check_macos(macos_version)];
+    let mut checks = vec![
+        check_macos(macos_version),
+        check_source_root(Path::new(hostbin::BUILD_ROOT), cfg!(feature = "packaged")),
+    ];
     checks.extend(check_daemon_binaries());
     checks.push(check_apfs(&images_dir));
     checks.push(check_disk_space(&images_dir, options.min_free_gib));
@@ -141,6 +144,11 @@ pub(crate) fn doctor(options: DoctorOptions) -> ExitCode {
         .any(|check| check.id == "supervisor.health" && check.status == CheckStatus::Fail)
     {
         EXIT_SUPERVISOR
+    } else if checks
+        .iter()
+        .any(|check| check.id == "build.source_root" && check.status == CheckStatus::Fail)
+    {
+        EXIT_UNAVAILABLE
     } else {
         0
     };
@@ -211,6 +219,42 @@ pub(crate) fn check_macos(version: Option<u32>) -> Check {
     }
 }
 
+fn check_source_root(root: &Path, packaged: bool) -> Check {
+    let details = json!({
+        "path": root,
+        "commit": hostbin::BUILD_COMMIT,
+        "checkout_fallback": !packaged,
+    });
+    let build = format!(
+        "source root {} (commit {})",
+        root.display(),
+        hostbin::BUILD_COMMIT
+    );
+    let (status, message) = if packaged {
+        (CheckStatus::Ok, format!("{build}, packaged tools"))
+    } else if !root.is_dir() {
+        (
+            CheckStatus::Fail,
+            format!("{build}: {}", hostbin::REINSTALL),
+        )
+    } else if let Some(missing) = ["crates/vzctl/Cargo.toml", "daemon/Package.swift"]
+        .map(|file| root.join(file))
+        .into_iter()
+        .find(|path| !path.is_file())
+    {
+        (
+            CheckStatus::Fail,
+            format!(
+                "{build}: {} missing; reinstall with `make install`",
+                missing.display()
+            ),
+        )
+    } else {
+        (CheckStatus::Ok, build)
+    };
+    Check::new("build.source_root", status, message, details)
+}
+
 pub(crate) fn check_daemon_binaries() -> Vec<Check> {
     ["vz-helper", "vz-supervisor"]
         .into_iter()
@@ -224,16 +268,16 @@ pub(crate) fn check_daemon_binary(name: &'static str) -> Check {
     } else {
         "codesign.vz-supervisor"
     };
-    let Some(path) = find_daemon_binary(name) else {
-        return Check::new(
-            id,
-            CheckStatus::Warn,
-            format!(
-                "{name} not found; build it or set {}",
-                daemon_path_env(name)
-            ),
-            json!({ "binary": name, "found": false }),
-        );
+    let path = match hostbin::resolve(name) {
+        Ok(path) => path,
+        Err(message) => {
+            return Check::new(
+                id,
+                CheckStatus::Warn,
+                message,
+                json!({ "binary": name, "found": false }),
+            )
+        }
     };
 
     let verified = Command::new("codesign")
@@ -302,38 +346,6 @@ pub(crate) fn check_daemon_binary(name: &'static str) -> Check {
             details,
         )
     }
-}
-
-pub(crate) fn daemon_path_env(name: &str) -> &'static str {
-    if name == "vz-helper" {
-        "VZCTL_HELPER_PATH"
-    } else {
-        "VZCTL_SUPERVISOR_PATH"
-    }
-}
-
-pub(crate) fn find_daemon_binary(name: &str) -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os(daemon_path_env(name)).map(PathBuf::from) {
-        return path.is_file().then_some(path);
-    }
-
-    let mut candidates = Vec::new();
-    if let Ok(current_exe) = std::env::current_exe() {
-        if let Some(parent) = current_exe.parent() {
-            candidates.push(parent.join(name));
-        }
-    }
-    if let Some(directory) = std::env::var_os("VZCTL_DAEMON_DIR") {
-        candidates.push(PathBuf::from(directory).join(name));
-    }
-    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    candidates.push(repo_root.join("daemon/.build/debug").join(name));
-    candidates.push(repo_root.join("daemon/.build/release").join(name));
-
-    candidates
-        .into_iter()
-        .find(|path| path.is_file())
-        .map(|path| fs::canonicalize(&path).unwrap_or(path))
 }
 
 pub(crate) fn command_text(output: &std::process::Output) -> String {
@@ -934,4 +946,24 @@ pub(crate) fn supervisor_failure(path: &Path, error: String) -> Check {
         format!("supervisor {error}"),
         json!({ "socket": path, "error": error }),
     )
+}
+
+#[cfg(test)]
+mod source_root_tests {
+    use super::*;
+
+    #[test]
+    fn local_builds_diagnose_a_missing_checkout_and_packages_only_report_provenance() {
+        let missing =
+            std::env::temp_dir().join(format!("vzctl-missing-checkout-{}", std::process::id()));
+        let check = check_source_root(&missing, false);
+        assert_eq!(check.status, CheckStatus::Fail);
+        assert!(check.message.contains(missing.to_str().unwrap()));
+        assert!(check.message.contains("make install"));
+        assert_eq!(check_source_root(&missing, true).status, CheckStatus::Ok);
+        assert_eq!(
+            check_source_root(Path::new(hostbin::BUILD_ROOT), false).status,
+            CheckStatus::Ok
+        );
+    }
 }

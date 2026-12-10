@@ -29,8 +29,19 @@ mcp_label=com.vzctl.mcp
 mcp_plist_path="$launch_agents_dir/$mcp_label.plist"
 domain="gui/$(id -u)"
 action=installed
-script_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+script_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd -P)
 stop_helpers="$script_dir/stop-vz-helpers.sh"
+
+source_root=$(CDPATH= cd -- "$script_dir/../.." && pwd -P)
+case "$source_root/" in
+  */.t3/worktrees/*|*/.codex/worktrees/*|/tmp/*|/private/tmp/*|/var/tmp/*|/private/var/tmp/*|/var/folders/*/T/*|/private/var/folders/*/T/*)
+    if [ "${ALLOW_EPHEMERAL:-0}" != 1 ]; then
+      echo "temporary vzctl checkout: $source_root" >&2
+      echo "Use a persistent checkout, or run make install ALLOW_EPHEMERAL=1." >&2
+      exit 3
+    fi
+    ;;
+esac
 
 case "$activate" in
   0|1) ;;

@@ -97,6 +97,23 @@ pub(crate) fn apply_commands(recovery: &Recovery, force: bool) -> Result<Vec<Vec
     }
 }
 
+/// Mark a failed postApply after a successful resume so the watcher can settle it.
+pub(super) fn post_apply_error(
+    recovery: &Recovery,
+    journal: Option<&Journal>,
+    error: String,
+) -> String {
+    match (recovery, journal) {
+        (Recovery::Resume, Some(journal)) => {
+            format!(
+                "vzctl apply --resume completed journal {}. {error}",
+                journal.id
+            )
+        }
+        _ => error,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,6 +175,21 @@ mod tests {
             [["apply", "--resume"]]
         );
         assert!(apply_commands(&Recovery::Refuse("x".into()), true).is_err());
+    }
+
+    #[test]
+    fn only_a_completed_resume_marks_the_post_apply_failure() {
+        let hook = "hook postApply of self failed (exit 2): make restart";
+        let journal = journal("apply", true);
+        assert_eq!(
+            post_apply_error(&Recovery::Resume, Some(&journal), hook.into()),
+            format!("vzctl apply --resume completed journal 433a912c. {hook}")
+        );
+        assert_eq!(post_apply_error(&Recovery::Fresh, None, hook.into()), hook);
+        assert_eq!(
+            post_apply_error(&Recovery::Supersede, Some(&journal), hook.into()),
+            hook
+        );
     }
 
     #[test]

@@ -13,6 +13,16 @@ vzctl doctor --min-free-gib 40
 `VZCTL_DNS_PORT` und `VZCTL_STATE_DIR` überschreiben die geprüften Pfade bzw.
 den DNS-Port.
 
+`build.source_root` nennt den Quellpfad und den Git-Commit der CLI.
+Bei lokalen Builds prüft der Check, ob das Rust- und das Swift-Projekt für
+die Entwicklungs-Fallbacks noch vorhanden sind. Nach dem Entfernen des
+Checkouts stellt `make install` aus einem dauerhaften Checkout den Check wieder
+her. Release-Pakete verwenden ihre mitgelieferten Programme. Der Quellpfad
+dient dort ausschließlich als Herkunftsangabe.
+`VZCTL_SOURCE_ROOT` erlaubt bei Bedarf die gezielte Suche in einem anderen
+Checkout. Die CLI prüft zuerst diesen expliziten Override, danach die
+installierten Werkzeuge und zuletzt bei lokalen Builds den Build-Checkout.
+
 ## Interpretation
 
 | Status | Bedeutung |
@@ -63,6 +73,7 @@ Wichtige Hinweise:
 | `3` | Ungültige CLI-Option |
 | `10` | Supervisor-Socket oder `daemon.health` fehlerhaft |
 | `11` | macOS 26 wird nicht erfüllt bzw. nicht erkannt |
+| `12` | Checkout für die lokalen Entwicklungs-Fallbacks fehlt oder ist unvollständig |
 
 Bei `--format json` stehen ausschließlich strukturierte Daten auf stdout. Das
 Envelope enthält `apiVersion`, `command`, `status`, `exit_code`, `summary` und

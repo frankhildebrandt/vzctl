@@ -61,8 +61,8 @@ nichts. Updates kommen weiter über `vzctl apply` (`ensure_guest_utils`) oder
 `vzctl vm agent upgrade`. Ein Reboot setzt den Agent nie auf die Version vom
 ISO zurück.
 
-`vm create` braucht für Upstream-Images Go auf dem Host, weil das
-Agent-Bundle per Cross-Build entsteht (wie bei `apply`).
+`vm create`, `image bake` und `apply` entpacken den Linux/arm64-Agenten
+aus der installierten CLI. Go wird nur beim Bauen von `vzctl` gebraucht.
 
 ## Fallback: Bake und Seal
 

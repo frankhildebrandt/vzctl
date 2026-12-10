@@ -2,9 +2,13 @@ use base64::Engine;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::time::{SystemTime, UNIX_EPOCH};
+
+mod payload;
+pub use payload::{agent_version_string, build_agent_staging, ensure_cached_bundle, preflight};
 
 pub const VIRTIOFS_BIND_SCRIPT: &str = include_str!("../../../guest-agent/scripts/virtiofs-bind");
 pub const ROUTER_APPLY_SCRIPT: &str = include_str!("../../../guest-agent/scripts/router-apply");
@@ -70,16 +74,6 @@ impl std::fmt::Display for GuestUtilsError {
 }
 
 impl std::error::Error for GuestUtilsError {}
-
-pub fn agent_version_string() -> Result<String, GuestUtilsError> {
-    if let Ok(version) = std::env::var("VZCTL_AGENT_VERSION") {
-        return Ok(version.trim().to_string());
-    }
-    let version_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../guest-agent/VERSION");
-    fs::read_to_string(&version_path)
-        .map(|value| value.trim().to_string())
-        .map_err(|error| GuestUtilsError::new(format!("read guest-agent/VERSION: {error}")))
-}
 
 pub fn guest_deploy_files() -> Vec<GuestFile> {
     vec![
@@ -152,6 +146,10 @@ pub fn content_fingerprint(agent_version: &str) -> String {
         hasher.update(file.content.as_bytes());
         hasher.update(file.mode.as_bytes());
     }
+    for (name, bytes) in payload::INIT_FILES {
+        hasher.update(name.as_bytes());
+        hasher.update(bytes);
+    }
     hasher.update(INSTALL_AGENT_SCRIPT.as_bytes());
     hex::encode(hasher.finalize())
 }
@@ -162,148 +160,6 @@ pub fn bundle_id(agent_version: &str, content_sha256: &str) -> String {
         agent_version,
         &content_sha256[..content_sha256.len().min(12)]
     )
-}
-
-pub fn build_agent_staging(agent_version: &str) -> Result<PathBuf, GuestUtilsError> {
-    let staging = std::env::temp_dir().join(format!(
-        "vzctl-bake-staging-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-    ));
-    fs::create_dir_all(&staging)
-        .map_err(|error| GuestUtilsError::new(format!("cannot create bake staging: {error}")))?;
-
-    let agent_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../guest-agent");
-    let binary = staging.join("vzctl-agent");
-    let status = Command::new("go")
-        .current_dir(&agent_root)
-        .env("CGO_ENABLED", "0")
-        .env("GOOS", "linux")
-        .env("GOARCH", "arm64")
-        .args([
-            "build",
-            "-trimpath",
-            "-ldflags",
-            &format!("-s -w -buildid= -X main.version={agent_version}"),
-            "-o",
-        ])
-        .arg(&binary)
-        .arg("./cmd/vzctl-agent")
-        .status()
-        .map_err(|error| {
-            GuestUtilsError::new(format!(
-                "go is required to cross-build vzctl-agent: {error}"
-            ))
-        })?;
-    if !status.success() {
-        return Err(GuestUtilsError::new("go build of vzctl-agent failed"));
-    }
-    for (src, dst) in [
-        ("systemd/vzctl-agent.service", "vzctl-agent.service"),
-        ("systemd/vzctl-agent.path", "vzctl-agent.path"),
-        (
-            "systemd/vzctl-agent-tmpfiles.conf",
-            "vzctl-agent-tmpfiles.conf",
-        ),
-        ("openrc/vzctl-agent", "vzctl-agent.openrc"),
-    ] {
-        fs::copy(agent_root.join(src), staging.join(dst))
-            .map_err(|error| GuestUtilsError::new(error.to_string()))?;
-    }
-    fs::write(
-        staging.join("image-metadata.json"),
-        format!("{{\"agent_version\":\"{agent_version}\",\"protocol\":1,\"vsock_port\":21950}}\n"),
-    )
-    .map_err(|error| GuestUtilsError::new(error.to_string()))?;
-    fs::write(staging.join("install-agent"), INSTALL_AGENT_SCRIPT)
-        .map_err(|error| GuestUtilsError::new(error.to_string()))?;
-    match crate::iwatch_bin::stage_iwatch_binary(&staging.join("iwatch")) {
-        Ok(_) => {}
-        Err(err) if crate::iwatch_bin::iwatch_fetch_required() => return Err(err),
-        Err(err) => eprintln!("warning: guest-utils bundle without iwatch: {err}"),
-    }
-    Ok(staging)
-}
-
-fn sha256_file(path: &Path) -> Result<String, GuestUtilsError> {
-    let bytes = fs::read(path)
-        .map_err(|error| GuestUtilsError::new(format!("read {}: {error}", path.display())))?;
-    Ok(hex::encode(Sha256::digest(bytes)))
-}
-
-fn bundle_fingerprint(
-    deploy_sha256: &str,
-    binary_sha256: &str,
-    iwatch_sha256: Option<&str>,
-) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(deploy_sha256.as_bytes());
-    hasher.update(binary_sha256.as_bytes());
-    // A release tag alone does not establish that its optional binary was
-    // downloaded. Recovery from a failed download must create a new rollout.
-    match iwatch_sha256 {
-        Some(sha256) => {
-            hasher.update(b"\0iwatch:present\0");
-            hasher.update(sha256.as_bytes());
-        }
-        None => hasher.update(b"\0iwatch:absent\0"),
-    }
-    hex::encode(hasher.finalize())
-}
-
-pub fn ensure_cached_bundle(state_dir: &Path) -> Result<GuestUtilsBundle, GuestUtilsError> {
-    let agent_version = agent_version_string()?;
-    let deploy_sha256 = content_fingerprint(&agent_version);
-    let staging = build_agent_staging(&agent_version)?;
-    cache_staged_bundle(state_dir, &agent_version, &deploy_sha256, &staging)
-}
-
-fn cache_staged_bundle(
-    state_dir: &Path,
-    agent_version: &str,
-    deploy_sha256: &str,
-    staging: &Path,
-) -> Result<GuestUtilsBundle, GuestUtilsError> {
-    let staging_binary = staging.join("vzctl-agent");
-    let binary_sha256 = sha256_file(&staging_binary)?;
-    let iwatch_binary = staging.join("iwatch");
-    let iwatch_sha256 = if iwatch_binary.is_file() {
-        Some(sha256_file(&iwatch_binary)?)
-    } else {
-        None
-    };
-    let bundle_sha256 = bundle_fingerprint(deploy_sha256, &binary_sha256, iwatch_sha256.as_deref());
-    let id = bundle_id(agent_version, &bundle_sha256);
-    let cache_dir = state_dir.join("guest-utils").join(&id);
-    let binary_path = cache_dir.join("vzctl-agent");
-    if !binary_path.is_file() {
-        fs::create_dir_all(&cache_dir).map_err(|error| {
-            GuestUtilsError::new(format!(
-                "cannot create guest-utils cache {}: {error}",
-                cache_dir.display()
-            ))
-        })?;
-        for (name, _) in AGENT_PAYLOAD_FILES {
-            let src = staging.join(name);
-            if !src.is_file() {
-                continue;
-            }
-            fs::copy(&src, cache_dir.join(name)).map_err(|error| {
-                GuestUtilsError::new(format!("populate guest-utils cache: {error}"))
-            })?;
-        }
-    }
-    let _ = fs::remove_dir_all(staging);
-    Ok(GuestUtilsBundle {
-        bundle_id: id,
-        agent_version: agent_version.to_owned(),
-        content_sha256: deploy_sha256.to_owned(),
-        binary_sha256,
-        cache_dir,
-    })
 }
 
 pub fn needs_update(guest_bundle_id: Option<&str>, host_bundle_id: &str) -> bool {
@@ -382,8 +238,9 @@ where
 
     deploy_agent_binary(vm_id, bundle, call)?;
     deploy_iwatch_binary(vm_id, bundle, call)?;
+    let restart_requested = Instant::now();
     restart_agent(vm_id, call)?;
-    wait_for_agent(vm_id, &bundle.agent_version, call)?;
+    wait_for_agent(vm_id, &bundle.agent_version, restart_requested, call)?;
 
     let manifest = json!({
         "bundle_id": bundle.bundle_id,
@@ -408,6 +265,7 @@ where
     Ok(json!({
         "vm_id": vm_id,
         "status": "upgraded",
+        "agent_restarted": true,
         "bundle_id": bundle.bundle_id,
         "agent_version": bundle.agent_version,
     }))
@@ -677,6 +535,7 @@ where
 fn wait_for_agent<F>(
     vm_id: &str,
     expected_version: &str,
+    restart_requested: Instant,
     call: &mut F,
 ) -> Result<(), GuestUtilsError>
 where
@@ -684,12 +543,15 @@ where
 {
     let deadline = Instant::now() + Duration::from_secs(AGENT_RESTART_POLL_SECS);
     loop {
-        if call(
+        // The previous process can still answer immediately after systemctl queues the restart.
+        let fresh = call(
             "vm.agent.health",
             json!({ "vm_id": vm_id, "timeout_ms": 5_000 }),
         )
-        .is_ok()
-        {
+        .ok()
+        .and_then(|health| health["uptime_ms"].as_u64())
+        .is_some_and(|ms| Duration::from_millis(ms) <= restart_requested.elapsed());
+        if fresh {
             if let Ok(version) = call(
                 "vm.agent.version",
                 json!({ "vm_id": vm_id, "timeout_ms": 5_000 }),
@@ -779,13 +641,13 @@ mod tests {
         }
 
         fn cache(&self, iwatch: Option<&[u8]>) -> GuestUtilsBundle {
-            let staging = self.0.join("staging");
-            fs::create_dir_all(&staging).unwrap();
-            fs::write(staging.join("vzctl-agent"), b"same-agent-binary").unwrap();
+            let staging = tempfile::tempdir_in(&self.0).unwrap();
+            fs::write(staging.path().join("vzctl-agent"), b"same-agent-binary").unwrap();
             if let Some(bytes) = iwatch {
-                fs::write(staging.join("iwatch"), bytes).unwrap();
+                fs::write(staging.path().join("iwatch"), bytes).unwrap();
             }
-            cache_staged_bundle(&self.0, "0.1.7", "same-deploy-fingerprint", &staging).unwrap()
+            payload::cache_staged_bundle(&self.0, "0.1.7", "same-deploy-fingerprint", staging)
+                .unwrap()
         }
     }
 

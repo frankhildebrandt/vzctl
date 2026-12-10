@@ -102,6 +102,7 @@ Usage:
   vzctl <command> help
   vzctl help [command]
   vzctl help exit-codes
+  vzctl --version
 
 Commands:
   stack            Scaffold/mutate hypernetwork.config.yaml
@@ -281,7 +282,7 @@ vzctl vm — imperative VM lifecycle (prefer YAML + apply for stacks)
   modify <id> [--cpus N] [--memory SIZE]     (no hotplug; restart needed)
   logs <id> [-f|--follow] [--tail N] [--source NAME] [--list-sources]
        [--q QUERY] [--min-level L] [--group-field F] [--group-value V]
-       [--filter k=v]... [--restart]
+       [--filter k=v]... [--restart [--wait-service SECONDS]]
   exec <id> [-it] [--cwd PATH] [--env K=V]... [--timeout-ms N] -- <cmd> [args...]
   transfer <id> <src> <dst>                  (max 256 KiB)
   attach <id>                                (detach: Ctrl-P Ctrl-Q)
@@ -432,7 +433,8 @@ fn print_version() {
         "\
 vzctl version
 
-  vzctl version [--format human|json]"
+  vzctl version [--format human|json]
+  vzctl --version                 Show version, build commit and source root"
     );
 }
 

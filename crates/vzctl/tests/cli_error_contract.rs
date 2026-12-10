@@ -109,6 +109,52 @@ fn json_parse_errors_work_before_and_after_format_without_side_effects() {
 }
 
 #[test]
+fn source_update_checks_guest_utils_before_running_pre_apply() {
+    let state = State::new();
+    let mut config: Value =
+        serde_yaml::from_str(include_str!("fixtures/validate/valid-docker-backend.yaml")).unwrap();
+    config["spec"]["sources"] = json!({"self": {"path": ".", "hooks": {
+        "preApply": ["touch pre-apply-ran"]
+    }}});
+    fs::write(
+        state.0.join("hypernetwork.config.yaml"),
+        serde_json::to_vec(&config).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        state.0.join("guest-utils"),
+        b"cannot create a staging directory here",
+    )
+    .unwrap();
+    assert!(Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(&state.0)
+        .status()
+        .unwrap()
+        .success());
+
+    let output = state.run(&[
+        "stack",
+        "sources",
+        "update",
+        "--confirm",
+        "--format",
+        "json",
+    ]);
+    let failure = assert_envelope(&output, "stack.sources.update", "fail", 24);
+    let message = failure["summary"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("guest-utils preflight failed before preApply"),
+        "{message}"
+    );
+    assert!(
+        message.contains(state.0.join("guest-utils").to_str().unwrap()),
+        "{message}"
+    );
+    assert!(!state.0.join("pre-apply-ran").exists());
+}
+
+#[test]
 fn namespace_and_service_target_errors_keep_usage_codes() {
     let state = State::new();
     for namespace in [

@@ -42,9 +42,10 @@ Artifact-Pins; mehrere Tags dürfen parallel existieren.
 Gleiches Backend wie Seal: lokales `virt-customize` oder Builder-VM. Beide
 rufen das gemeinsame Skript `guest-agent/scripts/install-agent --force` auf,
 das auch der First-Boot-Pfad nutzt (systemd und OpenRC).
-Agent-Binary wird per Go cross-build (`GOOS=linux GOARCH=arm64`) aus
-`guest-agent/` erzeugt; Version aus `guest-agent/VERSION` bzw.
-`VZCTL_AGENT_VERSION`. `iwatch` kommt von GitHub Releases
+Der CLI-Build kompiliert den Linux/arm64-Agenten mit Go und bettet ihn mit
+seinen Init-Dateien in `vzctl` ein. Die Version kommt aus `guest-agent/VERSION`.
+Eine abweichende `VZCTL_AGENT_VERSION` wird beim Bau der CLI gesetzt.
+Laufzeit und Metadaten verwenden dieselbe eingebettete Version. `iwatch` kommt von GitHub Releases
 (`linux_arm64` von GitHub `releases/latest`, Override
 `VZCTL_IWATCH_VERSION` / lokal `VZCTL_IWATCH_BIN`) nach
 `/usr/local/bin/iwatch`. Fehlender Download/Checksum → Exit `12`.
@@ -59,6 +60,6 @@ Command `image.bake`. Payloads: `summary.change=baked|unchanged`,
 | `0` | gebacken oder unverändert |
 | `2` | Usage (inkl. fehlendes/`ungültiges` `--tag`) |
 | `3` | Alias fehlt |
-| `12` | Backend/Go/Helper fehlt |
+| `12` | Backend, Staging oder Helper nicht verfügbar |
 | `13` | Bake/`virt-customize` fehlgeschlagen |
 | `15` | Manifest/State inkonsistent |

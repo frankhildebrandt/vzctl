@@ -256,6 +256,62 @@ class PackagingTests(unittest.TestCase):
         path = self.root / "calls"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
+    def test_source_install_requires_opt_in_from_temporary_checkout(self):
+        installer = self.root / ".t3/worktrees/vzctl/fixture/daemon/scripts/install.sh"
+        installer.parent.mkdir(parents=True)
+        shutil.copy2(ROOT / "daemon/scripts/install.sh", installer)
+        args = [installer, *(["missing-binary"] * 5)]
+        blocked = subprocess.run(args, cwd=self.root, env=dict(self.env, ALLOW_EPHEMERAL="0"),
+                                 text=True, capture_output=True)
+        self.assertEqual(blocked.returncode, 3)
+        self.assertIn(str(installer.resolve().parents[2]), blocked.stderr)
+        self.assertIn("ALLOW_EPHEMERAL=1", blocked.stderr)
+        allowed = subprocess.run(args, cwd=self.root, env=dict(self.env, ALLOW_EPHEMERAL="1"),
+                                 text=True, capture_output=True)
+        self.assertIn("missing executable: missing-binary", allowed.stderr)
+        self.assertEqual(self.calls(), [])
+
+    @unittest.skipUnless(os.environ.get("VZCTL_TEST_RELOCATION") == "1",
+                         "set VZCTL_TEST_RELOCATION=1 to build the real release CLI")
+    def test_installed_cli_survives_checkout_removal(self):
+        for name in ["crates", "guest-agent", "daemon/launchd"]:
+            shutil.copytree(ROOT / name, self.project / name, dirs_exist_ok=True, symlinks=True,
+                            ignore=shutil.ignore_patterns("bin", "target", "__pycache__"))
+        for name in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "Makefile",
+                     "daemon/Package.swift", "daemon/scripts/install.sh"]:
+            shutil.copy2(ROOT / name, self.project / name)
+        target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
+        build_env = dict(os.environ, CARGO_TARGET_DIR=str(target))
+        subprocess.run(["cargo", "build", "--locked", "--release", "-p", "vzctl", "--bin", "vzctl"],
+                       cwd=self.project, env=build_env, check=True)
+        shutil.copy2(target / "release/vzctl", self.project / "target/release/vzctl")
+        # No real VM or launch agent can be affected by this install.
+        self.executable(self.project / "daemon/scripts/stop-vz-helpers.sh", "#!/bin/sh\nexit 0\n")
+        home = self.root / "home with spaces"
+        state = self.root / "state"
+        env = dict(self.env, HOME=str(home), VZCTL_STATE_DIR=str(state), ALLOW_EPHEMERAL="1")
+        subprocess.run(["make", "-o", "release", "-o", "package-ui", "install", "ACTIVATE=0",
+                        f"PREFIX={home}/.local", f"STATE_DIR={state}", f"APPLICATIONS_DIR={home}/Applications"],
+                       cwd=self.project, env=env, check=True, stdout=subprocess.DEVNULL)
+        cli = home / ".local/bin/vzctl"
+        expected = str(self.project.resolve())
+        version = subprocess.check_output([cli, "--version", "--format", "json"], env=env)
+        self.assertEqual(json.loads(version)["version"]["source_root"], expected)
+
+        def source_check():
+            report = subprocess.run([cli, "doctor", "--format", "json"], env=env,
+                                    capture_output=True, timeout=30)
+            return next(c for c in json.loads(report.stdout)["checks"] if c["id"] == "build.source_root")
+
+        self.assertEqual(source_check()["status"], "ok")
+        shutil.rmtree(self.project)
+        failed = source_check()
+        self.assertEqual(failed["status"], "fail")
+        self.assertIn(expected, failed["message"])
+        self.assertIn("make install", failed["message"])
+        subprocess.run(["cargo", "test", "--locked", "-p", "vzctl", "--test", "installed_guest_utils"],
+                       cwd=ROOT, env=dict(build_env, VZCTL_TEST_INSTALLED_CLI=str(cli)), check=True)
+
     def sign_app(self, app):
         subprocess.run(["codesign", "--force", "--sign", "-", app], check=True, capture_output=True)
         subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
