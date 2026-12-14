@@ -2953,7 +2953,7 @@ checksum = "5c3082ca00d5a5ef149bb8b555a72ae84c9c59f7250f013ac822ac2e49b19c64"
 name = "vzctl"
 version = "0.3.0-alpha5"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "crossterm",
  "ctrlc",
  "hex",
@@ -2995,7 +2995,7 @@ dependencies = [
 name = "vzctl-mcp-auth"
 version = "0.3.0-alpha5"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "serde",
  "serde_json",
  "sha2",
@@ -3006,7 +3006,7 @@ name = "vzctl-oidc-simple"
 version = "0.3.0-alpha5"
 dependencies = [
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "getrandom 0.4.3",
  "hex",
  "jsonwebtoken",
