@@ -7,6 +7,11 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 
 ## [Unreleased]
 
+### Router-VMs
+
+- Neu angelegte Router-VMs starten wieder: Die Bootstrap-Regel für `nft` hatte
+  einen Syntaxfehler, dadurch blieb der Guest-Agent dauerhaft aus.
+
 ### MCP
 
 - Über MCP lässt sich jetzt alles steuern: neue Tools für Systemdienste
