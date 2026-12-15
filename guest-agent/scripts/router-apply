@@ -14,7 +14,7 @@ if [ "$nftables_config" = --bootstrap ]; then
   # Existing desired rules must survive Docker/agent restarts.
   if ! nft list table inet vzctl >/dev/null 2>&1; then
     sysctl -q -w net.ipv4.ip_forward=0
-    printf '%s\n' 'table inet vzctl { chain forward { type filter hook forward priority 0; policy drop; } }' | nft -f -
+    printf '%s\n' 'table inet vzctl { chain forward { type filter hook forward priority 0; policy drop; }; }' | nft -f -
   fi
   # Docker must observe forwarding already enabled. Otherwise its startup can
   # install another global DROP policy. Own deny rules always precede this.

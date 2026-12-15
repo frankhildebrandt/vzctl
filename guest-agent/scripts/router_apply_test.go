@@ -9,11 +9,11 @@ import (
 	"testing"
 )
 
-const rules = "table inet vzctl { chain forward { type filter hook forward priority 0; policy drop; } }"
+const rules = "table inet vzctl { chain forward { type filter hook forward priority 0; policy drop; }; }"
 const plan = `{"static_routes":[{"destination":"10.23.0.0/24","via":"10.22.0.2"}]}`
 
 const fakeTools = `#!/usr/bin/env python3
-import json,os,pathlib,sys
+import json,os,pathlib,re,sys
 root=pathlib.Path(os.environ['VZ_ROUTER_FIXTURE_DIR']); state=root/'state'
 name=pathlib.Path(sys.argv[0]).name; args=sys.argv[1:]
 with (root/'calls').open('a') as f: f.write(json.dumps([name,*args])+'\n')
@@ -24,6 +24,8 @@ if name=='nft':
   sys.exit(0)
  if len(args)==2 and args[0]=='-f':
   value=sys.stdin.read() if args[1]=='-' else pathlib.Path(args[1]).read_text()
+  # Like real nft: a nested block must end with a newline or semicolon.
+  if re.search(r'}[ \t]*}', value): sys.exit(1)
   if 'INVALID' in value or os.environ.get('FAIL_NFT_LOAD'): sys.exit(1)
   assert 'flush ruleset' not in value
   assert 'delete table inet foreign' not in value

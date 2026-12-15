@@ -1221,10 +1221,11 @@ fn router_role_persists_manifest_and_cloud_init_forwarding() {
         .unwrap()
         .iter()
         .any(|v| v.as_str() == Some("python3")));
+    // nft rejects a nested block that is not closed by a newline or semicolon.
     assert!(cloud["bootcmd"][0][2]
         .as_str()
         .unwrap()
-        .contains("policy drop"));
+        .contains("policy drop; }; }"));
     assert!(!serde_yaml::to_string(&cloud["runcmd"])
         .unwrap()
         .contains("iptables -P"));

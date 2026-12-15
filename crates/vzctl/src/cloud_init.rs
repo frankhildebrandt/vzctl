@@ -299,7 +299,7 @@ pub(crate) fn prepare_cloud_init_seed(
         system.insert(
             serde_yaml::Value::String("bootcmd".into()),
             serde_yaml::to_value(json!([["sh", "-ec",
-                "if command -v nft >/dev/null 2>&1; then nft list table inet vzctl >/dev/null 2>&1 || printf '%s\\n' 'table inet vzctl { chain forward { type filter hook forward priority 0; policy drop; } }' | nft -f -; else sysctl -q -w net.ipv4.ip_forward=0; fi"
+                "if command -v nft >/dev/null 2>&1; then nft list table inet vzctl >/dev/null 2>&1 || printf '%s\\n' 'table inet vzctl { chain forward { type filter hook forward priority 0; policy drop; }; }' | nft -f -; else sysctl -q -w net.ipv4.ip_forward=0; fi"
             ]])).expect("static bootstrap command"),
         );
         for service in ["vzctl-agent", "docker"] {
