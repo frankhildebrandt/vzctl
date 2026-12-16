@@ -487,6 +487,7 @@ fn vm_create_options_accept_required_flags_in_any_order() {
             disk_gib: 64,
             cpus: DEFAULT_VM_CPUS,
             memory_mib: DEFAULT_VM_MEMORY_MIB,
+            graphics: false,
             roles: vec!["router".to_string()],
             requested_network: Some("lan".to_string()),
             network: None,
@@ -722,6 +723,34 @@ fn vm_create_rejects_invalid_cpus_and_memory() {
 }
 
 #[test]
+fn vm_create_graphics_reaches_bundle_and_create_response() {
+    let root = tempfile::tempdir().unwrap();
+    let images = root.path().join("images");
+    fs::create_dir_all(&images).unwrap();
+    let image = prepare_sealed_test_image(root.path(), &images);
+    let args = [
+        "desk",
+        "--graphics",
+        "--from",
+        image.to_str().unwrap(),
+        "--disk",
+        "1",
+    ];
+    let options = parse_vm_create_options(args.into_iter().map(String::from)).unwrap();
+    let result = create_vm_bundle_in_dirs(
+        &options,
+        &RecordingVmDiskBackend::new("apfs"),
+        &images,
+        &root.path().join("vms"),
+    )
+    .unwrap();
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(result.bundle_path.join("vm.json")).unwrap()).unwrap();
+    assert_eq!(manifest["resources"]["graphics"], true);
+    assert_eq!(vm_create_json(&result)["vm"]["resources"]["graphics"], true);
+}
+
+#[test]
 fn vm_create_writes_resources_into_manifest() {
     let directory = std::env::temp_dir().join(format!(
         "vzctl-resources-{}-{}",
@@ -743,6 +772,7 @@ fn vm_create_writes_resources_into_manifest() {
             disk_gib: 1,
             cpus: 4,
             memory_mib: 2048,
+            graphics: false,
             roles: Vec::new(),
             requested_network: None,
             network: None,
@@ -783,6 +813,7 @@ fn vm_create_persists_mounts_in_manifest() {
             disk_gib: 1,
             cpus: DEFAULT_VM_CPUS,
             memory_mib: DEFAULT_VM_MEMORY_MIB,
+            graphics: false,
             roles: Vec::new(),
             requested_network: None,
             network: None,
@@ -875,6 +906,7 @@ fn vm_create_root_password_lands_in_user_data() {
             disk_gib: 1,
             cpus: DEFAULT_VM_CPUS,
             memory_mib: DEFAULT_VM_MEMORY_MIB,
+            graphics: false,
             roles: Vec::new(),
             requested_network: None,
             network: None,
@@ -927,6 +959,7 @@ fn namespaced_vm_create_uses_nested_bundle_path() {
             disk_gib: 1,
             cpus: DEFAULT_VM_CPUS,
             memory_mib: DEFAULT_VM_MEMORY_MIB,
+            graphics: false,
             roles: Vec::new(),
             requested_network: None,
             network: None,
@@ -1058,6 +1091,7 @@ fn two_linked_clones_share_base_blocks_and_expose_requested_root_capacity() {
                 disk_gib: 1,
                 cpus: DEFAULT_VM_CPUS,
                 memory_mib: DEFAULT_VM_MEMORY_MIB,
+                graphics: false,
                 roles: Vec::new(),
                 requested_network: None,
                 network: None,
@@ -1135,6 +1169,7 @@ fn non_apfs_refuses_to_copy_the_shared_base_image() {
             disk_gib: 1,
             cpus: DEFAULT_VM_CPUS,
             memory_mib: DEFAULT_VM_MEMORY_MIB,
+            graphics: false,
             roles: Vec::new(),
             requested_network: None,
             network: None,
@@ -1171,6 +1206,7 @@ fn router_role_persists_manifest_and_cloud_init_forwarding() {
             disk_gib: 1,
             cpus: DEFAULT_VM_CPUS,
             memory_mib: DEFAULT_VM_MEMORY_MIB,
+            graphics: false,
             roles: vec!["router".to_string()],
             requested_network: Some("lan".to_string()),
             network: Some(network::VmNetworkSelection {
@@ -1265,6 +1301,7 @@ fn clonefile_failure_is_exit_16_and_removes_partial_bundle() {
             disk_gib: 1,
             cpus: DEFAULT_VM_CPUS,
             memory_mib: DEFAULT_VM_MEMORY_MIB,
+            graphics: false,
             roles: Vec::new(),
             requested_network: None,
             network: None,
@@ -1332,6 +1369,7 @@ fn two_native_apfs_clonefiles_diverge_without_changing_shared_base() {
                 disk_gib: 1,
                 cpus: DEFAULT_VM_CPUS,
                 memory_mib: DEFAULT_VM_MEMORY_MIB,
+                graphics: false,
                 roles: Vec::new(),
                 requested_network: None,
                 network: None,
@@ -1415,6 +1453,7 @@ fn vm_create_json_matches_golden_contract() {
         disk_gib: 64,
         cpus: DEFAULT_VM_CPUS,
         memory_mib: DEFAULT_VM_MEMORY_MIB,
+        graphics: false,
         roles: Vec::new(),
         mounts: Vec::new(),
         clone_mode: CloneMode::Linked,
@@ -1585,6 +1624,7 @@ fn upstream_create_options(from: &str) -> VmCreateOptions {
         disk_gib: 1,
         cpus: DEFAULT_VM_CPUS,
         memory_mib: DEFAULT_VM_MEMORY_MIB,
+        graphics: false,
         roles: Vec::new(),
         requested_network: None,
         network: None,

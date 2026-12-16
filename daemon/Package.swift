@@ -34,6 +34,7 @@ let package = Package(
             name: "VzHelper",
             dependencies: ["VzDaemonKit"],
             linkerSettings: [
+                .linkedFramework("AppKit"),
                 .linkedFramework("Virtualization"),
                 .linkedFramework("vmnet"),
             ]

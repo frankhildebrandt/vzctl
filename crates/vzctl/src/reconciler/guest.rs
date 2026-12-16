@@ -40,7 +40,7 @@ pub(super) fn await_cloud_init(
     let targets = plan
         .actions
         .iter()
-        .filter(|action| action.kind == "vm" && matches!(action.action, "create" | "update"))
+        .filter(|action| action.kind == "vm" && (action.action == "create" || action.replaces_vm()))
         .map(|action| action.name.clone())
         .collect::<BTreeSet<_>>();
     let all = environment
@@ -68,7 +68,7 @@ pub(super) fn await_cloud_init(
     thread::scope(|scope| {
         for (vm_id, vm) in all.into_iter().filter(|(vm_id, _)| targets.contains(vm_id)) {
             let tx = tx.clone();
-            let timeout = if vm.roles.iter().any(|role| role == "docker") {
+            let timeout = if vm.graphics || vm.roles.iter().any(|role| role == "docker") {
                 Duration::from_secs(600)
             } else {
                 Duration::from_secs(180)

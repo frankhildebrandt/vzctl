@@ -29,6 +29,7 @@ pub(super) enum SourceFormat {
     Qcow2,
     Qcow2Xz,
     Raw,
+    RawTarXz,
     RawZst,
     RawBz2,
     Ova,
@@ -41,6 +42,7 @@ impl SourceFormat {
             Self::Qcow2 => "qcow2",
             Self::Qcow2Xz => "qcow2.xz",
             Self::Raw => "raw",
+            Self::RawTarXz => "raw.tar.xz",
             Self::RawZst => "raw.zst",
             Self::RawBz2 => "raw.bz2",
             Self::Ova => "ova",
@@ -208,6 +210,22 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
                 algorithm: HashAlgorithm::Sha512,
             },
             format: SourceFormat::Qcow2,
+        },
+    },
+    CatalogEntry {
+        canonical: "debian-13-raw",
+        aliases: &["debian-13-raw"],
+        distribution: "Debian",
+        release: "13 (Trixie, RAW)",
+        clone_safe: true,
+        resolver: Resolver::Static {
+            url: "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-arm64.tar.xz",
+            filename: "debian-13-generic-arm64.tar.xz",
+            checksum: Checksum::Remote {
+                url: "https://cloud.debian.org/images/cloud/trixie/latest/SHA512SUMS",
+                algorithm: HashAlgorithm::Sha512,
+            },
+            format: SourceFormat::RawTarXz,
         },
     },
     CatalogEntry {

@@ -203,6 +203,19 @@ private func difference(_ old: String, _ new: String) -> (removed: [String], add
         #expect(document.yaml.contains("issuer: https://auth.svc.edge-dmz.vz.test"))
     }
 
+    @Test func graphicsToggleOnlyChangesTheSelectedVM() throws {
+        let original = try edgeDMZ()
+        var document = original
+        #expect(document.vm("host")?.graphics == false)
+        try document.updateVM("host", .init(graphics: true))
+        #expect(difference(original.yaml, document.yaml).removed.isEmpty)
+        #expect(difference(original.yaml, document.yaml).added == ["      graphics: true"])
+        #expect(document.vm("host")?.graphics == true)
+        #expect(document.vm("web")?.graphics == false)
+        try document.updateVM("host", .init(graphics: false))
+        #expect(document.vm("host") == original.vm("host"))
+    }
+
     @Test func fieldChangesTouchOneLine() throws {
         let original = try edgeDMZ()
         var document = original

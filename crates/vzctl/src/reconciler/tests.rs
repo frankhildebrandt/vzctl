@@ -53,6 +53,62 @@ fn scoped_network_environment() -> Environment {
 }
 
 #[test]
+fn graphics_changes_never_recreate_the_vm_or_hide_disk_changes() {
+    let vm = |spec| resource("vm", "lab/desk", spec, "running");
+    let headless = vm(r#"{"disk":"16G"}"#);
+    let desktop = vm(r#"{"disk":"16G","graphics":true}"#);
+    for (from, to) in [(&headless, &desktop), (&desktop, &headless)] {
+        let plan = build_plan(Mode::Apply, vec![to.clone()], vec![from.clone()]);
+        assert_eq!(plan.actions.len(), 1);
+        assert_eq!(plan.actions[0].action, "update");
+        assert!(!plan.actions[0].breaking);
+    }
+    let resized = vm(r#"{"disk":"32G","graphics":true}"#);
+    let plan = build_plan(Mode::Apply, vec![resized], vec![headless]);
+    assert!(plan.actions[0].breaking);
+}
+
+#[test]
+fn enabling_graphics_preserves_existing_bundle_and_running_session() {
+    let _guard = crate::test_env::lock();
+    let state = tempfile::tempdir().unwrap();
+    let mut before = scoped_network_environment();
+    before.spec.vms.retain(|name, _| name == "kube-server");
+    let mut after = before.clone();
+    after.spec.vms.get_mut("kube-server").unwrap().graphics = true;
+    let plan = build_plan(
+        Mode::Apply,
+        desired_resources(&after).unwrap(),
+        desired_resources(&before).unwrap(),
+    );
+    let bundle = state.path().join("vms/kube-lab/kube-server");
+    fs::create_dir_all(&bundle).unwrap();
+    let manifest = bundle.join("vm.json");
+    fs::write(
+        &manifest,
+        br#"{"managed-by":"vzctl","identity":{"instance_id":"original"},"resources":{"cpus":4}}"#,
+    )
+    .unwrap();
+    let previous = std::env::var_os("VZCTL_STATE_DIR");
+    std::env::set_var("VZCTL_STATE_DIR", state.path());
+    let (result, calls) = network_rpc_requests(json!({}), |socket| {
+        let mut progress = ProgressReporter::new(ProgressMode::Off, None, &[]);
+        ensure_vms(&after, false, &plan, state.path(), socket, &mut progress)?;
+        await_cloud_init(&after, &plan, socket, &mut progress)
+    });
+    match previous {
+        Some(path) => std::env::set_var("VZCTL_STATE_DIR", path),
+        None => std::env::remove_var("VZCTL_STATE_DIR"),
+    }
+    result.unwrap();
+    assert!(calls.is_empty(), "unexpected runtime changes: {calls:?}");
+    let updated: Value = serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
+    assert_eq!(updated["resources"]["graphics"], true);
+    assert_eq!(updated["resources"]["cpus"], 4);
+    assert_eq!(updated["identity"]["instance_id"], "original");
+}
+
+#[test]
 fn apply_delete_and_forced_recreate_respect_bundle_mutation_lock() {
     let _env = crate::test_env::lock();
     let state = std::env::temp_dir().join(format!(

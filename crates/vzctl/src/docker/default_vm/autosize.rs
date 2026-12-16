@@ -84,6 +84,7 @@ pub(super) fn apply(state_dir: &Path, active: Size, target: Size) -> Result<(), 
             &id,
             Some(target.cpus),
             Some(target.memory_mib),
+            None,
             &state_dir.join("vz.sock"),
         )?;
     }

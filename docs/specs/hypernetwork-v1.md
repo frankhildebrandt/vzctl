@@ -87,6 +87,14 @@ isolierte COW-Schreibschicht.
 (Defaults: 2 vCPUs / 1024 MiB). `cloudInit`,
 `dependsOn`, `roles` sowie das v0.2-Vorbereitungsfeld `requires` sind optional.
 
+`spec.vms.<name>.graphics` ist ein optionaler boolescher Wert (Standard `false`).
+Mit `true` richtet der Helper beim Start einen Virtio-Bildschirm, eine
+USB-Tastatur und ein absolutes USB-Zeigegerät ein. `vzctl vm display <id>`
+öffnet das zugehörige Fenster auf dem Mac. Der Desktop wird im Gast installiert,
+wie im [Beispiel mit Debian und Xfce](../../examples/linux-desktop/README.md).
+Eine reine Grafikänderung erfordert kein `--force`. Apply aktualisiert das
+Bundle für den nächsten Start und lässt eine laufende Sitzung unangetastet.
+
 Netz-Recovery ist optional und standardmäßig vollständig nicht-destruktiv:
 
 ```yaml

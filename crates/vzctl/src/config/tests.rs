@@ -22,6 +22,30 @@ fn http_probe_expect_accepts_legacy_spelling_and_emits_canonical() {
 }
 
 #[test]
+fn graphics_is_an_opt_in_boolean_without_drift_for_headless_vms() {
+    let mut document: Value = serde_yaml::from_str(include_str!(
+        "../../tests/fixtures/validate/valid-full.yaml"
+    ))
+    .unwrap();
+    let validate = |doc: &Value| validate_source(&doc.to_string());
+    let original = serde_json::to_value(validate(&document).unwrap()).unwrap();
+    let validator = jsonschema::validator_for(&json_schema()).unwrap();
+    for enabled in [true, false] {
+        document["spec"]["vms"]["web"]["graphics"] = json!(enabled);
+        assert!(validator.is_valid(&document));
+        let parsed = serde_json::to_value(validate(&document).unwrap()).unwrap();
+        if enabled {
+            assert_eq!(parsed["spec"]["vms"]["web"]["graphics"], true);
+        } else {
+            assert_eq!(parsed, original);
+        }
+    }
+    document["spec"]["vms"]["web"]["graphics"] = json!("true");
+    assert!(!validator.is_valid(&document));
+    assert!(validate(&document).is_err());
+}
+
+#[test]
 fn vm_disk_alias_matches_the_exported_schema_and_serializes_as_disk() {
     let fixture: Value = serde_yaml::from_str(include_str!(
         "../../tests/fixtures/validate/valid-full.yaml"
@@ -1219,6 +1243,7 @@ fn next_free_ip_skips_used_addresses() {
             disk: "4G".to_string(),
             cpus: None,
             memory: None,
+            graphics: false,
             roles: Vec::new(),
             cloud_init: None,
         },

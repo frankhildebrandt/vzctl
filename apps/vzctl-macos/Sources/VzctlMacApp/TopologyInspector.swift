@@ -351,6 +351,11 @@ private struct VMDetails: View {
                 .accessibilityIdentifier("topology.memory")
             sized("disk", "Disk", vm.disk) { .init(disk: $0) }
                 .accessibilityIdentifier("topology.disk")
+            Toggle(l("Grafische Konsole", "Graphical display"), isOn: Binding(
+                get: { vm.graphics }, set: { update(.init(graphics: $0)) }
+            ))
+            .help(l("Wird beim nächsten Start der VM wirksam.", "Takes effect on next VM boot."))
+            .accessibilityIdentifier("topology.graphics")
         }
         Section(l("Rollen", "Roles")) {
             role("router", l("Router – verbindet Netze", "Router – connects networks"))

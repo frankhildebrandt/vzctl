@@ -42,7 +42,7 @@ pub(super) fn print_human(command: &str, envelope: &Value) {
             }
         }
         "vm.start" | "vm.stop" | "vm.restart" | "vm.delete" | "vm.transfer" | "vm.attach"
-        | "vm.mount" | "vm.unmount" | "vm.modify" | "vm.agent.upgrade" => {
+        | "vm.mount" | "vm.unmount" | "vm.modify" | "vm.agent.upgrade" | "vm.display" => {
             println!(
                 "{}",
                 envelope["summary"]["message"].as_str().unwrap_or(command)

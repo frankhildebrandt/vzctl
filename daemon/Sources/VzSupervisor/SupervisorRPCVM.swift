@@ -230,12 +230,15 @@ extension SupervisorServer {
             } catch {
                 return routeErrorResponse(error, request: request)
             }
-        case "vm.mount.list", "vm.mount.add", "vm.mount.remove":
+        case "vm.mount.list", "vm.mount.add", "vm.mount.remove", "vm.display.open":
             do {
                 let params = try objectParams(request.params, context: request.method)
                 let vmID = try requiredReconcileString("vm_id", from: params)
-                try requireRunningHelper(vmID: vmID)
-                let helperMethod = "mount." + String(request.method.dropFirst("vm.mount.".count))
+                let helper = try requireRunningHelper(vmID: vmID)
+                if request.method == "vm.display.open", !helper.graphics {
+                    throw RouteApplyError.unavailable("VM \(vmID) has no display. Enable graphics and restart the VM.")
+                }
+                let helperMethod = String(request.method.dropFirst("vm.".count))
                 let result = try HelperAgentClient.run(
                     method: helperMethod,
                     params: request.params,
@@ -276,6 +279,7 @@ extension SupervisorServer {
                     "state": .string(record.state),
                     "pid": .number(Double(record.pid)),
                     "bundle": .string(record.bundle),
+                    "graphics": .bool(record.graphics),
                     "last_error": record.lastError.map(JSONValue.string) ?? .null,
                 ]
             )
@@ -396,6 +400,7 @@ struct HelperRecord: Sendable {
     let state: String
     let pid: Int
     let bundle: String
+    let graphics: Bool
     let lastError: String?
     let updatedAt: String
     /// Captured while the helper is known alive (spawn / helper.hello / state);
@@ -404,12 +409,13 @@ struct HelperRecord: Sendable {
 
     init(
         vmID: String, state: String, pid: Int, bundle: String, lastError: String?,
-        identity: ProcessIdentity?? = .none
+        identity: ProcessIdentity?? = .none, graphics: Bool = false
     ) {
         self.vmID = vmID
         self.state = state
         self.pid = pid
         self.bundle = bundle
+        self.graphics = graphics
         self.lastError = lastError
         updatedAt = ISO8601DateFormatter().string(from: Date())
         switch identity {
@@ -452,7 +458,8 @@ struct HelperRecord: Sendable {
             state: state,
             pid: Int(pid),
             bundle: bundle,
-            lastError: lastError
+            lastError: lastError,
+            graphics: values["graphics"] == .bool(true)
         )
     }
 
@@ -463,6 +470,7 @@ struct HelperRecord: Sendable {
             "pid": .number(Double(pid)),
             "helper_start_us": identity.map { .number(Double($0.startMicroseconds)) } ?? .null,
             "bundle": .string(bundle),
+            "graphics": .bool(graphics),
             "last_error": lastError.map(JSONValue.string) ?? .null,
             "updated_at": .string(updatedAt),
         ])

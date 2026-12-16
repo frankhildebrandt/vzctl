@@ -193,6 +193,7 @@ fn parse_lifecycle_commands() {
             id: "web".into(),
             cpus: Some(4),
             memory_mib: Some(2048),
+            graphics: None,
         }
     );
     assert_eq!(modify.format, Format::Json);
@@ -249,9 +250,37 @@ fn parse_agent_upgrade_accepts_vm_id_or_all() {
 }
 
 #[test]
-fn parse_modify_requires_cpus_or_memory() {
+fn parse_modify_requires_at_least_one_resource() {
     let err = parse(["modify".into(), "web".into()].into_iter(), false).unwrap_err();
     assert_eq!(err.code, EXIT_USAGE);
+}
+
+#[test]
+fn modify_graphics_without_changing_cpu_or_memory() {
+    let _guard = crate::test_env::lock();
+    let state = temp_state();
+    write_bundle_with_resources(&state, "desk", 4, 4096);
+    let socket = state.join("vz.sock");
+    for (flag, expected) in [("on", true), ("off", false)] {
+        let args = ["modify", "desk", "--graphics", flag];
+        let options = parse(args.into_iter().map(String::from), false).unwrap();
+        let previous = std::env::var_os("VZCTL_STATE_DIR");
+        std::env::set_var("VZCTL_STATE_DIR", &state);
+        let result = execute(&options, &socket);
+        if let Some(value) = previous {
+            std::env::set_var("VZCTL_STATE_DIR", value);
+        } else {
+            std::env::remove_var("VZCTL_STATE_DIR");
+        }
+        let resources = &result.unwrap()["vm"]["resources"];
+        assert_eq!(resources["cpus"], 4);
+        assert_eq!(resources["memory_mib"], 4096);
+        assert_eq!(resources["graphics"], expected);
+        let manifest = read_manifest(&state.join("vms/desk")).unwrap();
+        assert_eq!(manifest["resources"]["graphics"], expected);
+    }
+    let bad = ["modify", "desk", "--graphics", "sometimes"];
+    assert!(parse(bad.into_iter().map(String::from), false).is_err());
 }
 
 #[test]
@@ -261,7 +290,7 @@ fn modify_patches_manifest_resources() {
     write_bundle_with_resources(&state, "web", 2, 1024);
     std::env::set_var("VZCTL_STATE_DIR", &state);
     let socket = state.join("vz.sock");
-    let envelope = modify_vm("web", Some(4), Some(2048), &socket).unwrap();
+    let envelope = modify_vm("web", Some(4), Some(2048), None, &socket).unwrap();
     assert_eq!(envelope["command"], "vm.modify");
     assert_eq!(envelope["status"], "ok");
     assert_eq!(envelope["vm"]["resources"]["cpus"], 4);
@@ -287,6 +316,41 @@ fn modify_patches_manifest_resources() {
 }
 
 #[test]
+fn display_forwards_only_the_project_vm_id_to_its_helper() {
+    let args = ["display", "lab/desk", "--format", "json"];
+    let options = parse(args.into_iter().map(String::from), false).unwrap();
+    assert_eq!(options.format, Format::Json);
+    let display = |reply: Value| {
+        let state = tempfile::tempdir().unwrap();
+        let socket = state.path().join("vz.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["method"], "vm.display.open");
+            assert_eq!(request["params"], json!({"vm_id":"lab/desk"}));
+            writeln!(stream, "{}", json!({"id":request["id"], "result":reply})).unwrap();
+        });
+        let result = execute(&options, &socket);
+        server.join().unwrap();
+        result
+    };
+    let result = display(json!({"opened":true,"vm_id":"lab/desk"})).unwrap();
+    assert_eq!(result["command"], "vm.display");
+    assert_eq!(result["display"]["opened"], true);
+    assert_eq!(result["summary"]["vm_id"], "lab/desk");
+    for reply in [
+        json!({"opened":false, "vm_id":"lab/desk"}),
+        json!({"opened":true, "vm_id":"other/desk"}),
+    ] {
+        assert_eq!(display(reply).unwrap_err().code, EXIT_OPERATION);
+    }
+    assert!(parse(["display", "../desk"].into_iter().map(String::from), false).is_err());
+}
+
+#[test]
 fn list_merges_disk_and_runtime() {
     let _guard = crate::test_env::lock();
     let state = temp_state();
@@ -308,6 +372,7 @@ fn list_merges_disk_and_runtime() {
                     "result": [{
                         "vm_id": "web",
                         "state": "running",
+                        "graphics": true,
                         "pid": 4242,
                         "bundle": "/state/vms/web",
                         "updated_at": "2026-01-01T00:00:00Z",
@@ -348,6 +413,7 @@ fn list_merges_disk_and_runtime() {
         .find(|vm| vm["id"] == "web")
         .unwrap();
     assert_eq!(web["state"], "running");
+    assert_eq!(web["graphics"], true);
     assert_eq!(web["pid"], 4242);
     assert_eq!(web["ips"], json!(["10.70.0.10"]));
     assert_eq!(
@@ -361,6 +427,7 @@ fn list_merges_disk_and_runtime() {
         .find(|vm| vm["id"] == "db")
         .unwrap();
     assert_eq!(db["state"], "stopped");
+    assert_eq!(db["graphics"], false);
     assert_eq!(db["roles"], json!(["router"]));
 }
 

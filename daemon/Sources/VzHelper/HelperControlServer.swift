@@ -8,6 +8,7 @@ final class HelperControlServer: @unchecked Sendable {
     private let routeHandler: @Sendable (RouterOperation, RouterPlan) async throws -> JSONValue
     private let agentHandler: @Sendable (String, JSONValue?) async throws -> JSONValue
     private let mountHandler: @Sendable (String, JSONValue?) async throws -> JSONValue
+    private let displayHandler: @Sendable () async throws -> JSONValue
     private let lock = NSLock()
     private var server: UDSJSONRPCServer?
     /// Route/mount mutations stay serialized like the former serial accept loop;
@@ -21,7 +22,8 @@ final class HelperControlServer: @unchecked Sendable {
         stateDirectory: URL,
         routeHandler: @escaping @Sendable (RouterOperation, RouterPlan) async throws -> JSONValue,
         agentHandler: @escaping @Sendable (String, JSONValue?) async throws -> JSONValue,
-        mountHandler: @escaping @Sendable (String, JSONValue?) async throws -> JSONValue
+        mountHandler: @escaping @Sendable (String, JSONValue?) async throws -> JSONValue,
+        displayHandler: @escaping @Sendable () async throws -> JSONValue
     ) {
         socketPath = stateDirectory
             .appendingPathComponent("helpers", isDirectory: true)
@@ -30,6 +32,7 @@ final class HelperControlServer: @unchecked Sendable {
         self.routeHandler = routeHandler
         self.agentHandler = agentHandler
         self.mountHandler = mountHandler
+        self.displayHandler = displayHandler
     }
 
     func start() throws {
@@ -86,7 +89,10 @@ final class HelperControlServer: @unchecked Sendable {
         )
         let work: @Sendable () async throws -> JSONValue
         let serialized: Bool
-        if request.method.hasPrefix("route.") {
+        if request.method == "display.open" {
+            work = displayHandler
+            serialized = false
+        } else if request.method.hasPrefix("route.") {
             guard let operation = RouterOperation(
                 rawValue: String(request.method.dropFirst("route.".count))
             ) else { return notFound }

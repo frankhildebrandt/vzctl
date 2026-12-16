@@ -13,6 +13,8 @@ enum Edit {
         disk: String,
         cpus: u32,
         memory: String,
+        #[serde(default)]
+        graphics: bool,
         network: Option<String>,
         roles: Vec<String>,
     },
@@ -20,6 +22,7 @@ enum Edit {
         revision: String,
         cpus: u32,
         memory: String,
+        graphics: Option<bool>,
     },
     Replace {
         revision: String,
@@ -27,6 +30,7 @@ enum Edit {
         disk: String,
         cpus: u32,
         memory: String,
+        graphics: Option<bool>,
     },
     Delete {
         revision: String,
@@ -62,6 +66,7 @@ fn projection(env: &Environment, path: &Path) -> Result<Value, Vec<ValidationIss
                 "disk": vm.disk,
                 "cpus": vm.cpus,
                 "memory": vm.memory,
+                "graphics": vm.graphics,
                 "mounts": vm.mounts
             });
             (key.clone(), fields)
@@ -125,6 +130,7 @@ fn apply(env: &mut Environment, id: &str, edit: Edit) -> Result<(), Vec<Validati
             disk,
             cpus,
             memory,
+            graphics,
             roles,
             network,
         } => add_vm(
@@ -135,16 +141,31 @@ fn apply(env: &mut Environment, id: &str, edit: Edit) -> Result<(), Vec<Validati
                 disk,
                 cpus: Some(cpus),
                 memory: Some(memory),
+                graphics,
                 network,
                 ip: None,
                 roles,
                 cloud_init: None,
             },
         ),
-        Edit::Resources { cpus, memory, .. } => {
+        Edit::Resources {
+            cpus,
+            memory,
+            graphics,
+            ..
+        } => {
             let vm = env.spec.vms.get_mut(&name).expect("revision checked");
-            vm.cpus = Some(cpus);
-            vm.memory = Some(memory);
+            // The editor fills absent values with runtime defaults. Keep them
+            // implicit when toggling graphics so this stays an in-place edit.
+            if vm.cpus.is_some() || cpus != crate::DEFAULT_VM_CPUS {
+                vm.cpus = Some(cpus);
+            }
+            if vm.memory.is_some()
+                || crate::vm_create::parse_memory_mib(&memory) != Ok(crate::DEFAULT_VM_MEMORY_MIB)
+            {
+                vm.memory = Some(memory);
+            }
+            vm.graphics = graphics.unwrap_or(vm.graphics);
             Ok(())
         }
         Edit::Replace {
@@ -152,6 +173,7 @@ fn apply(env: &mut Environment, id: &str, edit: Edit) -> Result<(), Vec<Validati
             disk,
             cpus,
             memory,
+            graphics,
             ..
         } => {
             let vm = env.spec.vms.get_mut(&name).expect("revision checked");
@@ -159,6 +181,7 @@ fn apply(env: &mut Environment, id: &str, edit: Edit) -> Result<(), Vec<Validati
             vm.disk = disk;
             vm.cpus = Some(cpus);
             vm.memory = Some(memory);
+            vm.graphics = graphics.unwrap_or(vm.graphics);
             Ok(())
         }
         Edit::Delete { .. } => remove_vm(env, &name),

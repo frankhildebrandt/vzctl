@@ -25,6 +25,7 @@ vzctl vm create web --from ubuntu-latest --disk 20
 | `ubuntu-20.04` | Ubuntu 20.04 LTS | `cloud-images.ubuntu.com/releases/20.04/release/ubuntu-20.04-server-cloudimg-arm64.img` | qcow2 |
 | `debian-latest` | Debian 13 Stable (Trixie) | `cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-arm64.qcow2` | qcow2 |
 | `debian-13` | Debian 13 (Trixie) | `cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-arm64.qcow2` | qcow2 |
+| `debian-13-raw` | Debian 13 (Trixie) | [Debian ARM64](https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-arm64.tar.xz) | raw.tar.xz |
 | `debian-12` | Debian 12 (Bookworm) | `cloud.debian.org/images/cloud/bookworm/latest/debian-12-generic-arm64.qcow2` | qcow2 |
 | `debian-11` | Debian 11 (Bullseye) | `cloud.debian.org/images/cloud/bullseye/latest/debian-11-generic-arm64.qcow2` | qcow2 |
 | `alpine-latest` | Alpine 3.24.1 Generic UEFI cloud-init | `dl-cdn.alpinelinux.org/alpine/v3.24/releases/cloud/generic_alpine-3.24.1-aarch64-uefi-cloudinit-r0.qcow2` | qcow2 |
@@ -123,6 +124,9 @@ geladen.
 
 ## Normalisierung und Lifecycle
 
+- `debian-13-raw` prüft das Archiv gegen Debians `SHA512SUMS`. Das mit macOS
+  gelieferte `/usr/bin/tar` schreibt nur den Inhalt von `disk.raw` in das
+  Pull-Objekt. Eine Formatkonvertierung entfällt.
 - qcow2, VMDK und Archive mit qcow2/VMDK werden über `qemu-img convert -O raw`
   normalisiert. `qemu-img` kommt aus dem Vendor-Bundle
   (`make vendor-qemu-img` → `libexec/qemu-img`); Override `VZCTL_QEMU_IMG`.

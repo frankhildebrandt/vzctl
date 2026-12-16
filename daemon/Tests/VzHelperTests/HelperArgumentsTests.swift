@@ -41,6 +41,7 @@ import Testing
     #expect(options.macAddress == "02:12:34:56:78:9a")
     #expect(options.cpuCount == 2)
     #expect(options.memorySize == 1024 * 1024 * 1024)
+    #expect(!options.graphics)
 }
 
 @Test func helperReadsResourcesFromManifest() throws {
@@ -59,7 +60,8 @@ import Testing
       },
       "resources": {
         "cpus": 4,
-        "memory_mib": 2048
+        "memory_mib": 2048,
+        "graphics": true
       }
     }
     """.write(
@@ -82,6 +84,7 @@ import Testing
     }
     #expect(options.cpuCount == 4)
     #expect(options.memorySize == 2048 * 1024 * 1024)
+    #expect(options.graphics)
 }
 
 @Test func helperAcceptsExplicitCpuAndMemoryOverrides() throws {

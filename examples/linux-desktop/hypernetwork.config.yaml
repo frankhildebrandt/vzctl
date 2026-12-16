@@ -1,0 +1,32 @@
+apiVersion: hypernetwork/v1
+kind: Environment
+metadata:
+  name: linux-desktop
+spec:
+  project: linux-desktop
+  domain: linux-desktop.vz.test
+  dns:
+    enabled: true
+    hostResolver: false
+    hostListen: "127.0.0.1:15353"
+    forward: { enabled: true, upstream: system }
+  images:
+    debian:
+      from: debian-13-raw
+      role: base
+  networks:
+    lan:
+      cidr: 10.86.70.0/24
+      mode: shared
+  routes: []
+  policies: []
+  vms:
+    desk:
+      from: debian
+      disk: 16G
+      cpus: 2
+      memory: 4Gi
+      graphics: true
+      cloudInit: desktop.yaml
+      networks:
+        - { name: lan, ip: 10.86.70.10 }

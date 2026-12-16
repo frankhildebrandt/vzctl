@@ -17,7 +17,7 @@ pub(crate) fn vm_command(mut args: impl Iterator<Item = String>) -> ExitCode {
     match args.next().as_deref() {
         None | Some("help") | Some("-h") | Some("--help") => {
             eprintln!(
-                "usage: vzctl vm create|list|start|stop|restart|delete|inspect|logs|exec|transfer|attach|services|ps|mount|unmount|mounts|modify ..."
+                "usage: vzctl vm create|list|start|stop|restart|delete|inspect|display|logs|exec|transfer|attach|services|ps|mount|unmount|mounts|modify ..."
             );
             ExitCode::from(EXIT_USAGE)
         }
@@ -158,6 +158,7 @@ pub(crate) fn parse_vm_create_options(
     let mut disk_gib = None;
     let mut cpus = None;
     let mut memory_mib = None;
+    let mut graphics = false;
     let mut roles = Vec::new();
     let mut requested_network = None;
     let mut root_password = None;
@@ -214,6 +215,7 @@ pub(crate) fn parse_vm_create_options(
                         .map_err(|message| Failure::new(EXIT_INVALID_INPUT, message))?,
                 );
             }
+            "--graphics" => graphics = true,
             "--role" => {
                 let role = args
                     .next()
@@ -318,7 +320,7 @@ pub(crate) fn parse_vm_create_options(
                 return Err(Failure::new(
                     EXIT_USAGE,
                     "usage: vzctl vm create <id> --from <image> --disk <GiB> \
-                     [--cpus N] [--memory <SIZE>] [--network <name>] [--role router|docker] \
+                     [--cpus N] [--memory <SIZE>] [--graphics] [--network <name>] [--role router|docker] \
                      [--mount tag=…,source=…,target=…[,ro]] [--cloud-init PATH] [--project P] \
                      [--root-password-file <path>|--root-password-stdin] [--format human|json]",
                 ))
@@ -343,7 +345,7 @@ pub(crate) fn parse_vm_create_options(
         Failure::new(
             EXIT_USAGE,
             "usage: vzctl vm create <id> --from <image> --disk <GiB> \
-             [--cpus N] [--memory <SIZE>] [--network <name>] [--role router|docker] \
+             [--cpus N] [--memory <SIZE>] [--graphics] [--network <name>] [--role router|docker] \
              [--mount tag=…,source=…,target=…[,ro]] [--cloud-init PATH] [--project P] \
              [--root-password-file <path>|--root-password-stdin] [--format human|json]",
         )
@@ -369,6 +371,7 @@ pub(crate) fn parse_vm_create_options(
         disk_gib,
         cpus: cpus.unwrap_or(DEFAULT_VM_CPUS),
         memory_mib: memory_mib.unwrap_or(DEFAULT_VM_MEMORY_MIB),
+        graphics,
         roles,
         requested_network,
         network: None,
@@ -697,6 +700,7 @@ pub(crate) fn prepare_vm_disks(
         disk_gib: options.disk_gib,
         cpus: options.cpus,
         memory_mib: options.memory_mib,
+        graphics: options.graphics,
         roles: options.roles.clone(),
         mounts: options.mounts.clone(),
         clone_mode,
@@ -708,6 +712,16 @@ pub(crate) fn prepare_vm_disks(
     Ok(result)
 }
 
+impl VmCreateResult {
+    fn resources(&self) -> Value {
+        let mut resources = json!({"cpus": self.cpus, "memory_mib": self.memory_mib});
+        if self.graphics {
+            resources["graphics"] = json!(true);
+        }
+        resources
+    }
+}
+
 pub(crate) fn write_vm_manifest(result: &VmCreateResult) -> Result<(), Failure> {
     let manifest_path = result.bundle_path.join("vm.json");
     let manifest = json!({
@@ -716,10 +730,7 @@ pub(crate) fn write_vm_manifest(result: &VmCreateResult) -> Result<(), Failure> 
         "vm_id": result.id,
         "roles": result.roles,
         "mounts": result.mounts.iter().map(mounts::ResolvedMount::to_json).collect::<Vec<_>>(),
-        "resources": {
-            "cpus": result.cpus,
-            "memory_mib": result.memory_mib,
-        },
+        "resources": result.resources(),
         "base": result.source.image_json(),
         "disks": {
             "root": {
@@ -771,6 +782,9 @@ pub(crate) fn write_vm_manifest(result: &VmCreateResult) -> Result<(), Failure> 
 pub(crate) fn print_vm_create_human(result: &VmCreateResult) {
     println!("created VM bundle {}", result.id);
     println!("  bundle: {}", result.bundle_path.display());
+    if result.graphics {
+        println!("  display: vzctl vm display {} (after start)", result.id);
+    }
     println!(
         "  resources: {} cpus, {} MiB memory",
         result.cpus, result.memory_mib
@@ -834,10 +848,7 @@ pub(crate) fn vm_create_json(result: &VmCreateResult) -> Value {
             "managed-by": "vzctl",
             "roles": result.roles,
             "mounts": result.mounts.iter().map(mounts::ResolvedMount::to_json).collect::<Vec<_>>(),
-            "resources": {
-                "cpus": result.cpus,
-                "memory_mib": result.memory_mib,
-            },
+            "resources": result.resources(),
         },
         "network": result.network.as_ref().map(|network| {
             json!({

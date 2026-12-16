@@ -85,8 +85,7 @@ struct WindowProbe: NSViewRepresentable {
     }
 }
 
-/// VM start, stop and restart from lists, detail, menus and quick open share
-/// one confirmation and one busy state per window.
+/// VM actions from lists, detail, menus and quick open share one busy state per window.
 @MainActor @Observable
 final class VMPower {
     struct Pending: Identifiable, Equatable {
@@ -111,10 +110,18 @@ final class VMPower {
     }
 
     func perform(_ action: VMAction, vm: String) {
+        perform(vm: vm) { try await $0.lifecycle(action, id: vm) }
+    }
+
+    func openDisplay(vm: String) {
+        perform(vm: vm) { try await $0.openDisplay(id: vm) }
+    }
+
+    private func perform(vm: String, operation: @escaping @MainActor (SupervisorClient) async throws -> Void) {
         guard busy.insert(vm).inserted else { return }
         failure = nil
         Task {
-            do { try await client.lifecycle(action, id: vm) }
+            do { try await operation(client) }
             catch { failure = Failure(vm: vm, message: NativeMessage(error)) }
             busy.remove(vm)
             changed()
@@ -302,6 +309,7 @@ struct VMMenuItems: View {
         }
         if vm.isRunning {
             Divider()
+            VMDisplayButton(vm: vm, power: power)
             if let shell { Button(l("Shell öffnen", "Open shell"), systemImage: "terminal", action: shell) }
             if let console { Button(l("Konsole öffnen", "Open console"), systemImage: "apple.terminal", action: console) }
         }

@@ -181,6 +181,9 @@ struct WorkspaceCommands: Commands {
             power(.stop, "x")
             power(.restart, "r")
             Divider()
+            if let vm = actions?.vm, let power = actions?.power {
+                VMDisplayButton(vm: vm, power: power)
+            }
             Button(l("Neue Shell", "New Shell")) { actions?.openShell() }
                 .keyboardShortcut("t").disabled(actions?.canOpenShell != true)
             Button(l("Konsole", "Console")) { actions?.openConsole() }

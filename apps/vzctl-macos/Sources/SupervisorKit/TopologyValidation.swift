@@ -365,6 +365,7 @@ public extension TopologyDocument {
         compare(old.vms, vms, \.name, ("VM", "VM"), TopologyElement.vm, { $0.nics.map { $0.network + " " + $0.ip }.joined(separator: ", ") }, { a, b in
             [a.nics == b.nics ? nil : b.nics.map { $0.network + " " + $0.ip }.joined(separator: ", "),
              a.cpus == b.cpus ? nil : "\(b.cpus.map(String.init) ?? "–") vCPU", a.memory == b.memory ? nil : b.memory ?? "–",
+             a.graphics == b.graphics ? nil : "graphics \(b.graphics ? "on" : "off")",
              a.disk == b.disk ? nil : "Disk \(b.disk)", a.roles == b.roles ? nil : "roles [\(b.roles.joined(separator: ", "))]",
              a.dependsOn == b.dependsOn ? nil : "dependsOn [\(b.dependsOn.joined(separator: ", "))]",
              a.containers == b.containers ? nil : "Container [\(b.containers.map(\.name).joined(separator: ", "))]",

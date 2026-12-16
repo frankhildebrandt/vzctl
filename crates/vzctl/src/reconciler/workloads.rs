@@ -41,16 +41,29 @@ pub(super) fn vm_core_spec(vm: &VmConfig) -> Value {
     strip_workloads(json!(vm))
 }
 
-/// Whether two stored VM specs differ outside their Docker workloads.
-pub(super) fn vm_core_differs(current: Option<&String>, wanted: Option<&String>) -> bool {
+/// Compare stored VM specs without Docker workloads, which have their own resources.
+pub(super) fn vm_core_change(current: Option<&String>, wanted: Option<&String>) -> SpecChange {
     let parse = |spec: Option<&String>| {
-        spec.and_then(|spec| serde_json::from_str::<Value>(spec).ok())
+        spec.and_then(|s| serde_json::from_str(s).ok())
             .map(strip_workloads)
     };
-    match (parse(current), parse(wanted)) {
-        (Some(current), Some(wanted)) => current != wanted,
-        _ => current != wanted,
+    if current == wanted {
+        return SpecChange::Unchanged;
     }
+    let (Some(mut before), Some(mut after)) = (parse(current), parse(wanted)) else {
+        return SpecChange::Other;
+    };
+    if before == after {
+        return SpecChange::Unchanged;
+    }
+    if let (Some(a), Some(b)) = (before.as_object_mut(), after.as_object_mut()) {
+        a.remove("graphics");
+        b.remove("graphics");
+        if a == b {
+            return SpecChange::Graphics;
+        }
+    }
+    SpecChange::Other
 }
 
 fn strip_workloads(mut spec: Value) -> Value {
@@ -211,11 +224,17 @@ mod tests {
         let core = r#"{"disk":"40G","containers":{"a":{}},"composeFiles":["x.yaml"]}"#.to_string();
         let stripped = r#"{"disk":"40G"}"#.to_string();
         let resized = r#"{"disk":"80G"}"#.to_string();
-        assert!(!vm_core_differs(Some(&core), Some(&stripped)));
-        assert!(vm_core_differs(Some(&core), Some(&resized)));
-        assert!(vm_core_differs(
-            Some(&"not json".to_string()),
-            Some(&stripped)
-        ));
+        assert_eq!(
+            vm_core_change(Some(&core), Some(&stripped)),
+            SpecChange::Unchanged
+        );
+        assert_eq!(
+            vm_core_change(Some(&core), Some(&resized)),
+            SpecChange::Other
+        );
+        assert_eq!(
+            vm_core_change(Some(&"not json".to_string()), Some(&stripped)),
+            SpecChange::Other
+        );
     }
 }

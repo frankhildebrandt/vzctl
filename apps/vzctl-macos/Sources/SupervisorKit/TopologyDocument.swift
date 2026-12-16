@@ -44,6 +44,7 @@ public struct TopologyDocument: Sendable, Equatable {
         public var name, from, disk: String
         public var cpus: Int?
         public var memory: String?
+        public var graphics: Bool = false
         public var nics: [NIC]
         public var roles: [String] = []
         public var dependsOn: [String] = []
@@ -232,6 +233,7 @@ public struct TopologyDocument: Sendable, Equatable {
             return VM(name: field.key, from: try reader.text(field.value, "from", path),
                       disk: try reader.text(field.value, field.value["dataDisk"] == nil ? "disk" : "dataDisk", path),
                       cpus: try reader.number(field.value, "cpus", path), memory: try reader.size(field.value, "memory", path),
+                      graphics: try reader.flag(field.value, "graphics", false, path),
                       nics: nics, roles: try reader.strings(field.value, "roles", path),
                       dependsOn: try reader.strings(field.value, "dependsOn", path),
                       ports: try reader.strings(field.value, "ports", path),

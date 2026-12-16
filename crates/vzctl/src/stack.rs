@@ -345,6 +345,7 @@ fn parse_vm_add(args: &[String]) -> Result<VmAddOptions, Failure> {
     let mut disk = "4G".to_string();
     let mut cpus = None;
     let mut memory = None;
+    let mut graphics = false;
     let mut roles = Vec::new();
     let mut cloud_init = None;
     let mut index = 0;
@@ -393,6 +394,10 @@ fn parse_vm_add(args: &[String]) -> Result<VmAddOptions, Failure> {
                 memory = Some(next_value(args, index, "--memory requires a value")?);
                 index += 1;
             }
+            "--graphics" => {
+                graphics = true;
+                index += 1;
+            }
             "--role" => {
                 index += 1;
                 let role = next_value(args, index, "--role requires router or docker")?;
@@ -439,6 +444,7 @@ fn parse_vm_add(args: &[String]) -> Result<VmAddOptions, Failure> {
             disk,
             cpus,
             memory,
+            graphics,
             roles,
             cloud_init,
         },
@@ -1198,7 +1204,7 @@ fn usage() -> &'static str {
 }
 
 fn vm_usage() -> &'static str {
-    "usage: vzctl stack vm add <name> [-C path] [--from image-key|pull-alias] [--network net] [--ip addr] [--disk size] [--cpus N] [--memory size] [--role router|docker] [--cloud-init path] [--format human|json]\n       vzctl stack vm remove <name> [-C path] [--format human|json]"
+    "usage: vzctl stack vm add <name> [-C path] [--from image-key|pull-alias] [--network net] [--ip addr] [--disk size] [--cpus N] [--memory size] [--graphics] [--role router|docker] [--cloud-init path] [--format human|json]\n       vzctl stack vm remove <name> [-C path] [--format human|json]"
 }
 
 fn net_usage() -> &'static str {

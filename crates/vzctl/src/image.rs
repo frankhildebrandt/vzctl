@@ -968,6 +968,17 @@ fn normalize(
         SourceFormat::Raw => fs::copy(source, destination)
             .map(|_| ())
             .map_err(state_error),
+        SourceFormat::RawTarXz => {
+            let disk = File::create(destination).map_err(state_error)?;
+            run_checked(
+                Command::new("/usr/bin/tar")
+                    .arg("-xOf")
+                    .arg(source)
+                    .arg("disk.raw")
+                    .stdout(disk),
+                "tar",
+            )
+        }
         SourceFormat::Qcow2 => qemu_convert(source, destination),
         SourceFormat::RawZst => decode("zstd", source, destination),
         SourceFormat::RawBz2 => decode("bzip2", source, destination),
@@ -1371,6 +1382,7 @@ mod tests {
                 "ubuntu-20.04",
                 "debian-latest",
                 "debian-13",
+                "debian-13-raw",
                 "debian-12",
                 "debian-11",
                 "alpine-latest",
@@ -1421,6 +1433,39 @@ mod tests {
         };
         assert!(url.contains("/bookworm/"));
         assert!(filename.contains("debian-12"));
+    }
+
+    #[test]
+    fn debian_raw_uses_only_the_disk_member_of_the_verified_archive() {
+        let entry = catalog_entry("debian-13-raw").unwrap();
+        assert!(entry.clone_safe);
+        let Resolver::Static {
+            format, filename, ..
+        } = entry.resolver
+        else {
+            panic!("expected static resolver")
+        };
+        assert_eq!(filename, "debian-13-generic-arm64.tar.xz");
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join(filename);
+        let destination = dir.path().join("normalized.raw");
+        fs::write(dir.path().join("disk.raw"), b"guest disk").unwrap();
+        fs::write(dir.path().join("metadata"), b"other content").unwrap();
+        let archive = |members: &[&str]| {
+            assert!(Command::new("tar")
+                .current_dir(dir.path())
+                .arg("-cJf")
+                .arg(&source)
+                .args(members)
+                .status()
+                .unwrap()
+                .success());
+        };
+        archive(&["metadata", "disk.raw"]);
+        normalize(&source, format, &destination, dir.path()).unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), b"guest disk");
+        archive(&["metadata"]);
+        assert!(normalize(&source, format, &destination, dir.path()).is_err());
     }
 
     #[test]

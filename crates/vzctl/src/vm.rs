@@ -6,6 +6,7 @@ mod lifecycle;
 mod logs;
 mod mounts;
 mod output;
+mod resources;
 mod rpc;
 mod terminal;
 
@@ -13,10 +14,11 @@ use args::*;
 use guest::*;
 use inventory::*;
 use lifecycle::*;
-pub(crate) use lifecycle::{lock_bundle, modify_vm, start_vm, stop_vm};
+pub(crate) use lifecycle::{lock_bundle, start_vm, stop_vm};
 use logs::*;
 use mounts::*;
 use output::*;
+pub(crate) use resources::{modify_vm, sync_graphics};
 use rpc::*;
 use terminal::*;
 
@@ -94,6 +96,9 @@ enum Operation {
     Inspect {
         id: String,
     },
+    Display {
+        id: String,
+    },
     Exec {
         id: String,
         cmd: Vec<String>,
@@ -153,6 +158,7 @@ enum Operation {
         id: String,
         cpus: Option<u32>,
         memory_mib: Option<u64>,
+        graphics: Option<bool>,
     },
     AgentUpgrade {
         all: bool,
@@ -248,6 +254,7 @@ impl Options {
             Operation::Restart { .. } => "vm.restart",
             Operation::Delete { .. } => "vm.delete",
             Operation::Inspect { .. } => "vm.inspect",
+            Operation::Display { .. } => "vm.display",
             Operation::Exec {
                 interactive: true,
                 tty: true,
@@ -279,6 +286,7 @@ fn execute(options: &Options, socket_path: &Path) -> Result<Value, Failure> {
         Operation::Restart { id } => restart_vm(id, socket_path),
         Operation::Delete { id, force } => delete_vm(id, *force, socket_path),
         Operation::Inspect { id } => inspect_vm(id, socket_path),
+        Operation::Display { id } => open_display(id, socket_path),
         Operation::Exec {
             id,
             cmd,
@@ -361,7 +369,8 @@ fn execute(options: &Options, socket_path: &Path) -> Result<Value, Failure> {
             id,
             cpus,
             memory_mib,
-        } => modify_vm(id, *cpus, *memory_mib, socket_path),
+            graphics,
+        } => modify_vm(id, *cpus, *memory_mib, *graphics, socket_path),
         Operation::AgentUpgrade { all, id } => agent_upgrade_vm(*all, id.as_deref(), socket_path),
         Operation::Probe {
             id,

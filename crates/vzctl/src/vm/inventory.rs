@@ -23,6 +23,9 @@ pub(super) fn list_vms(command: &str, socket_path: &Path) -> Result<Value, Failu
                 });
                 if let Some(state) = record["state"].as_str() {
                     entry["state"] = json!(state);
+                    if matches!(state, "running" | "starting") {
+                        entry["graphics"] = json!(record["graphics"].as_bool().unwrap_or(false));
+                    }
                 }
                 if let Some(pid) = record["pid"].as_u64() {
                     entry["pid"] = json!(pid);
@@ -139,6 +142,7 @@ pub(super) fn inspect_vm(id: &str, socket_path: &Path) -> Result<Value, Failure>
     let mut state = json!("stopped");
     let mut pid = Value::Null;
     let mut helper_start_us = Value::Null;
+    let mut graphics = manifest["resources"]["graphics"].as_bool().unwrap_or(false);
     let mut updated_at = Value::Null;
     match rpc(socket_path, "vm.list", json!({})) {
         Ok(records) => {
@@ -155,6 +159,9 @@ pub(super) fn inspect_vm(id: &str, socket_path: &Path) -> Result<Value, Failure>
                     pid = value.clone();
                 }
                 helper_start_us = record["helper_start_us"].clone();
+                if matches!(state.as_str(), Some("running" | "starting")) {
+                    graphics = record["graphics"].as_bool().unwrap_or(false);
+                }
                 if let Some(value) = record.get("updated_at") {
                     updated_at = value.clone();
                 }
@@ -252,6 +259,7 @@ pub(super) fn inspect_vm(id: &str, socket_path: &Path) -> Result<Value, Failure>
             "state": state,
             "pid": pid,
             "helper_start_us": helper_start_us,
+            "graphics": graphics,
             "bundle": bundle,
             "managed-by": manifest.get("managed-by").cloned().unwrap_or(Value::Null),
             "roles": manifest.get("roles").cloned().unwrap_or_else(|| json!([])),
@@ -494,6 +502,7 @@ pub(super) fn insert_bundle_entry(
         "state": "stopped",
         "pid": Value::Null,
         "bundle": path,
+        "graphics": manifest["resources"]["graphics"].as_bool().unwrap_or(false),
         "managed-by": manifest.get("managed-by").cloned().unwrap_or(Value::Null),
         "roles": manifest.get("roles").cloned().unwrap_or_else(|| json!([])),
         "ips": [],

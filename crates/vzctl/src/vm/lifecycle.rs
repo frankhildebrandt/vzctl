@@ -69,6 +69,27 @@ pub(crate) fn start_vm(id: &str, socket_path: &Path) -> Result<Value, Failure> {
     }))
 }
 
+pub(super) fn open_display(id: &str, socket_path: &Path) -> Result<Value, Failure> {
+    let display = rpc(socket_path, "vm.display.open", json!({ "vm_id": id }))?;
+    if display["opened"] != true || display["vm_id"] != id {
+        return Err(Failure::new(
+            EXIT_OPERATION,
+            format!("helper did not confirm opening the display for {id}"),
+        ));
+    }
+    Ok(json!({
+        "apiVersion": API_VERSION,
+        "command": "vm.display",
+        "status": "ok",
+        "exit_code": 0,
+        "summary": {
+            "message": format!("Opened display for {id}"),
+            "vm_id": id,
+        },
+        "display": display,
+    }))
+}
+
 pub(crate) fn stop_vm(id: &str, wait: bool, socket_path: &Path) -> Result<Value, Failure> {
     rpc(socket_path, "vm.stop", json!({ "vm_id": id }))?;
     if wait {
@@ -239,82 +260,6 @@ pub(super) fn map_network_failure(failure: Failure) -> Failure {
     } else {
         failure
     }
-}
-
-pub(crate) fn modify_vm(
-    id: &str,
-    cpus: Option<u32>,
-    memory_mib: Option<u64>,
-    socket_path: &Path,
-) -> Result<Value, Failure> {
-    let _mutation = lock_bundle(id)?;
-    let bundle = bundle_path(id);
-    let mut manifest = read_manifest(&bundle)?;
-    let root = manifest
-        .as_object_mut()
-        .ok_or_else(|| Failure::new(EXIT_VM_DISK, "VM manifest is not an object"))?;
-    let resources = root
-        .entry("resources".to_string())
-        .or_insert_with(|| json!({ "cpus": 2, "memory_mib": 1024 }));
-    let resources_obj = resources
-        .as_object_mut()
-        .ok_or_else(|| Failure::new(EXIT_VM_DISK, "VM manifest resources is not an object"))?;
-    if let Some(cpus) = cpus {
-        resources_obj.insert("cpus".to_string(), json!(cpus));
-    }
-    if let Some(memory_mib) = memory_mib {
-        resources_obj.insert("memory_mib".to_string(), json!(memory_mib));
-    }
-    let cpus_value = resources_obj
-        .get("cpus")
-        .and_then(Value::as_u64)
-        .unwrap_or(2);
-    let memory_value = resources_obj
-        .get("memory_mib")
-        .and_then(Value::as_u64)
-        .unwrap_or(1024);
-    let pretty = serde_json::to_string_pretty(&manifest).map_err(|error| {
-        Failure::new(
-            EXIT_VM_DISK,
-            format!("cannot serialize VM manifest: {error}"),
-        )
-    })?;
-    let path = bundle.join("vm.json");
-    fs::write(&path, format!("{pretty}\n")).map_err(|error| {
-        Failure::new(
-            EXIT_VM_DISK,
-            format!("cannot write {}: {error}", path.display()),
-        )
-    })?;
-
-    let restart_required = helper_is_running(id, socket_path)?;
-    let message = if restart_required {
-        "resources updated (restart required)"
-    } else {
-        "resources updated (applied on next start)"
-    };
-    Ok(json!({
-        "apiVersion": API_VERSION,
-        "command": "vm.modify",
-        "status": "ok",
-        "exit_code": 0,
-        "summary": {
-            "message": message,
-            "vm_id": id,
-            "live": false,
-            "restart_required": restart_required,
-        },
-        "vm": {
-            "id": id,
-            "bundle": bundle,
-            "resources": {
-                "cpus": cpus_value,
-                "memory_mib": memory_value,
-            },
-        },
-        "live": false,
-        "restart_required": restart_required,
-    }))
 }
 
 pub(super) fn agent_upgrade_vm(

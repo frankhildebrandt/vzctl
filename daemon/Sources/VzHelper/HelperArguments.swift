@@ -19,6 +19,7 @@ struct RunOptions: Sendable {
     let macAddress: String?
     let cpuCount: Int
     let memorySize: UInt64
+    let graphics: Bool
     let agentTokenURL: URL
     let mounts: [VirtioFSMountSpec]
     let timeHintReason: AgentTimeHintReason?
@@ -121,6 +122,7 @@ enum HelperArguments {
             macAddress: macAddress,
             cpuCount: resources.cpuCount,
             memorySize: resources.memorySize,
+            graphics: resources.graphics,
             agentTokenURL: agentTokenURL,
             mounts: mounts,
             timeHintReason: timeHintReason,
@@ -159,8 +161,8 @@ enum HelperArguments {
     private static func resolveResources(
         values: [String: String],
         bundleURL: URL
-    ) throws -> (cpuCount: Int, memorySize: UInt64) {
-        let defaults = (cpuCount: 2, memorySize: UInt64(1024 * 1024 * 1024))
+    ) throws -> (cpuCount: Int, memorySize: UInt64, graphics: Bool) {
+        let defaults = (cpuCount: 2, memorySize: UInt64(1024 * 1024 * 1024), graphics: false)
         let manifest = try manifestResources(bundleURL: bundleURL) ?? defaults
         let cpuCount: Int
         if let raw = values["--cpus"] {
@@ -183,7 +185,7 @@ enum HelperArguments {
         } else {
             memorySize = manifest.memorySize
         }
-        return (cpuCount, memorySize)
+        return (cpuCount, memorySize, manifest.graphics)
     }
 
     private static func manifestMACAddress(bundleURL: URL) throws -> String? {
@@ -239,7 +241,7 @@ enum HelperArguments {
         }
     }
 
-    static func manifestResources(bundleURL: URL) throws -> (cpuCount: Int, memorySize: UInt64)? {
+    static func manifestResources(bundleURL: URL) throws -> (cpuCount: Int, memorySize: UInt64, graphics: Bool)? {
         let manifestURL = bundleURL.appendingPathComponent("vm.json")
         guard FileManager.default.fileExists(atPath: manifestURL.path) else { return nil }
         do {
@@ -272,7 +274,11 @@ enum HelperArguments {
             guard memoryMib <= UInt64.max / (1024 * 1024) else {
                 throw HelperError.invalid("VM manifest resources.memory_mib is too large")
             }
-            return (cpuCount, memoryMib * 1024 * 1024)
+            let graphics = resources["graphics"] ?? false
+            guard CFGetTypeID(graphics as CFTypeRef) == CFBooleanGetTypeID(), let enabled = graphics as? Bool else {
+                throw HelperError.invalid("VM manifest resources.graphics must be a boolean")
+            }
+            return (cpuCount, memoryMib * 1024 * 1024, enabled)
         } catch let error as HelperError {
             throw error
         } catch {

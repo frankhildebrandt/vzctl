@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Dispatch
 import Foundation
@@ -5,7 +6,7 @@ import VzDaemonKit
 
 @main
 enum VzHelperMain {
-    static func main() async {
+    @MainActor static func main() {
         let arguments = Array(CommandLine.arguments.dropFirst())
         do {
             switch try HelperArguments.parse(
@@ -19,20 +20,39 @@ enum VzHelperMain {
             case let .launchdPlist(options):
                 print(LaunchdPlist.render(options: options))
             case let .run(options):
-                try await run(options)
+                runAsync(graphics: options.graphics && !options.mock) { try await run(options) }
             case let .agentSmoke(options):
-                try await agentSmoke(options)
+                runAsync(graphics: false) { try await agentSmoke(options) }
             }
-        } catch let error as HelperError {
-            reportRunFailure(arguments: arguments, error: error)
-            fputs("error: \(error)\n", stderr)
-            if case .usage = error { fputs("\n\(help)\n", stderr) }
-            exit(error.isUsage ? VzExit.usage.rawValue : 1)
         } catch {
-            reportRunFailure(arguments: arguments, error: error)
-            fputs("error: \(error)\n", stderr)
-            exit(1)
+            fail(error)
         }
+    }
+
+    /// Graphical VMs need the AppKit event loop even while their window is closed.
+    @MainActor private static func runAsync(graphics: Bool, operation: @escaping @Sendable () async throws -> Void) {
+        Task.detached {
+            do {
+                try await operation()
+                exit(0)
+            } catch {
+                fail(error)
+            }
+        }
+        guard graphics else { dispatchMain() }
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        app.run()
+    }
+
+    private static func fail(_ error: Error) -> Never {
+        reportRunFailure(arguments: Array(CommandLine.arguments.dropFirst()), error: error)
+        fputs("error: \(error)\n", stderr)
+        if let helperError = error as? HelperError, helperError.isUsage {
+            fputs("\n\(help)\n", stderr)
+            exit(VzExit.usage.rawValue)
+        }
+        exit(1)
     }
 
     static func reportRunFailure(arguments: [String], error: Error) {
@@ -219,7 +239,8 @@ enum VzHelperMain {
         let reporter = SupervisorReporter(
             vmID: options.vmID,
             bundle: options.bundleURL.path,
-            socketPath: options.supervisorSocket
+            socketPath: options.supervisorSocket,
+            graphics: options.graphics && !options.mock
         )
         var runtime: VirtualMachineRuntime?
         do {
@@ -277,8 +298,13 @@ enum VzHelperMain {
                 vmID: options.vmID
             )
             defer { created.stopConsoleServer() }
-            let control = timeSyncToken.map { token in
-                HelperControlServer(
+            let control: HelperControlServer?
+            if timeSyncToken != nil || options.graphics {
+                @Sendable func agentToken() throws -> String {
+                    guard let timeSyncToken else { throw HelperError.invalid("Guest agent token missing") }
+                    return timeSyncToken
+                }
+                control = HelperControlServer(
                     vmID: options.vmID,
                     stateDirectory: stateDirectory,
                     routeHandler: { operation, plan in
@@ -286,7 +312,7 @@ enum VzHelperMain {
                             operation,
                             plan,
                             runtime: created,
-                            token: token
+                            token: agentToken()
                         )
                     },
                     agentHandler: { method, params in
@@ -294,7 +320,7 @@ enum VzHelperMain {
                             method: method,
                             params: params,
                             runtime: created,
-                            token: token,
+                            token: agentToken(),
                             stateDirectory: stateDirectory,
                             vmID: options.vmID
                         )
@@ -307,19 +333,28 @@ enum VzHelperMain {
                             return try await HelperMountConfigurator.add(
                                 params: params,
                                 runtime: created,
-                                token: token
+                                token: agentToken()
                             )
                         case "mount.remove":
                             return try await HelperMountConfigurator.remove(
                                 params: params,
                                 runtime: created,
-                                token: token
+                                token: agentToken()
                             )
                         default:
                             throw HelperError.invalid("unknown mount method: \(method)")
                         }
+                    },
+                    displayHandler: {
+                        guard options.graphics else {
+                            throw HelperError.invalid("Graphics disabled for \(options.vmID). Enable graphics and restart the VM.")
+                        }
+                        try await created.openDisplay(vmID: options.vmID)
+                        return .object(["vm_id": .string(options.vmID), "opened": .bool(true)])
                     }
                 )
+            } else {
+                control = nil
             }
             try control?.start()
             defer { control?.stop() }

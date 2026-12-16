@@ -146,6 +146,50 @@ fn stack_vm_add_rejects_memory_below_supported_minimum() {
 }
 
 #[test]
+fn stack_graphics_roundtrips_through_the_vm_editor() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let root = tempfile::tempdir().unwrap();
+    let cli = |args: &[&str]| {
+        let mut command = vzctl();
+        command
+            .args(["stack", "vm"])
+            .args(args)
+            .arg("-C")
+            .arg(root.path())
+            .args(["--format", "json"]);
+        command
+    };
+    assert!(vzctl()
+        .args(["stack", "init", "--name", "lab"])
+        .arg(root.path())
+        .status()
+        .unwrap()
+        .success());
+    let add = cli(&["add", "desk", "--graphics"]).output().unwrap();
+    assert!(add.status.success(), "{add:?}");
+    let config = cli(&["config"]).output().unwrap();
+    let result: Value = serde_json::from_slice(&config.stdout).unwrap();
+    let vm = &result["vms"]["desk"];
+    assert_eq!(vm["graphics"], true);
+    let mut edit = cli(&["edit", "lab/desk"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(edit.stdin.take().unwrap(), "{}", serde_json::json!({
+        "action": "resources", "revision": vm["revision"], "cpus": 2, "memory": "4Gi", "graphics": false
+    })).unwrap();
+    let reply = edit.wait_with_output().unwrap();
+    assert!(reply.status.success(), "{reply:?}");
+    let updated: Value = serde_json::from_slice(&reply.stdout).unwrap();
+    assert_eq!(updated["vms"]["desk"]["graphics"], false);
+    let yaml = fs::read_to_string(root.path().join("hypernetwork.config.yaml")).unwrap();
+    assert!(!yaml.contains("graphics: true"));
+}
+
+#[test]
 fn stack_vm_add_accepts_explicit_gib_memory() {
     let root =
         std::env::temp_dir().join(format!("vzctl-stack-vm-memory-gib-{}", std::process::id()));

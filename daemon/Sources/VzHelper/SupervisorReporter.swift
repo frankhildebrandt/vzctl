@@ -10,13 +10,15 @@ final class SupervisorReporter: @unchecked Sendable {
     private let vmID: String
     private let bundle: String
     private let socketPath: String
+    private let graphics: Bool
     private let logLock = NSLock()
     private var lastError: String?
 
-    init(vmID: String, bundle: String, socketPath: String) {
+    init(vmID: String, bundle: String, socketPath: String, graphics: Bool = false) {
         self.vmID = vmID
         self.bundle = bundle
         self.socketPath = socketPath
+        self.graphics = graphics
     }
 
     func report(
@@ -29,6 +31,7 @@ final class SupervisorReporter: @unchecked Sendable {
             "state": .string(state.rawValue),
             "pid": .number(Double(getpid())),
             "bundle": .string(bundle),
+            "graphics": .bool(graphics),
         ]
         if let error { params["error"] = .string(error) }
         let request = JSONRPCRequest(

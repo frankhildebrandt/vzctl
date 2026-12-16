@@ -27,6 +27,8 @@ vzctl stack watch -C ./examples/edge-dmz --interval 5
 ```bash
 vzctl vm list
 vzctl vm start <id>
+vzctl vm display <id>
+vzctl vm modify <id> --graphics on
 vzctl vm stop <id>
 vzctl vm restart <id>
 vzctl vm delete <id>
@@ -45,6 +47,12 @@ Runtime-IDs aus Stacks: `{project}/{vm}` (in REST-Pfaden encoded lassen).
 
 Interaktives `vm exec -it` braucht Capability `exec_tty`. Detach am TTY:
 **Ctrl-P Ctrl-Q**.
+
+Mit `--graphics` bei `vm create` oder `stack vm add` erhält die VM Bildschirm,
+Tastatur und Maus. `vm display` öffnet das Fenster einer laufenden VM.
+Bei einer einzeln verwalteten VM ändert `vm modify <id> --graphics on|off`
+die Einstellung für den nächsten Start. Im Stack setzt du `graphics: true`
+oder `graphics: false` in der YAML-Datei.
 
 ## Images, DNS, Docker, Ports
 

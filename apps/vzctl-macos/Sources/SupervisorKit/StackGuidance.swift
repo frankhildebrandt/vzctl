@@ -50,7 +50,8 @@ extension StackStatus {
     public var runtimeVMs: [ProjectVM] {
         (inventory?.items ?? []).map { vm in
             guard !vm.id.contains("/"), let namespace = inventory?.project, !namespace.isEmpty else { return vm }
-            return ProjectVM(id: namespace + "/" + vm.id, state: vm.state, name: vm.name, present: vm.present)
+            return ProjectVM(id: namespace + "/" + vm.id, state: vm.state, name: vm.name,
+                             present: vm.present, graphics: vm.graphics)
         }
     }
 

@@ -132,7 +132,7 @@ pub(super) fn ensure_vms(
             .actions
             .iter()
             .find(|action| action.kind == "vm" && action.name == runtime_id);
-        if action.is_some_and(|action| action.action == "update" && action.breaking) {
+        if action.is_some_and(PlanAction::replaces_vm) {
             if !force {
                 return Err(Failure::new(
                     EXIT_INVALID_INPUT,
@@ -143,16 +143,19 @@ pub(super) fn ensure_vms(
             let bundle = crate::state_dir().join("vms").join(&runtime_id);
             // After a failed later step, stack resources stay stale and plan keeps
             // asking for a breaking update. Don't wipe a bundle that already matches.
-            if bundle_matches_vm(&bundle, vm)? {
-                progress.job_skip(&create_job, "bereits im vorherigen Lauf ersetzt");
-                continue;
+            if !bundle_matches_vm(&bundle, vm)? {
+                stop_one(&runtime_id, socket_path)?;
+                wait_stopped(&runtime_id, socket_path)?;
+                remove_managed_vm(&runtime_id)?;
             }
-            stop_one(&runtime_id, socket_path)?;
-            wait_stopped(&runtime_id, socket_path)?;
-            remove_managed_vm(&runtime_id)?;
         }
         let bundle = crate::state_dir().join("vms").join(&runtime_id);
         if bundle.join("vm.json").is_file() {
+            if crate::vm::sync_graphics(&runtime_id, vm.graphics)? {
+                progress.log(format!(
+                    "{runtime_id}: Grafikänderung wird beim nächsten VM-Start wirksam"
+                ));
+            }
             progress.log(format!("vm {runtime_id} already exists"));
             progress.job_skip(&create_job, "bereits vorhanden");
             continue;
@@ -183,6 +186,9 @@ pub(super) fn ensure_vms(
         if let Some(memory) = &vm.memory {
             let mib = memory_mib(memory)?;
             owned.extend(["--memory".to_string(), format!("{mib}MiB")]);
+        }
+        if vm.graphics {
+            owned.push("--graphics".into());
         }
         if let Some(network) = vm.networks.first() {
             owned.extend(["--network".to_string(), network.name.clone()]);
