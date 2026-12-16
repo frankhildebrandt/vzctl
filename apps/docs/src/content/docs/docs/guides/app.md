@@ -62,6 +62,15 @@ Aktionen stehen in der Titelleiste und wechseln mit dem Kontext: Starten,
 Stoppen und Neustarten, **Konsole** und **Neue Shell**, im Tab **Logs**
 **Ansicht anhalten** bzw. **Zurück zu Live**, in einer Sitzung **Trennen**.
 
+Bei VMs mit aktivierter **Grafischer Konsole** öffnet **Bildschirm öffnen**
+das native Mac-Fenster der laufenden VM. Du findest den Befehl auch im
+Kontextmenü der VM-Liste. Schließt du das Fenster, läuft Linux weiter.
+Öffne es erneut, um in derselben Sitzung weiterzuarbeiten.
+
+Du kannst die Grafik in den VM-Ressourcen oder in der Topologie einschalten.
+Die Änderung gilt beim nächsten VM-Start. Für eine Desktop-Oberfläche brauchst
+du im Gast einen Fenstermanager oder eine Desktop-Umgebung wie Xfce.
+
 - **Logs** zeigt Journald-Units und vom Gast veröffentlichte Quellen. Die Quelle
   wählt das Auswahlfeld vor dem Textfilter.
 - **Konsole** öffnet die serielle Konsole.

@@ -12,6 +12,11 @@ Fallback:  pull → bake --tag → seal --tag        (z. B. arch-latest, eigene 
 
 ## Standard: Upstream-Image ohne Bake
 
+Mit `vzctl image pull debian-13-raw` erhältst du Debians ARM64-Festplatte
+direkt aus dem offiziellen Archiv. vzctl prüft die SHA-512-Prüfsumme und
+entpackt `disk.raw` mit dem macOS-Werkzeug `tar`. Für diesen Weg brauchst
+du kein QEMU.
+
 Offizielle Cloud-Images mit cloud-init sind **clone-safe**: Sie enthalten keine
 machine-id und keine SSH-Host-Keys. vzctl bootet sie unverändert.
 

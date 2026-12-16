@@ -1,0 +1,42 @@
+#cloud-config
+users:
+  - name: desktop
+    gecos: Desktop
+    shell: /bin/bash
+    lock_passwd: true
+write_files:
+  - path: /etc/lightdm/lightdm.conf.d/50-vzctl.conf
+    content: |
+      [Seat:*]
+      autologin-user=desktop
+      autologin-session=xfce
+      user-session=xfce
+  - path: /etc/xdg/autostart/vzctl-fit-display.desktop
+    content: |
+      [Desktop Entry]
+      Type=Application
+      Name=Fit virtual display
+      Exec=/usr/local/bin/vzctl-fit-display
+      OnlyShowIn=XFCE;
+  - path: /usr/local/bin/vzctl-fit-display
+    permissions: '0755'
+    content: |
+      #!/bin/sh
+      # Xfce keeps the old mode when Virtio updates the preferred size.
+      fit() {
+        xrandr --output Virtual-1 --preferred
+      }
+      fit
+      udevadm monitor --udev --subsystem-match=drm | while read -r event; do
+        case "$event" in UDEV*change*) fit ;; esac
+      done
+runcmd:
+  - |
+    set -eu
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get -o Acquire::Retries=3 update
+    apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+      xserver-xorg x11-xserver-utils dbus-x11 fonts-dejavu-core \
+      xfce4 xfce4-terminal mousepad lightdm lightdm-gtk-greeter desktop-base
+    systemctl set-default graphical.target
+    systemctl enable --now lightdm

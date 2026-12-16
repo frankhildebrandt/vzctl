@@ -114,10 +114,28 @@ struct HelperControlServerTests {
             stateDirectory: state,
             routeHandler: { _, _ in .null },
             agentHandler: agent,
-            mountHandler: { _, _ in .array([]) }
+            mountHandler: { _, _ in .array([]) },
+            displayHandler: { .object(["opened": .bool(true)]) }
         )
         try server.start()
         return (server, state)
+    }
+
+    @Test func displayOpensWithoutContactingTheGuest() async throws {
+        let (server, state) = try makeServer { _, _ in
+            Issue.record("display.open must never call the guest agent")
+            return .null
+        }
+        defer { server.stop(); try? FileManager.default.removeItem(at: state) }
+        let path = server.socketPath
+        try await offPool {
+            let fd = try connect(path)
+            defer { Darwin.close(fd) }
+            let request = JSONRPCRequest(method: "display.open", id: .number(42))
+            _ = SocketIO.writeAll(try JSONRPCFraming.encode(request), to: fd)
+            let reply = try JSONRPCFraming.decode(JSONRPCResponse.self, from: #require(readLine(fd)))
+            #expect(reply.result == .object(["opened": .bool(true)]))
+        }
     }
 
     @Test func slowAgentCallDoesNotBlockOtherRequests() async throws {

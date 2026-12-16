@@ -173,6 +173,7 @@ pub(crate) struct AddVmOptions {
     pub(crate) disk: String,
     pub(crate) cpus: Option<u32>,
     pub(crate) memory: Option<String>,
+    pub(crate) graphics: bool,
     pub(crate) roles: Vec<String>,
     pub(crate) cloud_init: Option<String>,
 }
@@ -269,6 +270,7 @@ pub(crate) fn add_vm(
             disk: options.disk.clone(),
             cpus: options.cpus,
             memory: options.memory.clone(),
+            graphics: options.graphics,
             networks: vec![VmNetwork {
                 name: network_name,
                 ip,

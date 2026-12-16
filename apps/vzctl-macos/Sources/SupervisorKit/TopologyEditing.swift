@@ -4,8 +4,11 @@ public extension TopologyDocument {
     struct VMChanges: Equatable, Sendable {
         public var cpus: Int?
         public var memory, disk: String?
+        public var graphics: Bool?
         public var roles, dependsOn: [String]?
-        public init(cpus: Int? = nil, memory: String? = nil, disk: String? = nil, roles: [String]? = nil, dependsOn: [String]? = nil) {
+        public init(cpus: Int? = nil, memory: String? = nil, disk: String? = nil, graphics: Bool? = nil,
+                    roles: [String]? = nil, dependsOn: [String]? = nil) {
+            self.graphics = graphics
             self.cpus = cpus; self.memory = memory; self.disk = disk; self.roles = roles; self.dependsOn = dependsOn
         }
     }
@@ -150,6 +153,7 @@ public extension TopologyDocument {
         try edit {
             if let cpus = changes.cpus, cpus != old.cpus { try $0.set(path + ["cpus"], .int(cpus)) }
             if let memory = changes.memory, memory != old.memory { try $0.set(path + ["memory"], .string(memory)) }
+            if let graphics = changes.graphics, graphics != old.graphics { try $0.set(path + ["graphics"], .bool(graphics)) }
             if let disk = changes.disk, disk != old.disk { try $0.set(path + [.key(diskKey)], .string(disk)) }
             if let roles = changes.roles, roles != old.roles { try $0.set(path + ["roles"], .strings(roles)) }
             if let depends = changes.dependsOn, depends != old.dependsOn { try $0.set(path + ["dependsOn"], .strings(depends)) }

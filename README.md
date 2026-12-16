@@ -21,6 +21,10 @@ cd daemon && swift build
 .build/debug/vz-helper version
 ```
 
+Das [Linux-Desktop-Beispiel](examples/linux-desktop/README.md) startet
+Debian 13 mit Xfce. Öffne das native Mac-Fenster in der App über
+**Bildschirm öffnen** oder mit `vzctl vm display linux-desktop/desk`.
+
 `vzctl doctor` prüft macOS, Codesigning/Entitlements, APFS, freien Disk-Space,
 DNS-Port/Resolver und Supervisor-Health. Warnungen bleiben Exit 0; harte
 Exitcodes und Abhilfen stehen in der

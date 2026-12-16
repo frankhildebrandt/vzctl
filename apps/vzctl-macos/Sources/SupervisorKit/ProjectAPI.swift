@@ -31,22 +31,25 @@ public struct ProjectVM: Decodable, Hashable, Identifiable, Sendable {
     public let state: String
     public let name: String
     public let present: Bool
+    public let graphics: Bool
 
-    public init(id: String, state: String, name: String? = nil, present: Bool = true) {
+    public init(id: String, state: String, name: String? = nil, present: Bool = true, graphics: Bool = false) {
         self.id = id
         self.state = state
         self.name = name ?? id.split(separator: "/").last.map(String.init) ?? id
         self.present = present
+        self.graphics = graphics
     }
 
-    private enum CodingKeys: String, CodingKey { case id, vmID = "vm_id", state, name, present }
+    private enum CodingKeys: String, CodingKey { case id, vmID = "vm_id", state, name, present, graphics }
     public init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         // The CLI envelope uses id. The supervisor's direct RPC fallback uses vm_id.
         let id = try fields.decodeIfPresent(String.self, forKey: .id) ?? fields.decode(String.self, forKey: .vmID)
         let state = try fields.decodeIfPresent(String.self, forKey: .state) ?? "unknown"
         self.init(id: id, state: state, name: try fields.decodeIfPresent(String.self, forKey: .name),
-                  present: try fields.decodeIfPresent(Bool.self, forKey: .present) ?? (state != "missing"))
+                  present: try fields.decodeIfPresent(Bool.self, forKey: .present) ?? (state != "missing"),
+                  graphics: try fields.decodeIfPresent(Bool.self, forKey: .graphics) ?? false)
     }
 }
 
@@ -55,6 +58,8 @@ public struct VMInspection: Equatable, Sendable {
     public let instanceID: String?
     public let cpus: Int?
     public let memoryMiB: Int?
+    /// Settings for the next boot can differ from the active helper's devices.
+    public let configuredGraphics: Bool
     public let agentState: String?
     public let ips: [String]
     public let roles: [String]
@@ -70,7 +75,7 @@ public struct VMInspection: Equatable, Sendable {
     public let agentError: String?
     public let warnings: [String]
 
-    public init(vm: ProjectVM, cpus: Int? = nil, memoryMiB: Int? = nil, agentState: String? = nil,
+    public init(vm: ProjectVM, cpus: Int? = nil, memoryMiB: Int? = nil, configuredGraphics: Bool? = nil, agentState: String? = nil,
                 ips: [String] = [], roles: [String] = [], agentError: String? = nil, warnings: [String] = [],
                 capabilities: Set<String>? = nil, journalUnits: [String] = [], inspectJSON: String = "", instanceID: String? = nil) {
         self.instanceID = instanceID
@@ -80,6 +85,7 @@ public struct VMInspection: Equatable, Sendable {
         self.vm = vm
         self.cpus = cpus
         self.memoryMiB = memoryMiB
+        self.configuredGraphics = configuredGraphics ?? vm.graphics
         self.agentState = agentState
         self.ips = ips
         self.roles = roles
@@ -240,12 +246,14 @@ extension SupervisorClient: ProjectAPI {
             let id = declared.id.contains("/") ? declared.id : namespace.map { $0 + "/" + declared.id } ?? declared.id
             if let namespace, !id.hasPrefix(namespace + "/") { continue }
             rows[id] = ProjectVM(id: id, state: runtime.includesBundles ? "missing" : declared.state,
-                                 name: declared.name, present: !runtime.includesBundles && declared.present)
+                                 name: declared.name, present: !runtime.includesBundles && declared.present,
+                                 graphics: declared.graphics)
         }
         for vm in runtime.rows {
             let belongs = namespace.map { vm.id.hasPrefix($0 + "/") } ?? false
             if belongs || rows[vm.id] != nil {
-                rows[vm.id] = ProjectVM(id: vm.id, state: vm.state, name: rows[vm.id]?.name ?? vm.name, present: vm.present)
+                rows[vm.id] = ProjectVM(id: vm.id, state: vm.state, name: rows[vm.id]?.name ?? vm.name,
+                                        present: vm.present, graphics: vm.graphics)
             }
         }
         return rows.values.sorted { $0.id < $1.id }
@@ -271,8 +279,9 @@ extension SupervisorClient: ProjectAPI {
                                                 options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         let vm = response.vm
         guard vm.id == id else { throw SupervisorProtocolError.unexpectedResponse }
-        return VMInspection(vm: ProjectVM(id: vm.id, state: vm.state ?? "unknown"),
+        return VMInspection(vm: ProjectVM(id: vm.id, state: vm.state ?? "unknown", graphics: vm.graphics ?? false),
                             cpus: vm.resources?.cpus, memoryMiB: vm.resources?.memory_mib,
+                            configuredGraphics: vm.resources?.graphics ?? false,
                             agentState: response.agent?.state, ips: response.networks?.compactMap(\.ip) ?? [],
                             roles: vm.roles ?? [], agentError: response.agent?.error, warnings: response.warnings ?? [],
                             capabilities: response.agent?.capabilities, journalUnits: response.logs?.journald ?? [],
@@ -350,7 +359,8 @@ private struct InspectEnvelope: Decodable {
     struct Identity: Decodable { let instance_id: String? }
     let identity: Identity?
     struct VM: Decodable {
-        struct Resources: Decodable { let cpus: Int?; let memory_mib: Int? }
+        struct Resources: Decodable { let cpus: Int?; let memory_mib: Int?; let graphics: Bool? }
+        let graphics: Bool?
         let id: String
         let state: String?
         let roles: [String]?

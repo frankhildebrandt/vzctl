@@ -10,7 +10,7 @@ pub(super) fn parse(
             usage(if ps_top_level {
                 "usage: vzctl ps [--format human|json]"
             } else {
-                "usage: vzctl vm list|start|stop|restart|delete|inspect|logs|exec|transfer|attach|services|ps|mount|unmount|mounts|modify|probe|health|stats|agent ..."
+                "usage: vzctl vm list|start|stop|restart|delete|inspect|display|logs|exec|transfer|attach|services|ps|mount|unmount|mounts|modify|probe|health|stats|agent ..."
             })
         })?;
     let rest = args.collect::<Vec<_>>();
@@ -22,7 +22,8 @@ pub(super) fn parse(
         "stop" if !ps_top_level => parse_stop(rest),
         "restart" if !ps_top_level => parse_restart(rest),
         "delete" if !ps_top_level => parse_delete(rest),
-        "inspect" if !ps_top_level => parse_inspect(rest),
+        "inspect" if !ps_top_level => parse_vm_id("inspect", &rest, |id| Operation::Inspect { id }),
+        "display" if !ps_top_level => parse_vm_id("display", &rest, |id| Operation::Display { id }),
         "logs" if !ps_top_level => parse_logs(rest),
         "exec" if !ps_top_level => parse_exec(rest),
         "transfer" if !ps_top_level => parse_transfer(rest),
@@ -140,15 +141,16 @@ pub(super) fn parse_delete(args: Vec<String>) -> Result<Options, Failure> {
     })
 }
 
-pub(super) fn parse_inspect(args: Vec<String>) -> Result<Options, Failure> {
-    let id = positional(&args, "vm inspect requires a VM id")?;
+fn parse_vm_id(
+    command: &str,
+    args: &[String],
+    operation: impl FnOnce(String) -> Operation,
+) -> Result<Options, Failure> {
+    let id = positional(args, &format!("vm {command} requires a VM id"))?;
     validate_vm_id(&id)?;
-    let (format, flags) = parse_flags(&args[1..], &[])?;
-    if !flags.is_empty() {
-        return Err(usage("vm inspect accepts only --format human|json"));
-    }
+    let (format, _) = parse_flags(&args[1..], &[])?;
     Ok(Options {
-        operation: Operation::Inspect { id },
+        operation: operation(id),
         format,
     })
 }
@@ -261,9 +263,18 @@ pub(super) fn parse_modify(args: Vec<String>) -> Result<Options, Failure> {
     let mut format = Format::Human;
     let mut cpus = None;
     let mut memory_mib = None;
+    let mut graphics = None;
     let mut index = 1;
     while index < args.len() {
         match args[index].as_str() {
+            "--graphics" => {
+                graphics = Some(match args.get(index + 1).map(String::as_str) {
+                    Some("on") => true,
+                    Some("off") => false,
+                    _ => return Err(usage("--graphics requires on or off")),
+                });
+                index += 2;
+            }
             "--cpus" => {
                 let value = args
                     .get(index + 1)
@@ -311,9 +322,9 @@ pub(super) fn parse_modify(args: Vec<String>) -> Result<Options, Failure> {
             }
         }
     }
-    if cpus.is_none() && memory_mib.is_none() {
+    if cpus.is_none() && memory_mib.is_none() && graphics.is_none() {
         return Err(usage(
-            "vm modify requires at least one of --cpus or --memory",
+            "vm modify requires at least one of --cpus, --memory or --graphics",
         ));
     }
     Ok(Options {
@@ -321,6 +332,7 @@ pub(super) fn parse_modify(args: Vec<String>) -> Result<Options, Failure> {
             id,
             cpus,
             memory_mib,
+            graphics,
         },
         format,
     })

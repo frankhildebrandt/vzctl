@@ -10,6 +10,7 @@ public struct VMDeclaration: Decodable, Sendable {
     public let revision, from, disk: String
     public let memory: String?
     public let cpus: Int?
+    public let graphics: Bool?
     public let mounts: [DeclaredMount]
 }
 
@@ -58,6 +59,7 @@ public struct VMEditFields: Encodable, Sendable {
     public var cpus, diskGib: Int?
     public var roles: [String]?
     public var readOnly: Bool?
+    public var graphics: Bool?
     public init() {}
 }
 
@@ -94,6 +96,15 @@ extension SupervisorClient {
 
     public func lifecycle(_ action: VMAction, id: String) async throws {
         _ = try await request(.post, path: Self.vmPath(id) + "/" + action.rawValue)
+    }
+
+    public func openDisplay(id: String) async throws {
+        struct Display: Decodable { let opened: Bool; let vm_id: String }
+        guard case let .json(data) = try await request(.post, path: Self.vmPath(id) + "/display") else {
+            throw SupervisorProtocolError.unexpectedResponse
+        }
+        let display = try JSONDecoder().decode(Display.self, from: data)
+        guard display.opened, display.vm_id == id else { throw SupervisorProtocolError.unexpectedResponse }
     }
 
     public func mounts(id: String) async throws -> [VMMount] {

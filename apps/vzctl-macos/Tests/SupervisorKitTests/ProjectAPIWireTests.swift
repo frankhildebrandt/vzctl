@@ -49,8 +49,8 @@ private func api(_ fixture: WireFixture) throws -> SupervisorClient {
 func projectInventoryMergesDeclaredAndRuntimeVMs(rpcArray: Bool) async throws {
     let project = SupervisorProject(id: "registry-id", path: "/p", name: "Display")
     let rows = rpcArray
-        ? #"[{"vm_id":"scope/a","state":"running"},{"vm_id":"scope/extra","state":"stopped"},{"vm_id":"scope2/a","state":"running"}]"#
-        : #"{"vms":[{"id":"scope/a","state":"running"},{"id":"scope/extra","state":"stopped"},{"id":"scope2/a","state":"running"}]}"#
+        ? #"[{"vm_id":"scope/a","state":"running","graphics":true},{"vm_id":"scope/extra","state":"stopped"},{"vm_id":"scope2/a","state":"running"}]"#
+        : #"{"vms":[{"id":"scope/a","state":"running","graphics":true},{"id":"scope/extra","state":"stopped"},{"id":"scope2/a","state":"running"}]}"#
     let fixture = try WireFixture { request, _ in
         switch request.path {
         case "/v1/vms": .http(200, rows)
@@ -72,6 +72,7 @@ func projectInventoryMergesDeclaredAndRuntimeVMs(rpcArray: Bool) async throws {
     let scoped = try await client.listVMs(project: project)
     #expect(scoped.map(\.id) == ["scope/a", "scope/down", "scope/extra", "scope/waiting"])
     #expect(scoped.first?.state == "running" && scoped.first?.name == "A")
+    #expect(scoped.filter(\.graphics).map(\.id) == ["scope/a"])
     #expect(scoped.last?.present == false)
     #expect(scoped.first { $0.id == "scope/down" }?.present == rpcArray)
     #expect(fixture.requests.allSatisfy { $0.method == "GET" })

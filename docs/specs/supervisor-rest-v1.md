@@ -200,6 +200,10 @@ Die Sperre liegt neben dem aufgelösten Ziel (`.<Dateiname>.lock`). CLI-Konfigur
 
 Der Body von `PATCH …/vm-config/{project%2Fvm}` enthält `action`. Bei `create` heißen die Felder `from`, `disk`, `cpus`, `memory`, `roles` und optional `network`. Für bestehende VMs ist die zuletzt gelesene `revision` erforderlich. `resources` setzt `cpus` und `memory`, `replace` zusätzlich `from` und `disk`. `mount` erwartet den Volume-Schlüssel `source`, den Gastpfad `target` und `readOnly`. `unmount` erwartet `target`. `delete` entfernt die Deklaration. Der Worker prüft Projekt, Revision und das resultierende Dokument unter der Schreibsperre. Als Antwort liefert er die aktualisierte Projektion. Ein Stack-Apply ist eine gesonderte Aktion.
 
+Für `create`, `resources` und `replace` ist zusätzlich `graphics` (Boolean)
+zulässig. Ohne Angabe bleibt der bestehende Wert erhalten. Neue VMs starten
+standardmäßig ohne Grafik.
+
 ### VMs
 
 | Method | Path | Beschreibung |
@@ -208,6 +212,7 @@ Der Body von `PATCH …/vm-config/{project%2Fvm}` enthält `action`. Bei `create
 | `POST` | `/v1/vms` | Create via Worker |
 | `GET` | `/v1/vms/{id}` | Inspect via Worker |
 | `POST` | `/v1/vms/{id}/start` | Start |
+| `POST` | `/v1/vms/{id}/display` | Natives Fenster des laufenden Helpers öffnen oder fokussieren |
 | `POST` | `/v1/vms/{id}/stop` | Stop |
 | `POST` | `/v1/vms/{id}/restart` | Restart (`stop --wait` + `start`) |
 | `POST` | `/v1/vms/{id}/check-replacement` | Prüft Create-Body, versiegeltes Image und Disk-Größe vor dem Löschen. Keine Runtime-Mutation. |
@@ -226,6 +231,16 @@ Der Body von `PATCH …/vm-config/{project%2Fvm}` enthält `action`. Bei `create
 | `GET` | `/v1/vms/{id}/systemd/units?type=&all=` | List units (`vm.agent.systemd.list`) |
 | `GET` | `/v1/vms/{id}/systemd/units/{unit}` | Show unit (`vm.agent.systemd.show`) |
 | `POST` | `/v1/vms/{id}/systemd/units/{unit}/start\|stop\|restart` | Control unit |
+
+`POST /v1/vms`, `POST …/check-replacement` und `PATCH /v1/vms/{id}`
+akzeptieren `graphics` als optionalen booleschen Wert. Die Änderung gilt
+beim nächsten VM-Start. Die Laufzeitliste enthält das aktive Feld `graphics`.
+
+`POST /v1/vms/linux-desktop%2Fdesk/display` braucht keinen Body. Die Antwort
+ist `200` mit `{"vm_id":"linux-desktop/desk","opened":true}`. Der Supervisor
+leitet `vm.display.open` lokal an den laufenden Helper weiter. Er startet
+keine VM und überträgt keine Bilddaten über HTTP. Fehlt eine laufende VM
+mit Grafik, lautet die Antwort `400` mit `failed_precondition`.
 
 Bei der bestätigten Ersetzung sendet der Client die vollständige VM-ID als einzelnes Segment (z. B. `east%2Fhost`) und die Instanz-ID aus dem bestätigten VM-Detail. Für eine laufende VM liefert Inspect zusätzlich `vm.pid` und `vm.helper_start_us` (Prozessstartzeit in Mikrosekunden seit der Unix-Epoche). Fehlt eines dieser Felder, bricht der Client vor dem Stop ab.
 

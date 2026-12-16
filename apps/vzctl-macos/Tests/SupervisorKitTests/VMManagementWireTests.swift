@@ -34,6 +34,45 @@ private func stopReceipt(_ id: String, pid: pid_t = .max, start: UInt64 = 1234, 
 }
 
 @Test(arguments: ["east", "west"])
+func graphicsSettingsAndDisplayUseTheExactProjectVM(project: String) async throws {
+    let id = project + "/host"
+    let path = "/v1/vms/" + project + "%2Fhost"
+    let declaration = "/v1/stacks/registry/vm-config"
+    let fixture = try WireFixture { req, _ in
+        switch (req.method, req.path) {
+        case ("GET", declaration):
+            .http(200, config(project).replacingOccurrences(of: #""mounts":[]"#, with: #""mounts":[],"graphics":true"#))
+        case ("PATCH", declaration + "/" + project + "%2Fhost"):
+            .http(200, config(project, command: "stack.vm.edit"))
+        case ("PATCH", path):
+            .http(200, #"{"restart_required":true}"#)
+        case ("GET", path):
+            vmReply("vm.inspect", id, ["state": "running", "graphics": true, "resources": ["graphics": false]])
+        case ("POST", path + "/display"):
+            .http(200, #"{"opened":true,"vm_id":"\#(id)"}"#)
+        default: .http(404, "{}")
+        }
+    }
+    defer { fixture.close() }
+    let api = try client(fixture)
+    let stack = try await api.vmConfiguration(SupervisorProject(id: "registry", path: "/lab", name: project))
+    #expect(stack.config.vms["host"]?.graphics == true)
+    var fields = VMEditFields()
+    fields.cpus = 2
+    fields.memory = "4Gi"
+    fields.graphics = false
+    _ = try await api.editVM(.resources, id: id, stack: stack, fields: fields, present: true)
+    let writes = fixture.requests.filter { $0.method == "PATCH" }
+    #expect(writes.map(\.path) == [declaration + "/" + project + "%2Fhost", path])
+    #expect(try writes.allSatisfy { try body($0)["graphics"] as? Bool == false })
+    let inspection = try await api.inspectVM(id)
+    #expect(inspection.vm.graphics)
+    #expect(!inspection.configuredGraphics)
+    try await api.openDisplay(id: id)
+    #expect(fixture.requests.filter { $0.method == "POST" }.map(\.path) == [path + "/display"])
+}
+
+@Test(arguments: ["east", "west"])
 func runtimeVMActionsKeepOneEncodedProjectID(project: String) async throws {
     let id = project + "/host"
     let path = "/v1/vms/" + project + "%2Fhost"

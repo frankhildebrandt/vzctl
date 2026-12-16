@@ -546,6 +546,9 @@ pub(crate) struct VmConfig {
     #[serde(default)]
     #[schemars(regex(pattern = r"^[1-9][0-9]*(?:[KMGTP]i?B?|[kmgpt]i?b?)?$"))]
     pub(crate) memory: Option<String>,
+    /// Attach a Virtio display, keyboard and pointing device at boot.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) graphics: bool,
     #[schemars(length(min = 1))]
     pub(crate) networks: Vec<VmNetwork>,
     #[serde(default, rename = "cloudInit")]

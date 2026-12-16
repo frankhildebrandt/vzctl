@@ -41,6 +41,7 @@ struct VMEditor: View {
     @State private var disk = "8"
     @State private var cpus = "2"
     @State private var memory = "1024"
+    @State private var graphics = false
     @State private var network = ""
     @State private var roles = ""
     @State private var password = ""
@@ -125,6 +126,12 @@ struct VMEditor: View {
                     TextField("vCPUs", text: $cpus).accessibilityIdentifier("vm.editor.cpus")
                     TextField(l("Arbeitsspeicher (MiB oder Größe)", "Memory (MiB or size)"), text: $memory)
                         .accessibilityIdentifier("vm.editor.memory")
+                    Toggle(isOn: $graphics) {
+                        Text(l("Grafische Konsole", "Graphical display"))
+                        Text(l("Ab dem nächsten Start verfügbar. Desktop im Gast separat installieren.",
+                               "Available on next boot. Install a desktop separately in the guest."))
+                    }
+                    .accessibilityIdentifier("vm.editor.graphics")
                     if mode == .create || (mode == .replace && !declared) {
                         if declared {
                             Picker(l("Netzwerk", "Network"), selection: $network) {
@@ -159,6 +166,7 @@ struct VMEditor: View {
         .onAppear {
             cpus = String(declaration?.cpus ?? inspection?.cpus ?? 2)
             memory = declaration?.memory ?? String(inspection?.memoryMiB ?? 1024)
+            graphics = declared ? declaration?.graphics ?? false : inspection?.configuredGraphics ?? false
             disk = declaration?.disk ?? (declared ? "8G" : "8")
             image = declaration?.from ?? (declared ? stack?.config.images.first ?? "" : "ubuntu-latest")
             network = declared ? stack?.config.networks.first ?? "" : ""
@@ -194,6 +202,7 @@ struct VMEditor: View {
         } else {
             values.cpus = Int(cpus)
             values.memory = memory
+            values.graphics = graphics
             if mode != .resources {
                 values.from = image
                 if declared { values.disk = disk } else { values.diskGib = Int(disk) }

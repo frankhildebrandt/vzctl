@@ -16,6 +16,7 @@ final class VirtualMachineRuntime: NSObject, VZVirtualMachineDelegate, @unchecke
 
     private let queue: DispatchQueue
     private let virtualMachine: VZVirtualMachine
+    @MainActor private var display: LinuxDisplay?
     private let eventStream: AsyncStream<VirtualMachineEvent>
     private let eventContinuation: AsyncStream<VirtualMachineEvent>.Continuation
     private let consoleLock = NSLock()
@@ -73,6 +74,14 @@ final class VirtualMachineRuntime: NSObject, VZVirtualMachineDelegate, @unchecke
         for network in vmnetNetworks {
             releaseOpaqueCF(network)
         }
+    }
+
+    /// Only the helper owns the VZVirtualMachine. AppKit owns its view on the main actor.
+    @MainActor func openDisplay(vmID: String) throws {
+        if display == nil {
+            display = try LinuxDisplay(vmID: vmID, machine: virtualMachine)
+        }
+        display?.show()
     }
 
     func start() async throws {
@@ -345,6 +354,17 @@ final class VirtualMachineRuntime: NSObject, VZVirtualMachineDelegate, @unchecke
         Darwin.close(fd)
     }
 
+    static func configureGraphics(_ configuration: VZVirtualMachineConfiguration, enabled: Bool) {
+        guard enabled else { return }
+        let device = VZVirtioGraphicsDeviceConfiguration()
+        device.scanouts = [
+            VZVirtioGraphicsScanoutConfiguration(widthInPixels: 1920, heightInPixels: 1080),
+        ]
+        configuration.graphicsDevices = [device]
+        configuration.keyboards = [VZUSBKeyboardConfiguration()]
+        configuration.pointingDevices = [VZUSBScreenCoordinatePointingDeviceConfiguration()]
+    }
+
     private static func makeConfiguration(
         options: RunOptions,
         serialLogURL: URL,
@@ -376,6 +396,7 @@ final class VirtualMachineRuntime: NSObject, VZVirtualMachineDelegate, @unchecke
         configuration.cpuCount = options.cpuCount
         configuration.memorySize = options.memorySize
         configuration.platform = VZGenericPlatformConfiguration()
+        configureGraphics(configuration, enabled: options.graphics)
 
         let bootLoader = VZEFIBootLoader()
         let nvramURL = options.bundleURL.appendingPathComponent("nvram.bin")

@@ -62,6 +62,8 @@ extension RestRouter {
                 return try server.deleteForReplacement(vmID: vmId, instanceID: instanceID)
             case ("check-replacement", "POST"):
                 return try createVM(request, checking: vmId)
+            case ("display", "POST"):
+                return try rpcOK("vm.display.open", params: .object(["vm_id": .string(vmId)]))
             case ("start", "POST"):
                 return try workerJSON(["vm", "start", vmId, "--format", "json"])
             case ("stop", "POST"):
@@ -191,6 +193,7 @@ extension RestRouter {
         if case let .string(memory)? = obj["memory"] {
             args += ["--memory", memory]
         }
+        if try graphicsFlag(obj) == true { args.append("--graphics") }
         if case let .string(network)? = obj["network"] {
             args += ["--network", network]
         }
@@ -219,7 +222,18 @@ extension RestRouter {
         if case let .string(memory)? = obj["memory"] {
             args += ["--memory", memory]
         }
+        if let graphics = try graphicsFlag(obj) {
+            args += ["--graphics", graphics ? "on" : "off"]
+        }
         return try workerJSON(args)
+    }
+
+    private func graphicsFlag(_ body: [String: JSONValue]) throws -> Bool? {
+        guard let value = body["graphics"] else { return nil }
+        guard case let .bool(enabled) = value else {
+            throw RestRouteError(400, .badRequest, "graphics must be a boolean")
+        }
+        return enabled
     }
 
     func addMount(vmId: String, request: RestHTTPRequest) throws -> RestHTTPResponse {

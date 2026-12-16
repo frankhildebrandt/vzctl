@@ -1,5 +1,11 @@
 use super::*;
 
+impl PlanAction {
+    pub(super) fn replaces_vm(&self) -> bool {
+        self.kind == "vm" && self.action == "update" && self.breaking
+    }
+}
+
 pub(super) fn load_config(path: &Path) -> Result<Environment, Failure> {
     let path = config::config_path(path);
     config::validate_path(&path).map_err(|issues| {
@@ -186,7 +192,8 @@ pub(super) fn build_plan(mode: Mode, desired: Vec<Resource>, actual: Vec<Resourc
                 });
             }
             Some(current) => {
-                if spec_changed(current, wanted) && mode != Mode::Up {
+                let change = spec_change(current, wanted);
+                if change != SpecChange::Unchanged && mode != Mode::Up {
                     actions.push(PlanAction {
                         action: if wanted.kind == "container_binding" {
                             "recreate"
@@ -195,11 +202,17 @@ pub(super) fn build_plan(mode: Mode, desired: Vec<Resource>, actual: Vec<Resourc
                         },
                         kind: wanted.kind.clone(),
                         name: wanted.name.clone(),
-                        breaking: matches!(
-                            wanted.kind.as_str(),
-                            "network" | "container_binding" | "vm"
-                        ),
-                        reason: update_reason(&wanted.kind).to_string(),
+                        breaking: change != SpecChange::Graphics
+                            && matches!(
+                                wanted.kind.as_str(),
+                                "network" | "container_binding" | "vm"
+                            ),
+                        reason: if change == SpecChange::Graphics {
+                            "graphics change takes effect on next VM start"
+                        } else {
+                            update_reason(&wanted.kind)
+                        }
+                        .to_string(),
                     });
                 } else if wanted.kind == "vm" && current.state == "stopped" && mode != Mode::Down {
                     actions.push(PlanAction {
@@ -237,13 +250,21 @@ pub(super) fn build_plan(mode: Mode, desired: Vec<Resource>, actual: Vec<Resourc
     Plan { actions, desired }
 }
 
-/// Whether the stored spec differs; VMs compare without their Docker workloads.
-fn spec_changed(current: &Resource, wanted: &Resource) -> bool {
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum SpecChange {
+    Unchanged,
+    Graphics,
+    Other,
+}
+
+fn spec_change(current: &Resource, wanted: &Resource) -> SpecChange {
     let (current_spec, wanted_spec) = (current.labels.get("spec"), wanted.labels.get("spec"));
     if wanted.kind == "vm" {
-        vm_core_differs(current_spec, wanted_spec)
+        vm_core_change(current_spec, wanted_spec)
+    } else if current_spec == wanted_spec {
+        SpecChange::Unchanged
     } else {
-        current_spec != wanted_spec
+        SpecChange::Other
     }
 }
 

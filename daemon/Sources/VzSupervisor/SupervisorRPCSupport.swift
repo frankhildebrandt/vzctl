@@ -3,13 +3,13 @@ import Foundation
 import VzDaemonKit
 
 extension SupervisorServer {
-    func requireRunningHelper(vmID: String) throws {
-        let running = stateLock.withLock {
-            helpers[vmID]?.state == "running"
-        }
-        guard running else {
+    @discardableResult
+    func requireRunningHelper(vmID: String) throws -> HelperRecord {
+        let record = stateLock.withLock { helpers[vmID] }
+        guard let record, record.state == "running" else {
             throw RouteApplyError.unavailable("VM \(vmID) is not running")
         }
+        return record
     }
 
     func agentProxyTimeoutSeconds(from params: [String: JSONValue]) -> Int {

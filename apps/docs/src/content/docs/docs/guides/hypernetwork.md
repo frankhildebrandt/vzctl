@@ -62,7 +62,7 @@ Unvollständige Apply-Journals: `--resume` (nur bei unveränderter Config) oder 
 - **Images:** `from` (Pull-Alias), `role: base`, optional `tag` pinnt sealed Artefakte
   (ohne `tag`: clone-safe Upstream-Image, Agent kommt beim ersten Boot)
 - **VMs:** `from`, `disk` (Root-Kapazität), mindestens ein Netz mit `name` + `ip`
-- **Optional:** `cpus`, `memory`, `cloudInit`, `dependsOn`, `roles` (`router`, `docker`)
+- **Optional:** `cpus`, `memory`, `graphics`, `cloudInit`, `dependsOn`, `roles` (`router`, `docker`)
 - **Policies:** bei mehreren passenden Routern `policies.*.via` setzen
 
 VMs ohne explizites Netz landen im konfigurierbaren Default-Netz (shared, NAT-Egress).
@@ -70,3 +70,24 @@ VMs ohne explizites Netz landen im konfigurierbaren Default-Netz (shared, NAT-Eg
 Topology- und Projekt-Edits in der UI schreiben immer diese Config — sie ist Source of Truth.
 
 Vollständige Spec: `docs/specs/hypernetwork-v1.md` im Repository.
+
+## Linux mit grafischer Oberfläche
+
+Im Verzeichnis `examples/linux-desktop` liegt ein vollständiges Beispiel mit
+Debian 13, Xfce und LightDM. Im Wurzelverzeichnis des Repositorys startest du es so.
+
+```bash
+vzctl validate -C examples/linux-desktop
+vzctl up -C examples/linux-desktop
+vzctl vm display linux-desktop/desk
+```
+
+Beim ersten Start lädt Debian die Desktop-Pakete aus dem Internet. Der lokale
+Benutzer `desktop` wird automatisch angemeldet und hat keine sudo-Rechte.
+Alle Personen mit Zugriff auf das VM-Fenster können diese Testsitzung bedienen.
+Zum Herunterfahren verwende `vzctl down -C examples/linux-desktop`.
+
+Bei eigenen VMs aktiviert `graphics: true` den virtuellen Bildschirm sowie
+Tastatur und Maus. Den Desktop richtest du im Gast ein. Wenn du allein
+`graphics` änderst, aktualisiert `vzctl apply` die VM für den nächsten Start.
+Deine laufende Sitzung bleibt dabei erhalten.

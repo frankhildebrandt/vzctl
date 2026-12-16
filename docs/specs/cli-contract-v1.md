@@ -222,7 +222,7 @@ zum Plain-Follow; ein weiteres beendet den Prozess mit resumierbarem Journal.
 
 Nach `await_agents` wartet `await_cloud_init` bei neu erstellten oder ersetzten
 VMs parallel auf Cloud-init. Exit `1`, Exit `2`, `disabled`, fehlendes
-`cloud-init` und Timeout (180s, Docker 600s) liefern Exit `24`. Angezeigt werden
+`cloud-init` und Timeout (180 s, mit Docker-Rolle oder Grafik 600 s) liefern Exit `24`. Angezeigt werden
 nur strukturierte Stufen und eine sichere Inhaltszusammenfassung.
 Ein Helper mit `state=failed` beendet `await_agents` sofort; dessen
 `last_error` wird auf eine Zeile und 160 Zeichen begrenzt sowie um mögliche
@@ -233,7 +233,7 @@ Secrets bereinigt ausgegeben.
 ```bash
 vzctl stack init [DIR] --name <project> [--cidr CIDR] [--force] [-C path] [--format human|json]
 vzctl stack vm add <name> [-C path] [--from image-key|pull-alias] [--network net] [--ip addr] [--disk SIZE]
-  [--cpus N] [--memory size] [--role router|docker] [--cloud-init path] [--format human|json]
+  [--cpus N] [--memory size] [--graphics] [--role router|docker] [--cloud-init path] [--format human|json]
 vzctl stack vm remove <name> [-C path] [--format human|json]
 vzctl stack net add <name> --cidr CIDR [-C path] [--mode shared|host] [--backend vmnet|docker]
   [--nat-egress|--no-nat-egress] [--format human|json]
@@ -436,7 +436,7 @@ Customize-Backend (lokal oder Builder-Appliance) `12` und die
 commandspezifischen Fehler `13`–`15`.
 Details stehen im [Image Seal Contract v1](../images/seal-contract-v1.md).
 
-### `vzctl vm create <id> --from <image> --disk <GiB> [--cpus N] [--memory <SIZE>] [--network <name>] [--project P] [--root-password-file <path>|--root-password-stdin] --format json`
+### `vzctl vm create <id> --from <image> --disk <GiB> [--cpus N] [--memory <SIZE>] [--graphics] [--network <name>] [--project P] [--root-password-file <path>|--root-password-stdin] --format json`
 
 `--disk` legt die nutzbare Root-Kapazität fest. vzctl erstellt auf APFS einen
 isolierten Linked Clone, dessen unveränderte Blöcke mit dem sealed Base geteilt
@@ -458,6 +458,8 @@ cloud-init `instance-id`, eine local-admin MAC (`02:…`), Hostname/FQDN,
 256 MiB; bare MiB oder `512M`/`2G`/`2Gi`) überschreiben sie und landen in
 `vm.json`. Bei kleinen bare Werten nennt die Diagnose explizit die MiB-Semantik
 und eine passende GiB-Schreibweise.
+`--graphics` setzt `vm.resources.graphics` auf `true`. Fehlt das Feld, startet
+der Helper ohne Grafik. Das Flag installiert keine Gastpakete.
 `cloud_init.summary` enthält additiv Datasource, Rollen, Paketnamen,
 Zieldateipfade sowie die Anzahl von Kommandos und Benutzern. Datei-Inhalte,
 Kommandotexte, Passwörter und Token-Werte werden nie aufgenommen.
@@ -503,7 +505,8 @@ vzctl vm start <id> [--format human|json]
 vzctl vm stop <id> [--wait true|false] [--format human|json]
 vzctl vm restart <id> [--format human|json]
 vzctl vm delete <id> [--force] [--format human|json]
-vzctl vm modify <id> [--cpus N] [--memory <SIZE>] [--format human|json]
+vzctl vm modify <id> [--cpus N] [--memory <SIZE>] [--graphics on|off] [--format human|json]
+vzctl vm display <id> [--format human|json]
 vzctl ps [--format human|json]
 ```
 
@@ -540,11 +543,23 @@ Usage liefert `2`, ungültige IDs oder fehlende/unmanaged Bundles `3`
 Socket-/Protokollfehler bei start/stop `10`, Bundle-Purge-Fehler `16`,
 Detach-Konflikte `17` und Timeout/Lifecycle-Fehler `24`.
 
-### `vzctl vm modify <id> [--cpus N] [--memory <SIZE>] [--format human|json]`
+### `vzctl vm display <id> [--format human|json]`
 
-Kanonischer Command ist `vm.modify`. Patcht `resources.{cpus,memory_mib}` in
-`$VZCTL_STATE_DIR/vms/<id>/vm.json`. Mindestens eines von `--cpus` oder
-`--memory` ist Pflicht; Größenparsing entspricht `vm create` (mindestens
+Der Command `vm.display` öffnet oder fokussiert das native Fenster einer laufenden
+Grafik-VM. Der Helper benötigt dafür keinen Gast-Agenten. Beim Schließen bleiben
+VM und Sitzung erhalten. Bei Erfolg enthält das Envelope
+`"display":{"opened":true,"vm_id":"linux-desktop/desk"}`. Eine gestoppte VM
+oder eine VM ohne aktive Grafik liefert Exit `24`. Es gibt keinen automatischen Start.
+
+In `vm list` und `vm inspect` beschreibt `graphics` bei laufender VM die aktive
+Hardware. Das Feld `vm.resources.graphics` in Inspect beschreibt die Konfiguration
+für den nächsten Start. Beide Werte können bis zum Neustart voneinander abweichen.
+
+### `vzctl vm modify <id> [--cpus N] [--memory <SIZE>] [--graphics on|off] [--format human|json]`
+
+Kanonischer Command ist `vm.modify`. Patcht `resources.{cpus,memory_mib,graphics}` in
+`$VZCTL_STATE_DIR/vms/<id>/vm.json`. Mindestens eine der Optionen `--cpus`,
+`--memory` oder `--graphics` ist Pflicht. Größenparsing entspricht `vm create` (mindestens
 256 MiB; bare MiB oder `512M`/`2G`/`2Gi`). Es gibt keinen Hotplug: Änderungen greifen erst beim
 nächsten Helper-Start. Läuft die VM, liefert das Envelope
 `restart_required: true` und `live: false` ohne Auto-Restart. Payload enthält

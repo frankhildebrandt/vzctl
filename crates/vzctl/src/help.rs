@@ -171,7 +171,7 @@ vzctl stack — write hypernetwork.config.yaml (source of truth)
   sources branches|reset <name> [-C path]
   sources switch <name> (--branch <ref> | --return) [-C path]
   vm add <name> [-C path] [--from image-key|pull-alias] [--network net] [--ip addr]
-       [--disk SIZE] [--cpus N] [--memory SIZE] [--role router|docker] [--cloud-init path]
+       [--disk SIZE] [--cpus N] [--memory SIZE] [--graphics] [--role router|docker] [--cloud-init path]
   vm remove <name> [-C path]
   vm config [-C path] --format json
   vm edit <project/vm> [-C path] --format json  (edit JSON on stdin)
@@ -257,7 +257,7 @@ vzctl image — ARM64 cloud/server disks (not installer ISOs)
   rebake <alias> --tag <tag> [--format human|json]  (force bake + seal)
 
 Aliases include ubuntu-latest, ubuntu-26.04, ubuntu-24.04, ubuntu-22.04,
-ubuntu-20.04, debian-latest, debian-13, debian-12, debian-11, alpine-latest,
+ubuntu-20.04, debian-latest, debian-13, debian-13-raw, debian-12, debian-11, alpine-latest,
 fedora-latest, rocky-latest, alma-latest, arch-latest, opensuse-latest,
 coreos-latest, flatcar-latest, photon-latest, opensuse-microos-latest,
 talos-latest.
@@ -272,14 +272,15 @@ fn print_vm() {
         "\
 vzctl vm — imperative VM lifecycle (prefer YAML + apply for stacks)
 
-  create <id> --from <sealed> --disk <GiB> [--cpus N] [--memory SIZE]
+  create <id> --from <image> --disk <GiB> [--cpus N] [--memory SIZE] [--graphics]
        [--network name] [--role router|docker] [--cloud-init PATH]
        [--project P] [--root-password-file PATH|--root-password-stdin] [--mount tag=…,source=…,target=…[,ro]]
   list [--format human|json]
   start|stop|restart|delete|inspect <id>
+  display <id>                               (open or focus the running VM's window)
   stop <id> [--wait true|false]
   delete <id> [--force]
-  modify <id> [--cpus N] [--memory SIZE]     (no hotplug; restart needed)
+  modify <id> [--cpus N] [--memory SIZE] [--graphics on|off]  (restart needed)
   logs <id> [-f|--follow] [--tail N] [--source NAME] [--list-sources]
        [--q QUERY] [--min-level L] [--group-field F] [--group-value V]
        [--filter k=v]... [--restart [--wait-service SECONDS]]
