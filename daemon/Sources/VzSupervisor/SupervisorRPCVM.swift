@@ -257,6 +257,7 @@ extension SupervisorServer {
                     id: request.id ?? .null
                 )
             }
+            var reconnected: NetworkResilienceController?
             let accepted = stateLock.withLock { () -> Bool in
                 if let current = helperProcesses[record.vmID],
                    Int(current.processIdentifier) != record.pid {
@@ -266,12 +267,16 @@ extension SupervisorServer {
                    current.pid != record.pid {
                     return false
                 }
+                if helpers[record.vmID] == nil, record.state == "running" {
+                    reconnected = networkResilience
+                }
                 helpers[record.vmID] = record
                 return true
             }
             guard accepted else {
                 return JSONRPCResponse(result: .object(["ok": .bool(false)]), id: request.id ?? .null)
             }
+            reconnected?.guestDidReconnect()
             emit(
                 type: "vm.state",
                 data: [

@@ -188,6 +188,22 @@ final class NetworkResilienceController: @unchecked Sendable {
 
     func health() -> JSONValue { lock.withLock { status.json } }
 
+    /// A surviving helper can reconnect after the first path probe. Recheck
+    /// once the current probe finishes, keeping the host's epoch and fallback budget.
+    func guestDidReconnect() {
+        worker.async { [weak self] in
+            guard let self else { return }
+            let scheduled = lock.withLock { () -> (UInt64, UInt64)? in
+                guard !stopped, status.state == .healthy else { return nil }
+                generation &+= 1
+                return (generation, status.epoch)
+            }
+            if let scheduled {
+                scheduleRecovery(generation: scheduled.0, epoch: scheduled.1)
+            }
+        }
+    }
+
     func receiveForTest(satisfied: Bool, interfaces: [String], event reason: String) {
         receive(
             satisfied: satisfied,

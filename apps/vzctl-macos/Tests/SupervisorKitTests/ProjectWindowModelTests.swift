@@ -68,6 +68,7 @@ private actor WindowAPI: ProjectAPI {
                        onLine: Listener) async throws {
         let key = vmID + "/" + source
         attempts[key, default: 0] += 1
+        await pause("subscribe:" + key)
         try connected()
         let id = UUID()
         let (stream, continuation) = Stream.makeStream()
@@ -259,8 +260,9 @@ private struct WindowTestFailure: Error {
 @MainActor @Test func repeatedGuestLogErrorsAreReportedOnceUntilLiveDeliveryRecovers() async throws {
     let api = WindowAPI()
     let key = firstVM + "/main"
+    let reconnect = "subscribe:" + key
     let failure = SupervisorProtocolError.invalidLogEvent
-    let model = ProjectWindowModel(api: api, pollInterval: .milliseconds(250), retryInterval: .milliseconds(10))
+    let model = ProjectWindowModel(api: api, pollInterval: .milliseconds(20), retryInterval: .milliseconds(10))
     var reported: [DiagnosticIssue] = []
     model.reportFailure = { operation, issue in
         if operation == .liveLogs { reported.append(issue) }
@@ -274,8 +276,12 @@ private struct WindowTestFailure: Error {
             guard model.logState == .ready else { return false }
             return await api.attempts[key, default: 0] >= attempt
         }
+        // A fast reconnect can otherwise replace the failure before this task resumes.
+        await api.delay(reconnect)
         await api.endLogStream(key, with: failure)
-        try await waitFor("malformed event displayed") { model.logState == .failed("invalidLogEvent") }
+        try await waitFor("reconnect pending") { await api.suspended(reconnect) }
+        #expect(model.logState == .failed("invalidLogEvent"))
+        await api.release(reconnect)
     }
     #expect(reported == [DiagnosticIssue(failure)])
 

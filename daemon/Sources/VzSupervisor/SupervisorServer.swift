@@ -61,7 +61,7 @@ final class SupervisorServer: @unchecked Sendable {
     /// Event fan-out to `events.subscribe` clients and SSE listeners (F74).
     let events = EventFanout()
     private var restServer: RestServer?
-    private var networkResilience: NetworkResilienceController?
+    var networkResilience: NetworkResilienceController?
     private var systemdEvents: SystemdEventBridge?
     private(set) var controllerReconciler: ControllerReconciler!
     private(set) var defaultDocker: DefaultDockerController!

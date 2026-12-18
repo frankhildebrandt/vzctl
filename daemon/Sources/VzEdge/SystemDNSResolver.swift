@@ -17,7 +17,7 @@ enum SystemDNSResolver {
         timeout: TimeInterval = 2
     ) -> Data? {
         guard question.dnsClass == UInt16(kDNSServiceClass_IN) else { return nil }
-        let box = SystemDNSQueryBox()
+        let box = SystemDNSQueryBox(questionType: question.type)
         let context = Unmanaged.passRetained(box)
         defer { context.release() }
         var service: DNSServiceRef?
@@ -27,22 +27,21 @@ enum SystemDNSResolver {
             let target = Unmanaged<SystemDNSQueryBox>.fromOpaque(rawContext).takeUnretainedValue()
             switch Int(errorCode) {
             case kDNSServiceErr_NoError:
+                var record: SystemDNSRecord?
                 if flags & kDNSServiceFlagsAdd != 0 {
                     guard let fullname, let rdata else {
                         target.fail()
                         return
                     }
-                    target.append(SystemDNSRecord(
+                    record = SystemDNSRecord(
                         name: String(cString: fullname),
                         type: rrtype,
                         dnsClass: rrclass,
                         ttl: ttl,
                         rdata: Data(bytes: rdata, count: Int(rdlen))
-                    ))
+                    )
                 }
-                if flags & kDNSServiceFlagsMoreComing == 0 {
-                    target.finish()
-                }
+                target.receive(record, moreComing: flags & kDNSServiceFlagsMoreComing != 0)
             case kDNSServiceErr_NoSuchRecord:
                 // Negative answer (NXDOMAIN/NODATA). Complete with the records
                 // collected so far instead of failing into SERVFAIL — clients
@@ -191,18 +190,28 @@ enum SystemDNSResolver {
     }
 }
 
-private final class SystemDNSQueryBox: @unchecked Sendable {
+final class SystemDNSQueryBox: @unchecked Sendable {
+    private let questionType: UInt16
     private let lock = NSLock()
     private let semaphore = DispatchSemaphore(value: 0)
     private var records: [SystemDNSRecord] = []
     private var completed = false
     private var failed = false
 
-    func append(_ record: SystemDNSRecord) {
-        lock.withLock {
-            guard !completed else { return }
-            records.append(record)
+    init(questionType: UInt16) {
+        self.questionType = questionType
+    }
+
+    func receive(_ record: SystemDNSRecord?, moreComing: Bool) {
+        let answered = lock.withLock {
+            guard !completed else { return false }
+            if let record { records.append(record) }
+            // MoreComing describes the current batch. A cached CNAME can arrive
+            // alone while DNS-SD is still resolving the requested record type.
+            guard !moreComing else { return false }
+            return records.contains { $0.type == questionType || questionType == kDNSServiceType_ANY }
         }
+        if answered { finish() }
     }
 
     func finish() {

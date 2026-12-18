@@ -80,11 +80,10 @@ extension SupervisorServer {
         let running = stateLock.withLock {
             Set(helpers.values.filter { $0.state == "running" }.map(\.vmID))
         }
+        let candidates = Self.networkProbeAttachments(snapshot.attachments, running: running)
         var representatives: [String: (attachment: NetworkAttachmentRecord, canProbe: Bool)] = [:]
         for network in activeNetworks {
-            guard let attachment = snapshot.attachments.first(where: {
-                $0.networkID == network.id && running.contains($0.vmID)
-            }) else { continue }
+            guard let attachment = candidates[network.id] else { continue }
             do {
                 let version = try HelperAgentClient.run(
                     method: "agent.version",
@@ -160,6 +159,18 @@ extension SupervisorServer {
             conflicts: conflicts,
             error: errors.isEmpty ? nil : errors.joined(separator: "; ")
         )
+    }
+
+    /// The agent uses its default route. Prefer a VM attached only to the
+    /// network being tested so a shared router doesn't mask a broken path.
+    static func networkProbeAttachments(
+        _ attachments: [NetworkAttachmentRecord], running: Set<String>
+    ) -> [String: NetworkAttachmentRecord] {
+        let active = attachments.filter { running.contains($0.vmID) }
+        let networkCounts = Dictionary(grouping: active, by: \.vmID).mapValues(\.count)
+        return Dictionary(grouping: active, by: \.networkID).compactMapValues { candidates in
+            candidates.first { networkCounts[$0.vmID] == 1 } ?? candidates.first
+        }
     }
 
     static func agentSupportsNetworkProbe(_ value: JSONValue) -> Bool {
