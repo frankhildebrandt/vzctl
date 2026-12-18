@@ -30,7 +30,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('lab', type=Path)
     parser.add_argument('action', choices=['dataplane', 'empty', 'populate', 'probe', 'verify-solo'])
-    parser.add_argument('phase', nargs='?', choices=['created', 'running', 'stopped', 'deleted'])
+    parser.add_argument('phase', nargs='?', choices=['created', 'running', 'resized', 'stopped', 'deleted'])
     args = parser.parse_args()
     lab = args.lab.resolve()
     marker = lab / '.vzctl-native-app-lab'
@@ -165,7 +165,7 @@ def main():
             assert all(e['pid'] == pid and Path(e['bundle']).resolve() == state / 'vms/solo' for e in solo), solo
             states = [e['state'] for e in solo]
             assert all(s in ('starting', 'running', 'stopped') for s in states), states
-            if phase == 'running':
+            if phase in ('running', 'resized'):
                 assert 'stopped' not in states, ('premature stop', states)
                 if 'running' in states:
                     return
@@ -177,7 +177,7 @@ def main():
 
     def verify_solo(phase):
         protected = json.loads(baseline.read_text())
-        expected = 'stopped' if phase == 'created' else phase
+        expected = {'created': 'stopped', 'resized': 'running'}.get(phase, phase)
         deadline = time.monotonic() + 8
         while True:
             rows = inventory()
@@ -201,12 +201,17 @@ def main():
         terminated = lab / 'solo.sigterm'
         if phase == 'created':
             assert vm['pid'] is None and not started.exists() and not terminated.exists()
-        elif phase == 'running':
+        elif expected == 'running':
             pid = int(started.read_text())
             assert vm['pid'] == pid and not terminated.exists(), 'wrong helper or premature stop'
             os.kill(pid, 0)
         else:
             assert vm['pid'] is None and terminated.read_bytes() == started.read_bytes(), 'missing SIGTERM for solo'
+        if phase == 'resized':
+            manifest = json.loads((state / 'vms/solo/vm.json').read_text())
+            for source, resources in [('REST', vm['resources']), ('manifest', manifest['resources'])]:
+                assert resources['cpus'] == 2 and resources['memory_mib'] == 1536, (source, resources)
+                assert resources['graphics'] is False, (source, resources)
         verify_events(phase)
 
     source = lab / 'project/edge-dmz/hypernetwork.config.yaml'
@@ -286,8 +291,9 @@ def main():
         assert guarded(original, 409)['error']['code'] == 'conflict'
         verify_solo('running')
 
-        assert json.loads(rest('PATCH', 'vms/solo', {'memory': '1536'}))['restart_required']
-        assert json.loads(rest('GET', 'vms/solo'))['vm']['resources']['memory_mib'] == 1536
+        edit = {'cpus': 2, 'memory': '1536', 'graphics': False}
+        assert json.loads(rest('PATCH', 'vms/solo', edit))['restart_required']
+        verify_solo('resized')
         package = Path(__file__).resolve().parents[2] / 'apps/vzctl-macos'
         subprocess.run(['swift', 'test', '--package-path', str(package), '-Xswiftc', '-warnings-as-errors',
                         '--filter', 'replaceRunningStandaloneInLab'], check=True,

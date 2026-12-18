@@ -58,7 +58,7 @@ struct AsyncResultBoxTests {
     }
 }
 
-private func connect(_ path: String) throws -> Int32 {
+private func connect(_ path: String, timeout: TimeInterval = 5) throws -> Int32 {
     let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
     var address = try #require(SocketIO.unixAddress(path: path))
     let connected = withUnsafePointer(to: &address) {
@@ -68,7 +68,7 @@ private func connect(_ path: String) throws -> Int32 {
     }
     try #require(connected == 0)
     SocketIO.setNoSigPipe(fd)
-    SocketIO.setReceiveTimeout(fd, seconds: 5)
+    SocketIO.setReceiveTimeout(fd, seconds: timeout)
     return fd
 }
 
@@ -121,21 +121,30 @@ struct HelperControlServerTests {
         return (server, state)
     }
 
+    /// The display handler can queue behind synchronous tests on the strict
+    /// cooperative pool. Bound the wait without imposing a five-second latency test.
     @Test func displayOpensWithoutContactingTheGuest() async throws {
+        let guestCalled = Flag()
         let (server, state) = try makeServer { _, _ in
-            Issue.record("display.open must never call the guest agent")
+            guestCalled.set()
             return .null
         }
         defer { server.stop(); try? FileManager.default.removeItem(at: state) }
         let path = server.socketPath
-        try await offPool {
-            let fd = try connect(path)
+        let response = try await offPool {
+            let fd = try connect(path, timeout: 60)
             defer { Darwin.close(fd) }
             let request = JSONRPCRequest(method: "display.open", id: .number(42))
-            _ = SocketIO.writeAll(try JSONRPCFraming.encode(request), to: fd)
-            let reply = try JSONRPCFraming.decode(JSONRPCResponse.self, from: #require(readLine(fd)))
-            #expect(reply.result == .object(["opened": .bool(true)]))
+            guard SocketIO.writeAll(try JSONRPCFraming.encode(request), to: fd) else {
+                throw HelperError.system("write display.open", errno)
+            }
+            return readLine(fd)
         }
+        let line = try #require(response, "missing display.open response")
+        let reply = try JSONRPCFraming.decode(JSONRPCResponse.self, from: line)
+        #expect(reply.id == .number(42))
+        #expect(reply.result == .object(["opened": .bool(true)]))
+        #expect(!guestCalled.isSet)
     }
 
     @Test func slowAgentCallDoesNotBlockOtherRequests() async throws {
@@ -156,14 +165,12 @@ struct HelperControlServerTests {
         defer { gate.set(); server.stop(); try? FileManager.default.removeItem(at: state) }
         let path = server.socketPath
         try await offPool {
-        let slow = try connect(path)
+        let slow = try connect(path, timeout: 30)
         defer { Darwin.close(slow) }
-        SocketIO.setReceiveTimeout(slow, seconds: 30)
         _ = SocketIO.writeAll(try JSONRPCFraming.encode(JSONRPCRequest(method: "agent.exec", id: .number(1))), to: slow)
         Thread.sleep(forTimeInterval: 0.1)
-        let fast = try connect(path)
+        let fast = try connect(path, timeout: 25)
         defer { Darwin.close(fast) }
-        SocketIO.setReceiveTimeout(fast, seconds: 25)
         _ = SocketIO.writeAll(try JSONRPCFraming.encode(JSONRPCRequest(method: "mount.list", id: .number(2))), to: fast)
         let line = try #require(readLine(fast))
         #expect(!gate.isSet)

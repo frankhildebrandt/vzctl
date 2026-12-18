@@ -102,6 +102,42 @@ struct RestJobExecutionTests {
     }
 }
 
+@Test func recentJobsIncludeCompletedUpdatesWithoutPublishingOutputOrMixingStackPaths() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let database = try StateDatabase(path: root.appendingPathComponent("state.sqlite").path)
+    let runner = RestJobRunner(stateDirectory: root, vzctlPath: "/bin/sh")
+    let router = RestRouter(jobs: runner, database: database, stateDirectory: root)
+    let stack = StackRegistryRecord(id: "group/one", path: root.path, name: "one", openedAt: "")
+    try database.upsertStack(stack)
+    let scope = RestStackJobScope(projectID: stack.id, projectPath: stack.path, operation: "sources.update")
+    let update = try runner.start(kind: "stack.sources.update",
+                                  arguments: ["-c", "echo private >&2; exit 24"], stack: scope)
+    let image = try runner.start(kind: "image.pull", arguments: ["-c", "echo private"])
+    defer { runner.shutdown() }
+    #expect(try completed(runner, update).error == "private\n")
+    #expect(try completed(runner, image).status == .succeeded)
+    func rows(_ path: String) throws -> [[String: String]] {
+        let response = router.handle(.init(method: "GET", path: path, query: [:], headers: [:], body: Data()))
+        try #require(response.status == 200)
+        #expect(!String(decoding: response.body, as: UTF8.self).contains("private"))
+        let list = try JSONDecoder().decode([String: [[String: String]]].self, from: response.body)
+        return try #require(list["jobs"])
+    }
+    #expect(try rows("/v1/jobs").compactMap { $0["jobId"] } == [image, update])
+    let path = "/v1/stacks/group%2Fone/jobs"
+    let recent = try rows(path)
+    #expect(recent.count == 1)
+    let job = try #require(recent.first)
+    #expect(job["jobId"] == update && job["status"] == "failed")
+    #expect(job["projectId"] == stack.id && job["operation"] == "sources.update")
+    #expect(job["updatedAt"] != nil && job["createdAt"] != nil)
+    #expect(job["log"] == nil && job["error"] == nil && job["result"] == nil && job["projectPath"] == nil)
+    try database.upsertStack(.init(id: stack.id, path: "/another/path", name: stack.name, openedAt: ""))
+    #expect(try rows(path).isEmpty)
+}
+
 private func makeRunner(
     retainedJobs: Int = 32, activeJobs: Int = 4, syncTimeout: TimeInterval = 5
 ) -> RestJobRunner {

@@ -29,10 +29,10 @@ mcp_label=com.vzctl.mcp
 mcp_plist_path="$launch_agents_dir/$mcp_label.plist"
 domain="gui/$(id -u)"
 action=installed
-script_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd -P)
+script_dir=$(CDPATH='' cd -- "$(dirname "$0")" && pwd -P)
 stop_helpers="$script_dir/stop-vz-helpers.sh"
 
-source_root=$(CDPATH= cd -- "$script_dir/../.." && pwd -P)
+source_root=$(CDPATH='' cd -- "$script_dir/../.." && pwd -P)
 case "$source_root/" in
   */.t3/worktrees/*|*/.codex/worktrees/*|/tmp/*|/private/tmp/*|/var/tmp/*|/private/var/tmp/*|/var/folders/*/T/*|/private/var/folders/*/T/*)
     if [ "${ALLOW_EPHEMERAL:-0}" != 1 ]; then
@@ -147,6 +147,13 @@ if [ -n "$mcp_source" ]; then
   # vzctl-mcp takes `http` (no `serve`); write_agent_plist passes argv[1] only.
   write_agent_plist "$mcp_plist_tmp" "$mcp_label" "$bindir/vzctl-mcp" http mcp
   plutil -insert EnvironmentVariables.VZCTL_BIN -string "$bindir/vzctl" "$mcp_plist_tmp"
+  plutil -insert EnvironmentVariables.VZCTL_LOGS_DIR -string "$log_dir" "$mcp_plist_tmp"
+  . "$source_root/packaging/macos/installer-common.sh"
+  if [ "$activate" = 1 ]; then
+    mcp_enabled=$(prepare_mcp_agent "$domain" "$mcp_plist_path")
+  elif mcp_default_disabled "$mcp_plist_path"; then
+    plutil -insert Disabled -bool true "$mcp_plist_tmp"
+  fi
 fi
 
 state_dir=${VZCTL_STATE_DIR:-"$HOME/Library/Application Support/vzctl"}
@@ -302,7 +309,7 @@ if [ "$activate" = 1 ]; then
   launchctl bootstrap "$domain" "$supervisor_plist_path"
   launchctl kickstart -k "$domain/$supervisor_label"
   launchctl print "$domain/$supervisor_label" >/dev/null
-  if [ -n "$mcp_source" ]; then
+  if [ -n "$mcp_source" ] && [ "$mcp_enabled" = 1 ]; then
     launchctl bootstrap "$domain" "$mcp_plist_path"
     launchctl kickstart -k "$domain/$mcp_label"
     launchctl print "$domain/$mcp_label" >/dev/null
@@ -330,8 +337,10 @@ if [ "$activate" = 1 ]; then
   printf 'started: %s/%s\n' "$domain" "$net_label"
   printf 'started: %s/%s\n' "$domain" "$edge_label"
   printf 'started: %s/%s\n' "$domain" "$supervisor_label"
-  if [ -n "$mcp_source" ]; then
+  if [ -n "$mcp_source" ] && [ "$mcp_enabled" = 1 ]; then
     printf 'started: %s/%s (MCP tokens: vzctl mcp token create)\n' "$domain" "$mcp_label"
+  elif [ -n "$mcp_source" ]; then
+    printf 'MCP disabled (vzctl services start mcp)\n'
   fi
 elif [ "$stopped_services" != 1 ]; then
   printf 'activation skipped (ACTIVATE=0)\n'

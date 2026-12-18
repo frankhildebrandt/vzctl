@@ -1,16 +1,21 @@
 import Foundation
 import VzDaemonKit
 
-/// MCP server status and access tokens. The token store is owned by the CLI;
-/// every route only maps its request onto one `vzctl mcp …` invocation.
+/// The CLI owns both the MCP LaunchAgent and its access tokens.
 extension RestRouter {
     static let mcpScopes: Set<String> = ["read", "control", "admin"]
 
-    /// Routes `/v1/mcp` and `/v1/mcp/tokens[/{id}]`.
+    /// Routes MCP status, the HTTP service switch and token management.
     func routeMCP(request: RestHTTPRequest, method: String, rest: [String]) throws -> RestHTTPResponse {
         switch (rest.dropFirst().first, rest.count, method) {
         case (nil, 1, "GET"):
             return try workerJSON(["mcp", "status", "--format", "json"])
+        case ("service", 2, "PUT"):
+            guard let body = try? bodyObject(request), body.count == 1,
+                  case let .bool(enabled)? = body["enabled"] else {
+                throw RestRouteError(400, .badRequest, "expected a single boolean enabled")
+            }
+            return try workerJSON(["services", enabled ? "start" : "stop", "mcp", "--format", "json"])
         case ("tokens", 2, "GET"):
             return try workerJSON(["mcp", "token", "list", "--format", "json"])
         case ("tokens", 2, "POST"):

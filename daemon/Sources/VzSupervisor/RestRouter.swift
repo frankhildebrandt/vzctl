@@ -141,6 +141,9 @@ final class RestRouter: @unchecked Sendable {
     // MARK: - Jobs
 
     func routeJobs(method: String, rest: [String]) throws -> RestHTTPResponse {
+        if rest.count == 1, method == "GET" {
+            return try RestHTTPResponse.jsonValue(200, jobs.recentJobs())
+        }
         if rest.count == 3, rest[2] == "cancel", method == "POST" {
             guard jobs.get(rest[1]) != nil else {
                 throw RestRouteError(404, .notFound, "job not found")

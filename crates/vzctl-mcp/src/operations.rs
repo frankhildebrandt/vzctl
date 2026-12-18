@@ -364,7 +364,7 @@ fn diagnose_projection(value: &Value) -> Value {
     result
 }
 
-fn collect(cli: &VzctlCli, args: &[&str]) -> Result<Value, String> {
+pub(crate) fn collect(cli: &VzctlCli, args: &[&str]) -> Result<Value, String> {
     collect_with_timeout(cli, args, TIMEOUT)
 }
 

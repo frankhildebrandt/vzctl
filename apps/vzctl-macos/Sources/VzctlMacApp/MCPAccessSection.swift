@@ -10,12 +10,34 @@ struct MCPAccessSection: View {
     @State private var tokens: [MCPToken] = []
     @State private var issued: MCPIssuedToken?
     @State private var pendingRevoke: MCPToken?
+    @State private var confirmStop = false
     @State private var issue: DiagnosticIssue?
     @State private var busy = true
 
     var body: some View {
         Section {
-            if let status { MCPServerStatus(status: status) }
+            if let status {
+                Toggle(l("Lokaler HTTP-Server", "Local HTTP server"), isOn: Binding(
+                    get: { status.service.loaded },
+                    set: { enabled in
+                        if enabled { Task { await setEnabled(true) } }
+                        else { confirmStop = true }
+                    }
+                ))
+                .disabled(!status.service.installed)
+                .accessibilityIdentifier("mcp.enabled")
+                MCPServerStatus(status: status)
+            }
+            Toggle(l("Fehler dieser Sitzung lokal freigeben", "Share session errors locally"), isOn: Binding(
+                get: { session.sharingWithMCP },
+                set: { enabled in
+                    Task { _ = await perform { try await session.shareWithMCP(enabled) } }
+                }
+            ))
+            .accessibilityIdentifier("mcp.sessionErrors")
+            Text(l("Gilt bis zum Beenden der App. Lokale Prozesse dieses Benutzers und MCP-Clients können Zeitpunkt, Aktion, Kategorie und Fehlercodes lesen.",
+                   "Until the app quits, local processes of this user and MCP clients can read the time, operation, category and error codes."))
+                .font(.caption).foregroundStyle(.secondary)
             ForEach(tokens) { token in
                 MCPTokenRow(token: token) { pendingRevoke = token }
             }
@@ -31,11 +53,17 @@ struct MCPAccessSection: View {
         } header: {
             Text("MCP")
         } footer: {
-            Text(l("Zugangstokens für KI-Clients wie Claude Code. Jeder Client sollte ein eigenes Token erhalten.",
-                   "Access tokens for AI clients such as Claude Code. Give every client its own token."))
+            Text(l("Die Einstellung bleibt bei der Anmeldung erhalten. Für Diagnose und Logs genügt ein eigenes Lesetoken pro Client. Lokale stdio-Clients laufen unabhängig davon.",
+                   "This setting persists across logins. Use a separate read token per client for diagnostics and logs. Local stdio clients run independently."))
         }
         .disabled(busy)
         .task { await load() }
+        .sheet(isPresented: $confirmStop) {
+            ConfirmationSheet(id: "mcp.stop", title: l("MCP-Server ausschalten?", "Turn off MCP server?"),
+                              message: l("Aktive HTTP-Verbindungen werden getrennt. Tokens bleiben gültig.",
+                                         "Active HTTP connections will close. Tokens remain valid."),
+                              action: l("Ausschalten", "Turn off")) { Task { await setEnabled(false) } }
+        }
         .sheet(item: $issued) { MCPSecretSheet(issued: $0, url: status?.url ?? "") }
         .sheet(item: $pendingRevoke) { token in
             ConfirmationSheet(id: "mcp.revoke", title: l("Token „\(token.name)“ widerrufen?", "Revoke token “\(token.name)”?"),
@@ -71,6 +99,11 @@ struct MCPAccessSection: View {
         }
     }
 
+    private func setEnabled(_ enabled: Bool) async {
+        guard !busy else { return }
+        _ = await perform { status = try await client.setMCPEnabled(enabled) }
+    }
+
     private func create(_ name: String, _ scope: MCPTokenScope) async -> Bool {
         let created = await perform { issued = try await client.createMCPToken(name: name, scope: scope) }
         if created { await load() }
@@ -100,7 +133,7 @@ private struct MCPServerStatus: View {
 
     private var state: (String, String, Color) {
         if status.service.loaded { return (l("Läuft", "Running"), "checkmark.circle", palette.positive) }
-        if status.service.installed { return (l("Nicht geladen", "Not loaded"), "pause.circle", palette.warning) }
+        if status.service.installed { return (l("Aus", "Off"), "pause.circle", palette.muted) }
         return (l("Nicht installiert", "Not installed"), "xmark.circle", palette.muted)
     }
 }

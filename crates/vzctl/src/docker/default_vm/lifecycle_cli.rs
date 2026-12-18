@@ -1,6 +1,6 @@
 //! `vzctl docker default ensure|start|stop|status|maintain`.
 use super::host::{vm_id, SupervisorHost};
-use super::lifecycle::{bring_up, Host, Missing, Presence};
+use super::lifecycle::{Host, Missing, Presence};
 use super::maintain::{self, Options};
 use super::{activity, autosize, load_settings, status};
 use crate::docker::cli::{docker_failure, print_envelope_or_human, OutputFormat};
@@ -77,9 +77,7 @@ pub(super) fn command(verb: Verb, format: OutputFormat, state_dir: &Path) -> Exi
 }
 
 fn up(host: &SupervisorHost, state_dir: &Path, missing: Missing) -> Result<Value, Failure> {
-    let settings = load_settings(state_dir)?;
-    let (found, steps) = bring_up(host, &settings, missing)?;
-    super::record_use(state_dir);
+    let (found, steps) = super::bring_up(host, state_dir, missing)?;
     let steps = steps.iter().map(|step| step.as_str()).collect::<Vec<_>>();
     let message = if steps.is_empty() {
         format!("{} is running", vm_id())

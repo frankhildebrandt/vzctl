@@ -50,6 +50,31 @@ private let envelope = #""apiVersion":"vzctl.dev/v1","status":"ok","exit_code":0
     await #expect(throws: SupervisorAPIError.self) { try await api.revokeMCPToken(id: "t_missing") }
 }
 
+@Test func mcpServiceSwitchRefreshesTheActualStateAndReportsFailures() async throws {
+    let fixture = try WireFixture { req, _ in
+        switch (req.method, req.path) {
+        case ("PUT", "/v1/mcp/service") where req.body == Data(#"{"enabled":true}"#.utf8):
+            .http(200, #"{"status":"ok","exit_code":0}"#)
+        case ("PUT", "/v1/mcp/service") where req.body == Data(#"{"enabled":false}"#.utf8):
+            .http(200, #"{"status":"fail","exit_code":25}"#)
+        case ("GET", "/v1/mcp"):
+            .http(200, #"{"mcp":{"url":"http://127.0.0.1:7319/mcp","listen":"127.0.0.1:7319","protocol_version":"2026-07-28","service":{"label":"com.vzctl.mcp","installed":true,"loaded":true},"token_count":1}}"#)
+        default: .http(404, "{}")
+        }
+    }
+    defer { fixture.close() }
+    let api = SupervisorClient(endpoint: try .resolve(environment: fixture.environment))
+    let started = try await api.setMCPEnabled(true)
+    #expect(started.service.loaded)
+    do {
+        _ = try await api.setMCPEnabled(false)
+        Issue.record("The CLI failed to stop MCP")
+    } catch let error as SupervisorAPIError {
+        #expect(error.exitCode == 25)
+    }
+    #expect(fixture.requests.map(\.method) == ["PUT", "GET", "PUT"])
+}
+
 @Test func mcpClientSnippetsEmbedURLAndSecret() throws {
     let snippets = MCPClientSnippets(url: "http://127.0.0.1:7319/mcp", secret: "vzmcp_abc")
     #expect(snippets.claudeCode

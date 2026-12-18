@@ -5,7 +5,7 @@ extension MCPTokenScope {
     /// One line on what a client may do with this scope.
     func summary(_ l: NativeLanguage) -> String {
         switch self {
-        case .read: l("Nur Status und Logs lesen.", "Read status and logs only.")
+        case .read: l("Status, Logs und Debug-Daten lesen.", "Read status, logs and debug data.")
         case .control: l("Lifecycle, Apply und Exec in VMs.", "Lifecycle, apply and exec in VMs.")
         case .admin: l("Host-Dienste, Löschen/Purge und beliebige vzctl-Befehle.",
                        "Host services, delete/purge and generic vzctl commands.")

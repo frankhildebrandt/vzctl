@@ -2,6 +2,30 @@
 # Shared installer routines. Commands use PATH so isolated tests can provide fakes.
 fail() { echo "vzctl installer: $*" >&2; exit 5; }
 
+# A staged install cannot change launchd overrides. Keep the initial opt-out
+# in the plist until the first active install or an explicit user choice.
+mcp_default_disabled() {
+  [ ! -f "$1" ] || [ "$("${2:-command}" plutil -extract Disabled raw -o - "$1" 2>/dev/null)" = true ]
+}
+
+# Read the preference before replacing the old plist. An explicit launchd
+# override wins over the staged default. Print 1 for enabled or 0 for disabled.
+prepare_mcp_agent() {
+  if [ -f "$2" ]; then
+    overrides=$(launchctl print-disabled "$1") || fail "cannot read MCP login preference"
+    case "$(printf '%s\n' "$overrides" | awk '$1 == "\"com.vzctl.mcp\"" && $2 == "=>" {print $3}')" in
+      disabled) echo 0; return ;;
+      enabled) echo 1; return ;;
+    esac
+    if ! mcp_default_disabled "$2" "${3:-command}"; then
+      echo 1
+      return
+    fi
+  fi
+  launchctl disable "$1/com.vzctl.mcp" >&2 || fail "cannot disable the new MCP agent"
+  echo 0
+}
+
 replace_app_bundle() (
   set -eu
   source_app=$1

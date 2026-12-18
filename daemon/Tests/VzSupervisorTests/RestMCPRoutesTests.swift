@@ -27,6 +27,16 @@ import Testing
 
     #expect(run("GET", "/v1/mcp") == 200)
     #expect(try captured() == ["mcp", "status", "--format", "json"])
+    #expect(run("PUT", "/v1/mcp/service", #"{"enabled":true}"#) == 200)
+    #expect(try captured() == ["services", "start", "mcp", "--format", "json"])
+    #expect(run("PUT", "/v1/mcp/service", #"{"enabled":false}"#) == 200)
+    #expect(try captured() == ["services", "stop", "mcp", "--format", "json"])
+    for body in ["", "invalid", "{}", #"{"enabled":0}"#, #"{"enabled":"false"}"#,
+                 #"{"enabled":true,"target":"all"}"#] {
+        #expect(run("PUT", "/v1/mcp/service", body) == 400, "\(body)")
+    }
+    #expect(run("PUT", "/v1/mcp/service/net", #"{"enabled":false}"#) == 404)
+    #expect(try captured() == ["services", "stop", "mcp", "--format", "json"])
     #expect(run("GET", "/v1/mcp/tokens") == 200)
     #expect(try captured() == ["mcp", "token", "list", "--format", "json"])
     #expect(run("POST", "/v1/mcp/tokens", #"{"name":" claude code ","scope":"control"}"#) == 200)

@@ -559,13 +559,7 @@ private func changeSoloMemory(_ ui: UI, _ lab: Lab) throws {
         _ = try ui.activeControl("vm.resources", in: management)
         _ = try named(management, "Ressourcen gespeichert. Die Änderung wird beim nächsten VM-Start wirksam.")
     }
-    let vm = try lab.get("vms/solo")["vm"] as? JSON
-    let manifest = try JSONSerialization.jsonObject(with: Data(contentsOf: lab.manifest)) as? JSON
-    let expected = ["cpus": 2, "memory_mib": 1536]
-    guard vm?["id"] as? String == "solo", vm?["resources"] as? [String: Int] == expected,
-          manifest?["resources"] as? [String: Int] == expected else {
-        throw Failure("Expected 2 vCPU and 1536 MiB in both REST and the manifest for solo")
-    }
+    try lab.verifySolo("resized")
     _ = try named(management, "2 vCPU · 1.536 MiB")
 }
 

@@ -58,8 +58,19 @@ elif tool == "launchctl":
     label = args[-1].split("/")[-1].removesuffix(".plist")
     if args[0] == "print":
         sys.exit(0 if label in loaded else 1)
+    if args[0] == "print-disabled":
+        print('disabled services = {')
+        if (root / "mcp-disabled").exists():
+            print('  "com.vzctl.mcp" => disabled')
+        elif (root / "mcp-enabled").exists():
+            print('  "com.vzctl.mcp" => enabled')
+        print('}')
+        sys.exit(0)
     record()
-    if args[0] == "bootout":
+    if args[0] == "disable":
+        assert label == "com.vzctl.mcp"
+        (root / "mcp-disabled").touch()
+    elif args[0] == "bootout":
         if os.environ.get("STOP_FAILURE") != label:
             loaded = [item for item in loaded if item != label]
     elif args[0] == "bootstrap":
@@ -870,6 +881,9 @@ exec /bin/mv "$@"
 
     def test_install_order_is_stop_then_replace_then_start(self):
         hooks = self.install_hooks()
+        previous = self.root / "home with spaces/Library/LaunchAgents/com.vzctl.mcp.plist"
+        previous.parent.mkdir(parents=True)
+        previous.write_bytes(plistlib.dumps({"Label": "com.vzctl.mcp"}))
         before = self.run_hook(hooks, "preinstall")
         self.assertEqual(before.returncode, 0, before.stderr)
         with (self.root / "calls").open("a") as stream:
@@ -896,6 +910,49 @@ exec /bin/mv "$@"
         self.assertIn("/opt/homebrew/bin", plistlib.loads(plist.read_bytes())["EnvironmentVariables"]["PATH"])
         self.assertTrue((self.root / "home with spaces/Library/Application Support/vzctl/bin/caddy").is_file())
         self.assertFalse((self.root / "home with spaces/Applications/vzctl.app/Contents/MacOS/previous-client").exists())
+
+    def test_new_and_disabled_installations_leave_mcp_off(self):
+        hooks = self.install_hooks()
+        (self.root / "loaded.json").write_text("[]")
+        for install in ["new", "update"]:
+            self.assertEqual(self.run_hook(hooks, "preinstall").returncode, 0)
+            after = self.run_hook(hooks, "postinstall")
+            self.assertEqual(after.returncode, 0, after.stderr)
+            loaded = json.loads((self.root / "loaded.json").read_text())
+            self.assertEqual(loaded, ["com.vzctl.net", "com.vzctl.edge", "com.vzctl.supervisor"], install)
+            self.assertTrue((self.root / "mcp-disabled").exists())
+            self.assertTrue((self.root / "home with spaces/Library/LaunchAgents/com.vzctl.mcp.plist").is_file())
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires plutil and launchd fixtures")
+    def test_source_install_preserves_mcp_opt_in_after_staging(self):
+        installer = self.project / "daemon/scripts/install.sh"
+        shutil.copy2(ROOT / "daemon/scripts/install.sh", installer)
+        shutil.copy2(self.tools / "helper-stop", installer.with_name("stop-vz-helpers.sh"))
+        home = self.root / "home with spaces"
+        plist = home / "Library/LaunchAgents/com.vzctl.mcp.plist"
+        binaries = self.project / "target/release"
+        swift = self.project / "daemon/.build/release"
+        args = [installer, binaries / "vzctl", *(swift / service for service in SWIFT_BINARIES)]
+        env = dict(self.env, HOME=str(home), ALLOW_EPHEMERAL="1", MCP_SOURCE=str(binaries / "vzctl-mcp"),
+                   VZCTL_STATE_DIR=str(home / "Library/Application Support/vzctl"))
+        for _ in range(2):
+            subprocess.run(args, env=dict(env, ACTIVATE="0"), check=True, capture_output=True, timeout=30)
+            self.assertTrue(plistlib.loads(plist.read_bytes()).get("Disabled"))
+        self.assertFalse(any(call[0] == "launchctl" for call in self.calls()))
+        subprocess.run(args, env=dict(env, ACTIVATE="1"), check=True, capture_output=True, timeout=30)
+        self.assertNotIn("com.vzctl.mcp", json.loads((self.root / "loaded.json").read_text()))
+        self.assertTrue((self.root / "mcp-disabled").exists())
+
+    def test_package_upgrade_honors_explicit_enable_after_staging(self):
+        hooks = self.install_hooks()
+        previous = self.root / "home with spaces/Library/LaunchAgents/com.vzctl.mcp.plist"
+        previous.parent.mkdir(parents=True)
+        previous.write_bytes(plistlib.dumps({"Label": "com.vzctl.mcp", "Disabled": True}))
+        (self.root / "mcp-enabled").touch()
+        self.assertEqual(self.run_hook(hooks, "preinstall").returncode, 0)
+        after = self.run_hook(hooks, "postinstall")
+        self.assertEqual(after.returncode, 0, after.stderr)
+        self.assertIn("com.vzctl.mcp", json.loads((self.root / "loaded.json").read_text()))
 
     def test_stop_and_start_failures_are_not_reported_as_success(self):
         hooks = self.install_hooks()

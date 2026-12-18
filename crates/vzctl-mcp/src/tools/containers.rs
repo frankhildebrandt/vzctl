@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use super::params::ProjectParams;
 use crate::api::encode_id;
-use crate::util::{api_json, api_post_json};
+use crate::util::{api_json, api_post_json, json_pretty};
 use crate::VzctlMcp;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -36,6 +36,16 @@ impl VzctlMcp {
 
 #[tool_router(router = containers_router, vis = "pub(crate)")]
 impl VzctlMcp {
+    #[tool(
+        description = "Read the default Docker VM state, resources, activity and last maintenance outcome. Does not start default/docker or change its idle timer.",
+        annotations(read_only_hint = true)
+    )]
+    fn docker_default_status(&self) -> Result<String, String> {
+        Ok(json_pretty(
+            &self.api.diagnostic_json("/v1/docker/default")?,
+        ))
+    }
+
     #[tool(
         description = "List project containers with their source (stack, compose or manual). Compose rows include composeProject and service; Dockerfile builds include builtFrom.",
         annotations(read_only_hint = true)

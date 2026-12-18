@@ -60,21 +60,26 @@ pub(super) fn run(
         "actions": [], "keptBecause": null,
         "reclaimed": { "dockerBytes": 0, "hostBytes": 0 },
     });
-    if skipped.is_none() {
+    if skipped.is_none() && activity::busy(state_dir)? {
+        report["keptBecause"] = json!("Docker in use");
+    } else if skipped.is_none() {
         let stats = guest::stats(state_dir);
         if !options.dry_run {
             learn(&host, state_dir, &stats, now);
         }
-        let plan = maintenance::plan(
-            settings,
-            &facts(state_dir, now, &stats)?,
-            options.force_prune,
-        );
+        let facts = facts(state_dir, now, &stats)?;
+        let mut plan = maintenance::plan(settings, &facts, options.force_prune);
+        if !options.dry_run {
+            report["reclaimed"] = reclaim(state_dir, settings, &plan.actions)?;
+            if plan.actions.contains(&Action::Stop) {
+                plan.kept_because = stop_if_idle(&host, state_dir, facts.last_used)?;
+                if plan.kept_because.is_some() {
+                    plan.actions.retain(|action| *action != Action::Stop);
+                }
+            }
+        }
         report["actions"] = json!(plan.actions.iter().map(|a| a.as_str()).collect::<Vec<_>>());
         report["keptBecause"] = json!(plan.kept_because);
-        if !options.dry_run {
-            report["reclaimed"] = perform(&host, state_dir, settings, &plan.actions)?;
-        }
     }
     if !options.dry_run {
         save(state_dir, &report).map_err(operation)?;
@@ -96,25 +101,36 @@ fn learn(host: &SupervisorHost, state_dir: &Path, stats: &Value, now: OffsetDate
 
 fn facts(state_dir: &Path, now: OffsetDateTime, stats: &Value) -> Result<Facts, Failure> {
     let record = load(state_dir);
-    let activity = activity::load(state_dir);
     Ok(Facts {
         now,
         last_prune: state_file::parse_timestamp(record.last_prune.as_deref()),
-        last_used: state_file::parse_timestamp(activity.last_used.as_deref()),
+        last_used: activity::last_used(state_dir),
         running_containers: guest::running_containers(state_dir)?,
         load: Load::from_stats(stats),
     })
 }
 
-/// Runs `actions` in order; returns the bytes Docker and the host got back.
-/// Host bytes span prune and trim, since online discard frees space during
-/// the prune already.
-fn perform(
+/// A use can start or finish while pruning. Hold the exclusive lock only
+/// for the final activity check and the graceful stop.
+fn stop_if_idle(
     host: &SupervisorHost,
     state_dir: &Path,
-    settings: &Settings,
-    actions: &[Action],
-) -> Result<Value, Failure> {
+    last_used: Option<OffsetDateTime>,
+) -> Result<Option<&'static str>, Failure> {
+    let Some(_idle) = activity::try_idle(state_dir)? else {
+        return Ok(Some("Docker in use"));
+    };
+    if activity::last_used(state_dir) != last_used {
+        return Ok(Some("used recently"));
+    }
+    host.stop()?;
+    Ok(None)
+}
+
+/// Runs prune and trim in order; returns the bytes Docker and the host got back.
+/// Host bytes span prune and trim, since online discard frees space during
+/// the prune already.
+fn reclaim(state_dir: &Path, settings: &Settings, actions: &[Action]) -> Result<Value, Failure> {
     let before = guest::allocated_bytes(state_dir);
     let mut docker_bytes = 0;
     for action in actions {
@@ -134,9 +150,6 @@ fn perform(
         }
     }
     let host_bytes = before.saturating_sub(guest::allocated_bytes(state_dir));
-    if actions.contains(&Action::Stop) {
-        host.stop()?;
-    }
     Ok(json!({ "dockerBytes": docker_bytes, "hostBytes": host_bytes }))
 }
 

@@ -831,9 +831,17 @@ vzctl services restart [all|core|net|edge|supervisor|mcp] [--format human|json]
 
 Steuert die User-LaunchAgents `com.vzctl.net`, `com.vzctl.edge`,
 `com.vzctl.supervisor` und `com.vzctl.mcp` (Plists unter
-`~/Library/LaunchAgents/`). Default-Ziel ist `all` = `core` plus `mcp`, sofern
-dessen Plist installiert ist; `core` = net, edge, supervisor. Der MCP-Server
-nutzt intern immer `core`, damit er sich nie selbst beendet. `dns-bind`
+`~/Library/LaunchAgents/`). Default-Ziel ist `all`. `core` enthält net, edge und
+supervisor. Die MCP-Tools für die Dienststeuerung verwenden `core` für `all`.
+Die CLI berücksichtigt bei `all` auch den installierten HTTP-Dienst.
+`services start all` und `restart all` überspringen ihn, wenn er deaktiviert ist.
+`services stop all` lässt seine Anmeldeeinstellung unverändert.
+
+Nur ein ausdrückliches `services start mcp` oder `restart mcp` aktiviert den
+LaunchAgent dauerhaft, `services stop mcp` deaktiviert ihn. Eine erneute
+Startanforderung lässt laufende Sitzungen bestehen. Die Wahl bleibt bei Updates
+und nach der Anmeldung erhalten. Neue Installationen starten ohne HTTP-Dienst.
+Die Steuerung verändert weder Zugriffstoken noch stdio-Prozesse. `dns-bind`
 (Root-LaunchDaemon) bleibt unter `vzctl dns install-bind-helper`.
 
 Start-Reihenfolge: `vz-net` → `vz-edge` → `vz-supervisor` → `vzctl-mcp`. Stop bei
@@ -994,6 +1002,10 @@ stoppt eine idle VM. Payload `{message, vmId, at, dryRun, skipped, actions,
 keptBecause, reclaimed: {dockerBytes, hostBytes}}`; `skipped` ist
 `stopped|missing|starting|stopping|disabled` oder `null`, `actions` aus
 `prune|trim|stop`. Übersprungen ist Erfolg. `--dry-run` schreibt nichts.
+Während `ensure`, `start` oder ein automatischer Start auf Docker wartet, meldet
+die Wartung `keptBecause: "Docker in use"` und führt keine Aktionen aus. Vor
+einem Idle-Stop prüft sie erneut, ob inzwischen eine Nutzung begonnen oder
+`lastUsed` sich geändert hat. Ein verworfener Stopp fehlt in `actions`.
 Exitcodes: `0`, `2` (Usage), `3` (ungültige Einstellungen), `10` (Supervisor),
 `18` (Gast-Befehl gescheitert), `24` (Lifecycle/IO).
 

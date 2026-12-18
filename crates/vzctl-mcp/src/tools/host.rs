@@ -25,6 +25,16 @@ struct DiagnoseParams {
 #[tool_router(router = host_router, vis = "pub(crate)")]
 impl VzctlMcp {
     #[tool(
+        description = "Read the native macOS app's current session errors, newest first. Requires local session sharing in Settings > MCP. Up to 100 sanitized reports, no raw requests or responses.",
+        annotations(read_only_hint = true)
+    )]
+    fn app_session_errors(&self) -> Result<String, String> {
+        let entries = crate::logs::session_reports()
+            .map_err(|_| "Session errors unavailable. Open the macOS app and enable session sharing under Settings > MCP.")?;
+        Ok(json_pretty(&serde_json::json!({ "entries": entries })))
+    }
+
+    #[tool(
         description = "Run vzctl doctor health report (host + stack checks).",
         annotations(read_only_hint = true)
     )]

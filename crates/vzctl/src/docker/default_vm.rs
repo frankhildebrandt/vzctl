@@ -70,11 +70,24 @@ pub(crate) fn foreign_vms(inventory: &Value) -> Vec<String> {
 /// Brings the default Docker VM up before `vzctl docker` uses it (created,
 /// started and ready) and records the use for idle-stop.
 pub(crate) fn ensure_for_use(state_dir: &Path) -> Result<(), Failure> {
-    let settings = load_settings(state_dir)?;
     let host = host::SupervisorHost::new(state_dir);
-    lifecycle::bring_up(&host, &settings, lifecycle::Missing::Create)?;
+    bring_up(&host, state_dir, lifecycle::Missing::Create).map(drop)
+}
+
+/// Both explicit and on-demand starts reserve the VM before inspecting it.
+fn bring_up(
+    host: &host::SupervisorHost,
+    state_dir: &Path,
+    missing: lifecycle::Missing,
+) -> Result<(lifecycle::Presence, Vec<lifecycle::Step>), Failure> {
+    let settings = load_settings(state_dir)?;
+    let _usage = settings
+        .enabled
+        .then(|| activity::begin_use(state_dir))
+        .transpose()?;
+    let result = lifecycle::bring_up(host, &settings, missing)?;
     record_use(state_dir);
-    Ok(())
+    Ok(result)
 }
 
 fn load_settings(state_dir: &Path) -> Result<Settings, Failure> {
