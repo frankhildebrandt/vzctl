@@ -89,7 +89,9 @@ Danach gibt `fstrim` den freien Platz an macOS zurück.
 
 **Idle-Stop:** Laufen keine Container, ist der Gast ruhig und die letzte Nutzung
 länger als `idleStop` (30m) her, stoppt die VM graceful. Gestoppt ist normal;
-der nächste `vzctl docker`-Aufruf startet sie wieder.
+der nächste `vzctl docker`-Aufruf startet sie wieder. Während der Start auf
+Docker wartet, bleibt die VM an. Beginnt eine neue Nutzung beim Aufräumen,
+verwirft der Supervisor den geplanten Idle-Stop.
 
 **Autosizing:** Größen auf `auto` lernt die VM aus ihren Tagesspitzen der
 letzten 7 Tage (p95 × 1,25, innerhalb von `autosize`); ein OOM-Kill hebt den

@@ -12,6 +12,11 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 - Neu angelegte Router-VMs starten wieder: Die Bootstrap-Regel für `nft` hatte
   einen Syntaxfehler, dadurch blieb der Guest-Agent dauerhaft aus.
 
+### Default-Docker
+
+- Die automatische Wartung stoppt `default/docker` nicht mehr, während der
+  Start auf Docker wartet oder wenn die VM beim Aufräumen erneut genutzt wurde.
+
 ### MCP
 
 - Über MCP lässt sich jetzt alles steuern: neue Tools für Systemdienste

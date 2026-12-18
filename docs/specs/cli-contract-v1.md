@@ -994,6 +994,10 @@ stoppt eine idle VM. Payload `{message, vmId, at, dryRun, skipped, actions,
 keptBecause, reclaimed: {dockerBytes, hostBytes}}`; `skipped` ist
 `stopped|missing|starting|stopping|disabled` oder `null`, `actions` aus
 `prune|trim|stop`. Übersprungen ist Erfolg. `--dry-run` schreibt nichts.
+Während `ensure`, `start` oder ein automatischer Start auf Docker wartet, meldet
+die Wartung `keptBecause: "Docker in use"` und führt keine Aktionen aus. Vor
+einem Idle-Stop prüft sie erneut, ob inzwischen eine Nutzung begonnen oder
+`lastUsed` sich geändert hat. Ein verworfener Stopp fehlt in `actions`.
 Exitcodes: `0`, `2` (Usage), `3` (ungültige Einstellungen), `10` (Supervisor),
 `18` (Gast-Befehl gescheitert), `24` (Lifecycle/IO).
 
