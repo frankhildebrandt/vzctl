@@ -12,10 +12,13 @@ mod host;
 mod images;
 mod jobs;
 mod params;
+mod service_logs;
 mod services;
+mod stack_debug;
 mod stack_workloads;
 mod stacks;
 mod systemd;
+mod vm_diagnostics;
 mod vms;
 
 use crate::VzctlMcp;
@@ -27,10 +30,13 @@ use rmcp::handler::server::router::tool::ToolRouter;
 pub(crate) fn all() -> ToolRouter<VzctlMcp> {
     VzctlMcp::host_router()
         + VzctlMcp::services_router()
+        + VzctlMcp::service_logs_router()
         + VzctlMcp::vms_router()
+        + VzctlMcp::vm_diagnostics_router()
         + VzctlMcp::guest_router()
         + VzctlMcp::systemd_router()
         + VzctlMcp::stacks_router()
+        + VzctlMcp::stack_debug_router()
         + VzctlMcp::stack_workloads_router()
         + VzctlMcp::jobs_router()
         + VzctlMcp::images_router()

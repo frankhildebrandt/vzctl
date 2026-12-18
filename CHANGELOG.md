@@ -31,8 +31,13 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 - Fünf Agent-Skills (`vzctl`, `vzctl-services`, `vzctl-stacks`,
   `vzctl-vm-debug`, `vzctl-images`), ausgeliefert über die MCP-Skills-Extension
   und `vzctl skill --install-*`.
-- `vzctl services` kennt die Ziele `mcp` und `core`; `all` schließt den
-  MCP-Dienst ein, wenn er installiert ist.
+- Der Schalter unter **Einstellungen → MCP** und `vzctl services start|stop mcp`
+  speichern die Wahl über Anmeldungen und Updates hinweg. Bei Neuinstallationen
+  bleibt der HTTP-Dienst aus. `start all` und `restart all` respektieren die Wahl.
+- Ein Lesetoken reicht für `stack_debug`, `job_list`, `job_logs`, `service_logs`,
+  `docker_default_status`, `vm_disk_usage`, `vm_log_sources` und `vm_logs` mit
+  iwatch oder journald. Die App kann ihre bereinigten Sitzungsfehler für
+  `app_session_errors` bis zum Beenden freigeben.
 
 ### Native macOS-App
 

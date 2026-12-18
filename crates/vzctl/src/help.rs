@@ -447,7 +447,8 @@ vzctl services — host LaunchAgents (vz-net, vz-edge, vz-supervisor, vzctl-mcp)
   status [--format human|json]
   start|stop|restart [all|core|net|edge|supervisor|mcp] [--format human|json]
 
-Default target is all (core + mcp when installed); core = net, edge, supervisor.
+Default target is all. Core includes net, edge and supervisor.
+Direct start/stop of mcp persists across logins. Start/restart all skips disabled MCP.
 Start order: net → edge → supervisor → mcp.
 Stop all/core/net: helpers graceful, then mcp → supervisor → edge → net (no SIGKILL on vz-net).
 dns-bind (root) is `vzctl dns install-bind-helper`, not this command."
@@ -467,8 +468,10 @@ vzctl mcp — MCP server (vzctl-mcp) endpoint and access tokens
 Scopes: read = status/logs, control = lifecycle/apply/exec,
 admin = host services, delete/purge, generic vzctl. Default scope: read.
 The secret is printed once; only its SHA-256 is stored (0600).
-HTTP agent: com.vzctl.mcp on 127.0.0.1:7319 (vzctl services start mcp).
-stdio clients run `vzctl-mcp` directly and need no token."
+HTTP agent com.vzctl.mcp listens on 127.0.0.1:7319. New installs default to off.
+Use `vzctl services start mcp` or `vzctl services stop mcp` to change it persistently.
+Use a read token for stack_debug, job_logs, service_logs and VM diagnostics.
+Local stdio clients run `vzctl-mcp` independently with full access and no token."
     );
 }
 

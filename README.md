@@ -45,6 +45,12 @@ sie zusätzlich nach `~/Library/Application Support/vzctl/bin/` für Ingress/OID
 `~/Library/Application Support/vzctl/libexec/qemu-img/` — Image-Pull braucht
 kein Homebrew-QEMU.
 
+Der lokale MCP-HTTP-Dienst ist bei Neuinstallationen aus. Schalte ihn in
+**Einstellungen → MCP** oder mit `vzctl services start mcp` ein.
+Für die [App-Diagnose und Logs](apps/docs/src/content/docs/docs/guides/mcp.md)
+genügt ein Lesetoken (`vzctl mcp token create --name app-debug --scope read`).
+`vzctl services stop mcp` schaltet den Dienst wieder aus.
+
 Die Quellinstallation aus `.t3/worktrees`, `.codex/worktrees` und temporären
 macOS-Verzeichnissen erfordert `make install ALLOW_EPHEMERAL=1`. `vzctl --version` zeigt den gebauten
 Git-Commit und den Quellpfad. `vzctl doctor` prüft den Checkout für lokale

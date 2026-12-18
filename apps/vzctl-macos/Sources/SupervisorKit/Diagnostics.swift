@@ -89,6 +89,7 @@ public struct DiagnosticEntry: Identifiable, Sendable {
 
 @Observable @MainActor public final class SessionDiagnostics {
     public private(set) var entries: [DiagnosticEntry] = []
+    private var publisher: SessionErrorPublisher?
     public init() {}
 
     public func record(_ operation: DiagnosticOperation, _ issue: DiagnosticIssue) {
@@ -97,6 +98,18 @@ public struct DiagnosticEntry: Identifiable, Sendable {
     }
 
     public func clear() { entries.removeAll() }
+
+    public var sharingWithMCP: Bool { publisher != nil }
+
+    /// Share the same sanitized reports as “Copy diagnostics” for this app session only.
+    public func shareWithMCP(_ enabled: Bool, state: URL? = nil) async throws {
+        guard enabled else { publisher = nil; return }
+        guard publisher == nil else { return }
+        let root = state ?? URL(fileURLWithPath: SupervisorEndpoint.stateDirectory(ProcessInfo.processInfo.environment))
+        let next = try SessionErrorPublisher(state: root)
+        try await next.start { [weak self] in self?.entries.map(\.report) ?? [] }
+        publisher = next
+    }
 }
 
 public struct DoctorReport: Decodable, Sendable {

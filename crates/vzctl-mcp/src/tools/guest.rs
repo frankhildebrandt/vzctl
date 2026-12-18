@@ -1,4 +1,4 @@
-//! Guest access: one-shot exec, serial logs and agent-published HTTP services.
+//! Guest access: one-shot exec and agent-published HTTP services.
 
 use rmcp::{handler::server::wrapper::Parameters, schemars, tool, tool_router};
 use serde::Deserialize;
@@ -24,17 +24,6 @@ struct VmExecParams {
 
 fn default_exec_timeout() -> u64 {
     30_000
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-struct VmLogsParams {
-    vm_id: String,
-    #[serde(default = "default_log_tail")]
-    tail: u32,
-}
-
-fn default_log_tail() -> u32 {
-    200
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -86,17 +75,6 @@ impl VzctlMcp {
             .cli
             .vm_exec(&vm_id, &command, timeout_ms, cwd.as_deref(), &env_pairs)?;
         Ok(json_pretty(&result))
-    }
-
-    #[tool(
-        description = "Tail VM serial console log.",
-        annotations(read_only_hint = true)
-    )]
-    fn vm_logs(
-        &self,
-        Parameters(VmLogsParams { vm_id, tail }): Parameters<VmLogsParams>,
-    ) -> Result<String, String> {
-        Ok(json_pretty(&self.cli.vm_logs(&vm_id, Some(tail))?))
     }
 
     #[tool(

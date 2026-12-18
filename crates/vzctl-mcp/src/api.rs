@@ -87,6 +87,16 @@ impl ApiClient {
         parse_json_response(&response)
     }
 
+    /// Error bodies can include raw worker output. Keep them out of read-only diagnostics.
+    pub(crate) fn diagnostic_json(&self, path: &str) -> Result<Value, String> {
+        let response = self.get(path)?;
+        if response.status != 200 {
+            return Err(format!("diagnostic unavailable (HTTP {})", response.status));
+        }
+        serde_json::from_str(&response.body)
+            .map_err(|_| "invalid supervisor diagnostic JSON".into())
+    }
+
     pub fn post_json(&self, path: &str, body: Option<&Value>) -> Result<Value, String> {
         let response = self.post(path, body)?;
         parse_json_response(&response)
@@ -127,17 +137,33 @@ impl ApiClient {
         }
         let _ = stream.flush();
 
+        // A retained job may include both its CLI result and up to 500 log lines.
+        const MAX_RESPONSE: u64 = 16 * 1024 * 1024;
         let mut raw = Vec::new();
         stream
+            .take(MAX_RESPONSE + 1)
             .read_to_end(&mut raw)
             .map_err(|error| format!("api read: {error}"))?;
+        if raw.len() as u64 > MAX_RESPONSE {
+            return Err("supervisor response exceeds 16 MiB".into());
+        }
         parse_http_response(&raw)
     }
 }
 
-/// URL-encode a vzctl resource id (`project/vm` → `project%2Fvm`).
+/// Encode a raw identifier as one URI component, including any query or
+/// fragment delimiters. The supervisor decodes it after splitting the path.
 pub fn encode_id(id: &str) -> String {
-    id.replace('/', "%2F")
+    use std::fmt::Write;
+    let mut encoded = String::with_capacity(id.len());
+    for byte in id.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else {
+            write!(encoded, "%{byte:02X}").unwrap();
+        }
+    }
+    encoded
 }
 
 pub fn vzctl_state_dir() -> PathBuf {
@@ -262,9 +288,10 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn encode_id_percent_encodes_slashes() {
+    fn encode_id_keeps_reserved_characters_in_one_segment() {
         assert_eq!(encode_id("edge-dmz/web"), "edge-dmz%2Fweb");
         assert_eq!(encode_id("web"), "web");
+        assert_eq!(encode_id("Ä?# %2F\n"), "%C3%84%3F%23%20%252F%0A");
     }
 
     #[test]

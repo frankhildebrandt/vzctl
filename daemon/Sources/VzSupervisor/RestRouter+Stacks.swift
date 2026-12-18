@@ -70,6 +70,8 @@ extension RestRouter {
 
         if rest.count == 3 {
             switch (rest[2], method) {
+            case ("jobs", "GET"):
+                return try RestHTTPResponse.jsonValue(200, jobs.recentJobs(stack: stack))
             case ("vm-config", "GET"):
                 return try workerJSON(["stack", "vm", "config", "-C", stack.path, "--format", "json"])
             case ("validate", "POST"):

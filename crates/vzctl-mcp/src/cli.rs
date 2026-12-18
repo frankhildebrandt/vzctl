@@ -85,6 +85,9 @@ impl VzctlCli {
     /// Tail serial console log via `vzctl vm logs --format json`.
     pub fn vm_logs(&self, vm_id: &str, tail: Option<u32>) -> Result<Value, String> {
         let tail = tail.unwrap_or(200).to_string();
-        self.run_json(&["vm", "logs", vm_id, "--format", "json", "--tail", &tail])
+        crate::operations::collect(
+            self,
+            &["vm", "logs", vm_id, "--format", "json", "--tail", &tail],
+        )
     }
 }

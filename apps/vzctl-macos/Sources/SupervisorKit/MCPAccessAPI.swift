@@ -54,6 +54,13 @@ extension SupervisorClient {
         return try await get("/v1/mcp", as: Envelope.self).mcp
     }
 
+    /// Switches only the HTTP LaunchAgent and reads back the observed state.
+    public func setMCPEnabled(_ enabled: Bool) async throws -> MCPStatus {
+        let body = try JSONEncoder().encode(["enabled": enabled])
+        _ = try await request(.put, path: "/v1/mcp/service", body: body)
+        return try await mcpStatus()
+    }
+
     /// All stored MCP tokens, without secrets.
     public func mcpTokens() async throws -> [MCPToken] {
         struct Envelope: Decodable { let tokens: [MCPToken] }

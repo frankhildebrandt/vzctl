@@ -126,7 +126,7 @@ const SERVICE_MCP: ServiceSpec = ServiceSpec {
     label: "com.vzctl.mcp",
     plist_name: "com.vzctl.mcp.plist",
     socket_name: None,
-    kickstart_kill: true,
+    kickstart_kill: false,
     stop_wait_tenths: AGENT_GONE_TIMEOUT_TENTHS,
 };
 
@@ -391,6 +391,53 @@ fn stop_order(target: ServiceId) -> Vec<ServiceSpec> {
 
 fn start_order(target: ServiceId) -> Vec<ServiceSpec> {
     specs_for_target(target)
+}
+
+/// A direct MCP action also changes the per-user login preference. Group
+/// actions keep that preference, including across a restart of all services.
+fn set_mcp_enabled(enabled: bool) -> Result<(), Failure> {
+    let action = if enabled { "enable" } else { "disable" };
+    let status = Command::new("launchctl")
+        .args([action, &launchd_target(SERVICE_MCP.label)])
+        .status()
+        .map_err(|error| Failure::new(EXIT_SERVICES, format!("launchctl {action}: {error}")))?;
+    if !status.success() {
+        return Err(Failure::new(
+            EXIT_SERVICES,
+            format!("launchctl {action} failed for {}", SERVICE_MCP.label),
+        ));
+    }
+    Ok(())
+}
+
+/// An explicit launchd override takes precedence over a staged plist's default.
+/// Legacy installations have neither and start with the core agents.
+fn mcp_disabled() -> Result<bool, Failure> {
+    let result = Command::new("launchctl")
+        .args(["print-disabled", &launchd_domain()])
+        .output()
+        .map_err(|error| {
+            Failure::new(EXIT_SERVICES, format!("launchctl print-disabled: {error}"))
+        })?;
+    if !result.status.success() {
+        return Err(Failure::new(
+            EXIT_SERVICES,
+            "cannot read MCP login preference",
+        ));
+    }
+    for line in String::from_utf8_lossy(&result.stdout).lines() {
+        if let Some((key, value)) = line.split_once("=>") {
+            if key.trim().trim_matches('"') == SERVICE_MCP.label {
+                return Ok(value.trim() == "disabled");
+            }
+        }
+    }
+    let default = Command::new("plutil")
+        .args(["-extract", "Disabled", "raw", "-o", "-"])
+        .arg(plist_path(SERVICE_MCP))
+        .output()
+        .map_err(|error| Failure::new(EXIT_SERVICES, format!("plutil: {error}")))?;
+    Ok(default.status.success() && String::from_utf8_lossy(&default.stdout).trim() == "true")
 }
 
 /// Installed/loaded state of the MCP agent for `vzctl mcp status`.
@@ -685,6 +732,9 @@ fn stop_one(spec: ServiceSpec) -> Result<ServiceChange, Failure> {
 
 fn stop_target(target: ServiceId) -> Result<Vec<ServiceChange>, Failure> {
     ensure_plists_for(target)?;
+    if target == ServiceId::Mcp {
+        set_mcp_enabled(false)?;
+    }
     if matches!(target, ServiceId::All | ServiceId::Core | ServiceId::Net) {
         stop_vm_helpers()?;
     }
@@ -724,6 +774,14 @@ fn start_one(spec: ServiceSpec) -> Result<ServiceChange, Failure> {
         require_socket_ready(SERVICE_EDGE, "vz-supervisor")?;
     }
     let was_loaded = agent_loaded(spec.label);
+    if spec.id == ServiceId::Mcp && was_loaded {
+        return Ok(ServiceChange {
+            spec,
+            action: Action::Start,
+            changed: false,
+            message: format!("{} already loaded", spec.label),
+        });
+    }
     if !was_loaded {
         bootstrap(&plist)?;
     }
@@ -765,8 +823,14 @@ fn start_one(spec: ServiceSpec) -> Result<ServiceChange, Failure> {
 
 fn start_target(target: ServiceId) -> Result<Vec<ServiceChange>, Failure> {
     ensure_plists_for(target)?;
+    if target == ServiceId::Mcp {
+        set_mcp_enabled(true)?;
+    }
     let mut changes = Vec::new();
     for spec in start_order(target) {
+        if target == ServiceId::All && spec.id == ServiceId::Mcp && mcp_disabled()? {
+            continue;
+        }
         changes.push(start_one(spec)?);
     }
     Ok(changes)
@@ -802,6 +866,9 @@ fn restart_one(spec: ServiceSpec) -> Result<Vec<ServiceChange>, Failure> {
 
 fn restart_target(target: ServiceId) -> Result<Vec<ServiceChange>, Failure> {
     ensure_plists_for(target)?;
+    if target == ServiceId::Mcp {
+        set_mcp_enabled(true)?;
+    }
     restart_target_services(target, restart_one)
 }
 

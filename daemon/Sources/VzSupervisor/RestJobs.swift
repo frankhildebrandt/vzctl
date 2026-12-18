@@ -61,6 +61,21 @@ final class RestJobRunner: @unchecked Sendable {
         lock.withLock { jobs[id] }
     }
 
+    /// Return retained jobs newest first. A reused registry ID must never
+    /// attribute an earlier directory's failure to the new stack.
+    func recentJobs(stack: StackRegistryRecord? = nil) -> JSONValue {
+        lock.withLock {
+            let rows = order.reversed().compactMap { id -> JSONValue? in
+                guard let job = jobs[id] else { return nil }
+                if let stack, job.stack?.projectID != stack.id || job.stack?.projectPath != stack.path {
+                    return nil
+                }
+                return .object(job.metadata)
+            }
+            return .object(["jobs": .array(rows)])
+        }
+    }
+
     func activeStackJob(projectID: String, path: String) -> JSONValue {
         lock.withLock {
             for job in jobs.values where job.status == .running || job.status == .queued {
@@ -519,15 +534,25 @@ final class StringBox: @unchecked Sendable {
 }
 
 extension RestJob {
-    var json: JSONValue {
+    /// The discovery endpoints never include command output, arguments or paths.
+    var metadata: [String: JSONValue] {
         var obj: [String: JSONValue] = [
             "jobId": .string(id),
             "kind": .string(kind),
             "status": .string(status.rawValue),
             "createdAt": .string(createdAt),
             "updatedAt": .string(updatedAt),
-            "log": .array(log.map { .string($0) }),
         ]
+        if let stack {
+            obj["projectId"] = .string(stack.projectID)
+            obj["operation"] = .string(stack.operation)
+        }
+        return obj
+    }
+
+    var json: JSONValue {
+        var obj = metadata
+        obj["log"] = .array(log.map { .string($0) })
         if let result { obj["result"] = result }
         if let error { obj["error"] = .string(error) }
         if let percent = progressPercent {

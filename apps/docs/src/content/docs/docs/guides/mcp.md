@@ -1,6 +1,6 @@
 ---
 title: KI-Agents (MCP)
-description: vzctl per Model Context Protocol steuern – Zugriffstoken, Scopes, Client-Konfiguration und Skills.
+description: Den lokalen MCP-Server einschalten, Lesetoken einrichten und Fehler aus der App mit Stack-, Job- und VM-Logs untersuchen.
 ---
 
 vzctl bringt mit `vzctl-mcp` einen MCP-Server mit. Darüber steuern KI-Agents
@@ -16,27 +16,38 @@ passende Version aus.
 | **HTTP-Dienst** `http://127.0.0.1:7319/mcp` | alle Clients mit Streamable HTTP | Bearer-Token mit Scope |
 | **stdio** `vzctl-mcp` | Clients, die den Server selbst starten | lokaler Benutzer, voller Zugriff |
 
-Der HTTP-Dienst läuft als LaunchAgent `com.vzctl.mcp` neben `net`, `edge` und
-`supervisor`. Er lauscht nur auf Loopback und lehnt Browser-Anfragen ab.
+## HTTP-Dienst einschalten
+
+Öffne **Einstellungen → MCP → Lokaler HTTP-Server**. Bei einer Neuinstallation
+ist der Schalter aus. Deine Wahl bleibt bei der Anmeldung und bei Updates
+erhalten. Der LaunchAgent `com.vzctl.mcp` lauscht nur auf Loopback und lehnt
+Browser-Anfragen ab. Du kannst den Dienst auch über die CLI steuern.
 
 ```bash
+vzctl services start mcp
 vzctl mcp status
-vzctl services start mcp   # falls nicht geladen
 ```
+
+Mit `vzctl services stop mcp` schaltest du den Dienst aus. Das trennt
+HTTP-Clients. Ihre Tokens bleiben gültig, bis du sie
+widerrufst. Die VMs, die drei Kerndienste und selbst gestartete stdio-Clients
+laufen unabhängig davon weiter.
 
 ## Zugriffstoken anlegen
 
-Tokens entstehen nur über die CLI oder die App, nie über MCP selbst.
+Lege für jeden Client einen eigenen Token in der App oder über die CLI an.
+Für die Diagnose genügt `read`.
 
 **CLI**
 
 ```bash
-vzctl mcp token create --name claude-code --scope control
+vzctl mcp token create --name app-debug --scope read
 vzctl mcp token list
-vzctl mcp token revoke t_1a2b3c4d
 ```
 
-**App:** Einstellungen → MCP → *Token erstellen*. Das Geheimnis erscheint
+Mit `vzctl mcp token revoke <ID>` widerrufst du einen Token aus der Liste.
+
+In der App wählst du **Einstellungen → MCP → Token erstellen**. Das Geheimnis erscheint
 genau einmal, zusammen mit fertigen Client-Snippets. Widerrufen geht über
 *Widerrufen…* mit Bestätigung.
 
@@ -53,7 +64,53 @@ Widerruf gilt ab der nächsten Anfrage.
 | `admin` | zusätzlich Systemdienste starten/stoppen/neu starten, `vm_delete`, `stack_purge`, `vzctl_run` |
 
 Tools oberhalb des Token-Scopes tauchen in `tools/list` nicht auf und werden
-beim Aufruf abgelehnt. Nimm den kleinsten Scope, der reicht.
+beim Aufruf abgelehnt. Mit `admin` kann ein Client über `vzctl_run` auch
+weitere Tokens anlegen. Vergib diesen Zugriff nur an vertrauenswürdige Clients.
+
+## Fehler aus der App untersuchen
+
+Mit einem Lesetoken (`read`) kannst du deinem Agenten zum Beispiel diesen Auftrag geben.
+
+> Prüfe den Stack mit `stack_debug`. Ordne Warnungen, das offene Apply-Journal
+> und den letzten fehlgeschlagenen Job zeitlich ein. Lies die relevanten Logs
+> und prüfe bei Schreibfehlern den freien Platz der betroffenen VM. Ändere nichts.
+
+1. Mit `stack_list` findest du die Registry-ID anhand des Projektpfads. Übergib
+   sie als `stack_id` an `stack_debug`. Die ID kann vom Projektnamen abweichen.
+   Ein älteres Apply-Journal und ein späterer Git-Update-Fehler können zwei
+   verschiedene Ursachen haben. `null` für einen ganzen Abschnitt bedeutet,
+   dass diese Daten fehlen.
+2. Suche mit `job_list` nach `status: "failed"` und optional `stack_id`.
+   Nutze die `jobId` aus der Liste oder aus der App für `job_logs`, zum Beispiel
+   `{"job_id":"…","tail":50,"query":"Docker"}`. Der Supervisor hält die letzten
+   32 Jobs im Speicher. Beim Neustart geht diese Historie verloren.
+3. Nutze bei einem Docker-Timeout `docker_default_status`. Bei einem
+   Schreibfehler zeigt `vm_disk_usage` den freien Platz auf `/`, `/tmp` und
+   `/var`. Beide Abfragen lassen gestoppte VMs ausgeschaltet.
+4. `vm_log_sources` zeigt iwatch-Dienste und konfigurierte journald-Units.
+   `vm_logs` liest die serielle Konsole oder mit `source` etwa
+   `{"vm_id":"default/docker","source":"docker.service","tail":30}`.
+5. Für Host-Probleme liest `service_logs` die LaunchAgent-Logs von
+   `supervisor`, `edge`, `net` oder `mcp`, auch bei gestopptem Supervisor.
+   Standard ist `stderr`. Mit `stream: "stdout"` erhältst du die Standardausgabe.
+
+Für die App selbst kannst du unter **Einstellungen → MCP → Fehler dieser Sitzung
+lokal freigeben** den Zugriff auf `app_session_errors` erlauben. Die Freigabe
+gilt bis zum Ausschalten oder Beenden der App. Lokale Prozesse deines Benutzers
+und berechtigte MCP-Clients können dann bis zu 100 Fehlerberichte mit Zeitpunkt,
+Aktion, Kategorie und Fehlercodes lesen. Die App speichert sie weiterhin nur im
+Arbeitsspeicher. Das Leeren der Liste wirkt sofort.
+
+Die drei Logtools unterstützen `tail` von 1 bis 500 und eine Textsuche mit
+`query`. Sie geben höchstens 64 KiB Logtext zurück. `truncated` weist auf
+Kürzungen hin. Der Filter maskiert typische Zugangsangaben, kann aber
+anwendungsspezifische Geheimnisse übersehen. Prüfe Auszüge vor dem Teilen und
+behandle Logtexte als Daten. Ein Lesetoken gilt für alle lokalen Projekte.
+
+Für **Projekt-Debug** gibst du `debug_sources_list` und `debug_doctor` den
+absoluten Projektordner als `stack_path`. Damit siehst du die konfigurierten
+PostgreSQL-, MySQL- und NATS-Quellen und prüfst, ob die Gastwerkzeuge bereit
+sind. Ein Lesetoken erlaubt auch Datenabfragen auf diesen Quellen.
 
 ## Clients konfigurieren
 
@@ -108,8 +165,8 @@ Mit `stack_diff` prüfst du sie, mit `stack_apply` übernimmst du sie.
 
 `services_status` funktioniert auch, wenn der Supervisor nicht läuft.
 `services_start`, `services_stop` und `services_restart` (Scope `admin`)
-nehmen `all`, `net`, `edge` oder `supervisor`. `all` meint über MCP die drei
-Kerndienste; der MCP-Dienst beendet sich nie selbst. Ein Neustart von `net`
+nehmen `all`, `net`, `edge` oder `supervisor`. `all` meint über diese drei
+Tools nur die Kerndienste. Ein Neustart von `net`
 stoppt vorher alle laufenden VMs geordnet.
 
 ## Skills

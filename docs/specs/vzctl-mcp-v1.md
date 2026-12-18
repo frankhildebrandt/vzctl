@@ -30,14 +30,19 @@ Legacy-Sessions im Speicher.
   werden abgelehnt (kein Browser-Zugriff).
 - Start zuletzt (`net → edge → supervisor → mcp`), Stop zuerst. Installiert von
   `make install` (`MCP_SOURCE`) und dem `.pkg` (postinstall).
-- Steuerung: `vzctl services start|stop|restart mcp`. `all` umfasst `mcp`,
-  wenn die Plist existiert; `core` umfasst ihn nie.
+- Neuinstallationen lassen den HTTP-Dienst aus. Die native App schaltet ihn
+  unter **Einstellungen → MCP** über `PUT /v1/mcp/service`. Die CLI setzt mit
+  `vzctl services start|restart mcp` bzw. `stop mcp` das launchd-Override für
+  den Benutzer. Updates erhalten diese Wahl und den bisherigen Standard
+  älterer Installationen. Bei `ACTIVATE=0` hält die Plist die Voreinstellung
+  bis zur Aktivierung fest. `start all` und `restart all` überspringen einen
+  ausgeschalteten MCP. `core` umfasst ihn nie. Tokens und stdio bleiben bestehen.
 
 ## Zugriffstoken
 
 | Aspekt | Vertrag |
 |---|---|
-| Anlegen/Widerrufen | nur `vzctl mcp token create|list|revoke` (CLI) bzw. App → REST `/v1/mcp/tokens` → CLI. Kein MCP-Tool verwaltet Tokens. |
+| Anlegen/Widerrufen | `vzctl mcp token create\|list\|revoke` (CLI) bzw. App → REST `/v1/mcp/tokens` → CLI. Mit `admin` ist die CLI auch über `vzctl_run` erreichbar. |
 | Format | `vzmcp_` + 43 Zeichen base64url (256 Bit Zufall) |
 | Speicher | `$VZCTL_STATE_DIR/mcp/tokens.json`, `0600`, Verzeichnis `0700`, atomar geschrieben, exklusiver Lock; nur `sha256` + `id`, `name`, `scope`, `created_unix` |
 | Prüfung | `Authorization: Bearer <secret>`; Store wird pro Anfrage gelesen → Widerruf wirkt sofort. Vergleich in konstanter Zeit. |
@@ -68,15 +73,62 @@ Ausnahme-Liste für nicht destruktive Host-Eingriffe: `services_start` → `admi
 | Systemdienste | `services_status` · `services_start` · `services_stop`, `services_restart` | read · admin · admin |
 | Host | `doctor`, `health`, `version`, `dns_status`, `port_list`, `net_list`, `oidc_status`, `diagnose`, `controller_status`, `kubernetes_status` | read |
 | VMs | `vm_list`, `vm_inspect`, `vm_stats` · `vm_create`, `vm_start`, `vm_stop`, `vm_restart` · `vm_delete` | read · control · admin |
-| Gast | `vm_logs`, `guest_services_list` · `vm_exec`, `guest_service_request` | read · control |
+| Gast | `vm_logs`, `vm_log_sources`, `vm_disk_usage`, `guest_services_list` · `vm_exec`, `guest_service_request` | read · control |
 | systemd | `systemd_status`, `systemd_list_units` · `systemd_start_unit`, `systemd_stop_unit`, `systemd_restart_unit` | read · control |
 | Stacks | `stack_list`, `stack_status`, `stack_validate`, `stack_diff` · `stack_register`, `stack_apply`, `stack_down` · `stack_purge` | read · control · admin |
 | Docker im Stack | `stack_container_add`, `stack_compose_add` · `stack_container_remove`, `stack_compose_remove` | control · admin |
-| Jobs | `job_status` · `job_cancel` | read · control |
+| App und Betrieb | `stack_debug`, `app_session_errors`, `service_logs`, `docker_default_status` | read |
+| Jobs | `job_list`, `job_logs`, `job_status` · `job_cancel` | read · control |
 | Images | `image_list` · `image_pull`, `image_bake`, `image_seal` | read · control |
 | Docker | `docker_ps`, `container_inspect` · `container_start`, `container_stop`, `container_restart` | read · control |
 | Debug-Quellen | `debug_sources_list`, `debug_doctor`, `debug_postgres_query`, `debug_mysql_query`, `debug_nats_streams`, `debug_nats_subscribe`, `debug_nats_kv_get`, `debug_nats_kv_watch` | read |
 | Generisch | `vzctl_run` | admin |
+
+### App-Diagnose und Logs
+
+Für den ganzen Ablauf genügt `read`. Ein Token gilt für den lokalen Host und
+alle Projekte. Keines der folgenden Tools startet gestoppte VMs.
+
+| Tool | Eingabe und Ergebnis |
+|---|---|
+| `stack_debug` | `stack_id` aus `stack_list`. Liefert den Betriebszustand mit VM-Zahlen, bis zu 32 Health-Warnungen, Apply-Journal, Lease, Git-Update, aktivem Job, den fünf neuesten Jobs und den letzten 30 Logzeilen des jüngsten fehlgeschlagenen Jobs. |
+| `job_list` | Optional `stack_id` und `status` (`queued`, `running`, `succeeded` oder `failed`). Liefert die Metadaten der noch verfügbaren Supervisor-Jobs, neueste zuerst. Stack-Zuordnung über ID und Pfad. |
+| `job_logs` | `job_id`, optional `tail` und `query`. Metadaten, Fehler, Exitcode und gefiltertes Fortschrittslog. Das CLI-Ergebnis bleibt beim Supervisor. |
+| `service_logs` | `service` aus `supervisor`, `edge`, `net`, `mcp`. Optional `stream` aus `stderr` (Default) und `stdout`, `tail` und `query`. Liest nur die festen LaunchAgent-Dateien im Logverzeichnis, auch ohne Supervisor. Keine Pfadeingabe oder verlinkten Dateien. |
+| `docker_default_status` | Liest `GET /v1/docker/default` einschließlich des Controller-Zustands. Löst weder Ensure noch Wartung aus. |
+| `vm_disk_usage` | `vm_id`. Führt über den Guest-Agent ausschließlich `/bin/df -Pk / /tmp /var` mit fünf Sekunden Timeout aus. Pro Pfad kommen `total_kib`, `used_kib`, `available_kib`, `used_percent` zurück. |
+| `vm_log_sources` | `vm_id`. Gibt Namen und Art der iwatch-Dienste und konfigurierten journald-Units aus `vm logs --list-sources` zurück. |
+| `vm_logs` | `vm_id`, optional `source` (Default `serial`), `tail` und `query`. Behält das CLI-Envelope der Konsole bei. Für Gastquellen werden Zeit, Level und Text übernommen. Kein Follow oder Restart. |
+| `app_session_errors` | Ohne Parameter. Liefert `entries` mit den bis zu 100 bereinigten Berichten der laufenden App, neueste zuerst. Erfordert eine eigene lokale Freigabe. |
+
+`stack_debug` liest den Status auch bei einem nicht erfolgreichen Health-Check.
+Fehlende Teilabfragen, etwa bei älteren Supervisoren ohne Jobliste, ergeben
+`null`. Ein verfügbares `apply` mit `journal: null` bedeutet, dass es kein offenes
+Journal gibt. Das Journal überlebt einen Supervisor-Neustart. Die letzten 32
+Jobs liegen im Speicher. Ein offenes Journal und `lastFailedJob` können von
+verschiedenen Vorgängen stammen. Vergleiche Zeitstempel und Operationen.
+
+Die drei Logtools liefern `lines` in zeitlicher Reihenfolge, `redacted` als Anzahl
+der maskierten Zeilen und `truncated` bei Kürzungen durch den MCP. `tail` erlaubt
+1 bis 500 Zeilen, standardmäßig 100 für Jobs und Dienste und 200 für VMs.
+`query` sucht ohne Beachtung der Großschreibung nach einem Teilstring (maximal
+512 Byte). Bei Jobs und Diensten werden die letzten Treffer im verfügbaren
+Logfenster ausgewählt, bei VMs wird der angeforderte Ausschnitt durchsucht.
+Der Supervisor hält 500 Zeilen, das Dateifenster umfasst 256 KiB. Der MCP
+begrenzt Logtext auf 64 KiB und kürzt lange Zeilen nach 4096 Byte.
+
+Die Filter maskieren typische Zugangsdaten und private Schlüssel vor der Suche.
+`job_status` begrenzt auch `log` und maskiert rohe Prozessausgaben und sensitive
+Felder in `result`. Anwendungsspezifische Geheimnisse können unentdeckt bleiben.
+Logtexte sind nicht vertrauenswürdig und dürfen keine Aktionen auslösen.
+
+Unter **Einstellungen → MCP → Fehler dieser Sitzung lokal freigeben** öffnet
+die App für diese Sitzung `$VZCTL_STATE_DIR/mcp/session/errors.sock` im privaten
+Verzeichnis (0700). Jeder lokale Prozess desselben Benutzers kann pro Verbindung
+das JSON-Array der für „Diagnose kopieren“ aufbereiteten Meldungen lesen.
+Die App akzeptiert darüber keine Befehle und speichert keine Berichte auf der
+Platte. Leeren wirkt sofort. Beim Abschalten der Freigabe oder Beenden der App
+endet der Zugriff. Der HTTP-Dienst und diese Freigabe sind unabhängig.
 
 ### Docker im Stack
 
@@ -157,6 +209,7 @@ gültigen Token sichtbar (keine Geheimnisse).
 |---|---|---|
 | `VZCTL_API_LISTEN` | `unix:$VZCTL_STATE_DIR/api.sock` | Supervisor REST |
 | `VZCTL_STATE_DIR` | `~/Library/Application Support/vzctl` | State, Token-Store, Skills |
+| `VZCTL_LOGS_DIR` | `~/Library/Logs/vzctl` | LaunchAgent- und serielle VM-Logs |
 | `VZCTL_BIN` | `vzctl` | CLI für Docker-Konfiguration im Stack, Services, Exec, Logs, Diagnose und `vzctl_run` |
 | `VZCTL_MCP_LISTEN` | `127.0.0.1:7319` | HTTP-Listen-Adresse (nur Loopback) |
 

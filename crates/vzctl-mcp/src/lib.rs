@@ -9,6 +9,7 @@ mod cli;
 mod extensions;
 mod handler;
 pub mod http;
+mod logs;
 mod operations;
 mod scope;
 mod skills;

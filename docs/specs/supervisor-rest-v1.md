@@ -93,12 +93,20 @@ meldet Offline/Captive/Konflikt als WARN und nur `internal_ok=false` als FAIL.
 
 | Method | Path | Beschreibung |
 |---|---|---|
+| `GET` | `/v1/jobs` | `{jobs:[…]}` mit Metadaten aller noch im Speicher vorhandenen Jobs, zuletzt angelegte zuerst |
+| `GET` | `/v1/stacks/{id}/jobs` | Dieselben Metadaten für Jobs mit passender Registry-ID und passendem Projektpfad. Unbekannter Stack ergibt `404`. |
 | `GET` | `/v1/jobs/{jobId}` | Job-Status (`queued`/`running`/`succeeded`/`failed`) plus `log[]` (bisherige Console-Zeilen) |
 | `GET` | `/v1/jobs/{jobId}/log` | SSE Log-Zeilen (Console); live während `running` |
 | `POST` | `/v1/jobs/{jobId}/cancel` | Abbruch anfordern (`202`); unbekannter Job `404`, bereits beendet `409` |
 
-Jobs sind flüchtig und auf die letzten 32 Einträge begrenzt; aktive Jobs werden nie
-verdrängt. Höchstens vier Jobs laufen gleichzeitig, weitere Starts erhalten `429`.
+Die Listen enthalten `jobId`, `kind`, `status`, `createdAt` und `updatedAt`, bei
+Stack-Jobs zusätzlich `projectId` und `operation`. Diese Felder stehen auch im
+Detailabruf. Argumente, Projektpfade, Logzeilen, Fehler und CLI-Ergebnisse
+bleiben aus den Listen heraus. Bei einer erneuten Registrierung derselben ID
+für ein anderes Verzeichnis erscheinen die bisherigen Jobs nur im globalen Abruf.
+
+Der Supervisor hält die letzten 32 Jobs im Speicher und verdrängt keine aktiven
+Jobs. Höchstens vier Jobs laufen gleichzeitig, weitere Starts erhalten `429`.
 Beim Öffnen oder Wechseln eines Clients liefert `GET /v1/stacks/{id}/status` im Feld `activeJob` den angenommenen, noch laufenden REST-Auftrag dieses Registrierungseintrags. Beispiel:
 
 ```json
@@ -323,6 +331,7 @@ gestartet wurden, bekommen `builtFrom` erst beim nächsten Recreate.
 | `GET` | `/v1/doctor` | Doctor report |
 | `POST` | `/v1/services/edge/restart` | Restart `com.vzctl.edge` LaunchAgent |
 | `GET` | `/v1/mcp` | MCP server status (`vzctl mcp status`: `mcp.url`, `listen`, `protocol_version`, `service`, `token_count`) |
+| `PUT` | `/v1/mcp/service` | Genau `{"enabled":true}` oder `{"enabled":false}`, sonst `400`. Startet oder stoppt nur den HTTP-LaunchAgent und speichert die Wahl. Antwort ist das CLI-Envelope von `services start` bzw. `services stop` für `mcp`. Der Client liest den tatsächlichen Zustand wieder mit `GET /v1/mcp`. |
 | `GET` | `/v1/mcp/tokens` | MCP tokens without secrets (`vzctl mcp token list`) |
 | `POST` | `/v1/mcp/tokens` | Create token. Body `{"name", "scope": "read"\|"control"\|"admin"}` (beide Pflicht, `name` nicht mit `-` beginnend; sonst `400`). Antwort `token.secret` nur dieses eine Mal. |
 | `DELETE` | `/v1/mcp/tokens/{id}` | Revoke token (`{id}`: `[a-z0-9_]{1,32}`, sonst `400`) |

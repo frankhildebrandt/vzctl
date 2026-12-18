@@ -32,9 +32,13 @@ public struct SupervisorEndpoint: Hashable, Sendable {
     fileprivate let socketPath: String?
     fileprivate let tokenFile: URL?
 
-    public static func resolve(environment: [String: String] = ProcessInfo.processInfo.environment) throws -> Self {
+    static func stateDirectory(_ environment: [String: String]) -> String {
         let home = environment["HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.path
-        let state = environment["VZCTL_STATE_DIR"] ?? "\(home)/Library/Application Support/vzctl"
+        return environment["VZCTL_STATE_DIR"] ?? "\(home)/Library/Application Support/vzctl"
+    }
+
+    public static func resolve(environment: [String: String] = ProcessInfo.processInfo.environment) throws -> Self {
+        let state = stateDirectory(environment)
         let listen = (environment["VZCTL_API_LISTEN"] ?? "unix:\(state)/api.sock")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if listen.hasPrefix("unix:") {

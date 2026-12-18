@@ -27,7 +27,10 @@ pub async fn serve(server: VzctlMcp, listen: &str, store: TokenStore) -> anyhow:
         "refusing non-loopback listen address {address}; vzctl-mcp serves 127.0.0.1/::1 only"
     );
     let listener = tokio::net::TcpListener::bind(address).await?;
-    eprintln!("vzctl-mcp: listening on http://{address}/mcp");
+    eprintln!(
+        "vzctl-mcp: listening on http://{}/mcp",
+        listener.local_addr()?
+    );
     axum::serve(listener, app(server, store))
         .with_graceful_shutdown(shutdown_signal())
         .await?;
