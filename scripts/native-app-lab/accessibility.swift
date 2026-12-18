@@ -39,10 +39,16 @@ func requestLabAppFocus(_ app: NSRunningApplication, root: AXUIElement) {
     }
 }
 
-func find(_ node: AXUIElement, matching: (AXUIElement) -> Bool) -> AXUIElement? {
-    if matching(node) { return node }
-    for child in attribute(node, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
-        if let match = find(child, matching: matching) { return match }
+/// Walk in display order even when AXChildren links back to a visited element.
+func find(_ root: AXUIElement, matching: (AXUIElement) -> Bool) -> AXUIElement? {
+    var pending = [root]
+    var seen = Set<AXUIElement>()
+    while let node = pending.popLast() {
+        guard seen.insert(node).inserted else { continue }
+        if matching(node) { return node }
+        if let children = attribute(node, kAXChildrenAttribute) as? [AXUIElement] {
+            pending.append(contentsOf: children.reversed())
+        }
     }
     return nil
 }
