@@ -304,6 +304,73 @@ import VzDaemonKit
     ))
 }
 
+@Test func egressProbesPreferRunningGuestsOnTheirOwnNetwork() {
+    let routerCore = NetworkAttachmentRecord(
+        vmID: "neti/main-node", networkName: "core", networkID: "neti/core", ip: "10.90.0.2"
+    )
+    let routerExternal = NetworkAttachmentRecord(
+        vmID: "neti/main-node", networkName: "external", networkID: "neti/external", ip: "10.91.0.2"
+    )
+    let home = NetworkAttachmentRecord(
+        vmID: "neti/home", networkName: "core", networkID: "neti/core", ip: "10.90.0.10"
+    )
+    let external = NetworkAttachmentRecord(
+        vmID: "neti/external", networkName: "external", networkID: "neti/external", ip: "10.91.0.10"
+    )
+    let attachments = [routerCore, routerExternal, home, external]
+
+    let both = SupervisorServer.networkProbeAttachments(
+        attachments, running: [routerCore.vmID, home.vmID, external.vmID]
+    )
+    #expect(both == ["neti/core": home, "neti/external": external])
+
+    let fallback = SupervisorServer.networkProbeAttachments(
+        attachments, running: [routerCore.vmID, home.vmID]
+    )
+    #expect(fallback == ["neti/core": home, "neti/external": routerExternal])
+    #expect(SupervisorServer.networkProbeAttachments(attachments, running: [home.vmID]) == ["neti/core": home])
+}
+
+@Test func lateRunningHelperRefreshesEgressOnceWithoutANewHostPath() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try SupervisorServer(stateDirectory: root)
+    defer { server.stop() }
+    let recovered = DispatchSemaphore(value: 0)
+    let probes = LockedCounter()
+    let controller = NetworkResilienceController(
+        debounce: 0.005,
+        probe: {
+            probes.increment()
+            var result = NetworkRecoveryResult.healthyForTest
+            result.networkEgress["core"] = probes.value == 1 ? .unknown : result.hostEgress
+            return result
+        },
+        event: { type, _ in
+            if type == "network.recovered" { recovered.signal() }
+        }
+    )
+    server.networkResilience = controller
+    controller.receiveForTest(satisfied: true, interfaces: ["wifi"], event: "path")
+    try #require(recovered.wait(timeout: .now() + 1) == .success)
+
+    let heartbeat: JSONValue = .object([
+        "vm_id": .string("neti/home"), "state": .string("running"),
+        "pid": .number(42), "bundle": .string("/tmp/bundle"),
+    ])
+    _ = server.dispatchRPC(method: "helper.hello", params: heartbeat)
+    try #require(recovered.wait(timeout: .now() + 1) == .success)
+    _ = server.dispatchRPC(method: "helper.hello", params: heartbeat)
+    #expect(recovered.wait(timeout: .now() + 0.05) == .timedOut)
+    #expect(probes.value == 2)
+    guard case let .object(health) = controller.health() else {
+        Issue.record("missing network health")
+        return
+    }
+    #expect(health["epoch"] == .number(1))
+    #expect(health["network_egress"] == .object(["core": NetworkRecoveryResult.healthyForTest.hostEgress.json]))
+}
+
 @Test func oldGuestAgentsWithoutNetworkProbeRemainCompatible() {
     let oldVersion: JSONValue = .object([
         "agent_version": .string("0.1.0"),

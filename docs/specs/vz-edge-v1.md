@@ -31,8 +31,10 @@ state; health remains degraded until a fresh reconcile succeeds.
 Bei Host-Netzwechsel oder Wake wendet der Supervisor dasselbe Manifest
 idempotent erneut an. PF-Regeln, `.1`-Aliase, DNS, Ports und Ingress dürfen
 dabei keine VM-/vmnet-Identität ändern. DNS-Upstream `system` verwendet den
-macOS-Systemresolver statt `/etc/resolv.conf`; explizite UDP-Upstreams bleiben
-unverändert.
+macOS-Systemresolver. Liefert DNS-SD bei einer Adressabfrage zunächst nur
+einen CNAME, wartet `vz-edge` innerhalb des bestehenden Zeitlimits auf die
+angeforderten Adressen oder eine negative Antwort. Explizite UDP-Upstreams
+bleiben unverändert.
 
 ## Methods
 

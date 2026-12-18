@@ -82,6 +82,13 @@ Stabile Error-Codes: `bad_request`, `not_found`, `conflict`, `unauthorized`,
 `state`, monotoner `epoch`, `internal_ok`, Host-/Netz-Egress,
 `cidr_conflicts`, letztem Event/Fehler und Transition-Zeitpunkt. `vzctl doctor`
 meldet Offline/Captive/Konflikt als WARN und nur `internal_ok=false` als FAIL.
+Für die Egress-Prüfung eines Netzes bevorzugt der Supervisor eine laufende VM,
+die nur an diesem Netz hängt. Stehen ausschließlich VMs mit mehreren
+Netzanschlüssen zur Verfügung, prüft er über die Standardroute der ersten
+laufenden VM im Netz. In diesem Fall können mehrere Netze denselben Weg testen.
+Meldet sich nach einem Supervisor-Neustart ein bereits laufender VM-Helper
+erst nach der ersten erfolgreichen Prüfung an, prüft der Supervisor die
+Verbindungen erneut. Die Netz-Epoche bleibt dabei erhalten.
 
 ### Events
 
