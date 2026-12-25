@@ -30,12 +30,19 @@ pub(crate) struct IngressGatewayBinding {
     pub(crate) allowed_sources: Vec<String>,
 }
 
-/// Map privileged public ports to unprivileged loopback ports for the Caddy child.
+/// Loopback port of the Caddy child for a public ingress port. Always a different
+/// one: `vz-edge` itself listens on the public port, also on `127.0.0.1`.
 pub(crate) fn caddy_listen_port(public: u16) -> u16 {
-    if public >= 1024 {
-        public
-    } else {
-        public.saturating_add(18_000)
+    public
+        .checked_add(18_000)
+        .unwrap_or_else(|| public - 18_000)
+}
+
+/// Host part of a public ingress URL; the port only shows up when it is not 443.
+pub(crate) fn https_authority(host: &str, https_port: u16) -> String {
+    match https_port {
+        443 => host.to_string(),
+        port => format!("{host}:{port}"),
     }
 }
 
@@ -227,8 +234,9 @@ pub(crate) fn render(
 
         if ingress.redirect_http {
             for host in &site_hosts {
+                let target = https_authority(host, https_port);
                 blocks.push_str(&format!(
-                    "http://{host} {{\n\tbind {bind}\n\tredir https://{host}{{uri}} permanent\n}}\n\n"
+                    "http://{host} {{\n\tbind {bind}\n\tredir https://{target}{{uri}} permanent\n}}\n\n"
                 ));
             }
         }
@@ -428,6 +436,21 @@ spec:
                 assert_eq!(rendered.https_port, 443);
             }
         }
+        let ingress = environment.spec.ingress.as_mut().unwrap();
+        (ingress.http_port, ingress.https_port) = (8081, 8443);
+        let rendered =
+            render(&environment, &networks, &attachments, &std::env::temp_dir()).unwrap();
+        assert_eq!(
+            (rendered.http_port, rendered.caddy_http_port),
+            (8081, 26_081)
+        );
+        assert_eq!(
+            (rendered.https_port, rendered.caddy_https_port),
+            (8443, 26_443)
+        );
+        assert!(rendered
+            .caddyfile
+            .contains("redir https://web.svc.demo.vz.test:8443{uri} permanent"));
         environment.spec.ingress.as_mut().unwrap().routes[0].to = "oidc:5556".into();
         let rendered =
             render(&environment, &networks, &attachments, &std::env::temp_dir()).unwrap();
