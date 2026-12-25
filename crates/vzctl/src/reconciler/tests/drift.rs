@@ -11,6 +11,7 @@ pub(super) fn action(action: &'static str, kind: &str, name: &str, breaking: boo
             reason: "fixture".into(),
         }],
         desired: vec![],
+        actual: vec![],
     }
 }
 

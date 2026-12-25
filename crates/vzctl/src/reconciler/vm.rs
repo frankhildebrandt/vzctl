@@ -217,30 +217,8 @@ pub(super) fn ensure_vms(
                 path.to_string_lossy().into_owned(),
             ]);
         }
-        for mount in &vm.mounts {
-            let Some(volume_path) = environment.spec.volumes.get(&mount.source) else {
-                return Err(Failure::new(
-                    EXIT_INVALID_INPUT,
-                    format!("VM {name} mount source {:?} is unknown", mount.source),
-                ));
-            };
-            let resolved = crate::config::checked_volume_path(volume_path, config_dir.as_path())
-                .map_err(|message| {
-                    Failure::new(
-                        EXIT_INVALID_INPUT,
-                        format!("VM {name} mount source {:?}: {message}", mount.source),
-                    )
-                })?;
-            let mut flag = format!(
-                "tag={},source={},target={}",
-                mount.source,
-                resolved.display(),
-                mount.target
-            );
-            if mount.read_only {
-                flag.push_str(",ro");
-            }
-            owned.extend(["--mount".to_string(), flag]);
+        for mount in declared_mounts(environment, &name, &config_dir)? {
+            owned.extend(["--mount".to_string(), mount.to_flag()]);
         }
         if vm.roles.iter().any(|role| role == "docker") {
             let project_dir = crate::mounts::resolve_project_dir(config_path)

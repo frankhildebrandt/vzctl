@@ -70,7 +70,7 @@ base writable.
 | `roles` | no | `router` and/or `docker` only |
 | `requires` | no | e.g. `[oidc]` when ingress/OIDC protect the VM |
 | `ports` | no | `"8080:80"` or `"127.0.0.1:8080:80"` |
-| `mounts` | no | `{ source: <volume>, target: /abs, readOnly?: false }`; changing it recreates the VM |
+| `mounts` | no | `{ source: <volume>, target: /abs, readOnly?: false }`; `apply` updates it in the running VM |
 | `composeFiles` | docker role | compose files relative to the YAML |
 | `containers` | docker role | managed map (image or build); see below |
 

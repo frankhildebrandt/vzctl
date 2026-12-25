@@ -9,6 +9,7 @@ mod inputs;
 mod io;
 mod journal;
 mod lease;
+mod mounts;
 mod network;
 mod plan;
 mod services;
@@ -25,6 +26,7 @@ use inputs::*;
 use io::*;
 use journal::*;
 use lease::*;
+use mounts::*;
 use network::*;
 use plan::*;
 use services::*;
@@ -121,6 +123,8 @@ struct PlanAction {
 struct Plan {
     actions: Vec<PlanAction>,
     desired: Vec<Resource>,
+    /// State recorded by the last successful run.
+    actual: Vec<Resource>,
 }
 
 pub(crate) fn command(
@@ -610,7 +614,10 @@ fn execute_step(
         "await_cloud_init" => await_cloud_init(environment, plan, socket_path, progress),
         "ensure_guest_utils" => ensure_guest_utils(environment, socket_path, progress),
         "ensure_docker_project_mount" => {
-            ensure_docker_project_mount(environment, &options.config, progress)
+            ensure_docker_project_mount(environment, &options.config, progress)?;
+            update_declared_mounts(environment, plan, &options.config, &mut |args| {
+                run_mount_command(args, progress)
+            })
         }
         "ensure_ca" => ensure_ca(environment),
         "ensure_oidc" => {

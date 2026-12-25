@@ -473,7 +473,7 @@ pub(super) fn ensure_docker_project_mount(
                 ),
             ));
         }
-        run_self_retrying(
+        run_mount_command(
             &[
                 "vm",
                 "mount",
@@ -484,18 +484,27 @@ pub(super) fn ensure_docker_project_mount(
                 &target,
                 "--tag",
                 crate::mounts::DOCKER_PROJECT_MOUNT_TAG,
-                "--format",
-                "json",
             ],
-            Duration::from_secs(90),
-            |failure| {
-                failure.message.contains("is not running")
-                    || failure.message.contains("guest agent unavailable")
-                    || failure.message.contains("Connection reset")
-                    || failure.message.contains("Connection refused")
-            },
             progress,
         )?;
     }
     Ok(())
+}
+
+/// Runs a `vm mount` or `vm unmount` and waits for an agent that just started.
+pub(super) fn run_mount_command(
+    args: &[&str],
+    progress: &mut ProgressReporter,
+) -> Result<Value, Failure> {
+    run_self_retrying(
+        &[args, &["--format", "json"]].concat(),
+        Duration::from_secs(90),
+        |failure| {
+            failure.message.contains("is not running")
+                || failure.message.contains("guest agent unavailable")
+                || failure.message.contains("Connection reset")
+                || failure.message.contains("Connection refused")
+        },
+        progress,
+    )
 }

@@ -26,17 +26,11 @@ fn vm_actions(mode: Mode, desired: Vec<Resource>, actual: Vec<Resource>) -> Vec<
 
 #[test]
 fn create_only_changes_are_refused_with_vm_and_field() {
-    let before =
-        json!({"from":"base","cloudInit":"a.yaml","mounts":[{"source":"src","target":"/srv"}]});
+    let before = json!({"from":"base","cloudInit":"a.yaml"});
     for (field, value) in [
         ("from", json!("other")),
         ("cloudInit", json!("b.yaml")),
         ("cloudInit", Value::Null),
-        ("mounts", json!([])),
-        (
-            "mounts",
-            json!([{"source":"src","target":"/srv","readOnly":true}]),
-        ),
     ] {
         let mut after = before.clone();
         after[field] = value;
@@ -76,15 +70,8 @@ fn edited_cloud_init_file_recreates_its_vm_only_on_apply() {
 
 #[test]
 fn state_of_older_versions_never_asks_for_a_recreate() {
-    let wanted = json!({
-        "disk":"8G","from":"base","cloudInit":"a.yaml",
-        "mounts":[{"source":"b","target":"/b","readOnly":false},{"source":"a","target":"/a","readOnly":false}]
-    });
-    let reordered = json!({
-        "disk":"4G","from":"base","cloudInit":"a.yaml",
-        "mounts":[{"source":"a","target":"/a"},{"source":"b","target":"/b"}]
-    });
-    for old in [json!({}), json!({"disk":"8G"}), reordered] {
+    let wanted = json!({"disk":"8G","from":"base","cloudInit":"a.yaml"});
+    for old in [json!({}), json!({"disk":"8G"})] {
         let actions = vm_actions(
             Mode::Apply,
             vec![vm_spec(wanted.clone()), seed_input("new", true)],

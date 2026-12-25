@@ -116,13 +116,15 @@ blockieren ihn. Die aufgelöste Policy wird beim Apply in SQLite persistiert.
 zur Stack-Config und wird beim Create mit dem System-NoCloud-Seed gemerged
 (System-Felder gewinnen bei Skalar-Konflikten; Listen werden angehängt).
 
-`from`, `cloudInit` (Pfad und Dateiinhalt) und `mounts` wirken nur beim Erzeugen
-einer VM. Ändert sich eines davon bei einer bestehenden VM, plant `apply` ein
+`from` und `cloudInit` (Pfad und Dateiinhalt) wirken nur beim Erzeugen einer VM. Ändert sich eines davon bei einer bestehenden VM, plant `apply` ein
 `recreate` (`breaking`, der Grund nennt das Feld): Nach Bestätigung oder mit
 `--force` wird die VM samt Disk gelöscht und neu erzeugt, sonst bricht `apply`
 vor jeder Änderung ab. `up` lässt die VM unverändert und nennt sie in der
-Abschlussmeldung. Live-Mounts über `vzctl vm mount` ändern die Config nicht und
-lösen deshalb nichts aus.
+Abschlussmeldung.
+
+Geänderte `mounts` übernimmt `apply` in der bestehenden VM, ohne sie neu zu
+starten und ohne Bestätigung. Mounts aus `vzctl vm mount` bleiben dabei erhalten.
+Ändert sich nur der Host-Pfad unter `spec.volumes`, erkennt der Plan das nicht.
 
 Router installieren `nftables` und `python3`. Ihr Bootstrap sperrt Forwarding
 in der eigenen Tabelle `inet vzctl`, bevor `ip_forward` aktiviert wird;

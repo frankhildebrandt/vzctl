@@ -3,7 +3,12 @@ use super::*;
 impl PlanAction {
     /// A confirmed VM change; hardware changes may still keep the bundle.
     pub(super) fn replaces_vm(&self) -> bool {
-        self.kind == "vm" && self.breaking && matches!(self.action, "update" | "recreate")
+        self.changes_vm() && self.breaking
+    }
+
+    /// Any change of an existing VM, including those that keep it.
+    pub(super) fn changes_vm(&self) -> bool {
+        self.kind == "vm" && matches!(self.action, "update" | "recreate")
     }
 }
 
@@ -226,17 +231,15 @@ pub(super) fn build_plan(mode: Mode, desired: Vec<Resource>, actual: Vec<Resourc
                         },
                         kind: wanted.kind.clone(),
                         name: wanted.name.clone(),
-                        breaking: change != SpecChange::Graphics
+                        breaking: !matches!(change, SpecChange::InPlace(_))
                             && matches!(
                                 wanted.kind.as_str(),
                                 "network" | "container_binding" | "vm"
                             ),
-                        reason: if change == SpecChange::Graphics {
-                            "graphics change takes effect on next VM start"
-                        } else {
-                            update_reason(&wanted.kind)
-                        }
-                        .to_string(),
+                        reason: match change {
+                            SpecChange::InPlace(reason) => reason,
+                            _ => update_reason(&wanted.kind).to_string(),
+                        },
                     });
                 } else if wanted.kind == "vm" && current.state == "stopped" && mode != Mode::Down {
                     actions.push(PlanAction {
@@ -271,7 +274,11 @@ pub(super) fn build_plan(mode: Mode, desired: Vec<Resource>, actual: Vec<Resourc
     actions.sort_by(|left, right| {
         (&left.kind, &left.name, left.action).cmp(&(&right.kind, &right.name, right.action))
     });
-    Plan { actions, desired }
+    Plan {
+        actions,
+        desired,
+        actual,
+    }
 }
 
 /// Resources to record after a successful run. `up` and a plain `down` delete
@@ -315,7 +322,8 @@ fn up_applies_changes(resource: &Resource) -> bool {
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum SpecChange {
     Unchanged,
-    Graphics,
+    /// The VM and its disk stay; the text says when the change takes effect.
+    InPlace(String),
     Other,
 }
 

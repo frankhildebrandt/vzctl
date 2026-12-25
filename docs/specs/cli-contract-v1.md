@@ -155,9 +155,10 @@ startet gestoppte VMs, löscht aber nichts. `apply` korrigiert Drift; VM- und
 Netz-Recreates sowie Deletes sind `breaking` und benötigen interaktive
 Bestätigung oder `--force`. Ohne sie endet der Aufruf vor jeder Änderung mit
 Exit `3`; die Meldung nennt jede Action mit Namen und Grund. Ein geändertes
-`from`, `cloudInit` (auch nur der Dateiinhalt) oder `mounts` einer bestehenden VM
-ist `action=recreate`: Die VM wird samt Disk gelöscht und neu erzeugt. `up` führt
-solche VM-Änderungen nicht aus und hängt sie mit Verweis auf `vzctl apply` an
+`from` oder `cloudInit` (auch nur der Dateiinhalt) einer bestehenden VM ist
+`action=recreate`: Die VM wird samt Disk gelöscht und neu erzeugt. Geänderte
+`mounts` sind ein nicht-brechendes `update`; `apply` hängt sie in der laufenden VM
+um. `up` führt VM-Änderungen nicht aus und hängt sie mit Verweis auf `vzctl apply` an
 `summary.message` an; der Drift bleibt im Plan sichtbar.
 `down` stoppt in umgekehrter `dependsOn`-Reihenfolge und braucht auch bei
 geänderter Config keine Bestätigung.

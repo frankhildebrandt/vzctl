@@ -1,6 +1,5 @@
-//! VM settings that only take effect while the VM is created: the base image,
-//! the cloud-init seed and the declared mounts. Changing one of them means
-//! deleting and creating the VM.
+//! VM settings that only take effect while the VM is created: the base image and
+//! the cloud-init seed. Changing one of them means deleting and creating the VM.
 use super::*;
 
 /// Label of `input` resources that name the VMs seeded from the file.
@@ -21,9 +20,9 @@ pub(super) fn changed_creation_fields(
     let differs = |field: &str| {
         before
             .get(field)
-            .is_some_and(|value| comparable(field, value) != comparable(field, &after[field]))
+            .is_some_and(|value| *value != after[field])
     };
-    ["from", "cloudInit", "mounts"]
+    ["from", "cloudInit"]
         .into_iter()
         .filter(|field| {
             differs(field)
@@ -32,26 +31,12 @@ pub(super) fn changed_creation_fields(
         .collect()
 }
 
-fn recorded_spec(resource: &Resource) -> Value {
+pub(super) fn recorded_spec(resource: &Resource) -> Value {
     resource
         .labels
         .get("spec")
         .and_then(|spec| serde_json::from_str(spec).ok())
         .unwrap_or_default()
-}
-
-/// Mounts without regard to their order and to spelled-out defaults.
-fn comparable(field: &str, value: &Value) -> Value {
-    match serde_json::from_value::<Vec<config::VmMount>>(value.clone()) {
-        Ok(mounts) if field == "mounts" => json!(sorted_mounts(&mounts)),
-        _ => value.clone(),
-    }
-}
-
-fn sorted_mounts(mounts: &[config::VmMount]) -> Vec<config::VmMount> {
-    let mut mounts = mounts.to_vec();
-    mounts.sort_by(|left, right| left.target.cmp(&right.target));
-    mounts
 }
 
 /// Whether the content of the VM's cloud-init file differs from the recorded one.
@@ -114,7 +99,7 @@ pub(super) fn unapplied_vm_changes(desired: &[Resource], actual: &[Resource]) ->
     let changes = build_plan(Mode::Apply, desired.to_vec(), actual.to_vec())
         .actions
         .into_iter()
-        .filter(PlanAction::replaces_vm)
+        .filter(PlanAction::changes_vm)
         .map(|action| format!("{} ({})", action.name, action.reason))
         .collect::<Vec<_>>();
     (!changes.is_empty()).then(|| {
@@ -131,7 +116,7 @@ pub(super) fn creation_fingerprint(vm: &VmConfig, config_dir: &Path) -> Result<S
         Some(file) => file_fingerprint(&config_dir.join(file))?,
         None => None,
     };
-    let settings = json!([vm.from, seed, sorted_mounts(&vm.mounts)]);
+    let settings = json!([vm.from, seed]);
     Ok(hex::encode(Sha256::digest(settings.to_string())))
 }
 
