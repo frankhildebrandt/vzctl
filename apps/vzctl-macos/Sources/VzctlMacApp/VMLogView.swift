@@ -45,26 +45,14 @@ private struct LogBrowser: View {
     }
 
     private var filterBar: some View {
-        ViewThatFits(in: .horizontal) {
-            filterControls { sourcePicker.fixedSize() }
-            filterControls { sourcePicker.frame(minWidth: 100, maxWidth: .infinity) }
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 10)
-    }
-
-    private var sourcePicker: some View {
-        Picker(l("Quelle", "Source"), selection: Binding(get: { source }, set: { model.selectSource($0) })) {
-            ForEach(model.sources) { item in Text(item.name).tag(item.name) }
-        }
-        .labelsHidden()
-        .help(l("Logquelle", "Log source"))
-        .accessibilityIdentifier("logs.source")
-    }
-
-    private func filterControls(@ViewBuilder source: () -> some View) -> some View {
         HStack(spacing: 8) {
-            source()
+            Picker(l("Quelle", "Source"), selection: Binding(get: { source }, set: { model.selectSource($0) })) {
+                ForEach(model.sources) { item in Text(item.name).tag(item.name) }
+            }
+            .labelsHidden()
+            .frame(minWidth: 100, maxWidth: 220)
+            .help(l("Logquelle", "Log source"))
+            .accessibilityIdentifier("logs.source")
             WorkspaceSearchField(prompt: l("Text filtern", "Filter text"), text: $filter.text, identifier: "logs.filter")
                 .frame(minWidth: 120, idealWidth: 180)
                 .help(l("Suchbegriffe mit | trennen", "Separate search terms with |"))
@@ -83,6 +71,8 @@ private struct LogBrowser: View {
                 .help(l("Zeitstempel vor jeder Zeile anzeigen", "Show a timestamp before each line"))
                 .accessibilityIdentifier("logs.time")
         }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
     }
 }
 
