@@ -41,6 +41,27 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 - Git-Quellen überstehen abgebrochene Klone und folgen einer geänderten `url`.
 - `vm.json` wird atomar ersetzt und bleibt bei einem Absturz lesbar.
 
+### Images und Builder
+
+- Ein fehlgeschlagener Bake- oder Seal-Schritt gilt nicht mehr als Erfolg.
+- `image bake --force` behält den alten Stand, bis der neue fertig ist. Nach
+  einem neuen Bake liefert `image seal` nicht mehr das alte Image.
+- `opensuse-latest` lässt sich wieder laden (fest auf Leap 16.0).
+- Ein widerrufener Signaturschlüssel wird abgelehnt. Ein ungültiger Wert in
+  `VZCTL_IMAGE_SIGNATURE` endet mit Exit 3 statt still mit `auto`.
+- Hängende Downloads brechen ab, und Auftragslogs nennen den Fehler von `curl`.
+
+### VMs, Debug und OIDC
+
+- `vm exec` meldet Fehler des Guest-Agents mit Exit 18 statt 10. Eine
+  gescheiterte Aktion von `vm services` läuft nicht mehr ein zweites Mal.
+- `debug mysql|postgres` verschluckt keine Ergebniszeile mehr; `columns` enthält
+  die echten Spaltennamen. NATS-Zugangsdaten funktionieren.
+- `events subscribe` bricht bei Umlauten an einer Lesegrenze nicht mehr ab.
+- `oidc-simple` leitet nach dem Login mit 303 weiter und schickt das Formular
+  nicht mehr an die Anwendung. Discord als Uplink startet wieder.
+- Guest-Utils lassen sich auch auf Gästen ohne `/etc/init.d` ausrollen.
+
 ### Default-Docker
 
 - Die automatische Wartung stoppt `default/docker` nicht mehr, während der
