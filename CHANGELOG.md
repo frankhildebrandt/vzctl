@@ -56,6 +56,8 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
   Antworten mehr, wenn der Client das Senden beendet.
 - Router erhalten wieder die Routen zu Docker-Netzen anderer VMs.
 - Ein abgestürzter VM-Helper meldet sich nach dem Neustart wieder an.
+- Das serielle Log des letzten Laufs bleibt nach einem VM-Neustart als
+  `<vm>.serial.log.previous` erhalten.
 
 ### Images und Builder
 

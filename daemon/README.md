@@ -93,7 +93,8 @@ daemon/.build/debug/vz-supervisor serve
 daemon/.build/debug/vz-helper run --vm-id demo/web --bundle /path/to/vm.bundle
 ```
 
-Serial output is appended to `~/Library/Logs/vzctl/<safe-vm-id>.serial.log`.
+Serial output goes to `~/Library/Logs/vzctl/<safe-vm-id>.serial.log`. Every start begins
+a new file; the previous run stays in `<safe-vm-id>.serial.log.previous`.
 `SIGTERM` requests a clean VM stop before the helper exits: the guest gets
 `VZCTL_HELPER_STOP_TIMEOUT` seconds (default 25, 1…3600) to power off before
 the helper forces the VM off. `vm.purge` / `down --purge` SIGKILLs the helper

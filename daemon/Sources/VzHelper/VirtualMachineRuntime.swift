@@ -388,12 +388,7 @@ final class VirtualMachineRuntime: NSObject, VZVirtualMachineDelegate, @unchecke
         let serialOutputRead = FileHandle(fileDescriptor: outputDescriptors[0], closeOnDealloc: true)
         let serialOutputWrite = FileHandle(fileDescriptor: outputDescriptors[1], closeOnDealloc: true)
 
-        FileManager.default.createFile(atPath: serialLogURL.path, contents: nil)
-        guard chmod(serialLogURL.path, 0o600) == 0 else {
-            throw HelperError.system("chmod serial log", errno)
-        }
-        let serialLogWriter = try FileHandle(forWritingTo: serialLogURL)
-        try serialLogWriter.seekToEnd()
+        let serialLogWriter = try SerialLog.open(at: serialLogURL)
 
         let console = VZVirtioConsoleDeviceConfiguration()
         let port = VZVirtioConsolePortConfiguration()
