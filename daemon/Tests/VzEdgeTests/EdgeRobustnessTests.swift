@@ -159,6 +159,27 @@ struct PortForwardProxyRobustnessTests {
         }
     }
 
+    /// Optimised builds once relayed one correct byte followed by stack memory.
+    @Test func sessionRelaysThePayloadUnchanged() throws {
+        var client: [Int32] = [0, 0]
+        var backend: [Int32] = [0, 0]
+        #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &client) == 0)
+        #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &backend) == 0)
+        defer { Darwin.close(client[1]); Darwin.close(backend[1]) }
+        let session = PortForwardProxy.Session(client: client[0], backend: backend[0], onClose: { _ in })
+        session.start()
+        defer { session.close() }
+
+        let payload = (0 ..< 1_000).map { UInt8($0 % 251) }
+        for (sender, receiver) in [(client[1], backend[1]), (backend[1], client[1])] {
+            #expect(Darwin.write(sender, payload, payload.count) == payload.count)
+            SocketIO.setReceiveTimeout(receiver, seconds: 2)
+            var received = [UInt8](repeating: 0, count: payload.count)
+            #expect(Darwin.recv(receiver, &received, received.count, MSG_WAITALL) == payload.count)
+            #expect(received == payload)
+        }
+    }
+
     @Test func unreachableBackendConnectIsBounded() throws {
         let sock = Darwin.socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
         defer { Darwin.close(sock) }
