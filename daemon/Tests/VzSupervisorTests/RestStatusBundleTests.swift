@@ -4,6 +4,53 @@ import VzDaemonKit
 @testable import VzSupervisor
 
 struct RestStatusBundleTests {
+    @Test(arguments: [
+        """
+        spec:
+          ingress:
+            httpsPort: 8443
+            routes:
+              - host: web.vz.test
+                requires:
+                  - oidc
+                to: web:80
+              - host: auth.vz.test
+                to: oidc:5556
+        """,
+        """
+        spec:
+          ingress:
+            routes:
+            - host: web.vz.test
+              requires: [oidc]
+              to: web:80
+            - host: auth.vz.test
+              to: oidc:5556
+            httpsPort: 8443
+        """,
+        """
+        spec:
+          ingress:
+            httpsPort: 8443
+            routes:
+              - { host: web.vz.test, to: "web:80", requires: [oidc] }
+              - { host: auth.vz.test, to: "oidc:5556" }
+        """,
+    ])
+    func ingressRoutesAreReadFromEveryYAMLStyle(yaml: String) {
+        guard case let .object(ingress) = RestStatusBundle.ingressFromConfig(yaml, project: "p"),
+              case let .array(routes)? = ingress["routes"]
+        else {
+            Issue.record("expected routes")
+            return
+        }
+        let fields = routes.compactMap(\.objectFields)
+        #expect(ingress["https_port"] == .number(8443))
+        #expect(fields.map { $0["host"] } == [.string("web.vz.test"), .string("auth.vz.test")])
+        #expect(fields.map { $0["to"] } == [.string("web:80"), .string("oidc:5556")])
+        #expect(fields.map { $0["requires"] } == [.array([.string("oidc")]), .array([])])
+    }
+
     @Test func runningInventoryPreservesDegradedCanonicalHealth() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

@@ -188,7 +188,6 @@ final class EdgeServer: @unchecked Sendable {
                     digest = nextDigest
                     desired = nextDesired
                     lastError = nil
-                    ingressGuestWarning = nil
                 }
                 return status()
             } catch {
@@ -343,16 +342,13 @@ final class EdgeServer: @unchecked Sendable {
             httpPort: ingressHttpPort,
             httpsPort: ingressHttpsPort
         )
-        if gatewayBindings.isEmpty {
-            ingressGuestWarning = nil
-        } else {
-            ingressGuestWarning = try evaluateIngressGatewayEnsure(
-                ingressResult,
-                loopbackGateways: loopbackGateways,
-                httpPort: ingressHttpPort,
-                httpsPort: ingressHttpsPort
-            )
-        }
+        let guestWarning = gatewayBindings.isEmpty ? nil : try evaluateIngressGatewayEnsure(
+            ingressResult,
+            loopbackGateways: loopbackGateways,
+            httpPort: ingressHttpPort,
+            httpsPort: ingressHttpsPort
+        )
+        lock.withLock { ingressGuestWarning = guestWarning }
         dnsServer.setIngressHostServices(
             hosts: hostServices.hosts,
             guestAddresses: hostServices.guestAddresses
@@ -416,14 +412,8 @@ final class EdgeServer: @unchecked Sendable {
     }
 
     private func persist(_ manifest: EdgeManifest) throws {
-        let temporary = manifestPath.appendingPathExtension("tmp")
-        let data = try JSONEncoder().encode(manifest)
-        try data.write(to: temporary, options: .atomic)
-        _ = chmod(temporary.path, 0o600)
-        if FileManager.default.fileExists(atPath: manifestPath.path) {
-            try FileManager.default.removeItem(at: manifestPath)
-        }
-        try FileManager.default.moveItem(at: temporary, to: manifestPath)
+        try JSONEncoder().encode(manifest).write(to: manifestPath, options: .atomic)
+        _ = chmod(manifestPath.path, 0o600)
     }
 
     /// One Caddy child when stacks share loopback ports; otherwise one child per project.
@@ -660,7 +650,7 @@ private func port(_ key: String, _ values: [String: JSONValue], default fallback
 }
 
 private func int64(_ key: String, _ values: [String: JSONValue]) throws -> Int64 {
-    guard case let .number(value)? = values[key], value >= 0 else {
+    guard let value = values[key]?.intValue, value >= 0 else {
         throw EdgeServerError.invalid("invalid \(key)")
     }
     return Int64(value)

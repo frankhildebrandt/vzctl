@@ -21,7 +21,7 @@ the control-plane SQLite database.
 | Binary | LaunchAgent | Role |
 |---|---|---|
 | `vz-net` | `com.vzctl.net` | Hold refs + host bridges; KeepAlive |
-| `vz-supervisor` | `com.vzctl.supervisor` | Desired state, DNS, apply, helper RPC |
+| `vz-supervisor` | `com.vzctl.supervisor` | Desired state, apply, helper RPC |
 
 Install starts `com.vzctl.net` before `com.vzctl.supervisor`.
 

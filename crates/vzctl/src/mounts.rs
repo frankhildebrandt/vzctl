@@ -1,6 +1,6 @@
 //! virtiofs mount helpers shared by `vm create`, `vm mount`, and reconciler.
 
-use crate::config::{valid_volume_name, VIRTIOFS_DEVICE_TAG};
+use crate::config::{config_dir, valid_volume_name, write_durable, VIRTIOFS_DEVICE_TAG};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -138,41 +138,20 @@ pub(crate) fn validate_resolved_mount(
 
 /// Absolute project directory (config parent) for 1:1 docker host binds.
 pub(crate) fn resolve_project_dir(config_path: &Path) -> Result<PathBuf, String> {
-    let config_file = if config_path.is_dir() {
-        config_path.join("hypernetwork.config.yaml")
-    } else {
-        config_path.to_path_buf()
-    };
-    let dir = config_file
-        .parent()
-        .ok_or_else(|| format!("cannot resolve project dir for {}", config_file.display()))?;
-    fs::canonicalize(dir)
+    let dir = config_dir(config_path);
+    fs::canonicalize(&dir)
         .map_err(|error| format!("cannot canonicalize project dir {}: {error}", dir.display()))
 }
 
 /// `--mount` flag: share project dir into the guest at the same absolute path.
 pub(crate) fn docker_project_mount_flag(project_dir: &Path) -> Result<String, String> {
-    let abs = if project_dir.is_absolute()
-        && fs::metadata(project_dir)
-            .map(|meta| meta.is_dir())
-            .unwrap_or(false)
-    {
-        fs::canonicalize(project_dir).unwrap_or_else(|_| project_dir.to_path_buf())
-    } else {
-        fs::canonicalize(project_dir).map_err(|error| {
-            format!(
-                "cannot canonicalize project dir {}: {error}",
-                project_dir.display()
-            )
-        })?
-    };
+    let abs = fs::canonicalize(project_dir).map_err(|error| {
+        format!(
+            "cannot canonicalize project dir {}: {error}",
+            project_dir.display()
+        )
+    })?;
     let target = abs.to_string_lossy();
-    if !target.starts_with('/') || target.len() < 2 {
-        return Err(format!(
-            "project dir {} is not a usable absolute mount target",
-            abs.display()
-        ));
-    }
     validate_resolved_mount(DOCKER_PROJECT_MOUNT_TAG, &abs, &target)?;
     Ok(format!(
         "tag={DOCKER_PROJECT_MOUNT_TAG},source={},target={target}",
@@ -208,9 +187,7 @@ pub(crate) fn write_manifest_mounts(bundle: &Path, mounts: &[ResolvedMount]) -> 
     );
     let pretty = serde_json::to_string_pretty(&value)
         .map_err(|error| format!("cannot serialize mounts: {error}"))?;
-    fs::write(&path, format!("{pretty}\n"))
-        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
-    Ok(())
+    write_durable(&path, format!("{pretty}\n").as_bytes())
 }
 
 #[cfg(test)]
@@ -253,6 +230,24 @@ mod tests {
         );
         assert_eq!(flag, expected);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_project_dir_accepts_a_bare_file_name() {
+        let resolved = resolve_project_dir(Path::new("missing.config.yaml")).unwrap();
+        assert_eq!(resolved, fs::canonicalize(".").unwrap());
+    }
+
+    #[test]
+    fn mounts_replace_the_manifest_instead_of_truncating_it() {
+        let bundle = tempfile::tempdir().unwrap();
+        let manifest = bundle.path().join("vm.json");
+        fs::write(&manifest, "{}").unwrap();
+        let previous = bundle.path().join("previous.json");
+        fs::hard_link(&manifest, &previous).unwrap();
+        write_manifest_mounts(bundle.path(), &[]).unwrap();
+        assert_eq!(fs::read_to_string(previous).unwrap(), "{}");
+        assert!(read_manifest_mounts(bundle.path()).unwrap().is_empty());
     }
 
     #[test]

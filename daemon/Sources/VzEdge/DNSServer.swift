@@ -9,8 +9,9 @@ private struct DNSPeer: Sendable {
 }
 
 private struct DNSListener {
-    let descriptor: Int32
     let source: DispatchSourceRead
+    /// Left once the cancel handler closed the socket.
+    let released: DispatchGroup
     /// Fixed at bind time so concurrent DispatchSource handlers cannot mis-classify
     /// guest `.254:53` sockets as the host horizon (which maps `*.svc` → 127.0.0.1).
     let horizon: DNSHorizon
@@ -73,11 +74,6 @@ final class DNSServer: @unchecked Sendable {
         }
     }
 
-    /// Legacy host-only ingress list; guests resolve via bridge `.253` for every host.
-    func setHostServices(_ names: [String]) {
-        setIngressHostServices(hosts: names)
-    }
-
     func setRuntimeRecords(_ records: [DNSRuntimeRecord]) {
         lock.withLock { runtimeRecords = records }
     }
@@ -114,28 +110,32 @@ final class DNSServer: @unchecked Sendable {
         // Retired descriptors are closed by their cancel handlers once the last
         // event handler finished; closing them inline could hand a reused FD
         // number to an in-flight handler with the wrong horizon.
-        let toRebind = lock.withLock { () -> [String: DNSHorizon] in
-            guard !stopped else { return [:] }
+        let (toRebind, retired) = lock.withLock { () -> ([String: DNSHorizon], [DNSListener]) in
+            guard !stopped else { return ([:], []) }
             zone = nextZone
             desiredListeners = desiredKeys
             guestContexts = contexts.sorted { $0.network < $1.network }
             lastError = nil
 
+            var retired: [DNSListener] = []
             for key in listeners.keys where !desiredKeys.contains(key) {
-                listeners.removeValue(forKey: key)?.source.cancel()
+                if let listener = listeners.removeValue(forKey: key) { retired.append(listener) }
             }
             var toRebind: [String: DNSHorizon] = [:]
             for (key, horizon) in desired {
                 if let existing = listeners[key], existing.horizon == horizon {
                     continue
                 }
-                listeners.removeValue(forKey: key)?.source.cancel()
+                if let listener = listeners.removeValue(forKey: key) { retired.append(listener) }
                 toRebind[key] = horizon
             }
-            return toRebind
+            return (toRebind, retired)
         }
 
-        // Bind outside the zone lock: dns-bind RPC must not block in-flight UDP handlers.
+        // Outside the zone lock, which in-flight UDP handlers need: a retired socket
+        // must be gone before its endpoint is bound again, and dns-bind RPCs block.
+        for listener in retired { listener.source.cancel() }
+        for listener in retired { listener.released.wait() }
         var created: [String: DNSListener] = [:]
         var bindErrors: [String] = []
         for key in toRebind.keys.sorted() {
@@ -370,11 +370,14 @@ final class DNSServer: @unchecked Sendable {
         // The cancel handler owns the close: cancel() is asynchronous, so an
         // inline close could recycle the FD number into a fresh listener while
         // the old event handler still reads from it.
+        let released = DispatchGroup()
+        released.enter()
         source.setCancelHandler {
             Darwin.close(descriptor)
+            released.leave()
         }
         source.resume()
-        return DNSListener(descriptor: descriptor, source: source, horizon: horizon)
+        return DNSListener(source: source, released: released, horizon: horizon)
     }
 
     private func receive(on descriptor: Int32, horizon: DNSHorizon) {
@@ -439,7 +442,7 @@ final class DNSServer: @unchecked Sendable {
         request: Data,
         horizon: DNSHorizon
     ) {
-        let responseData = makeResponse(for: request, horizon: horizon)
+        let responseData = response(for: request, horizon: horizon)
         guard !responseData.isEmpty else { return }
         send(responseData, to: peer, on: descriptor)
     }
@@ -476,10 +479,6 @@ final class DNSServer: @unchecked Sendable {
         guard fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0 else {
             throw DNSError.system("fcntl O_NONBLOCK", errno)
         }
-    }
-
-    func makeResponse(for request: Data, horizon: DNSHorizon = .host) -> Data {
-        response(for: request, horizon: horizon)
     }
 
     /// A DNS query: full header present and the QR bit (response flag) clear.

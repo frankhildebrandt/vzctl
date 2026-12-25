@@ -77,8 +77,9 @@ public final class HostMonitor {
     private func refreshSources() async {
         var counts: [String: Int] = [:]
         for project in projects {
-            guard let sources = try? await client.stackSources(project.id) else { continue }
+            let sources = try? await client.stackSources(project.id)
             guard !Task.isCancelled else { return }
+            guard let sources else { continue }
             let count = sources.sources.filter { $0.state == .updateAvailable }.count
             if count > 0 || sources.pending != nil { counts[project.id] = max(count, 1) }
         }

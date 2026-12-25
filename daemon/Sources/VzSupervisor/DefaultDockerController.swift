@@ -91,7 +91,7 @@ final class DefaultDockerController: @unchecked Sendable {
         let changed = lock.withLock { () -> Bool in
             running = nil
             guard !stopped else { return false }
-            disabledAt = status.fields?["state"] == .string("disabled") ? .some(stamp) : nil
+            disabledAt = status.objectFields?["state"] == .string("disabled") ? .some(stamp) : nil
             let changed = Self.semantic(lastStatus) != Self.semantic(status)
             lastStatus = status
             persist(status)
@@ -110,14 +110,14 @@ final class DefaultDockerController: @unchecked Sendable {
 
     /// The parts whose change is worth an event; times and byte counts are not.
     private static func semantic(_ status: JSONValue?) -> JSONValue? {
-        guard let object = status?.fields else { return nil }
+        guard let object = status?.objectFields else { return nil }
         return .object(object.filter { ["state", "actions", "keptBecause", "reason"].contains($0.key) })
     }
 
     /// `state` is what the VM is after the run: `running`, `stopped` (also
     /// after an idle stop), `missing`, `disabled`, …; failures are `Degraded`.
     static func publicStatus(_ payload: JSONValue) -> JSONValue {
-        guard let run = payload.fields, case let .array(actions)? = run["actions"] else {
+        guard let run = payload.objectFields, case let .array(actions)? = run["actions"] else {
             return .object(["state": .string("Degraded"), "reason": .string("InvalidStatus")])
         }
         let state: String
@@ -142,7 +142,7 @@ final class DefaultDockerController: @unchecked Sendable {
         guard let data = try? Data(contentsOf: url),
               let record = try? JSONDecoder().decode(JSONValue.self, from: data)
         else { return nil }
-        return record.fields?["lastStatus"]
+        return record.objectFields?["lastStatus"]
     }
 
     private static func cliWorker(stateDirectory: URL) -> Worker {
@@ -155,17 +155,10 @@ final class DefaultDockerController: @unchecked Sendable {
             )
             guard let data = result.stdout.data(using: .utf8),
                   let envelope = try? JSONDecoder().decode(JSONValue.self, from: data),
-                  envelope.fields?["status"] == .string("ok"),
-                  let summary = envelope.fields?["summary"]
+                  envelope.objectFields?["status"] == .string("ok"),
+                  let summary = envelope.objectFields?["summary"]
             else { throw ReconcileRPCError.invalid("default docker maintain failed") }
             return summary
         }
-    }
-}
-
-private extension JSONValue {
-    /// The members of an object; `nil` for any other value.
-    var fields: [String: JSONValue]? {
-        if case let .object(fields) = self { fields } else { nil }
     }
 }

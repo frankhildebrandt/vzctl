@@ -65,11 +65,11 @@ enum HelperAgentRequest {
             throw RouteApplyError.invalid("agent.exec env must be an object")
         }
         let timeoutMilliseconds: Int
-        if case let .number(value)? = params["timeout_ms"] {
-            guard value.rounded() == value, value > 0, value <= Double(Int.max) else {
+        if case .number? = params["timeout_ms"] {
+            guard let value = params["timeout_ms"]?.intValue, value > 0 else {
                 throw RouteApplyError.invalid("agent.exec timeout_ms must be a positive integer")
             }
-            timeoutMilliseconds = Int(value)
+            timeoutMilliseconds = value
         } else if params["timeout_ms"] == nil || params["timeout_ms"] == .null {
             timeoutMilliseconds = 30_000
         } else {

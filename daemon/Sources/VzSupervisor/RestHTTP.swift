@@ -102,6 +102,7 @@ enum RestHTTP {
         401: "Unauthorized",
         403: "Forbidden",
         404: "Not Found",
+        405: "Method Not Allowed",
         408: "Request Timeout",
         409: "Conflict",
         413: "Content Too Large",
@@ -229,42 +230,35 @@ enum RestHTTP {
         let queryString = String(target[target.index(after: q)...])
         var query: [String: String] = [:]
         for pair in queryString.split(separator: "&") {
-            let pieces = pair.split(separator: "=", maxSplits: 1)
-            let key = percentDecode(String(pieces[0]))
-            let value = pieces.count > 1 ? percentDecode(String(pieces[1])) : ""
-            query[key] = value
+            let pieces = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                .map { percentDecode($0.replacing("+", with: " ")) }
+            query[pieces[0]] = pieces.count > 1 ? pieces[1] : ""
         }
         return (path, query)
     }
 
-    static func percentDecode(_ value: String) -> String {
-        var result = ""
-        var i = value.startIndex
-        while i < value.endIndex {
-            let ch = value[i]
-            if ch == "%",
-               value.index(i, offsetBy: 2, limitedBy: value.endIndex) != nil
+    /// Decodes `%XX` escapes as UTF-8; malformed escapes stay literal.
+    static func percentDecode(_ value: some StringProtocol) -> String {
+        let source = Array(value.utf8)
+        var decoded: [UInt8] = []
+        var index = 0
+        while index < source.count {
+            if source[index] == UInt8(ascii: "%"), index + 2 < source.count,
+               let byte = UInt8(String(decoding: source[(index + 1)...(index + 2)], as: UTF8.self), radix: 16)
             {
-                let hex = value[value.index(after: i) ... value.index(i, offsetBy: 2)]
-                if let byte = UInt8(hex, radix: 16) {
-                    result.append(Character(UnicodeScalar(byte)))
-                    i = value.index(i, offsetBy: 3)
-                    continue
-                }
-            }
-            if ch == "+" {
-                result.append(" ")
+                decoded.append(byte)
+                index += 3
             } else {
-                result.append(ch)
+                decoded.append(source[index])
+                index += 1
             }
-            i = value.index(after: i)
         }
-        return result
+        return String(decoding: decoded, as: UTF8.self)
     }
 
     static func pathSegments(_ path: String) -> [String] {
         path.split(separator: "/", omittingEmptySubsequences: true)
-            .map { percentDecode(String($0)) }
+            .map { percentDecode($0) }
     }
 }
 

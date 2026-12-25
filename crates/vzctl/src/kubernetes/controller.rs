@@ -108,8 +108,7 @@ pub(crate) fn ensure(
         environment,
         socket,
     };
-    let config_file = crate::config::config_path(config_path);
-    let base = config_file.parent().unwrap_or_else(|| Path::new("."));
+    let base = crate::config::config_dir(config_path);
     // Complete every preflight before installing anything on the first node.
     for (name, cluster) in &environment.spec.kubernetes.clusters {
         resolver::upstream(environment, cluster)?;

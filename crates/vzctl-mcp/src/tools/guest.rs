@@ -51,6 +51,18 @@ fn parse_env_pairs(pairs: &[String]) -> Result<Vec<(&str, &str)>, String> {
         .collect()
 }
 
+/// The path goes verbatim into the HTTP request line, where whitespace or
+/// control characters would end it and inject headers.
+fn validate_service_path(path: &str) -> Result<(), String> {
+    if !path.starts_with('/') {
+        return Err("path must be root-relative, e.g. /api/status".into());
+    }
+    if path.contains(|c: char| c.is_whitespace() || c.is_control()) {
+        return Err("path must percent-encode whitespace and control characters".into());
+    }
+    Ok(())
+}
+
 #[tool_router(router = guest_router, vis = "pub(crate)")]
 impl VzctlMcp {
     #[tool(
@@ -105,9 +117,7 @@ impl VzctlMcp {
             body,
         }): Parameters<GuestServiceRequestParams>,
     ) -> Result<String, String> {
-        if !path.starts_with('/') {
-            return Err("path must be root-relative, e.g. /api/status".into());
-        }
+        validate_service_path(&path)?;
         let api_path = format!(
             "/v1/vms/{}/guest-services/{}{}",
             encode_id(&vm_id),
@@ -129,5 +139,18 @@ impl VzctlMcp {
             response.status,
             response.body.trim()
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_service_path;
+
+    #[test]
+    fn service_path_cannot_break_out_of_the_request_line() {
+        assert!(validate_service_path("/api/lines?q=a%20b").is_ok());
+        for path in ["api", "/a b", "/a HTTP/1.1\r\nX-Injected: 1", "/a\0"] {
+            assert!(validate_service_path(path).is_err(), "{path:?}");
+        }
     }
 }

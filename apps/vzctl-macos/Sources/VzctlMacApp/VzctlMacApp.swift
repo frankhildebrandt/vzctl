@@ -132,7 +132,7 @@ private struct ProjectWindow: View {
     @Environment(\.controlActiveState) private var activation
     @State private var windowID = UUID()
     @State private var editor: TopologyEditorModel?
-    @State private var pendingNavigation: Destination?
+    @State private var pendingNavigation: Navigation?
     @State private var terminals = TerminalDock()
     @State private var containerTerminal: ContainerTerminalPreference.Selection?
     @State private var setupIssue: DiagnosticIssue?
@@ -228,7 +228,7 @@ private struct ProjectWindow: View {
             .navigationSplitViewColumnWidth(min: 185, ideal: 225, max: 300)
         } detail: {
             VStack(spacing: 0) {
-                ConnectionBanner(monitor: host.monitor) { navigate(.doctor, model: model, project: model.selectedProject) }
+                ConnectionBanner(monitor: host.monitor)
                 VolumeBanner(monitor: host.monitor)
                 powerFailure
                 pageContent(model)
@@ -242,9 +242,9 @@ private struct ProjectWindow: View {
         .alert(l("Ungespeicherte Änderungen verwerfen?", "Discard unsaved changes?"),
                isPresented: Binding(get: { pendingNavigation != nil },
                                     set: { if !$0 { pendingNavigation = nil } }),
-               presenting: pendingNavigation) { destination in
+               presenting: pendingNavigation) { pending in
             Button(l("Abbrechen", "Cancel"), role: .cancel) {}
-            Button(l("Verwerfen", "Discard"), role: .destructive) { perform(destination, model: model) }
+            Button(l("Verwerfen", "Discard"), role: .destructive) { perform(pending.destination, model: model, step: pending.step) }
         } message: { _ in
             Text(l("Die Änderungen an der Topologie gehen beim Wechsel verloren.",
                    "Leaving this page will discard your topology changes."))
@@ -283,7 +283,7 @@ private struct ProjectWindow: View {
         case .networks: l("Netze", "Networks")
         case .doctor: "Doctor"
         case .settings: l("Einstellungen", "Settings")
-        case .errors: l("Fehler dieser Sitzung", "Session errors")
+        case .errors: l("Sitzungsfehler", "Session errors")
         case .debug: l("Projekt-Debug", "Project debug")
         case .topology: l("Topologie", "Topology")
         case .uplink: "OIDC"
@@ -323,12 +323,12 @@ private struct ProjectWindow: View {
         case .networks: NetworkResourcesView(project: model.selectedProject, client: client,
                                               navigate: { navigate($0, model: model, project: model.selectedProject) },
                                               openTopology: { navigate(.topology, model: model, project: $0) }).id(refreshID)
-        case .containers: ContainerResourcesView(project: model.selectedProject, client: client, terminals: terminals,
-                                                  navigate: { navigate($0, model: model, project: model.selectedProject) }).id(refreshID)
+        case .containers: ContainerResourcesView(project: model.selectedProject, client: client, terminals: terminals, refreshID: refreshID,
+                                                  navigate: { navigate($0, model: model, project: model.selectedProject) })
         case .images: ImageResourceView(model: host.images)
         case .defaultDocker:
-            DefaultDockerPage(client: client, terminals: terminals,
-                              navigate: { navigate($0, model: model, project: model.selectedProject) }).id(refreshID)
+            DefaultDockerPage(client: client, terminals: terminals, refreshID: refreshID,
+                              navigate: { navigate($0, model: model, project: model.selectedProject) })
         case .topology:
             if let editor {
                 TopologyEditorView(model: editor, states: Dictionary(model.vms.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
@@ -390,8 +390,6 @@ private struct ProjectWindow: View {
         let project: SupervisorProject?
         var vm: String?
         var plan: PlanRequest?
-
-        func samePlace(_ other: Self) -> Bool { page == other.page && project == other.project }
     }
 
     private struct StackRequest: Identifiable {
@@ -402,6 +400,12 @@ private struct ProjectWindow: View {
     }
 
     private enum Step { case visit, back, forward }
+
+    /// Waits until the user discards the topology draft.
+    private struct Navigation {
+        let destination: Destination
+        let step: Step
+    }
 
     /// Choosing the current page again returns from a VM to its list.
     private func navigate(_ next: WorkspacePage, model: ProjectWindowModel, project: SupervisorProject? = nil,
@@ -416,7 +420,7 @@ private struct ProjectWindow: View {
             if let plan = destination.plan { planRequest = plan }
             return
         }
-        if editor?.hasChanges == true { pendingNavigation = destination } else { perform(destination, model: model, step: step) }
+        if editor?.hasChanges == true { pendingNavigation = Navigation(destination: destination, step: step) } else { perform(destination, model: model, step: step) }
     }
 
     private func perform(_ destination: Destination, model: ProjectWindowModel, step: Step = .visit) {
@@ -622,7 +626,7 @@ private struct OfflineWorkspace: View {
         NavigationSplitView {
             List {
                 Button("Doctor") { page = .doctor }.accessibilityIdentifier("nav.doctor")
-                Button(l("Fehler dieser Sitzung", "Session errors")) { page = .errors }.accessibilityIdentifier("nav.errors")
+                Button(l("Sitzungsfehler", "Session errors")) { page = .errors }.accessibilityIdentifier("nav.errors")
                 Button(l("Einstellungen", "Settings")) { page = .settings }.accessibilityIdentifier("nav.settings")
             }
         } detail: {

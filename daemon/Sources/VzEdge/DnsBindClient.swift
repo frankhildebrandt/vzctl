@@ -92,16 +92,6 @@ enum DnsBindClient {
         }
     }
 
-    static func cleanupNetworking(
-        socketPath: String = DnsBind.socketPath(),
-        timeoutSeconds: Int = reconcileTimeoutSeconds
-    ) throws {
-        try simpleRequest(
-            DnsBind.CleanupRequest(), socketPath: socketPath,
-            timeoutSeconds: timeoutSeconds
-        )
-    }
-
     /// Open a privileged TCP accept stream: helper listens and forwards accepted clients.
     static func openTCPAcceptStream(
         address: String,
@@ -319,30 +309,10 @@ enum DnsBindClient {
     }
 
     fileprivate static func decodeResponse(_ data: Data) throws -> DnsBind.BindResponse {
-        let trimmed = data.trimmingASCIINewlinesPublic()
-        guard let response = try? JSONDecoder().decode(DnsBind.BindResponse.self, from: trimmed)
+        guard let response = try? JSONDecoder().decode(DnsBind.BindResponse.self, from: data)
         else {
             throw Error.response("invalid JSON")
         }
         return response
-    }
-}
-
-private extension Data {
-    func trimmingASCIINewlinesPublic() -> Data {
-        var start = startIndex
-        var end = endIndex
-        while start < end, self[start] == 0x0A || self[start] == 0x0D || self[start] == 0x20 {
-            start += 1
-        }
-        while end > start {
-            let previous = index(before: end)
-            if self[previous] == 0x0A || self[previous] == 0x0D || self[previous] == 0x20 {
-                end = previous
-            } else {
-                break
-            }
-        }
-        return self[start..<end]
     }
 }

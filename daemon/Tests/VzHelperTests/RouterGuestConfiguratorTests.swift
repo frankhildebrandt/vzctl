@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import VzDaemonKit
 @testable import VzHelper
 
 @Test func routerApplyUsesAtomicNftablesAndPersistentStatus() throws {
@@ -28,4 +29,20 @@ import Testing
     #expect(!executableLines.joined(separator: "\n").contains("iptables"))
     #expect(!script.contains("ssh"))
     #expect(RouterGuestConfigurator.routerStatusScript.contains("nft list table inet vzctl"))
+}
+
+@Test func helperKeepsPoliciesAndStaticRoutesOfTheSupervisorPlan() throws {
+    let sent = try RouterPlan(
+        vmID: "demo/router",
+        networks: [
+            RouterNetwork(name: "dmz", cidr: "10.80.0.0/24", address: "10.80.0.2"),
+            RouterNetwork(name: "lan", cidr: "10.81.0.0/24", address: "10.81.0.2"),
+        ],
+        policies: [ForwardPolicy(
+            name: "lan-web", network: "lan", forward: "deny-all",
+            allow: [PolicyAllow(to: "dmz", proto: "tcp", ports: [80, 443])], via: "router"
+        )],
+        staticRoutes: [StaticRoute(destination: "10.23.0.0/24", via: "10.80.0.10")]
+    )
+    #expect(try HelperControlServer.plan(from: sent.json) == sent)
 }

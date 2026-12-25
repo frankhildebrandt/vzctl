@@ -26,6 +26,8 @@ struct RestJob: Sendable {
     var result: JSONValue?
     var error: String?
     var log: [String]
+    /// Lines already trimmed from the front of `log`.
+    var droppedLogLines = 0
     var progressPercent: Int?
     var progressLabel: String?
 }
@@ -87,8 +89,14 @@ final class RestJobRunner: @unchecked Sendable {
         }
     }
 
-    func logLines(_ id: String) -> [String] {
-        lock.withLock { jobs[id]?.log ?? [] }
+    /// One consistent view for log followers: the lines from `cursor` on, the
+    /// next cursor and the status. Nil for an unknown or evicted job.
+    func logTail(_ id: String, from cursor: Int) -> (lines: [String], next: Int, status: RestJob.Status)? {
+        lock.withLock {
+            guard let job = jobs[id] else { return nil }
+            let next = job.droppedLogLines + job.log.count
+            return (job.log.suffix(max(0, next - cursor)), next, job.status)
+        }
     }
 
     @discardableResult
@@ -222,17 +230,6 @@ final class RestJobRunner: @unchecked Sendable {
         return parts.joined(separator: ":")
     }
 
-    /// Keep the newest `maxLogLines` entries (FIFO trim from the front).
-    static func cappedLogAppending(existing: [String], lines: [String], limit: Int = maxLogLines) -> [String] {
-        guard !lines.isEmpty else { return existing }
-        var next = existing
-        next.append(contentsOf: lines)
-        if next.count > limit {
-            next = Array(next.suffix(limit))
-        }
-        return next
-    }
-
     private func run(jobId: String, arguments: [String], environment: [String: String]) {
         update(jobId) { job in
             job.status = .running
@@ -319,8 +316,10 @@ final class RestJobRunner: @unchecked Sendable {
         } else {
             job.log.append(line)
         }
-        if job.log.count > maxLogLines {
-            job.log = Array(job.log.suffix(maxLogLines))
+        let excess = job.log.count - maxLogLines
+        if excess > 0 {
+            job.log.removeFirst(excess)
+            job.droppedLogLines += excess
         }
     }
 
@@ -508,28 +507,6 @@ final class LineAccumulator: @unchecked Sendable {
         pendingProgress = nil
         lastProgressAt = Date()
         onLine(pending)
-    }
-}
-
-final class StringBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var lines: [String] = []
-
-    func append(_ line: String) {
-        lock.withLock {
-            lines.append(String(decoding: line.utf8.prefix(RestJobRunner.maxLineBytes), as: UTF8.self))
-            if lines.count > RestJobRunner.maxLogLines {
-                lines = Array(lines.suffix(RestJobRunner.maxLogLines))
-            }
-        }
-    }
-
-    func joined(separator: String) -> String {
-        lock.withLock { lines.joined(separator: separator) }
-    }
-
-    func snapshot() -> [String] {
-        lock.withLock { lines }
     }
 }
 

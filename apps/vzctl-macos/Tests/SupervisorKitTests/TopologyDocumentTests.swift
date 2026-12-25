@@ -249,7 +249,7 @@ private func difference(_ old: String, _ new: String) -> (removed: [String], add
         try document.setRoute(.init(name: "back", from: "lan", to: "dmz", via: "router"), replacing: "lan-to-dmz")
         #expect(document.routes.map(\.name) == ["dmz-to-lan", "lan-to-containers", "back"])
         #expect(message { try document.setRoute(.init(name: "dmz-to-lan", from: "a", to: "b", via: "c"), replacing: "back") } == "Route dmz-to-lan existiert bereits")
-        try document.deleteRoute("back")
+        try document.delete([.route("back")])
         #expect(document == original)
 
         var rules = try #require(document.policy("dmz-default")).allow
@@ -367,7 +367,7 @@ private func difference(_ old: String, _ new: String) -> (removed: [String], add
         try document.renameVM("host", to: "client")
         try document.createNetwork("guest", cidr: "10.110.0.0/24")
         try document.updateNetwork("dmz", .init(cidr: "10.81.0.0/24"))
-        try document.deletePolicy("lan-to-internet")
+        try document.delete([.policy("lan-to-internet")])
         #expect(document.changes(since: original).map { $0.message.text(.deDE) } == [
             "Netz dmz: 10.80.1.0/24 → 10.81.0.0/24", "Netz guest neu · 10.110.0.0/24", "VM host heißt jetzt client", "Policy lan-to-internet entfernt"])
         #expect(original.changes(since: original).isEmpty)

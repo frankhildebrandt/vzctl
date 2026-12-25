@@ -1,11 +1,12 @@
-use crate::guest_utils::GuestUtilsError;
+use crate::guest_utils::{sha256_file, GuestUtilsError};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const IWATCH_REPO: &str = "frankhildebrandt/iwatch";
+/// Release lookups run on every apply and must not hang on a dead connection.
+const CURL_LOOKUP: [&str; 5] = ["-fsSL", "--connect-timeout", "10", "--max-time", "30"];
 pub const IWATCH_GUEST_PATH: &str = "/usr/local/bin/iwatch";
 
 /// Release tag to bundle: `VZCTL_IWATCH_VERSION` pin, otherwise GitHub `latest`.
@@ -67,7 +68,8 @@ fn fetch_latest_iwatch_tag() -> Result<String, GuestUtilsError> {
 fn fetch_latest_iwatch_tag_api() -> Result<String, GuestUtilsError> {
     let url = format!("https://api.github.com/repos/{IWATCH_REPO}/releases/latest");
     let output = Command::new("curl")
-        .args(["-fsSL", "-H", "Accept: application/vnd.github+json", &url])
+        .args(CURL_LOOKUP)
+        .args(["-H", "Accept: application/vnd.github+json", &url])
         .output()
         .map_err(|error| GuestUtilsError::new(format!("curl {url}: {error}")))?;
     if !output.status.success() {
@@ -76,21 +78,26 @@ fn fetch_latest_iwatch_tag_api() -> Result<String, GuestUtilsError> {
             output.status.code().unwrap_or(-1)
         )));
     }
-    let value: Value = serde_json::from_slice(&output.stdout)
+    release_tag(&output.stdout)
+}
+
+/// Reads the tag from a GitHub release API response.
+fn release_tag(body: &[u8]) -> Result<String, GuestUtilsError> {
+    let value: Value = serde_json::from_slice(body)
         .map_err(|error| GuestUtilsError::new(format!("invalid GitHub releases JSON: {error}")))?;
-    let tag = value
-        .get("tag_name")
-        .and_then(Value::as_str)
+    value["tag_name"]
+        .as_str()
         .map(str::trim)
-        .filter(|tag| !tag.is_empty() && !tag.contains('/'));
-    tag.map(|tag| tag.to_string())
+        .filter(|tag| !tag.is_empty() && !tag.contains('/'))
+        .map(str::to_string)
         .ok_or_else(|| GuestUtilsError::new("GitHub releases/latest JSON has no tag_name"))
 }
 
 fn fetch_latest_iwatch_tag_redirect() -> Result<String, GuestUtilsError> {
     let url = format!("https://github.com/{IWATCH_REPO}/releases/latest");
     let output = Command::new("curl")
-        .args(["-fsSL", "-o", "/dev/null", "-w", "%{url_effective}", &url])
+        .args(CURL_LOOKUP)
+        .args(["-o", "/dev/null", "-w", "%{url_effective}", &url])
         .output()
         .map_err(|error| GuestUtilsError::new(format!("curl {url}: {error}")))?;
     if !output.status.success() {
@@ -150,7 +157,7 @@ pub fn stage_iwatch_binary(dest: &Path) -> Result<String, GuestUtilsError> {
             fs::copy(&path, dest)
                 .map_err(|error| GuestUtilsError::new(format!("copy VZCTL_IWATCH_BIN: {error}")))?;
             set_executable(dest)?;
-            return sha256_path(dest);
+            return sha256_file(dest);
         }
         return Err(GuestUtilsError::new(format!(
             "VZCTL_IWATCH_BIN is not a file: {}",
@@ -177,7 +184,7 @@ fn stage_release(
         .map_err(|error| GuestUtilsError::new(format!("read checksums.txt: {error}")))?;
     let expected = parse_checksums(&checksums, &archive_name)?;
     download_release_asset(version, &archive_name, &archive_path, fetch)?;
-    let actual = sha256_path(&archive_path)?;
+    let actual = sha256_file(&archive_path)?;
     if actual != expected {
         return Err(GuestUtilsError::new(format!(
             "iwatch archive sha256 mismatch: expected {expected} got {actual}"
@@ -185,7 +192,7 @@ fn stage_release(
     }
     extract_iwatch(&archive_path, &work, dest)?;
     set_executable(dest)?;
-    let sha = sha256_path(dest)?;
+    let sha = sha256_file(dest)?;
     let _ = fs::remove_dir_all(&work);
     Ok(sha)
 }
@@ -338,20 +345,6 @@ fn set_executable(path: &Path) -> Result<(), GuestUtilsError> {
     Ok(())
 }
 
-fn sha256_path(path: &Path) -> Result<String, GuestUtilsError> {
-    let bytes = fs::read(path)
-        .map_err(|error| GuestUtilsError::new(format!("read {}: {error}", path.display())))?;
-    Ok(encode_hex(Sha256::digest(bytes)))
-}
-
-fn encode_hex(bytes: impl AsRef<[u8]>) -> String {
-    bytes
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -387,11 +380,11 @@ mod tests {
     }
 
     #[test]
-    fn fetch_latest_tag_api_parses_tag_name() {
-        let body = r#"{"tag_name":"v0.3.1","name":"v0.3.1"}"#;
-        let value: Value = serde_json::from_str(body).unwrap();
-        let tag = value["tag_name"].as_str().unwrap();
-        assert_eq!(tag, "v0.3.1");
+    fn release_tag_accepts_only_a_plain_tag_name() {
+        assert_eq!(release_tag(br#"{"tag_name":"v0.3.1"}"#).unwrap(), "v0.3.1");
+        for body in [r#"{"tag_name":"a/b"}"#, r#"{"name":"v1"}"#, "<html>"] {
+            assert!(release_tag(body.as_bytes()).is_err(), "{body}");
+        }
     }
 
     #[test]
@@ -615,7 +608,7 @@ dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd  iwatch_1.2.3_d
             .unwrap()
             .success());
         let archive_bytes = fs::read(&archive).unwrap();
-        let digest = sha256_path(&archive).unwrap();
+        let digest = sha256_file(&archive).unwrap();
         for valid in [false, true] {
             let dest = dir.join("iwatch");
             fs::write(&dest, b"existing binary").unwrap();

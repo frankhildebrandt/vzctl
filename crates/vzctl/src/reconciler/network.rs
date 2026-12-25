@@ -1,9 +1,10 @@
 use super::*;
 use crate::supervisor_rpc::RpcError;
 
+/// Whether the live network differs from the config in a way a recreate fixes.
+/// `mode` is left out: the daemon only offers `shared`.
 fn network_changed(actual: &Value, desired: &config::NetworkConfig) -> bool {
     actual["cidr"] != desired.cidr
-        || actual["mode"] != serde_json::to_value(desired.mode).unwrap_or(Value::Null)
         || actual["nat_egress"].as_bool().unwrap_or(true) != desired.nat_egress
         || actual["backend"].as_str().unwrap_or("vmnet")
             != match desired.backend {
@@ -77,9 +78,12 @@ pub(super) fn validate_network_ownership(
     Ok(())
 }
 
+/// Creates missing networks and recreates changed ones. A recreate needs
+/// `--force` or a breaking plan action, which was confirmed before any step.
 pub(super) fn ensure_networks(
     environment: &Environment,
     force: bool,
+    plan: &Plan,
     socket_path: &Path,
 ) -> Result<(), Failure> {
     let snapshot = rpc(socket_path, "net.list", json!({}))?;
@@ -91,7 +95,10 @@ pub(super) fn ensure_networks(
             .find(|item| item["name"] == *name && item["project"] == environment.spec.project);
         if let Some(existing) = existing {
             if network_changed(existing, network) {
-                if !force {
+                let planned = plan.actions.iter().any(|action| {
+                    action.kind == "network" && action.name == *name && action.breaking
+                });
+                if !force && !planned {
                     return Err(Failure::new(
                         EXIT_INVALID_INPUT,
                         format!("network {name} requires recreate; use --force"),
@@ -222,6 +229,8 @@ pub(super) fn runtime_project_cidrs(socket_path: &Path, project: &str) -> Vec<St
     cidrs
 }
 
+/// Converges the stack's attachments. Drift is detached first, so an IP move
+/// (auto-allocated create → desired static IP) cannot collide.
 pub(super) fn ensure_attachments(
     environment: &Environment,
     mode: Mode,
@@ -239,8 +248,6 @@ pub(super) fn ensure_attachments(
                 .map(move |network| (runtime_id.clone(), network.name.clone(), network.ip.clone()))
         })
         .collect::<BTreeSet<_>>();
-    // Up and apply both converge attachments. Detach stack-owned drift first so
-    // IP moves (auto-allocated create → desired static IP) cannot collide.
     if matches!(mode, Mode::Apply | Mode::Up) {
         for attachment in snapshot["attachments"].as_array().into_iter().flatten() {
             let current = (
@@ -280,11 +287,7 @@ pub(super) fn ensure_attachments(
                         && item["network"] == attachment.name
                         && item["ip"] == attachment.ip
                 });
-            // After detach above, re-check is stale — only skip when the original
-            // snapshot already had the exact desired triple (no-op). Otherwise attach.
             if !exists {
-                // If we detached this vm/network in the loop above, snapshot still
-                // lists the old row; treat same vm+network as needing attach.
                 let mut labels = serde_json::Map::new();
                 labels.insert("managed-by".into(), json!("vzctl"));
                 let is_docker_backend = environment
@@ -476,8 +479,29 @@ pub(super) fn purge_ports(environment: &Environment, socket_path: &Path) -> Resu
     .map(|_| ())
 }
 
-pub(super) fn apply_routes(environment: &Environment, socket_path: &Path) -> Result<(), Failure> {
-    if environment.spec.routes.is_empty() && environment.spec.policies.is_empty() {
+/// Whether routers still enforce policies or routes the plan has just removed.
+fn routers_need_clearing(environment: &Environment, plan: &Plan) -> bool {
+    let removed = plan.actions.iter().any(|action| {
+        action.action == "delete" && matches!(action.kind.as_str(), "policy" | "route")
+    });
+    let mut routers = environment
+        .spec
+        .vms
+        .values()
+        .filter(|vm| vm.roles.iter().any(|role| role == "router"))
+        .peekable();
+    removed && routers.peek().is_some() && routers.all(|vm| vm.networks.len() >= 2)
+}
+
+pub(super) fn apply_routes(
+    environment: &Environment,
+    plan: &Plan,
+    socket_path: &Path,
+) -> Result<(), Failure> {
+    if environment.spec.routes.is_empty()
+        && environment.spec.policies.is_empty()
+        && !routers_need_clearing(environment, plan)
+    {
         return Ok(());
     }
     // Fresh clones may still be on the sealed agent unit (no_new_privs) until

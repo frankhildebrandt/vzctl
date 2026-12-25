@@ -3,18 +3,6 @@ import Foundation
 import VzDaemonKit
 
 enum HelperExecTTYBridge {
-    private final class Session: @unchecked Sendable {
-        let client: GuestAgentClient
-        let socketPath: String
-        var listener: Int32 = -1
-        var clientFD: Int32 = -1
-
-        init(client: GuestAgentClient, socketPath: String) {
-            self.client = client
-            self.socketPath = socketPath
-        }
-    }
-
     static func start(
         params: HelperAgentRequest.ExecTTYParams,
         runtime: VirtualMachineRuntime,
@@ -43,84 +31,20 @@ enum HelperExecTTYBridge {
             throw error
         }
 
-        let helpers = stateDirectory.appendingPathComponent("helpers", isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: helpers,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
-        // Keep the path well under macOS AF_UNIX sun_path (~104 bytes). Embedding
-        // StateFileName + a full UUID under Application Support exceeds the limit.
-        let sessionID = String(
-            UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16)
-        ).lowercased()
-        let vmToken = String(StateFileName.component(vmID).suffix(8))
-        let socketPath = helpers
-            .appendingPathComponent("e-\(vmToken)-\(sessionID).sock")
-            .path
-        let session = Session(client: client, socketPath: socketPath)
-        try bindListener(session)
+        let socket = try HelperSessionSocket(prefix: "e", vmID: vmID, stateDirectory: stateDirectory)
         DispatchQueue.global().async {
-            bridge(session: session)
+            defer { client.close() }
+            guard let opener = socket.acceptOnce() else { return }
+            forward(clientFD: opener, guest: client)
+            Darwin.close(opener)
         }
         return .object([
-            "socket": .string(socketPath),
-            "session_id": .string(sessionID),
+            "socket": .string(socket.path),
+            "session_id": .string(socket.sessionID),
         ])
     }
 
-    private static func bindListener(_ session: Session) throws {
-        if FileManager.default.fileExists(atPath: session.socketPath) {
-            guard Darwin.unlink(session.socketPath) == 0 else {
-                throw HelperError.system("unlink stale exec tty socket", errno)
-            }
-        }
-        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw HelperError.system("exec tty socket", errno) }
-        guard let bound = SocketIO.withUnixAddress(path: session.socketPath, {
-            Darwin.bind(fd, $0, $1)
-        }) else {
-            Darwin.close(fd)
-            throw HelperError.invalid("exec tty socket path is too long")
-        }
-        guard bound == 0 else {
-            let code = errno
-            Darwin.close(fd)
-            throw HelperError.system("bind exec tty socket", code)
-        }
-        guard chmod(session.socketPath, 0o600) == 0, Darwin.listen(fd, 1) == 0 else {
-            let code = errno
-            Darwin.close(fd)
-            Darwin.unlink(session.socketPath)
-            throw HelperError.system("listen exec tty socket", code)
-        }
-        session.listener = fd
-    }
-
-    private static func bridge(session: Session) {
-        defer { cleanup(session: session) }
-        // An opener can disappear after vm.exec_tty creates the one-shot socket.
-        var listener = pollfd(fd: session.listener, events: Int16(POLLIN), revents: 0)
-        var ready: Int32
-        repeat { ready = Darwin.poll(&listener, 1, 65_000) } while ready < 0 && errno == EINTR
-        guard ready > 0 else { return }
-        var address = sockaddr_un()
-        var length = socklen_t(MemoryLayout<sockaddr_un>.size)
-        let clientFD = withUnsafeMutablePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.accept(session.listener, $0, &length)
-            }
-        }
-        guard clientFD >= 0 else { return }
-        session.clientFD = clientFD
-        Darwin.close(session.listener)
-        session.listener = -1
-
-        forward(clientFD: clientFD, guest: session.client)
-    }
-
     static func forward(clientFD: Int32, guest: GuestAgentClient) {
-        SocketIO.setNoSigPipe(clientFD)
         let input = DispatchGroup()
         DispatchQueue.global().async(group: input) {
             // A protocol stdin_eof still permits the client to read the exit
@@ -185,19 +109,5 @@ enum HelperExecTTYBridge {
             }
         }
         return data
-    }
-
-    private static func cleanup(session: Session) {
-        if session.clientFD >= 0 {
-            Darwin.shutdown(session.clientFD, SHUT_RDWR)
-            Darwin.close(session.clientFD)
-            session.clientFD = -1
-        }
-        if session.listener >= 0 {
-            Darwin.close(session.listener)
-            session.listener = -1
-        }
-        session.client.close()
-        Darwin.unlink(session.socketPath)
     }
 }

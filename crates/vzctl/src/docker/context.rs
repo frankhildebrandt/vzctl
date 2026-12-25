@@ -102,6 +102,8 @@ pub(super) fn ssh_config_path(state_dir: &Path, project: &str) -> PathBuf {
     project_docker_dir(state_dir, project).join("ssh_config")
 }
 
+/// Make `~/.ssh/config` include the project's ssh_config. An `Include` below a
+/// `Host` block only applies to that host, so `Match all` ends the block first.
 fn ensure_user_ssh_include(ssh_config: &Path) -> Result<(), String> {
     let Some(home) = std::env::var_os("HOME") else {
         return Ok(());
@@ -127,7 +129,7 @@ fn ensure_user_ssh_include(ssh_config: &Path) -> Result<(), String> {
         file.write_all(b"\n")
             .map_err(|error| format!("cannot update {}: {error}", user_config.display()))?;
     }
-    writeln!(file, "\n# vzctl docker context\n{include}")
+    writeln!(file, "\n# vzctl docker context\nMatch all\n{include}")
         .map_err(|error| format!("cannot update {}: {error}", user_config.display()))?;
     let _ = fs::set_permissions(&user_config, fs::Permissions::from_mode(0o600));
     Ok(())
@@ -303,6 +305,41 @@ mod tests {
         assert!(effective.lines().any(|line| line == "user vzctl"));
         assert!(effective.lines().any(|line| line == "port 22"));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn user_ssh_include_applies_after_an_existing_host_block() {
+        let _env = crate::test_env::lock();
+        let home = tempfile::tempdir().unwrap();
+        let user_config = home.path().join(".ssh/config");
+        fs::create_dir_all(user_config.parent().unwrap()).unwrap();
+        fs::write(&user_config, "Host github.com\n  User git\n").unwrap();
+        let project_config = home.path().join("ssh_config");
+        fs::write(
+            &project_config,
+            "Host docker.svc.demo.vz.test\n  HostName 10.123.0.10\n",
+        )
+        .unwrap();
+        let previous = std::env::var_os("HOME");
+        std::env::set_var("HOME", home.path());
+        let result = ensure_user_ssh_include(&project_config)
+            .and_then(|()| ensure_user_ssh_include(&project_config));
+        match previous {
+            Some(path) => std::env::set_var("HOME", path),
+            None => std::env::remove_var("HOME"),
+        }
+        result.unwrap();
+
+        let output = Command::new("ssh")
+            .args(["-G", "-F"])
+            .arg(&user_config)
+            .arg("docker.svc.demo.vz.test")
+            .output()
+            .unwrap();
+        let effective = String::from_utf8(output.stdout).unwrap();
+        assert!(effective.lines().any(|line| line == "hostname 10.123.0.10"));
+        let body = fs::read_to_string(&user_config).unwrap();
+        assert_eq!(body.matches("Include ").count(), 1);
     }
 
     #[test]

@@ -33,10 +33,7 @@ pub(super) fn superseded_roots(
         let Ok((_, cert)) = parse_x509_certificate(&der) else {
             continue;
         };
-        let fingerprint: String = Sha256::digest(&der)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let fingerprint = hex::encode(Sha256::digest(&der));
         if cert.public_key().raw == current.public_key().raw && fingerprint != current_fingerprint {
             superseded.push(fingerprint);
         }

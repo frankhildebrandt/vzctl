@@ -33,10 +33,9 @@ Sicherheit:
   - Requests mit `Origin`-Header werden mit `403 forbidden` abgelehnt
     (keine Browser-/CORS-Zugriffe).
 
-Die Tauri-UI spricht die REST-API aus dem Rust-Backend (`invoke` →
-`api_request`) direkt über den UDS bzw. – bei `VZCTL_API_LISTEN=tcp:…` – über
-TCP; es gibt keinen zusätzlichen Loopback-Proxy-Listener (WKWebView-`fetch`
-wird nicht verwendet).
+Die native App spricht die REST-API direkt über den UDS bzw. bei
+`VZCTL_API_LISTEN=tcp:…` über TCP. Einen zusätzlichen Proxy-Listener gibt es
+nicht.
 
 Robustheit / Limits:
 
@@ -364,7 +363,7 @@ gestartet wurden, bekommen `builtFrom` erst beim nächsten Recreate.
 
 ### Projekt-Secret speichern
 
-Das einfache Tauri-`PUT` veröffentlicht den UTF-8-Body (`text/plain`) mit atomarem Rename als `projects/{project}/oidc/uplink-secret`. Die neue Datei hat ab dem Anlegen Modus `0600`. Secret-Inhalte werden ausschließlich im Request-Body übertragen.
+Das einfache `PUT` veröffentlicht den UTF-8-Body (`text/plain`) mit atomarem Rename als `projects/{project}/oidc/uplink-secret`. Die neue Datei hat ab dem Anlegen Modus `0600`. Secret-Inhalte werden ausschließlich im Request-Body übertragen.
 
 Der native Editor fragt vor dem ersten Schreibzugriff die Capability ab. Unter der CLI-Projektsperre vergleicht er die YAML mit dem beim Öffnen gelesenen Stand und bereitet die neue YAML vor. Er reserviert eine leere `0600`-Datei namens `.vzctl-oidc-{UUID}` im Secret-Verzeichnis von `spec.project`. Der `POST` öffnet diese Datei relativ zum Projektverzeichnis, prüft Eigentümer, Modus, Dateityp, Linkanzahl und leeren Inhalt und bestätigt die UUID nach dem Schreiben. Client und Supervisor benötigen dafür dasselbe State-Verzeichnis.
 

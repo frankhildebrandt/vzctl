@@ -11,6 +11,8 @@ struct SystemDNSRecord: Equatable, Sendable {
 }
 
 enum SystemDNSResolver {
+    /// Asks the system resolver. The query is released on its callback queue, the
+    /// only place where dnssd allows it while an answer may still arrive.
     static func resolve(
         request: Data,
         question: DNSQuestion,
@@ -73,8 +75,7 @@ enum SystemDNSResolver {
             return nil
         }
         let records = box.wait(timeout: timeout)
-        DNSServiceRefDeallocate(service)
-        queue.sync {}
+        queue.sync { DNSServiceRefDeallocate(service) }
         guard let records else { return nil }
         return response(request: request, question: question, records: records)
     }
@@ -97,22 +98,22 @@ enum SystemDNSResolver {
             return failureResponse(request: request, question: question)
         }
         var response = Data()
-        append16(read16(request, 0) ?? 0, to: &response)
-        let requestFlags = read16(request, 2) ?? 0
-        append16(0x8080 | (requestFlags & 0x0100), to: &response)
-        append16(1, to: &response)
-        append16(UInt16(records.count), to: &response)
-        append16(0, to: &response)
-        append16(0, to: &response)
+        DNSWireCodec.appendUInt16(DNSWireCodec.readUInt16(request, 0) ?? 0, to: &response)
+        let requestFlags = DNSWireCodec.readUInt16(request, 2) ?? 0
+        DNSWireCodec.appendUInt16(0x8080 | (requestFlags & 0x0100), to: &response)
+        DNSWireCodec.appendUInt16(1, to: &response)
+        DNSWireCodec.appendUInt16(UInt16(records.count), to: &response)
+        DNSWireCodec.appendUInt16(0, to: &response)
+        DNSWireCodec.appendUInt16(0, to: &response)
         if request.count >= question.endOffset {
             response.append(request[12 ..< question.endOffset])
         }
         for (record, owner) in zip(records, owners) {
             response.append(owner)
-            append16(record.type, to: &response)
-            append16(record.dnsClass, to: &response)
-            append32(record.ttl, to: &response)
-            append16(UInt16(record.rdata.count), to: &response)
+            DNSWireCodec.appendUInt16(record.type, to: &response)
+            DNSWireCodec.appendUInt16(record.dnsClass, to: &response)
+            DNSWireCodec.appendUInt32(record.ttl, to: &response)
+            DNSWireCodec.appendUInt16(UInt16(record.rdata.count), to: &response)
             response.append(record.rdata)
         }
         return response
@@ -170,23 +171,6 @@ enum SystemDNSResolver {
         wire.append(0)
         guard wire.count <= 255 else { return nil }
         return wire
-    }
-
-    private static func read16(_ data: Data, _ offset: Int) -> UInt16? {
-        guard offset + 2 <= data.count else { return nil }
-        return UInt16(data[offset]) << 8 | UInt16(data[offset + 1])
-    }
-
-    private static func append16(_ value: UInt16, to data: inout Data) {
-        data.append(UInt8((value >> 8) & 0xFF))
-        data.append(UInt8(value & 0xFF))
-    }
-
-    private static func append32(_ value: UInt32, to data: inout Data) {
-        data.append(UInt8((value >> 24) & 0xFF))
-        data.append(UInt8((value >> 16) & 0xFF))
-        data.append(UInt8((value >> 8) & 0xFF))
-        data.append(UInt8(value & 0xFF))
     }
 }
 

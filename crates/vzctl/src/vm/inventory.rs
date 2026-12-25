@@ -268,7 +268,7 @@ pub(super) fn inspect_vm(id: &str, socket_path: &Path) -> Result<Value, Failure>
             "managed-by": manifest.get("managed-by").cloned().unwrap_or(Value::Null),
             "roles": manifest.get("roles").cloned().unwrap_or_else(|| json!([])),
             "resources": manifest.get("resources").cloned().unwrap_or_else(|| {
-                json!({ "cpus": 2, "memory_mib": 1024 })
+                json!({ "cpus": crate::DEFAULT_VM_CPUS, "memory_mib": crate::DEFAULT_VM_MEMORY_MIB })
             }),
             "updated_at": updated_at,
         },

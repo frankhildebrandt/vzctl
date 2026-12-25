@@ -5,18 +5,22 @@ use super::git::{git, git_global, LOCAL_TIMEOUT, NETWORK_TIMEOUT};
 use super::inspect::{inspect, SourceState, SourceStatus};
 use serde::Serialize;
 use std::fs;
+use std::time::Duration;
 
 /// Fetches the source's remote and returns the fresh status. A missing
 /// managed clone is cloned; a missing local checkout is only reported.
 pub(crate) fn fetch(checkout: &Checkout) -> SourceStatus {
     let result = match (&checkout.origin, checkout.dir.exists()) {
-        (Origin::Managed { url }, false) => clone(checkout, url),
-        (_, true) => git(
-            &checkout.dir,
-            &["fetch", "--quiet", "--prune"],
-            NETWORK_TIMEOUT,
-        )
-        .and_then(|_| align_managed_branch(checkout)),
+        (Origin::Managed { url }, false) => clone(checkout, url, NETWORK_TIMEOUT),
+        (_, true) => align_managed_remote(checkout)
+            .and_then(|_| {
+                git(
+                    &checkout.dir,
+                    &["fetch", "--quiet", "--prune"],
+                    NETWORK_TIMEOUT,
+                )
+            })
+            .and_then(|_| align_managed_branch(checkout)),
         (Origin::Local, false) => Ok(()),
     };
     match result {
@@ -32,7 +36,9 @@ pub(crate) fn fetch(checkout: &Checkout) -> SourceStatus {
     }
 }
 
-fn clone(checkout: &Checkout, url: &str) -> Result<(), String> {
+/// Clones next to the checkout and renames it into place, so a clone killed at
+/// the timeout never looks like an existing checkout to the next fetch.
+pub(super) fn clone(checkout: &Checkout, url: &str, timeout: Duration) -> Result<(), String> {
     let branch = checkout
         .branch
         .as_deref()
@@ -41,10 +47,34 @@ fn clone(checkout: &Checkout, url: &str) -> Result<(), String> {
         fs::create_dir_all(parent)
             .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
     }
-    let dir = checkout.dir.to_string_lossy();
-    git_global(
-        &["clone", "--quiet", "--branch", branch, "--", url, &dir],
-        NETWORK_TIMEOUT,
+    let partial =
+        checkout
+            .dir
+            .with_file_name(format!(".{}.clone-{}", checkout.name, std::process::id()));
+    let target = partial.to_string_lossy();
+    let result = git_global(
+        &["clone", "--quiet", "--branch", branch, "--", url, &target],
+        timeout,
+    )
+    .and_then(|_| {
+        fs::rename(&partial, &checkout.dir)
+            .map_err(|error| format!("cannot create {}: {error}", checkout.dir.display()))
+    });
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&partial);
+    }
+    result
+}
+
+/// A managed clone follows its configured `url` after a config change.
+fn align_managed_remote(checkout: &Checkout) -> Result<(), String> {
+    let Origin::Managed { url } = &checkout.origin else {
+        return Ok(());
+    };
+    git(
+        &checkout.dir,
+        &["remote", "set-url", "--", "origin", url],
+        LOCAL_TIMEOUT,
     )
     .map(|_| ())
 }

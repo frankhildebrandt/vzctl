@@ -69,7 +69,6 @@ struct VMManagement: View {
     @State private var stack: VMStack?
     @State private var contextReady = false
     @State private var mounts: [VMMount] = []
-    @State private var serial: [String] = []
     private struct Editing: Identifiable {
         let mode: VMEditorMode
         let stack: VMStack?
@@ -112,7 +111,9 @@ struct VMManagement: View {
             if let contextError {
                 HStack { problem(contextError.text(l)); Button(l("Erneut laden", "Reload")) { revision += 1 } }
             }
-            if let dataError { problem(dataError.text(l)) }
+            if let dataError {
+                HStack { problem(dataError.text(l)); Button(l("Erneut laden", "Reload")) { revision += 1 } }
+            }
             switch section {
             case .logs: EmptyView()
             case .overview: ScrollView { overview.frame(maxWidth: .infinity, alignment: .leading) }
@@ -129,18 +130,15 @@ struct VMManagement: View {
                 if inspection?.supports("systemd") == true { VMServices(id: id, client: client) }
                 else { Text(guestStatus(l("Der Gast unterstützt systemd nicht.", "The guest does not support systemd."))) }
             case .serial:
-                if !present || (serial.isEmpty && dataError == nil) { Text(l("Keine seriellen Logzeilen vorhanden.", "No serial log lines available.")) }
-                else {
-                    ScrollView {
-                        Text(verbatim: serial.joined(separator: "\n")).textSelection(.enabled).font(.body.monospaced())
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
+                if present { VMSerialLog(client: client, id: id, running: inspection?.vm.isRunning == true) }
+                else if inspection != nil { Text(l("Die VM ist noch nicht angelegt.", "The VM has not been created yet.")) }
             case .inspect:
                 ScrollView {
                     Text(inspection?.inspectJSON.nonEmpty ?? l("Keine Laufzeitdaten vorhanden.", "No runtime data available."))
-                        .font(.body.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        .font(.callout.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
                 }
+                .consoleSurface()
             }
             Spacer(minLength: 0)
         }
@@ -158,21 +156,12 @@ struct VMManagement: View {
             } catch { if !Task.isCancelled { contextError = NativeMessage(error) } }
         }
         .task(id: revisionKey) {
-            mounts = []; serial = []; dataError = nil
+            mounts = []; dataError = nil
             do {
                 if section == .mounts && present {
                     let rows = try await client.mounts(id: id)
                     try Task.checkCancellation()
                     mounts = rows
-                }
-                if section == .serial && present {
-                    do {
-                        let lines = try await client.serialLog(id: id)
-                        try Task.checkCancellation()
-                        serial = lines
-                    } catch let error as SupervisorAPIError where inspection?.vm.state == "stopped" && error.message.hasPrefix("serial log missing:") {
-                        serial = []
-                    }
                 }
             } catch { if !Task.isCancelled { dataError = NativeMessage(error) } }
         }

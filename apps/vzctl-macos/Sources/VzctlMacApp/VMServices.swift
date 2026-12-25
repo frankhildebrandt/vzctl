@@ -14,7 +14,8 @@ struct VMServices: View {
     @State private var inventory = VMUnitInventory()
     @State private var selection: VMUnit.ID?
     @State private var available: Bool?
-    @State private var error: NativeMessage?
+    @State private var readError: NativeMessage?
+    @State private var actionError: NativeMessage?
     @State private var detail: VMUnit?
     @State private var pending: Control?
     @State private var busy = false
@@ -33,10 +34,10 @@ struct VMServices: View {
         let rows = inventory.matching(filter, query: query)
         VStack(alignment: .leading, spacing: 10) {
             filters
-            if let error { Label(error.text(l), systemImage: "exclamationmark.triangle").textSelection(.enabled) }
+            if let error = actionError ?? readError { Label(error.text(l), systemImage: "exclamationmark.triangle").textSelection(.enabled) }
             if available == false {
                 Text(l("systemd ist auf diesem Gast nicht verfügbar.", "systemd is unavailable on this guest."))
-            } else if available == nil && error == nil {
+            } else if available == nil && readError == nil {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 table(rows).overlay { emptyState(rows) }
@@ -108,9 +109,9 @@ struct VMServices: View {
     }
 
     @ViewBuilder private func emptyState(_ rows: [VMUnit]) -> some View {
-        if error == nil && inventory.units.isEmpty {
+        if readError == nil && inventory.units.isEmpty {
             ContentUnavailableView(l("Keine Units vorhanden.", "No units available."), systemImage: "gearshape.2")
-        } else if error == nil && rows.isEmpty {
+        } else if readError == nil && rows.isEmpty {
             ContentUnavailableView {
                 Label(l("Keine Units passen zu den Filtern.", "No units match the current filters."), systemImage: "line.3.horizontal.decrease")
             } actions: {
@@ -162,19 +163,21 @@ struct VMServices: View {
     }
 
     /// Reloads the units every five seconds until the type or revision changes.
+    /// A failed read keeps the last units and is retried.
     private func poll() async {
-        inventory = VMUnitInventory(); available = nil; error = nil
+        inventory = VMUnitInventory(); available = nil; readError = nil
         let selectedType = type
-        do {
-            while !Task.isCancelled {
+        while !Task.isCancelled {
+            do {
                 let enabled = try await client.systemdAvailable(id: id)
                 let rows = enabled ? try await client.units(id: id, type: selectedType) : []
                 try Task.checkCancellation()
                 available = enabled
                 inventory = VMUnitInventory(rows)
-                try await Task.sleep(for: .seconds(5))
-            }
-        } catch { if !Task.isCancelled { self.error = NativeMessage(error) } }
+                readError = nil
+            } catch { if !Task.isCancelled { readError = NativeMessage(error) } }
+            try? await Task.sleep(for: .seconds(5))
+        }
     }
 
     static func style(_ unit: VMUnit, _ palette: WorkspacePalette) -> (symbol: String, color: Color) {
@@ -210,19 +213,21 @@ struct VMServices: View {
 
     private func show(_ unit: VMUnit) {
         busy = true
+        actionError = nil
         Task {
             defer { busy = false }
             do { detail = try await client.unit(id: id, name: unit.name) }
-            catch { self.error = NativeMessage(error) }
+            catch { actionError = NativeMessage(error) }
         }
     }
 
     private func control(_ item: Control) {
         busy = true
+        actionError = nil
         Task {
             defer { busy = false }
             do { try await client.controlUnit(item.action, id: id, name: item.unit); revision += 1 }
-            catch { self.error = NativeMessage(error) }
+            catch { actionError = NativeMessage(error) }
         }
     }
 }

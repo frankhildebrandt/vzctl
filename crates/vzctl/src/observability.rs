@@ -7,12 +7,17 @@ use crate::config::{
     config_path, validate_path, Environment, ObservabilityProbe, ProbeExpect, ValidationIssue,
     VmConfig,
 };
-use crate::exit::{EXIT_CRITICAL, EXIT_DEGRADED, EXIT_INVALID_INPUT, EXIT_USAGE};
+use crate::events::{FramePoll, FrameReader};
+use crate::exit::{EXIT_CRITICAL, EXIT_DEGRADED, EXIT_INVALID_INPUT, EXIT_SUPERVISOR, EXIT_USAGE};
 use crate::storage::Storage;
 use serde_json::{json, Value};
+use std::io::{self, BufRead, BufReader, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const API_VERSION: &str = "vzctl.dev/v1";
@@ -795,13 +800,7 @@ fn http_socket_target(url: &str) -> String {
 }
 
 fn host_tcp_probe(target: &str) -> Value {
-    let ok = target
-        .to_socket_addrs()
-        .ok()
-        .and_then(|mut addrs| addrs.next())
-        .and_then(|addr| TcpStream::connect_timeout(&addr, PROBE_TIMEOUT).ok())
-        .is_some();
-    json!({ "ok": ok, "target": target, "from": "host" })
+    json!({ "ok": tcp_probe(target), "target": target, "from": "host" })
 }
 
 fn host_dns_probe(name: &str) -> Value {
@@ -1110,12 +1109,11 @@ fn ingress_snapshot(
     })
 }
 
-fn tcp_probe(bind: &str) -> bool {
-    bind.to_socket_addrs()
-        .ok()
-        .and_then(|mut addrs| addrs.next())
-        .and_then(|addr| TcpStream::connect_timeout(&addr, PROBE_TIMEOUT).ok())
-        .is_some()
+/// Reports whether any address of `target` accepts a TCP connection.
+fn tcp_probe(target: &str) -> bool {
+    target.to_socket_addrs().is_ok_and(|mut addrs| {
+        addrs.any(|addr| TcpStream::connect_timeout(&addr, PROBE_TIMEOUT).is_ok())
+    })
 }
 
 fn json_u64(value: Option<&Value>) -> u64 {
@@ -1284,101 +1282,114 @@ fn run_watch(
     filter: Option<&str>,
     interval: u64,
 ) -> ExitCode {
-    use std::io::{self, BufRead, Write};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-
     let stop = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&stop);
     let _ = ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst));
-    let stdout = io::stdout();
-    let mut out = stdout.lock();
-    let mut last_codes: Vec<String> = Vec::new();
+    let mut out = io::stdout().lock();
+    match watch_until(&stop, &mut out, directory, socket_path, filter, interval) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("watch output: {error}");
+            ExitCode::from(EXIT_SUPERVISOR)
+        }
+    }
+}
+
+/// Streams status reports and supervisor events until `stop` is set or the output closes.
+fn watch_until(
+    stop: &AtomicBool,
+    out: &mut impl Write,
+    directory: &Path,
+    socket_path: &Path,
+    filter: Option<&str>,
+    interval: u64,
+) -> io::Result<()> {
+    let mut last_codes = Vec::new();
+    let mut last_error = None;
     let mut next_tick = Instant::now();
     let mut events = subscribe_events(socket_path);
 
     while !stop.load(Ordering::SeqCst) {
         if Instant::now() >= next_tick {
-            if let Ok(report) = collect_status(directory, socket_path) {
-                let ts = chrono_like_now();
-                for warning in &report.warnings {
-                    let event_type = format!("probe.{}", warning.code.to_ascii_lowercase());
-                    if watch_match(filter, &event_type)
-                        && !last_codes.iter().any(|code| code == warning.code)
-                    {
-                        let _ = writeln!(
-                            out,
-                            "{}",
-                            json!({
-                                "v": 1,
-                                "type": event_type,
-                                "ts": ts,
-                                "vm_id": warning.vm_id,
-                                "code": warning.code,
-                                "message": warning.message,
-                            })
-                        );
-                    }
+            match collect_status(directory, socket_path) {
+                Ok(report) => {
+                    write_watch_report(out, &report, filter, &last_codes)?;
+                    last_codes = report.warnings.iter().map(|item| item.code).collect();
+                    last_error = None;
                 }
-                last_codes = report
-                    .warnings
-                    .iter()
-                    .map(|warning| warning.code.to_string())
-                    .collect();
-                if watch_match(filter, "stack.status") {
-                    let _ = writeln!(
-                        out,
-                        "{}",
-                        json!({
-                            "v": 1,
-                            "type": "stack.status",
-                            "ts": ts,
-                            "code": report.health.as_str(),
-                            "message": format!("stack {} {}", report.project, report.health.as_str()),
-                            "warnings": report.warnings.iter().map(Warning::json).collect::<Vec<_>>(),
-                        })
-                    );
+                Err((message, _)) if last_error.as_ref() != Some(&message) => {
+                    eprintln!("{message}");
+                    last_error = Some(message);
                 }
-                let _ = out.flush();
+                Err(_) => {}
             }
             next_tick = Instant::now() + Duration::from_secs(interval);
         }
 
-        if let Some(reader) = events.as_mut() {
-            let mut line = String::new();
-            match reader.read_line(&mut line) {
-                Ok(0) => events = None,
-                Ok(_) => {
-                    if let Ok(event) = serde_json::from_str::<Value>(&line) {
-                        let event_type = event["type"].as_str().unwrap_or("");
-                        if watch_match(filter, event_type) {
-                            let _ = out.write_all(line.as_bytes());
-                            let _ = out.flush();
-                        }
-                    }
-                }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock
-                            | io::ErrorKind::TimedOut
-                            | io::ErrorKind::Interrupted
-                    ) => {}
-                Err(_) => events = None,
-            }
-        } else {
+        let Some(frames) = events.as_mut() else {
             std::thread::sleep(Duration::from_millis(250));
+            continue;
+        };
+        match frames.poll() {
+            Ok(FramePoll::Pending) => {}
+            Ok(FramePoll::Frame(line)) => {
+                let event = serde_json::from_slice::<Value>(&line).unwrap_or_default();
+                if event.is_object()
+                    && watch_match(filter, event["type"].as_str().unwrap_or_default())
+                {
+                    out.write_all(&line)?;
+                    out.flush()?;
+                }
+            }
+            Ok(FramePoll::Closed) | Err(_) => events = None,
         }
     }
-    ExitCode::SUCCESS
+    Ok(())
 }
 
-fn subscribe_events(
-    socket_path: &Path,
-) -> Option<std::io::BufReader<std::os::unix::net::UnixStream>> {
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
+/// Writes warnings that were not part of the previous report, then the overall status.
+fn write_watch_report(
+    out: &mut impl Write,
+    report: &StatusReport,
+    filter: Option<&str>,
+    last_codes: &[&str],
+) -> io::Result<()> {
+    let ts = chrono_like_now();
+    for warning in &report.warnings {
+        let event_type = format!("probe.{}", warning.code.to_ascii_lowercase());
+        if watch_match(filter, &event_type) && !last_codes.contains(&warning.code) {
+            writeln!(
+                out,
+                "{}",
+                json!({
+                    "v": 1,
+                    "type": event_type,
+                    "ts": ts,
+                    "vm_id": warning.vm_id,
+                    "code": warning.code,
+                    "message": warning.message,
+                })
+            )?;
+        }
+    }
+    if watch_match(filter, "stack.status") {
+        writeln!(
+            out,
+            "{}",
+            json!({
+                "v": 1,
+                "type": "stack.status",
+                "ts": ts,
+                "code": report.health.as_str(),
+                "message": format!("stack {} {}", report.project, report.health.as_str()),
+                "warnings": report.warnings.iter().map(Warning::json).collect::<Vec<_>>(),
+            })
+        )?;
+    }
+    out.flush()
+}
 
+fn subscribe_events(socket_path: &Path) -> Option<FrameReader<BufReader<UnixStream>>> {
     let mut stream = UnixStream::connect(socket_path).ok()?;
     stream
         .set_write_timeout(Some(Duration::from_secs(2)))
@@ -1401,7 +1412,7 @@ fn subscribe_events(
         .get_mut()
         .set_read_timeout(Some(Duration::from_millis(250)))
         .ok()?;
-    Some(reader)
+    Some(FrameReader::new(reader))
 }
 
 fn watch_match(filter: Option<&str>, event_type: &str) -> bool {
@@ -1462,6 +1473,56 @@ mod tests {
     #[test]
     fn tcp_probe_rejects_unreachable_port() {
         assert!(!tcp_probe("127.0.0.1:1"));
+    }
+
+    #[test]
+    fn tcp_probe_tries_every_resolved_address() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(tcp_probe(&format!("localhost:{port}")));
+    }
+
+    /// Accepts writes and reports a closed pipe on the first flush.
+    struct ClosingOutput(Vec<u8>);
+
+    impl Write for ClosingOutput {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    #[test]
+    fn watch_keeps_fragmented_events_and_ends_when_the_output_closes() {
+        let directory = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let socket = directory.path().join("vz.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let event = "{\"v\":1,\"type\":\"vm.state\",\"data\":{\"detail\":\"Läuft\"}}\n";
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(b"{\"result\":{\"ok\":true}}\n").unwrap();
+            let (head, tail) = event.as_bytes().split_at(event.find('ä').unwrap() + 1);
+            stream.write_all(head).unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+            stream.write_all(tail).unwrap();
+            stream
+        });
+        let mut output = ClosingOutput(Vec::new());
+        let result = watch_until(
+            &AtomicBool::new(false),
+            &mut output,
+            directory.path(),
+            &socket,
+            None,
+            60,
+        );
+        server.join().unwrap();
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(output.0, event.as_bytes());
     }
 
     #[test]

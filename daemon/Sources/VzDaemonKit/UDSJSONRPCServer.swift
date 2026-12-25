@@ -149,7 +149,9 @@ public final class UDSJSONRPCServer: @unchecked Sendable {
         }
     }
 
-    /// Blocking accept loop; returns after `stop()`.
+    /// Blocking accept loop; returns after `stop()`. Every connection gets its own
+    /// thread: handlers block while a client stays connected, and the shared
+    /// dispatch pool would run dry far below `maxConnections`.
     public func serve() throws {
         guard let fd = lock.withLock({ listener >= 0 ? listener : nil }) else { return }
         while true {
@@ -176,7 +178,7 @@ public final class UDSJSONRPCServer: @unchecked Sendable {
                 Darwin.close(client)
                 continue
             }
-            DispatchQueue.global().async { [self] in
+            Thread.detachNewThread { [self] in
                 handle(client)
                 lock.withLock { _ = activeConnections.remove(client) }
                 Darwin.close(client)

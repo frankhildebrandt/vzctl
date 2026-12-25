@@ -35,16 +35,7 @@ impl HostPathPolicy {
         let home = env::var_os("HOME")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from);
-        let state_dir = env::var_os("VZCTL_STATE_DIR")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                home.clone()
-                    .unwrap_or_default()
-                    .join("Library")
-                    .join("Application Support")
-                    .join("vzctl")
-            });
+        let state_dir = crate::state_dir();
         let allowlist = load_allowlist(&allowlist_path(&state_dir), home.as_deref());
         Self {
             home,

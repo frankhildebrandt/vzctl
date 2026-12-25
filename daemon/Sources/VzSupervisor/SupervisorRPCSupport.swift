@@ -13,13 +13,8 @@ extension SupervisorServer {
     }
 
     func agentProxyTimeoutSeconds(from params: [String: JSONValue]) -> Int {
-        guard case let .number(value)? = params["timeout_ms"],
-              value.rounded() == value,
-              value > 0
-        else {
-            return 35
-        }
-        return max(35, Int(value / 1_000) + 5)
+        guard let milliseconds = params["timeout_ms"]?.intValue, milliseconds > 0 else { return 35 }
+        return max(35, milliseconds / 1_000 + 5)
     }
 
     func vmIsStopped(_ vmID: String) -> Bool {

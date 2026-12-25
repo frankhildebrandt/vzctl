@@ -95,12 +95,10 @@ pub(super) fn ensure_oidc_guarded(
             )?;
         }
         config::OidcMode::Embedded => {
-            let password_file = oidc.password_file.as_ref().map(|rel| {
-                config::config_path(config_path)
-                    .parent()
-                    .unwrap_or_else(|| Path::new("."))
-                    .join(rel)
-            });
+            let password_file = oidc
+                .password_file
+                .as_ref()
+                .map(|rel| config::config_dir(config_path).join(rel));
             let host_uplink = crate::oidc::load_host_uplink(&state_dir)
                 .map_err(|e| Failure::new(EXIT_OPERATION, format!("oidc host uplink: {e}")))?;
             let resolved_uplink = crate::oidc::merge_uplink(
@@ -154,6 +152,33 @@ pub(super) fn ensure_oidc_guarded(
     Ok(())
 }
 
+/// Withdraws the published `ingress` or `oidc` section once the config removed
+/// or disabled it.
+pub(super) fn withdraw_disabled_edge(
+    environment: &Environment,
+    plan: &Plan,
+    section: &str,
+    socket_path: &Path,
+) -> Result<(), Failure> {
+    let enabled = match section {
+        "ingress" => environment.spec.ingress.as_ref().is_some_and(|i| i.enabled),
+        _ => environment.spec.oidc.as_ref().is_some_and(|o| o.enabled),
+    };
+    let was_published = plan
+        .actions
+        .iter()
+        .any(|action| action.kind == section && action.action != "create");
+    if enabled || !was_published {
+        return Ok(());
+    }
+    rpc(
+        socket_path,
+        &format!("{section}.purge"),
+        json!({ "project": environment.spec.project }),
+    )
+    .map(|_| ())
+}
+
 pub(super) fn ensure_ingress(environment: &Environment, socket_path: &Path) -> Result<(), Failure> {
     ensure_ingress_guarded(environment, socket_path, &|| Ok(()))
 }
@@ -195,13 +220,7 @@ pub(super) fn ensure_ingress_guarded(
     let host_entries: Vec<Value> = rendered
         .hosts
         .iter()
-        .map(|host| {
-            if let Some(networks) = rendered.guest_dns.get(host) {
-                json!({ "host": host, "guest": networks })
-            } else {
-                json!({ "host": host })
-            }
-        })
+        .map(|host| json!({ "host": host }))
         .collect();
     rpc_retrying(
         socket_path,
@@ -330,7 +349,7 @@ where
                 "timeout_ms": 60_000,
             }),
         )
-        .and_then(validate_ca_exec_result);
+        .and_then(validate_exec_result);
         if let Err(failure) = fallback {
             failures.push(format!(
                 "{vm_id}: ca_inject failed ({primary_message}); compatibility fallback failed ({})",
@@ -362,7 +381,7 @@ pub(super) fn validate_ca_inject_result(
     }
 }
 
-pub(super) fn validate_ca_exec_result(result: Value) -> Result<Value, Failure> {
+pub(super) fn validate_exec_result(result: Value) -> Result<Value, Failure> {
     if result["exit"].as_i64() == Some(0) {
         return Ok(result);
     }
@@ -401,7 +420,14 @@ pub(super) fn ensure_oidc_inject(
         }
         let runtime_id = vm_runtime_id(environment, id);
         let params = oidc_env_exec_params(&runtime_id, &oidc.issuer, id, &client)?;
-        let _ = rpc(socket_path, "vm.exec", params);
+        rpc(socket_path, "vm.exec", params)
+            .and_then(validate_exec_result)
+            .map_err(|failure| {
+                Failure::new(
+                    failure.code,
+                    format!("write oidc.env on {runtime_id}: {}", failure.message),
+                )
+            })?;
     }
     Ok(())
 }
@@ -445,6 +471,8 @@ pub(super) fn oidc_env_exec_params(
     Ok(json!({
         "vm_id": runtime_id,
         "cmd": [
+            "sudo",
+            "-n",
             "sh",
             "-c",
             "umask 077 && mkdir -p /etc/vzctl && cat > /etc/vzctl/.oidc.env.tmp && chmod 600 /etc/vzctl/.oidc.env.tmp && mv -f /etc/vzctl/.oidc.env.tmp /etc/vzctl/oidc.env",

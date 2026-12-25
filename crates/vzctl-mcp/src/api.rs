@@ -172,10 +172,6 @@ pub fn vzctl_state_dir() -> PathBuf {
             return PathBuf::from(path);
         }
     }
-    dirs_fallback_state_dir()
-}
-
-fn dirs_fallback_state_dir() -> PathBuf {
     let home = std::env::var("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("/tmp"));
@@ -198,7 +194,7 @@ fn parse_listen(raw: &str) -> Result<Upstream, String> {
         return Ok(Upstream::Unix(PathBuf::from(path)));
     }
     if let Some(rest) = trimmed.strip_prefix("tcp:") {
-        let (host, _port) = rest
+        let (host, port) = rest
             .rsplit_once(':')
             .ok_or_else(|| "VZCTL_API_LISTEN tcp needs host:port".to_string())?;
         let host = if host == "localhost" {
@@ -206,7 +202,7 @@ fn parse_listen(raw: &str) -> Result<Upstream, String> {
         } else {
             host
         };
-        return Ok(Upstream::Tcp(format!("{host}:{_port}")));
+        return Ok(Upstream::Tcp(format!("{host}:{port}")));
     }
     Err(format!(
         "VZCTL_API_LISTEN must be unix:<path> or tcp:host:port, got {trimmed}"

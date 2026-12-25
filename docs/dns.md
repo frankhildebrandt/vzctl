@@ -234,9 +234,8 @@ Die oben beschriebenen A-/Wildcard-/PTR-Namen laufen über Unicast-DNS auf
 `.254:53`; vorhandene `.local`-mDNS-Nutzung im selben Layer-2-Netz bleibt davon
 unberührt.
 
-Der spätere Stack-Reconciler (#34) ruft bei `down --purge` denselben
-ownership-geprüften Cleanup-Pfad auf. Bis dieser P3-Command vorhanden ist,
-erfolgt der Cleanup explizit mit `dns uninstall-resolver`.
+`down --purge` ruft denselben ownership-geprüften Cleanup-Pfad auf, wenn
+`spec.dns.hostResolver` aktiv ist. Einzeln geht es mit `dns uninstall-resolver`.
 
 ### Smoke-Test
 
@@ -362,10 +361,10 @@ degradierten Supervisor, etwa wenn `.254:53` nicht gebunden werden konnte
 Tile bieten denselben Install-Button (Admin-Dialog).
 
 Jeder erfolgreiche Reload emittiert `dns.reloaded`; ein Snapshot- oder
-Bind-Fehler emittiert `dns.reload_failed`. Stirbt der Supervisor, verschwinden
-alle DNS-Sockets sofort. Das ist die akzeptierte Alpha-Semantik: UDS-Health und
-Event-Stream sind dann ebenfalls nicht erreichbar, während VM-Helper
-weiterlaufen.
+Bind-Fehler emittiert `dns.reload_failed`. Stirbt der Supervisor, antwortet
+`vz-edge` mit dem letzten Stand weiter; nur Health und Event-Stream fehlen.
+Stirbt `vz-edge`, startet launchd ihn neu und er lädt das letzte Manifest
+(siehe [vz-edge v1](specs/vz-edge-v1.md)).
 
 ## Grenzen v1
 

@@ -2,6 +2,53 @@
 
 use crate::*;
 
+/// Outcome of one bounded read from an event stream.
+pub(crate) enum FramePoll {
+    /// A complete frame including its newline.
+    Frame(Vec<u8>),
+    /// The read timeout passed; a partial frame is kept for the next poll.
+    Pending,
+    Closed,
+}
+
+/// Reads newline-delimited frames from a socket that has a read timeout.
+pub(crate) struct FrameReader<R> {
+    reader: R,
+    partial: Vec<u8>,
+}
+
+impl<R: BufRead> FrameReader<R> {
+    pub(crate) fn new(reader: R) -> Self {
+        Self {
+            reader,
+            partial: Vec::new(),
+        }
+    }
+
+    /// Waits for the next frame until the read timeout of the underlying socket.
+    pub(crate) fn poll(&mut self) -> io::Result<FramePoll> {
+        match self.reader.read_until(b'\n', &mut self.partial) {
+            Ok(_) if self.partial.ends_with(b"\n") => {
+                Ok(FramePoll::Frame(std::mem::take(&mut self.partial)))
+            }
+            Ok(_) if self.partial.is_empty() => Ok(FramePoll::Closed),
+            Ok(_) => Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "incomplete event frame",
+            )),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                Ok(FramePoll::Pending)
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
 pub(crate) fn events_command(mut args: impl Iterator<Item = String>) -> ExitCode {
     match args.next().as_deref() {
         Some("subscribe") => match parse_events_options(args) {
@@ -128,24 +175,22 @@ pub(crate) fn events_subscribe(options: EventsOptions) -> ExitCode {
 
     let stdout = io::stdout();
     let mut output = stdout.lock();
-    // read_line may append a fragment before a timeout. Retain it until newline.
-    let mut line = String::new();
+    let mut frames = FrameReader::new(reader);
     loop {
         if interrupted.load(Ordering::SeqCst) {
             return ExitCode::SUCCESS;
         }
-        match reader.read_line(&mut line) {
-            Ok(0) if interrupted.load(Ordering::SeqCst) => return ExitCode::SUCCESS,
-            Ok(0) => {
+        match frames.poll() {
+            Ok(FramePoll::Pending) => {}
+            Ok(FramePoll::Closed) if interrupted.load(Ordering::SeqCst) => {
+                return ExitCode::SUCCESS
+            }
+            Ok(FramePoll::Closed) => {
                 eprintln!("supervisor closed the event stream");
                 return ExitCode::from(EXIT_SUPERVISOR);
             }
-            Ok(_) => {
-                if !line.ends_with('\n') {
-                    eprintln!("incomplete event frame");
-                    return ExitCode::from(EXIT_SUPERVISOR);
-                }
-                let event: Value = match serde_json::from_str(&line) {
+            Ok(FramePoll::Frame(line)) => {
+                let event: Value = match serde_json::from_slice(&line) {
                     Ok(event) => event,
                     Err(error) => {
                         eprintln!("invalid event JSON: {error}");
@@ -160,22 +205,11 @@ pub(crate) fn events_subscribe(options: EventsOptions) -> ExitCode {
                     eprintln!("invalid event envelope");
                     return ExitCode::from(EXIT_SUPERVISOR);
                 }
-                if let Err(error) = output
-                    .write_all(line.as_bytes())
-                    .and_then(|_| output.flush())
-                {
+                if let Err(error) = output.write_all(&line).and_then(|_| output.flush()) {
                     eprintln!("event output: {error}");
                     return ExitCode::from(EXIT_SUPERVISOR);
                 }
-                line.clear();
             }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::Interrupted
-                ) => {}
             Err(error) => {
                 eprintln!("event stream: {error}");
                 return ExitCode::from(EXIT_SUPERVISOR);

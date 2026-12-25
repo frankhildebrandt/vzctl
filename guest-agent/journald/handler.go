@@ -26,7 +26,7 @@ func ServeHTTP(ctx context.Context, unit string, method string, path string) (in
 		if method != http.MethodGet {
 			return http.StatusMethodNotAllowed, nil, nil, nil
 		}
-		lines, err := snapshotLines(ctx, unit, query, nil)
+		lines, err := snapshotLines(ctx, unit, query)
 		if err != nil {
 			return http.StatusInternalServerError, nil, []byte("journalctl failed: " + err.Error()), nil
 		}
@@ -36,7 +36,7 @@ func ServeHTTP(ctx context.Context, unit string, method string, path string) (in
 		if method != http.MethodGet {
 			return http.StatusMethodNotAllowed, nil, nil, nil
 		}
-		lines, err := snapshotLines(ctx, unit, query, nil)
+		lines, err := snapshotLines(ctx, unit, query)
 		if err != nil {
 			return http.StatusInternalServerError, nil, []byte("journalctl failed: " + err.Error()), nil
 		}
@@ -46,7 +46,7 @@ func ServeHTTP(ctx context.Context, unit string, method string, path string) (in
 		return http.StatusMethodNotAllowed, nil, []byte("use services.stream for SSE"), nil
 	default:
 		if strings.HasPrefix(route, "/api/logs/") && method == http.MethodGet {
-			lines, err := snapshotLines(ctx, unit, query, nil)
+			lines, err := snapshotLines(ctx, unit, query)
 			if err != nil {
 				return http.StatusInternalServerError, nil, []byte("journalctl failed: " + err.Error()), nil
 			}
@@ -100,7 +100,7 @@ func OpenSSE(ctx context.Context, unit string, path string) (io.ReadCloser, erro
 }
 
 func writeSSE(ctx context.Context, w io.Writer, unit string, query Query) error {
-	lines, err := snapshotLines(ctx, unit, query, nil)
+	lines, err := snapshotLines(ctx, unit, query)
 	if err != nil {
 		return err
 	}
@@ -132,10 +132,12 @@ func writeSSE(ctx context.Context, w io.Writer, unit string, query Query) error 
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	// journalctl runs as root behind sudo and rejects signals from the agent.
+	// It exits as soon as nobody reads its output anymore.
+	stop := context.AfterFunc(ctx, func() { _ = stdout.Close() })
 	defer func() {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
+		stop()
+		_ = stdout.Close()
 		_ = cmd.Wait()
 	}()
 

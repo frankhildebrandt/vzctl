@@ -1,6 +1,8 @@
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod drift;
+
 fn network_rpc_requests(
     snapshot: Value,
     work: impl FnOnce(&Path) -> Result<(), Failure>,
@@ -52,6 +54,13 @@ fn scoped_network_environment() -> Environment {
     .unwrap()
 }
 
+fn no_plan() -> Plan {
+    Plan {
+        actions: vec![],
+        desired: vec![],
+    }
+}
+
 #[test]
 fn graphics_changes_never_recreate_the_vm_or_hide_disk_changes() {
     let vm = |spec| resource("vm", "lab/desk", spec, "running");
@@ -93,7 +102,7 @@ fn enabling_graphics_preserves_existing_bundle_and_running_session() {
     std::env::set_var("VZCTL_STATE_DIR", state.path());
     let (result, calls) = network_rpc_requests(json!({}), |socket| {
         let mut progress = ProgressReporter::new(ProgressMode::Off, None, &[]);
-        ensure_vms(&after, false, &plan, state.path(), socket, &mut progress)?;
+        ensure_vms(&after, &plan, state.path(), socket, &mut progress)?;
         await_cloud_init(&after, &plan, socket, &mut progress)
     });
     match previous {
@@ -144,7 +153,6 @@ fn apply_delete_and_forced_recreate_respect_bundle_mutation_lock() {
         let (result, calls) = network_rpc_requests(json!({}), |socket| {
             ensure_vms(
                 &environment,
-                true,
                 &plan,
                 &state,
                 socket,
@@ -176,8 +184,9 @@ fn stack_route_apply_always_transmits_its_project_scope() {
         "name":"own-policy","network":"lan","forward":"deny-all","allow":[]
     }]))
     .unwrap();
-    let (result, requests) =
-        network_rpc_requests(json!({}), |socket| apply_routes(&environment, socket));
+    let (result, requests) = network_rpc_requests(json!({}), |socket| {
+        apply_routes(&environment, &no_plan(), socket)
+    });
     result.unwrap();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0]["method"], "route.apply");
@@ -299,7 +308,7 @@ fn forced_network_reconcile_never_mutates_another_project_with_same_name() {
                 "cidr":"10.92.0.0/24","mode":"shared","nat_egress":true,"backend":"vmnet"}],
             "attachments":[{"vm_id":"iq-store/docker","network":"lan","project":"iq-store","ip":"10.92.0.2"}]
         }),
-        |path| ensure_networks(&environment, true, path),
+        |path| ensure_networks(&environment, true, &no_plan(), path),
     );
     result.unwrap();
     let methods: Vec<_> = requests
@@ -317,7 +326,7 @@ fn network_overlap_gate_rejects_foreign_cidr_before_any_forced_mutation() {
         json!({
             "networks":[{"name":"lan","project":"other","cidr":"10.90.0.0/24"}]
         }),
-        |path| ensure_networks(&environment, true, path),
+        |path| ensure_networks(&environment, true, &no_plan(), path),
     );
     assert!(result.unwrap_err().message.contains("overlaps"));
     assert_eq!(requests.len(), 1);
@@ -337,7 +346,7 @@ fn network_down_and_forced_recreate_only_address_scoped_owner() {
              "project":"kube-lab","stack":"kube-lab:kube-lab","ip":"10.89.0.10"}]
     });
     let (result, requests) = network_rpc_requests(snapshot.clone(), |path| {
-        ensure_networks(&environment, true, path)
+        ensure_networks(&environment, true, &no_plan(), path)
     });
     result.unwrap();
     assert_eq!(requests[1]["method"], "net.detach");
@@ -384,8 +393,9 @@ fn force_recreate_rejects_every_foreign_attachment_before_first_mutation() {
                 {"vm_id":"kube-lab/manual","network":"lan","network_id":"kube-lab/lan",
                  "project":"kube-lab","stack":stack,"ip":"10.89.0.11"}]
         });
-        let (result, requests) =
-            network_rpc_requests(snapshot, |path| ensure_networks(&environment, true, path));
+        let (result, requests) = network_rpc_requests(snapshot, |path| {
+            ensure_networks(&environment, true, &no_plan(), path)
+        });
         assert!(result
             .unwrap_err()
             .message

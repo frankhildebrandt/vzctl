@@ -37,23 +37,10 @@ struct ImageJobPanel: View {
     }
 
     @ViewBuilder private var log: some View {
-        // A new job clears model.log while SwiftUI can still evaluate rows of its predecessor.
-        let lines = model.log
-        if !lines.isEmpty {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(lines.indices, id: \.self) { index in
-                        Text(verbatim: lines[index]).font(.caption.monospaced()).textSelection(.enabled)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(10)
-            }
-            .defaultScrollAnchor(.bottom)
-            .frame(height: 155)
-            .background(palette.console, in: RoundedRectangle(cornerRadius: 8))
-            .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(palette.line).allowsHitTesting(false) }
-            .accessibilityIdentifier("images.job.logs")
+        if !model.log.isEmpty {
+            LogConsole(lines: model.log)
+                .frame(height: 155)
+                .accessibilityIdentifier("images.job.logs")
         }
     }
 }

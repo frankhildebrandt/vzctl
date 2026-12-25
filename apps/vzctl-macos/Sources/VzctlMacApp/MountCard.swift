@@ -79,6 +79,7 @@ struct MountCard: View {
             Menu { menuItems } label: { Image(systemName: "ellipsis") }
                 .menuIndicator(.hidden).fixedSize()
                 .help(l("Weitere Aktionen", "More actions"))
+                .accessibilityLabel(l("Weitere Aktionen", "More actions"))
         }
         .buttonStyle(.borderless)
     }

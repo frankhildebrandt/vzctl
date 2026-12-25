@@ -3,7 +3,7 @@ use serde_yaml::Value as YamlValue;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
-use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::net::SocketAddr;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -20,7 +20,9 @@ use crate::supervisor_rpc::{self, ExitPolicy, Timeouts};
 use bind_helper::{bind_helper_outdated, install_bind_helper, uninstall_bind_helper};
 use helper_job::HelperJob;
 use resolver::{install, uninstall};
-use wire::{build_query, execute_query, rcode_name, transaction_id, QueryResponse, QueryType};
+use wire::{
+    build_query, execute_query, rcode_name, transaction_id, udp_exchange, QueryResponse, QueryType,
+};
 
 const API_VERSION: &str = "vzctl.dev/v1";
 const DEFAULT_CONFIG: &str = "hypernetwork.config.yaml";
@@ -406,19 +408,23 @@ fn resolve_scope(options: &Options) -> Result<Scope, Failure> {
     Ok(Scope { project, owner })
 }
 
-fn project_from_config(path: &Path) -> Result<String, Failure> {
+fn load_config_document(path: &Path) -> Result<YamlValue, Failure> {
     let text = fs::read_to_string(path).map_err(|error| {
         Failure::new(
             EXIT_INVALID_INPUT,
             format!("cannot read config {}: {error}", path.display()),
         )
     })?;
-    let document: YamlValue = serde_yaml::from_str(&text).map_err(|error| {
+    serde_yaml::from_str(&text).map_err(|error| {
         Failure::new(
             EXIT_INVALID_INPUT,
             format!("cannot parse config {}: {error}", path.display()),
         )
-    })?;
+    })
+}
+
+fn project_from_config(path: &Path) -> Result<String, Failure> {
+    let document = load_config_document(path)?;
     document
         .get("spec")
         .and_then(|spec| spec.get("project"))
@@ -451,18 +457,7 @@ fn resolve_reverse_zones(options: &Options) -> Result<BTreeSet<String>, Failure>
 }
 
 fn cidrs_from_config(path: &Path) -> Result<Vec<String>, Failure> {
-    let text = fs::read_to_string(path).map_err(|error| {
-        Failure::new(
-            EXIT_INVALID_INPUT,
-            format!("cannot read config {}: {error}", path.display()),
-        )
-    })?;
-    let document: YamlValue = serde_yaml::from_str(&text).map_err(|error| {
-        Failure::new(
-            EXIT_INVALID_INPUT,
-            format!("cannot parse config {}: {error}", path.display()),
-        )
-    })?;
+    let document = load_config_document(path)?;
     let networks = document
         .get("spec")
         .and_then(|spec| spec.get("networks"))
@@ -689,7 +684,8 @@ fn rpc(socket_path: &Path, method: &str, params: Value) -> Result<Value, Failure
         .map_err(|error| error.into_failure(&DNS_RPC))
 }
 
-/// Resolve A records via the host listener. Empty vec means NXDOMAIN/no answers.
+/// Resolve A records via the host listener. Empty means the name has no A
+/// record; NXDOMAIN and other DNS errors are an `Err`.
 pub(crate) fn lookup_a_addresses(name: &str) -> Result<Vec<String>, String> {
     match execute_query(name, QueryType::A, DEFAULT_DNS_SERVER) {
         Ok(response) if response.rcode == 0 && !response.truncated => Ok(response
@@ -953,28 +949,10 @@ fn probe_host_listener(server: &str) -> Result<(), String> {
     let address = server
         .parse::<SocketAddr>()
         .map_err(|_| format!("invalid DNS server {server}; expected IP:port"))?;
-    let transaction_id = transaction_id();
-    let request = build_query(transaction_id, "vz.test", QueryType::A);
-    let bind_address = match address.ip() {
-        IpAddr::V4(_) => "0.0.0.0:0",
-        IpAddr::V6(_) => "[::]:0",
-    };
-    let socket =
-        UdpSocket::bind(bind_address).map_err(|error| format!("create UDP socket: {error}"))?;
-    socket
-        .set_read_timeout(Some(DNS_TIMEOUT))
-        .map_err(|error| format!("set UDP timeout: {error}"))?;
-    socket
-        .connect(address)
-        .map_err(|error| format!("connect UDP socket: {error}"))?;
-    socket
-        .send(&request)
-        .map_err(|error| format!("send UDP query: {error}"))?;
-    let mut buffer = [0_u8; 512];
-    let count = socket
-        .recv(&mut buffer)
-        .map_err(|error| format!("receive UDP response: {error}"))?;
-    if count >= DNS_HEADER_LENGTH {
+    let request = build_query(transaction_id(), "vz.test", QueryType::A);
+    let response = udp_exchange(address, &request)
+        .map_err(|(operation, error)| format!("{operation}: {error}"))?;
+    if response.len() >= DNS_HEADER_LENGTH {
         Ok(())
     } else {
         Err("response is shorter than DNS header".into())
@@ -1105,7 +1083,7 @@ mod tests {
     use serde_json::Value;
     use std::io::Write;
     use std::io::{BufRead, BufReader};
-    use std::net::Ipv6Addr;
+    use std::net::{Ipv6Addr, UdpSocket};
     use std::os::unix::fs::symlink;
     use std::os::unix::fs::PermissionsExt;
     use std::thread;

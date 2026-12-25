@@ -2,7 +2,6 @@ use super::*;
 
 pub(super) fn adopt_report(
     stack_id: &str,
-    environment: &Environment,
     desired: &[Resource],
     actual: &[Resource],
     socket_path: &Path,
@@ -13,7 +12,6 @@ pub(super) fn adopt_report(
             candidates.insert(resource.name.clone());
         }
     }
-    let project = environment.spec.project.as_str();
     for (vm_id, manifest_path) in discover_vm_manifests(&crate::state_dir().join("vms")) {
         let Ok(raw) = fs::read_to_string(&manifest_path) else {
             continue;
@@ -24,10 +22,7 @@ pub(super) fn adopt_report(
         if manifest["managed-by"] != "vzctl" {
             continue;
         }
-        let labels = &manifest["labels"];
-        let matches_stack = labels["stack_id"].as_str() == Some(stack_id)
-            || (labels["project"].as_str() == Some(project) && candidates.contains(&vm_id));
-        if matches_stack || candidates.contains(&vm_id) {
+        if manifest["labels"]["stack_id"].as_str() == Some(stack_id) {
             candidates.insert(vm_id);
         }
     }

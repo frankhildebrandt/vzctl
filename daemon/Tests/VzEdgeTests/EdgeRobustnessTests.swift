@@ -115,10 +115,7 @@ struct PortForwardProxyRobustnessTests {
         let hostPort = try freePort()
         let proxy = PortForwardProxy()
         defer { proxy.shutdown() }
-        _ = try proxy.ensure([PortForwardRecord(
-            bind: "127.0.0.1", hostPort: hostPort, guestIP: "127.0.0.1", guestPort: backendPort,
-            vmID: "p/vm", source: "test", project: "p", stack: "s", state: "active", updatedAt: "x"
-        )])
+        _ = try proxy.ensure([record(hostPort: hostPort, guestPort: backendPort)])
         for round in 0..<20 {
             let client = try connectLoopback(hostPort)
             let backend = Darwin.accept(backendListener, nil, nil)
@@ -137,21 +134,48 @@ struct PortForwardProxyRobustnessTests {
         #expect(proxy.sessionCount == 0)
     }
 
-    @Test func sessionCloseClosesDescriptorsEvenAfterRelease() throws {
+    @Test func hostPortCanBeReboundRightAfterItsTargetChanged() throws {
+        let (backendListener, backendPort) = try listenLoopback()
+        defer { Darwin.close(backendListener) }
+        let hostPort = try freePort()
+        let proxy = PortForwardProxy()
+        defer { proxy.shutdown() }
+        for round in 0..<200 {
+            _ = try proxy.ensure([record(hostPort: hostPort, guestPort: round.isMultiple(of: 2) ? backendPort : 9)])
+        }
+    }
+
+    @Test func clientHalfCloseStillReceivesTheResponse() throws {
+        let (backendListener, backendPort) = try listenLoopback()
+        defer { Darwin.close(backendListener) }
+        let hostPort = try freePort()
+        let proxy = PortForwardProxy()
+        defer { proxy.shutdown() }
+        _ = try proxy.ensure([record(hostPort: hostPort, guestPort: backendPort)])
+        let client = try connectLoopback(hostPort)
+        defer { Darwin.close(client) }
+        let backend = Darwin.accept(backendListener, nil, nil)
+        try #require(backend >= 0)
+        SocketIO.setReceiveTimeout(backend, seconds: 5)
+        #expect(SocketIO.writeAll(Data("request".utf8), to: client))
+        Darwin.shutdown(client, SHUT_WR)
+        #expect(readToEnd(backend) == Data("request".utf8))
+        #expect(SocketIO.writeAll(Data("response".utf8), to: backend))
+        Darwin.close(backend)
+        #expect(readToEnd(client) == Data("response".utf8))
+    }
+
+    @Test func sessionCloseReleasesBothDescriptors() throws {
         var pair: [Int32] = [0, 0]
         var pair2: [Int32] = [0, 0]
         #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
         #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair2) == 0)
         defer { Darwin.close(pair[1]); Darwin.close(pair2[1]) }
-        var session: PortForwardProxy.Session? = PortForwardProxy.Session(
-            client: pair[0], backend: pair2[0], onClose: { _ in }
-        )
-        session?.start()
-        let closer = session!
-        session = nil
-        closer.close()
-        #expect(closer.waitUntilClosed(timeout: 2))
-        // Both proxy-side ends closed → the peers observe EOF.
+        let released = DispatchSemaphore(value: 0)
+        let session = TCPProxySession(client: pair[0], backend: pair2[0]) { _ in released.signal() }
+        session.start()
+        session.close()
+        #expect(released.wait(timeout: .now() + 2) == .success)
         for peer in [pair[1], pair2[1]] {
             SocketIO.setReceiveTimeout(peer, seconds: 2)
             var byte: UInt8 = 0
@@ -166,7 +190,7 @@ struct PortForwardProxyRobustnessTests {
         #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &client) == 0)
         #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &backend) == 0)
         defer { Darwin.close(client[1]); Darwin.close(backend[1]) }
-        let session = PortForwardProxy.Session(client: client[0], backend: backend[0], onClose: { _ in })
+        let session = TCPProxySession(client: client[0], backend: backend[0]) { _ in }
         session.start()
         defer { session.close() }
 
@@ -181,16 +205,27 @@ struct PortForwardProxyRobustnessTests {
     }
 
     @Test func unreachableBackendConnectIsBounded() throws {
-        let sock = Darwin.socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
-        defer { Darwin.close(sock) }
-        var addr = sockaddr_in()
-        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = UInt16(9).bigEndian
-        addr.sin_addr = in_addr(s_addr: inet_addr("192.0.2.1")) // TEST-NET-1, never routed
         let started = Date()
-        let code = connectWithTimeout(sock, &addr, timeout: 0.3)
-        #expect(code != 0)
+        #expect(throws: PortProxyError.self) {
+            // TEST-NET-1, never routed
+            _ = try TCPSocket.connect(address: "192.0.2.1", port: 9, timeout: 0.3)
+        }
         #expect(Date().timeIntervalSince(started) < 3)
+    }
+
+    private func record(hostPort: UInt16, guestPort: UInt16) -> PortForwardRecord {
+        PortForwardRecord(
+            bind: "127.0.0.1", hostPort: hostPort, guestIP: "127.0.0.1", guestPort: guestPort,
+            vmID: "p/vm", source: "test", project: "p", stack: "s", state: "active", updatedAt: "x"
+        )
+    }
+
+    private func readToEnd(_ descriptor: Int32) -> Data {
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 64)
+        while case let count = Darwin.read(descriptor, &buffer, buffer.count), count > 0 {
+            data.append(contentsOf: buffer[0..<count])
+        }
+        return data
     }
 }

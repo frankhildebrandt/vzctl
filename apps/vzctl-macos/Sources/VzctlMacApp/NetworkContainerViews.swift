@@ -18,10 +18,12 @@ struct ContainerResourcesView: View {
     let project: SupervisorProject?
     let client: SupervisorClient
     let terminals: TerminalDock
+    /// A new value reads again and keeps the open container and running action.
+    var refreshID = 0
     var navigate: ((WorkspacePage) -> Void)?
     var body: some View {
         if let project {
-            ContainerPage(project: project, client: client, terminals: terminals, navigate: navigate).id(project)
+            ContainerPage(project: project, client: client, terminals: terminals, refreshID: refreshID, navigate: navigate).id(project)
         } else {
             ContentUnavailableView(l("Projekt auswählen", "Select a project"), systemImage: "shippingbox")
         }

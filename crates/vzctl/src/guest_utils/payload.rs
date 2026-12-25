@@ -105,7 +105,7 @@ pub fn build_agent_staging(version: &str) -> Result<TempDir, GuestUtilsError> {
     stage_payload(&std::env::temp_dir(), version, true)
 }
 
-fn sha256_file(path: &Path) -> Result<String, GuestUtilsError> {
+pub fn sha256_file(path: &Path) -> Result<String, GuestUtilsError> {
     let bytes = fs::read(path)
         .map_err(|error| GuestUtilsError::new(format!("read {}: {error}", path.display())))?;
     Ok(hex::encode(Sha256::digest(bytes)))

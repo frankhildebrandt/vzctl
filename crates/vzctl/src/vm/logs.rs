@@ -98,26 +98,23 @@ pub(super) fn logs_serial_vm(id: &str, follow: bool, tail: usize) -> Result<Valu
     }))
 }
 
+/// Returns the last `tail` lines with secrets redacted, and how many were.
+/// Serial output is raw bytes, so invalid UTF-8 is replaced instead of rejected.
 pub(super) fn read_serial_tail(path: &Path, tail: usize) -> Result<(Vec<String>, usize), Failure> {
-    let content = fs::read_to_string(path).map_err(|error| {
+    let bytes = fs::read(path).map_err(|error| {
         Failure::new(
             EXIT_SUPERVISOR,
             format!("cannot read serial log {}: {error}", path.display()),
         )
     })?;
-    let all: Vec<(String, bool)> = content.lines().map(redact_log_line).collect();
-    let start = all.len().saturating_sub(tail);
-    let mut redacted = 0usize;
-    let lines = all[start..]
+    let content = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = content.lines().collect();
+    let shown: Vec<(String, bool)> = lines[lines.len().saturating_sub(tail)..]
         .iter()
-        .map(|(value, hit)| {
-            if *hit {
-                redacted += 1;
-            }
-            value.clone()
-        })
+        .map(|line| redact_log_line(line))
         .collect();
-    Ok((lines, redacted))
+    let redacted = shown.iter().filter(|(_, hit)| *hit).count();
+    Ok((shown.into_iter().map(|(line, _)| line).collect(), redacted))
 }
 
 pub(super) fn follow_serial_log(path: &Path) -> Result<(), Failure> {
@@ -134,10 +131,10 @@ pub(super) fn follow_serial_log(path: &Path) -> Result<(), Failure> {
         )
     })?;
     let mut reader = BufReader::new(file);
-    let mut buffer = String::new();
+    let mut buffer = Vec::new();
     loop {
         buffer.clear();
-        match reader.read_line(&mut buffer) {
+        match reader.read_until(b'\n', &mut buffer) {
             Ok(0) => {
                 thread::sleep(Duration::from_millis(200));
                 // Re-open if truncated (VM restart).
@@ -157,8 +154,8 @@ pub(super) fn follow_serial_log(path: &Path) -> Result<(), Failure> {
                 }
             }
             Ok(_) => {
-                let line = buffer.trim_end_matches(['\r', '\n']);
-                let (value, _) = redact_log_line(line);
+                let line = String::from_utf8_lossy(&buffer);
+                let (value, _) = redact_log_line(line.trim_end_matches(['\r', '\n']));
                 println!("{value}");
             }
             Err(error) => {
@@ -291,29 +288,25 @@ pub(super) fn restart_guest_log_source(
             "path": "/api/restart",
         }),
     )?;
+    require_service_success(&result, source, "restart")
+}
+
+/// Maps a non-2xx answer of a guest log source to a guest failure.
+fn require_service_success(result: &Value, source: &str, action: &str) -> Result<(), Failure> {
     let status = result["status"].as_u64().unwrap_or(0);
-    if status == 404 {
-        return Err(Failure::new(
-            EXIT_GUEST,
-            format!("log source {source} not found"),
-        ));
-    }
-    if !(200..300).contains(&status) {
-        let body = decode_services_body(&result).unwrap_or_default();
-        let detail = String::from_utf8_lossy(&body);
-        let detail = detail.trim();
-        if detail.is_empty() {
-            return Err(Failure::new(
-                EXIT_GUEST,
-                format!("restart {source} failed (HTTP {status})"),
-            ));
+    let message = match status {
+        200..=299 => return Ok(()),
+        404 => format!("log source {source} not found"),
+        _ => {
+            let body = decode_services_body(result).unwrap_or_default();
+            let detail = String::from_utf8_lossy(&body);
+            match detail.trim() {
+                "" => format!("{action} {source} failed (HTTP {status})"),
+                detail => format!("{action} {source} failed (HTTP {status}): {detail}"),
+            }
         }
-        return Err(Failure::new(
-            EXIT_GUEST,
-            format!("restart {source} failed (HTTP {status}): {detail}"),
-        ));
-    }
-    Ok(())
+    };
+    Err(Failure::new(EXIT_GUEST, message))
 }
 
 /// Retry only a registry miss. Any upstream response means the POST reached the service.
@@ -413,15 +406,14 @@ pub(super) fn guest_logs_vm(
             "path": path,
         }),
     )?;
-    let status = result["status"].as_u64().unwrap_or(0);
-    if status == 404 {
-        return Err(Failure::new(
-            EXIT_GUEST,
-            format!("log source {source} not found"),
-        ));
-    }
+    require_service_success(&result, source, "read logs of")?;
     let body = decode_services_body(&result)?;
-    let parsed: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+    let parsed: Value = serde_json::from_slice(&body).map_err(|error| {
+        Failure::new(
+            EXIT_GUEST,
+            format!("invalid log response from {source}: {error}"),
+        )
+    })?;
     let lines = parsed
         .get("lines")
         .cloned()

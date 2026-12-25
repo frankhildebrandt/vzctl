@@ -46,6 +46,13 @@ import Testing
     #expect(f.requests.map(\.path) == Array(repeating: "/v1/stacks/lab%2F1/debug/postgres/query", count: 2))
 }
 
+/// The supervisor also answers 409 `conflict` for a second job or a busy VM bundle.
+@Test func onlyAChangedFileIsReportedAsAFile() {
+    let conflict = NativeLanguage.enUS.message("conflict")
+    #expect(conflict.contains("Another operation") && !conflict.contains("file"))
+    #expect(NativeLanguage.deDE.message("changed").contains("Datei"))
+}
+
 @Test func unreachableSupervisorGivesAnOfflineDiagnosis() async throws {
     let endpoint = try SupervisorEndpoint.resolve(environment: ["VZCTL_API_LISTEN": "unix:/tmp/\(UUID()).sock"])
     do {

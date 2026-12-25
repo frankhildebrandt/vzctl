@@ -67,6 +67,7 @@ private struct ImageLocalRow: View {
             Menu { menuItems } label: { Image(systemName: "ellipsis").foregroundStyle(palette.muted) }
                 .menuIndicator(.hidden).buttonStyle(.borderless).fixedSize()
                 .help(l("Weitere Aktionen", "More actions"))
+                .accessibilityLabel(l("Weitere Aktionen", "More actions"))
         }
         .padding(.horizontal, 14).padding(.vertical, 11)
         .background(selected ? palette.accent.opacity(0.08) : .clear)

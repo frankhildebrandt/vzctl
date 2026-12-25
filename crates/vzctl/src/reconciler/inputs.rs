@@ -8,9 +8,7 @@ pub(super) fn append_input_resources(
     state_dir: &Path,
     resources: &mut Vec<Resource>,
 ) -> Result<(), Failure> {
-    let config_file = config::config_path(config_path);
-    let base = config_file.parent().unwrap_or_else(|| Path::new("."));
-    let base = fs::canonicalize(base)
+    let base = fs::canonicalize(config::config_dir(config_path))
         .map_err(|e| Failure::new(EXIT_INVALID_INPUT, format!("resolve config directory: {e}")))?;
     let mut paths = BTreeSet::new();
     paths.extend(crate::kubernetes::manifest_paths(environment, &base));

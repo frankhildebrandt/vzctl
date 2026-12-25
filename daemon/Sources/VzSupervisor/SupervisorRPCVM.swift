@@ -266,7 +266,7 @@ extension SupervisorServer {
                     return false
                 }
                 if let current = helpers[record.vmID],
-                   current.pid != record.pid {
+                   current.pid != record.pid, current.identity?.isAlive == true {
                     return false
                 }
                 if helpers[record.vmID] == nil, record.state == "running" {
@@ -442,14 +442,11 @@ struct HelperRecord: Sendable {
         guard case let .object(values) = params,
               case let .string(vmID)? = values["vm_id"],
               case let .string(state)? = values["state"],
-              case let .number(pid)? = values["pid"],
+              let pid = values["pid"]?.intValue,
               case let .string(bundle)? = values["bundle"],
               !vmID.isEmpty,
               !bundle.isEmpty,
-              pid.isFinite,
               pid >= 1,
-              pid <= Double(Int.max),
-              pid.rounded() == pid,
               ["starting", "running", "stopped", "failed"].contains(state)
         else {
             return nil
@@ -463,7 +460,7 @@ struct HelperRecord: Sendable {
         self.init(
             vmID: vmID,
             state: state,
-            pid: Int(pid),
+            pid: pid,
             bundle: bundle,
             lastError: lastError,
             graphics: values["graphics"] == .bool(true)

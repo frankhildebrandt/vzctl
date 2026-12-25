@@ -30,11 +30,18 @@ impl SourceType {
             other => Err(format!("unsupported data source type: {other}")),
         }
     }
+
+    pub(crate) fn tool_binary(self) -> &'static str {
+        match self {
+            Self::Postgres => "psql",
+            Self::Mysql => "mysql",
+            Self::Nats => "nats",
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct LoadedStack {
-    pub _config_file: PathBuf,
     pub config_dir: PathBuf,
     pub environment: Environment,
 }
@@ -78,46 +85,35 @@ pub(crate) fn load_stack(config: &Path) -> Result<LoadedStack, String> {
     let environment =
         validate_path(&config_file).map_err(|issues| format_validation_issues(&issues))?;
     Ok(LoadedStack {
-        _config_file: config_file,
         config_dir,
         environment,
     })
 }
 
-pub(crate) fn list_sources_json(environment: &Environment) -> Value {
-    json!({
-        "dataSources": build_type_list(&environment.spec.observability.data_sources),
-    })
-}
-
-fn build_type_list(data_sources: &DataSourcesConfig) -> Value {
+fn type_summaries(data_sources: &DataSourcesConfig) -> serde_json::Map<String, Value> {
     let mut out = serde_json::Map::new();
     if let Some(postgres) = &data_sources.postgres {
         out.insert(
             "postgres".into(),
-            type_summary_generic(&postgres.default, &postgres.via, postgres.entries.keys()),
+            type_summary(&postgres.default, &postgres.via, postgres.entries.keys()),
         );
     }
     if let Some(mysql) = &data_sources.mysql {
         out.insert(
             "mysql".into(),
-            type_summary_generic(&mysql.default, &mysql.via, mysql.entries.keys()),
+            type_summary(&mysql.default, &mysql.via, mysql.entries.keys()),
         );
     }
     if let Some(nats) = &data_sources.nats {
         out.insert(
             "nats".into(),
-            type_summary_generic(&nats.default, &nats.via, nats.entries.keys()),
+            type_summary(&nats.default, &nats.via, nats.entries.keys()),
         );
     }
-    Value::Object(out)
+    out
 }
 
-fn type_summary_generic(
-    default: &str,
-    via: &str,
-    entries: impl Iterator<Item = impl AsRef<str>>,
-) -> Value {
+fn type_summary(default: &str, via: &str, entries: impl Iterator<Item = impl AsRef<str>>) -> Value {
     json!({
         "default": default,
         "via": via,
@@ -229,20 +225,10 @@ pub(crate) fn read_optional_secret(
     let Some(path) = path else {
         return Ok(None);
     };
-    let resolved = resolve_secret_path(config_dir, path)?;
+    let resolved = config_dir.join(path);
     let content = fs::read_to_string(&resolved)
         .map_err(|error| format!("cannot read secret file {}: {error}", resolved.display()))?;
     Ok(Some(content.trim_end_matches('\n').to_string()))
-}
-
-fn resolve_secret_path(config_dir: &Path, path: &str) -> Result<PathBuf, String> {
-    let candidate = PathBuf::from(path);
-    let resolved = if candidate.is_absolute() {
-        candidate
-    } else {
-        config_dir.join(candidate)
-    };
-    Ok(resolved)
 }
 
 pub(crate) fn sql_env(source: &SqlResolvedSource) -> BTreeMap<String, String> {
@@ -278,46 +264,29 @@ fn format_validation_issues(issues: &[crate::config::ValidationIssue]) -> String
         .join("; ")
 }
 
-// Fix type_summary overload for nats - I used wrong function name above
-impl SourceType {
-    pub(crate) fn tool_binary(self) -> &'static str {
-        match self {
-            Self::Postgres => "psql",
-            Self::Mysql => "mysql",
-            Self::Nats => "nats",
-        }
-    }
+/// Configured source types with their default via VM key.
+pub(crate) fn configured_types(data_sources: &DataSourcesConfig) -> Vec<(SourceType, &str)> {
+    let postgres = data_sources.postgres.as_ref().map(|config| &config.via);
+    let mysql = data_sources.mysql.as_ref().map(|config| &config.via);
+    let nats = data_sources.nats.as_ref().map(|config| &config.via);
+    [
+        (SourceType::Postgres, postgres),
+        (SourceType::Mysql, mysql),
+        (SourceType::Nats, nats),
+    ]
+    .into_iter()
+    .filter_map(|(source_type, via)| Some((source_type, via?.as_str())))
+    .collect()
 }
 
-pub(crate) fn configured_types(data_sources: &DataSourcesConfig) -> Vec<SourceType> {
-    let mut out = Vec::new();
-    if data_sources.postgres.is_some() {
-        out.push(SourceType::Postgres);
-    }
-    if data_sources.mysql.is_some() {
-        out.push(SourceType::Mysql);
-    }
-    if data_sources.nats.is_some() {
-        out.push(SourceType::Nats);
-    }
-    out
-}
-
-pub(crate) fn list_sources_filtered(
-    environment: &Environment,
-    filter: Option<SourceType>,
-) -> Value {
-    let data_sources = &environment.spec.observability.data_sources;
+/// All configured types below `dataSources`, or only the requested type.
+pub(crate) fn list_sources(environment: &Environment, filter: Option<SourceType>) -> Value {
+    let summaries = type_summaries(&environment.spec.observability.data_sources);
     match filter {
-        Some(SourceType::Postgres) => json!({
-            "postgres": data_sources.postgres.as_ref().map(|cfg| type_summary_generic(&cfg.default, &cfg.via, cfg.entries.keys())),
-        }),
-        Some(SourceType::Mysql) => json!({
-            "mysql": data_sources.mysql.as_ref().map(|cfg| type_summary_generic(&cfg.default, &cfg.via, cfg.entries.keys())),
-        }),
-        Some(SourceType::Nats) => json!({
-            "nats": data_sources.nats.as_ref().map(|cfg| type_summary_generic(&cfg.default, &cfg.via, cfg.entries.keys())),
-        }),
-        None => list_sources_json(environment),
+        None => json!({ "dataSources": summaries }),
+        Some(source_type) => {
+            let name = source_type.as_str();
+            json!({ name: summaries.get(name) })
+        }
     }
 }

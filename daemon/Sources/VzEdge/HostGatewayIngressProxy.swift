@@ -148,26 +148,10 @@ final class HostGatewayIngressProxy: @unchecked Sendable {
         guard !gateways.isEmpty else { return true }
         for gateway in gateways {
             for port in [httpPort, httpsPort] {
-                if !canConnect(host: gateway, port: port) { return false }
+                if !TCPSocket.canConnect(address: gateway, port: port) { return false }
             }
         }
         return true
-    }
-
-    private static func canConnect(host: String, port: UInt16) -> Bool {
-        let descriptor = Darwin.socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
-        guard descriptor >= 0 else { return false }
-        defer { Darwin.close(descriptor) }
-        var address = sockaddr_in()
-        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_port = port.bigEndian
-        guard inet_pton(AF_INET, host, &address.sin_addr) == 1 else { return false }
-        return withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
-            }
-        }
     }
 
     private func openListener(_ binding: Binding) throws -> Listener {
@@ -179,7 +163,7 @@ final class HostGatewayIngressProxy: @unchecked Sendable {
                 lastError = error
                 let text = "\(error)"
                 if text.contains("Address already in use")
-                    || text.contains("EADDRINUSE")
+                    || text.contains("already in use")
                     || text.contains("Resource temporarily unavailable")
                     || text.contains("EAGAIN") {
                     Thread.sleep(forTimeInterval: 0.15 + Double(attempt) * 0.05)
@@ -202,7 +186,7 @@ final class HostGatewayIngressProxy: @unchecked Sendable {
         }
     }
 
-    func purge() {
+    func shutdown() {
         lock.lock()
         defer { lock.unlock() }
         for key in Array(listeners.keys) {
@@ -211,295 +195,112 @@ final class HostGatewayIngressProxy: @unchecked Sendable {
         cachedBindings = []
     }
 
-    func shutdown() {
-        purge()
+    /// Where accepted clients come from: the root helper for privileged ports,
+    /// an own listener otherwise.
+    private enum AcceptSource {
+        case helper(DnsBindClient.TCPAcceptStream)
+        case local(Int32)
+
+        func accept() throws -> Int32 {
+            switch self {
+            case let .helper(stream):
+                return try stream.accept()
+            case let .local(descriptor):
+                var client: Int32
+                repeat { client = Darwin.accept(descriptor, nil, nil) } while client < 0 && errno == EINTR
+                guard client >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+                return client
+            }
+        }
+
+        func close() {
+            switch self {
+            case let .helper(stream): stream.close()
+            case let .local(descriptor): Darwin.close(descriptor)
+            }
+        }
     }
 
     private final class Listener: @unchecked Sendable {
-        private(set) var binding: Binding
-        private let queue: DispatchQueue
-        private var sessions: [UUID: Session] = [:]
-        private let sessionLock = NSLock()
-        private var stopped = false
-        private var localFD: Int32 = -1
-        private var acceptStream: DnsBindClient.TCPAcceptStream?
+        let binding: Binding
         private let acceptStreamFactory: AcceptStreamFactory
+        private let sessions = TCPProxySessions()
+        private let lock = NSLock()
+        private var source: AcceptSource?
+        private var stopped = false
 
         init(binding: Binding, acceptStreamFactory: @escaping AcceptStreamFactory) throws {
             self.binding = binding
             self.acceptStreamFactory = acceptStreamFactory
-            queue = DispatchQueue(label: "vzctl.ingress.gw.\(binding.key)")
-            try openAcceptSource()
-            queue.async { [self] in
-                self.acceptLoop()
-            }
-        }
-
-        private func openAcceptSource() throws {
-            if DnsBind.needsPrivilege(port: binding.port) {
-                acceptStream?.close()
-                acceptStream = nil
-                acceptStream = try acceptStreamFactory(binding)
-                return
-            }
-            if localFD >= 0 {
-                Darwin.shutdown(localFD, SHUT_RDWR)
-                Darwin.close(localFD)
-                localFD = -1
-            }
-            let sock = try Self.bindLocally(address: binding.gatewayIP, port: binding.port)
-            guard Darwin.listen(sock, 32) == 0 else {
-                let code = errno
-                Darwin.close(sock)
-                throw PortProxyError.bindFailed(binding.gatewayIP, binding.port, code)
-            }
-            localFD = sock
-        }
-
-        private static func bindLocally(address: String, port: UInt16) throws -> Int32 {
-            let sock = Darwin.socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
-            guard sock >= 0 else {
-                throw PortProxyError.bindFailed(address, port, errno)
-            }
-            var yes: Int32 = 1
-            setsockopt(
-                sock,
-                SOL_SOCKET,
-                SO_REUSEADDR,
-                &yes,
-                socklen_t(MemoryLayout.size(ofValue: yes))
-            )
-            var addr = sockaddr_in()
-            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-            addr.sin_family = sa_family_t(AF_INET)
-            addr.sin_port = port.bigEndian
-            guard inet_pton(AF_INET, address, &addr.sin_addr) == 1 else {
-                Darwin.close(sock)
-                throw PortProxyError.invalidAddress(address)
-            }
-            let bindResult = withUnsafePointer(to: &addr) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    Darwin.bind(sock, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-                }
-            }
-            guard bindResult == 0 else {
-                let code = errno
-                Darwin.close(sock)
-                if code == EADDRINUSE {
-                    throw PortProxyError.collision(address, port)
-                }
-                throw PortProxyError.bindFailed(address, port, code)
-            }
-            return sock
+            source = try openSource()
+            DispatchQueue(label: "vzctl.ingress.gw.\(binding.key)").async { [self] in acceptLoop() }
         }
 
         func close() {
-            stopped = true
-            acceptStream?.close()
-            acceptStream = nil
-            if localFD >= 0 {
-                Darwin.shutdown(localFD, SHUT_RDWR)
-                Darwin.close(localFD)
-                localFD = -1
+            lock.withLock { stopped = true }
+            retireSource()
+            sessions.closeAll()
+        }
+
+        private func openSource() throws -> AcceptSource {
+            DnsBind.needsPrivilege(port: binding.port)
+                ? .helper(try acceptStreamFactory(binding))
+                : .local(try TCPSocket.listen(address: binding.gatewayIP, port: binding.port))
+        }
+
+        /// The current source, reopened when it was lost. Nil once the listener is
+        /// closed: a reopen that finishes after `close()` must not keep the port.
+        private func readySource() throws -> AcceptSource? {
+            let (current, isStopped) = lock.withLock { (source, stopped) }
+            if isStopped { return nil }
+            if let current { return current }
+            let opened = try openSource()
+            let adopted = lock.withLock { () -> Bool in
+                if !stopped { source = opened }
+                return !stopped
             }
-            sessionLock.lock()
-            let values = Array(sessions.values)
-            sessions.removeAll()
-            sessionLock.unlock()
-            for session in values {
-                session.close()
+            if adopted { return opened }
+            opened.close()
+            return nil
+        }
+
+        private func retireSource() {
+            let retired = lock.withLock { () -> AcceptSource? in
+                defer { source = nil }
+                return source
             }
+            retired?.close()
         }
 
         private func acceptLoop() {
             var backoff = 0.1
-            while !stopped {
+            while true {
                 do {
-                    try ensureAcceptSourceReady()
-                    let client = try acceptClient()
+                    guard let source = try readySource() else { return }
+                    let client = try source.accept()
                     backoff = 0.1
                     handleClient(client)
-                } catch AcceptLoopError.interrupted {
-                    continue
                 } catch {
-                    if stopped { return }
+                    if lock.withLock({ stopped }) { return }
                     HostGatewayIngressProxy.log("\(binding.key): accept source lost (\(error)); reopening")
-                    acceptStream?.close()
-                    acceptStream = nil
-                    if localFD >= 0 {
-                        Darwin.shutdown(localFD, SHUT_RDWR)
-                        Darwin.close(localFD)
-                        localFD = -1
-                    }
+                    retireSource()
                     Thread.sleep(forTimeInterval: backoff)
                     backoff = min(backoff * 1.5, 2.0)
                 }
             }
         }
 
-        private enum AcceptLoopError: Error {
-            case interrupted
-        }
-
-        private func ensureAcceptSourceReady() throws {
-            if DnsBind.needsPrivilege(port: binding.port) {
-                if acceptStream == nil {
-                    try openAcceptSource()
-                }
-                return
-            }
-            if localFD < 0 {
-                try openAcceptSource()
-            }
-        }
-
-        private func acceptClient() throws -> Int32 {
-            if let stream = acceptStream {
-                return try stream.accept()
-            }
-            if localFD >= 0 {
-                let accepted = Darwin.accept(localFD, nil, nil)
-                if accepted < 0 {
-                    if errno == EINTR { throw AcceptLoopError.interrupted }
-                    let code = errno
-                    Darwin.shutdown(localFD, SHUT_RDWR)
-                    Darwin.close(localFD)
-                    localFD = -1
-                    throw PortProxyError.bindFailed(binding.gatewayIP, binding.port, code)
-                }
-                return accepted
-            }
-            throw PortProxyError.bindFailed(binding.gatewayIP, binding.port, EINVAL)
-        }
-
         private func handleClient(_ client: Int32) {
-            var noSigPipe: Int32 = 1
-            setsockopt(
-                client,
-                SOL_SOCKET,
-                SO_NOSIGPIPE,
-                &noSigPipe,
-                socklen_t(MemoryLayout<Int32>.size)
-            )
+            SocketIO.setNoSigPipe(client)
             do {
-                let backend = try connectBackend()
-                let session = Session(client: client, backend: backend) { [weak self] id in
-                    self?.sessionLock.lock()
-                    self?.sessions.removeValue(forKey: id)
-                    self?.sessionLock.unlock()
-                }
-                sessionLock.lock()
-                sessions[session.id] = session
-                sessionLock.unlock()
-                session.start()
+                let backend = try TCPSocket.connect(
+                    address: binding.backendHost, port: binding.backendPort, timeout: 5
+                )
+                sessions.open(client: client, backend: backend)
             } catch {
                 HostGatewayIngressProxy.log("\(binding.key): backend connect failed (\(error)); dropping client")
                 Darwin.close(client)
             }
-        }
-
-        private func connectBackend() throws -> Int32 {
-            let sock = Darwin.socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
-            guard sock >= 0 else { throw PortProxyError.invalidAddress(binding.backendHost) }
-            var noSigPipe: Int32 = 1
-            setsockopt(
-                sock,
-                SOL_SOCKET,
-                SO_NOSIGPIPE,
-                &noSigPipe,
-                socklen_t(MemoryLayout<Int32>.size)
-            )
-            var addr = sockaddr_in()
-            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-            addr.sin_family = sa_family_t(AF_INET)
-            addr.sin_port = binding.backendPort.bigEndian
-            guard inet_pton(AF_INET, binding.backendHost, &addr.sin_addr) == 1 else {
-                Darwin.close(sock)
-                throw PortProxyError.invalidAddress(binding.backendHost)
-            }
-            let result = withUnsafePointer(to: &addr) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    Darwin.connect(sock, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-                }
-            }
-            guard result == 0 else {
-                let code = errno
-                Darwin.close(sock)
-                throw PortProxyError.bindFailed(binding.backendHost, binding.backendPort, code)
-            }
-            return sock
-        }
-    }
-
-    private final class Session: @unchecked Sendable {
-        let id = UUID()
-        private let client: Int32
-        private let backend: Int32
-        private let onClose: (UUID) -> Void
-        private let lock = NSLock()
-        private var closed = false
-
-        init(client: Int32, backend: Int32, onClose: @escaping (UUID) -> Void) {
-            self.client = client
-            self.backend = backend
-            self.onClose = onClose
-        }
-
-        func start() {
-            let clientFD = client
-            let backendFD = backend
-            let group = DispatchGroup()
-            group.enter()
-            DispatchQueue.global(qos: .userInitiated).async {
-                Self.relay(from: clientFD, to: backendFD)
-                Darwin.shutdown(backendFD, SHUT_WR)
-                Darwin.shutdown(clientFD, SHUT_RD)
-                group.leave()
-            }
-            group.enter()
-            DispatchQueue.global(qos: .userInitiated).async {
-                Self.relay(from: backendFD, to: clientFD)
-                Darwin.shutdown(clientFD, SHUT_WR)
-                Darwin.shutdown(backendFD, SHUT_RD)
-                group.leave()
-            }
-            let onClose = self.onClose
-            let id = self.id
-            group.notify(queue: .global(qos: .utility)) {
-                Darwin.close(clientFD)
-                Darwin.close(backendFD)
-                onClose(id)
-            }
-        }
-
-        private static func relay(from: Int32, to: Int32) {
-            var buffer = [UInt8](repeating: 0, count: 65_536)
-            while true {
-                let count: Int = buffer.withUnsafeMutableBytes { raw in
-                    guard let base = raw.baseAddress else { return -1 }
-                    return Darwin.read(from, base, raw.count)
-                }
-                if count <= 0 { return }
-                var offset = 0
-                while offset < count {
-                    let written: Int = buffer.withUnsafeBytes { raw in
-                        guard let base = raw.baseAddress else { return -1 }
-                        return Darwin.write(to, base.advanced(by: offset), count - offset)
-                    }
-                    if written <= 0 { return }
-                    offset += written
-                }
-            }
-        }
-
-        func close() {
-            lock.lock()
-            defer { lock.unlock() }
-            guard !closed else { return }
-            closed = true
-            Darwin.shutdown(client, SHUT_RDWR)
-            Darwin.shutdown(backend, SHUT_RDWR)
-            onClose(id)
         }
     }
 }

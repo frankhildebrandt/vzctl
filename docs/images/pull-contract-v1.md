@@ -33,7 +33,7 @@ vzctl vm create web --from ubuntu-latest --disk 20
 | `fedora-latest` | Fedora 44 Cloud Base 44-1.7 | Fedora `releases/44/Cloud/aarch64/images` | qcow2 |
 | `rocky-latest` | Rocky Linux 10.2 GenericCloud | Rocky `10/images/aarch64` | qcow2 |
 | `alma-latest` | AlmaLinux 10 Stable GenericCloud | AlmaLinux `10/cloud/aarch64/images` | qcow2 |
-| `opensuse-latest` | openSUSE Leap 16.0 Minimal Cloud | `distribution/openSUSE-current/appliances` | qcow2 |
+| `opensuse-latest` | openSUSE Leap 16.0 Minimal Cloud | `distribution/leap/16.0/appliances` | qcow2 |
 | `fedora-coreos-latest`, `coreos-latest` | Fedora CoreOS Stable | FCOS Stable-Stream-Metadaten, QEMU aarch64 | qcow2.xz |
 | `flatcar-latest` | Flatcar Stable | `stable.release.flatcar-linux.net/arm64-usr`, QEMU UEFI | raw.bz2 |
 | `photon-latest` | VMware Photon OS 5.0 GA | offizielles ARM64-UEFI-OVA | ova/vmdk |
@@ -93,7 +93,7 @@ Basis ist HTTPS zum Upstream plus dessen Checksum-Datei. Zusätzlich:
 ändern; Checksum kommt vom selben Host: `ubuntu-*` (`release/`-Verzeichnis,
 aber signiert), `debian-*` (`…/latest/`), `rocky-latest`
 (`…GenericCloud-Base.latest…`), `alma-latest` (`…GenericCloud-latest…`),
-`opensuse-latest` (`openSUSE-current`), `opensuse-microos-latest`
+`opensuse-latest` (auf Leap 16.0 festgelegt), `opensuse-microos-latest`
 (Tumbleweed current), `fedora-coreos-latest` (Stable-Stream-JSON),
 `flatcar-latest` (`current/`), `talos-latest` (GitHub „latest“ Release).
 Fedora (`CHECKSUM` ist clearsigned) und Debian/Alpine bieten Signaturen an,

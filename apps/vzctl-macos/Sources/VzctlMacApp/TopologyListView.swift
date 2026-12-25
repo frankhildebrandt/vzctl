@@ -26,7 +26,7 @@ struct TopologyListView: View {
         let vms = document.vms.map { vm in
             let state = states[document.project + "/" + vm.name] ?? states[model.project.id + "/" + vm.name] ?? states[vm.name]
             return row(.vm(vm.name), "VM", vm.nics.map { "\($0.network) \($0.ip)" }.joined(separator: ", "),
-                       ([state.map { $0.topologyLabel(l) }] + vm.roles + [vm.cpus.map { "\($0) vCPU" }, vm.memory]).compactMap { $0 }.joined(separator: " · "))
+                       ([state.map { $0.stateLabel(l) }] + vm.roles + [vm.cpus.map { "\($0) vCPU" }, vm.memory]).compactMap { $0 }.joined(separator: " · "))
         }
         return networks + vms
     }

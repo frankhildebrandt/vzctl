@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 #[path = "worktree_tests.rs"]
 mod worktree_tests;
@@ -266,6 +267,75 @@ fn managed_clone_is_created_on_fetch_and_follows_configured_branch() {
         fs::read_to_string(checkout.dir.join("config.yaml")).unwrap(),
         "release"
     );
+}
+
+#[test]
+fn managed_clone_follows_a_changed_url() {
+    let fixture = fixture();
+    let moved = fixture.root.join("moved.git");
+    sh(
+        &fixture.root,
+        &[
+            "clone",
+            "--quiet",
+            "--bare",
+            fixture.remote.to_str().unwrap(),
+            moved.to_str().unwrap(),
+        ],
+    );
+    let managed = |url: &Path| Checkout {
+        name: "app".into(),
+        dir: fixture.root.join("sources/app"),
+        origin: Origin::Managed {
+            url: format!("file://{}", url.display()),
+        },
+        branch: Some("main".into()),
+    };
+    assert_eq!(
+        fetch(&managed(&fixture.remote)).state,
+        SourceState::UpToDate
+    );
+
+    sh(
+        &fixture.pusher,
+        &["remote", "set-url", "origin", moved.to_str().unwrap()],
+    );
+    push_upstream(&fixture, "moved");
+    let status = fetch(&managed(&moved));
+    assert_eq!(
+        status.state,
+        SourceState::UpdateAvailable,
+        "{:?}",
+        status.error
+    );
+}
+
+#[test]
+fn clone_killed_at_the_timeout_leaves_no_checkout_behind() {
+    let _env = crate::test_env::lock();
+    let fixture = fixture();
+    let checkout = Checkout {
+        name: "app".into(),
+        dir: fixture.root.join("sources/app"),
+        origin: Origin::Managed {
+            url: "ssh://unused.invalid/app.git".into(),
+        },
+        branch: Some("main".into()),
+    };
+    let previous = std::env::var_os("GIT_SSH_COMMAND");
+    std::env::set_var("GIT_SSH_COMMAND", "sleep 3 #");
+    let result = sync::clone(
+        &checkout,
+        "ssh://unused.invalid/app.git",
+        Duration::from_secs(1),
+    );
+    match previous {
+        Some(command) => std::env::set_var("GIT_SSH_COMMAND", command),
+        None => std::env::remove_var("GIT_SSH_COMMAND"),
+    }
+    assert!(result.unwrap_err().contains("timed out"));
+    let left = fs::read_dir(fixture.root.join("sources")).unwrap().count();
+    assert_eq!(left, 0);
 }
 
 #[test]

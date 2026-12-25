@@ -275,10 +275,25 @@ final class TopologyEditorModel {
     private func refresh() {
         guard let document else { return }
         issues = document.validate().sorted { $0.severity < $1.severity }
-        drafts = drafts.filter { document.contains($0.key.element) }
+        drafts = drafts.filter { Self.offers($0.key, in: document) }
         let remaining = selection.filter(document.contains)
         if remaining != selection { selection = remaining }
         if let pair, document.network(pair.source) == nil || pair.target != "internet" && document.network(pair.target) == nil { self.pair = nil }
+    }
+
+    /// Whether the inspector still shows this field. Invalid text without its
+    /// field could neither be fixed nor committed and would block saving.
+    private static func offers(_ field: TopologyField, in document: TopologyDocument) -> Bool {
+        let key = field.key.split(separator: ":", maxSplits: 1).map(String.init)
+        switch (field.element, key.first, key.last) {
+        case (.vm(let name), "ip", let network?):
+            return document.vm(name)?.ip(on: network) != nil
+        case (.policy(let name), "ports", let position?):
+            guard let rules = document.policy(name)?.allow, let index = Int(position), rules.indices.contains(index) else { return false }
+            return rules[index].proto != "icmp" || !rules[index].ports.isEmpty
+        default:
+            return document.contains(field.element)
+        }
     }
 
     func createNetwork() {
@@ -408,6 +423,7 @@ final class TopologyEditorModel {
         case let .rule(policy, index):
             guard var rules = document?.policy(policy)?.allow, rules.indices.contains(index) else { return }
             rules.remove(at: index)
+            discardPorts(of: policy)
             change { try $0.setAllow(policy, rules) }
         case let .interface(vm, network): change { try $0.detach(vm, from: network) }
         case let .container(vm, name): change { try $0.removeContainer(name, from: vm) }
@@ -448,6 +464,11 @@ final class TopologyEditorModel {
 
     func discard(_ field: TopologyField) { drafts[field] = nil }
 
+    /// Port drafts are keyed by position, which shifts when a rule is deleted.
+    private func discardPorts(of policy: String) {
+        drafts = drafts.filter { $0.key.element != .policy(policy) || !$0.key.key.hasPrefix("ports:") }
+    }
+
     /// Applies text that is still being typed. Invalid text stays visible in its field.
     @discardableResult
     func commitDrafts() -> Bool {
@@ -457,7 +478,7 @@ final class TopologyEditorModel {
 
     func edit(_ change: (inout TopologyDocument) throws -> Void) throws { try apply(change) }
 
-    /// Renames and keeps the element selected.
+    /// Renames and keeps the element selected, unless an access cell was chosen meanwhile.
     func rename(_ element: TopologyElement, to name: String) throws {
         let name = name.trimmingCharacters(in: .whitespaces)
         let next: TopologyElement
@@ -477,7 +498,7 @@ final class TopologyEditorModel {
             next = .policy(name)
         }
         drafts = drafts.filter { $0.key.element != element }
-        if selection.isEmpty { selection = [next] }
+        if selection.isEmpty, pair == nil { selection = [next] }
     }
 
     // MARK: Zoom

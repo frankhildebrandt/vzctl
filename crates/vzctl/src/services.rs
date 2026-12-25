@@ -1,6 +1,7 @@
 use crate::exit::{EXIT_INVALID_INPUT, EXIT_SERVICES, EXIT_UNAVAILABLE, EXIT_USAGE};
 use crate::failure::Failure;
 use crate::supervisor_rpc::{self, CallOptions, ExitPolicy, Timeouts};
+use crate::{state_dir, supervisor_socket_path, CLI_API_VERSION};
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::net::UnixStream;
@@ -8,8 +9,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::thread;
 use std::time::Duration;
-
-const API_VERSION: &str = "vzctl.dev/v1";
 
 const AGENT_GONE_TIMEOUT_TENTHS: u32 = 100;
 const NET_AGENT_GONE_TIMEOUT_TENTHS: u32 = 600;
@@ -261,20 +260,17 @@ fn run(options: Options) -> ExitCode {
         );
     }
     match options.action {
-        Action::Status => match collect_status() {
-            Ok(statuses) => emit_status(options.format, statuses),
-            Err(failure) => finish_err(options.format, options.action, failure),
-        },
+        Action::Status => emit_status(options.format, collect_status()),
         Action::Start => match start_target(options.target) {
-            Ok(changes) => emit_changes(options.format, Action::Start, changes, 0),
+            Ok(changes) => emit_changes(options.format, Action::Start, changes),
             Err(failure) => finish_err(options.format, options.action, failure),
         },
         Action::Stop => match stop_target(options.target) {
-            Ok(changes) => emit_changes(options.format, Action::Stop, changes, 0),
+            Ok(changes) => emit_changes(options.format, Action::Stop, changes),
             Err(failure) => finish_err(options.format, options.action, failure),
         },
         Action::Restart => match restart_target(options.target) {
-            Ok(changes) => emit_changes(options.format, Action::Restart, changes, 0),
+            Ok(changes) => emit_changes(options.format, Action::Restart, changes),
             Err(failure) => finish_err(options.format, options.action, failure),
         },
     }
@@ -286,7 +282,7 @@ fn finish_err(format: Format, action: Action, failure: Failure) -> ExitCode {
         Format::Json => println!(
             "{}",
             serde_json::to_string_pretty(&json!({
-                "apiVersion": API_VERSION,
+                "apiVersion": CLI_API_VERSION,
                 "command": action.command(),
                 "status": "fail",
                 "exit_code": failure.code,
@@ -309,21 +305,6 @@ fn ensure_macos() -> Result<(), String> {
 fn launch_agents_dir() -> PathBuf {
     let home = std::env::var_os("HOME").unwrap_or_default();
     PathBuf::from(home).join("Library").join("LaunchAgents")
-}
-
-fn state_dir() -> PathBuf {
-    if let Some(directory) = std::env::var_os("VZCTL_STATE_DIR") {
-        return PathBuf::from(directory);
-    }
-    let home = std::env::var_os("HOME").unwrap_or_default();
-    PathBuf::from(home)
-        .join("Library")
-        .join("Application Support")
-        .join("vzctl")
-}
-
-fn supervisor_socket_path() -> PathBuf {
-    state_dir().join("vz.sock")
 }
 
 fn launchd_domain() -> String {
@@ -387,10 +368,6 @@ fn stop_order(target: ServiceId) -> Vec<ServiceSpec> {
     let mut specs = specs_for_target(target);
     specs.reverse();
     specs
-}
-
-fn start_order(target: ServiceId) -> Vec<ServiceSpec> {
-    specs_for_target(target)
 }
 
 /// A direct MCP action also changes the per-user login preference. Group
@@ -485,21 +462,17 @@ fn bootstrap(plist: &Path) -> Result<(), Failure> {
 
 fn kickstart(label: &str, kill: bool) -> Result<(), Failure> {
     let target = launchd_target(label);
-    let status = if kill {
-        Command::new("launchctl")
-            .args(["kickstart", "-k", &target])
-            .status()
-    } else {
-        Command::new("launchctl")
-            .args(["kickstart", &target])
-            .status()
-    }
-    .map_err(|error| {
-        Failure::new(
-            EXIT_SERVICES,
-            format!("launchctl kickstart failed: {error}"),
-        )
-    })?;
+    let status = Command::new("launchctl")
+        .arg("kickstart")
+        .args(kill.then_some("-k"))
+        .arg(&target)
+        .status()
+        .map_err(|error| {
+            Failure::new(
+                EXIT_SERVICES,
+                format!("launchctl kickstart failed: {error}"),
+            )
+        })?;
     if status.success() {
         Ok(())
     } else {
@@ -544,7 +517,7 @@ fn socket_path(spec: ServiceSpec) -> Option<PathBuf> {
     spec.socket_name.map(|name| state_dir().join(name))
 }
 
-fn collect_status() -> Result<Vec<ServiceStatus>, Failure> {
+fn collect_status() -> Vec<ServiceStatus> {
     let mut statuses = Vec::new();
     for spec in ALL_SERVICES {
         let plist = plist_path(spec);
@@ -559,7 +532,7 @@ fn collect_status() -> Result<Vec<ServiceStatus>, Failure> {
             socket_ready,
         });
     }
-    Ok(statuses)
+    statuses
 }
 
 fn stop_vm_helpers() -> Result<(), Failure> {
@@ -625,18 +598,12 @@ fn stop_vm_helpers_via_signal() -> Result<(), Failure> {
     }
     eprintln!("stopping running VM helpers gracefully…");
     for pid in &pids {
-        let _ = Command::new("/bin/kill")
-            .args(["-TERM", &pid.to_string()])
-            .status();
+        // SAFETY: plain signal syscall on a positive pid reported by pgrep.
+        unsafe { libc::kill(*pid, libc::SIGTERM) };
     }
     for _ in 0..HELPER_STOP_TIMEOUT_TENTHS {
-        let alive = pids.iter().any(|pid| {
-            Command::new("/bin/kill")
-                .args(["-0", &pid.to_string()])
-                .status()
-                .map(|status| status.success())
-                .unwrap_or(false)
-        });
+        // SAFETY: signal 0 only checks whether the process exists.
+        let alive = pids.iter().any(|pid| unsafe { libc::kill(*pid, 0) } == 0);
         if !alive {
             eprintln!("VM helpers stopped cleanly");
             return Ok(());
@@ -661,10 +628,10 @@ fn rpc(socket_path: &Path, method: &str, params: Value) -> Result<Value, Failure
 }
 
 fn stop_one(spec: ServiceSpec) -> Result<ServiceChange, Failure> {
-    let plist = ensure_plist(spec)?;
+    ensure_plist(spec)?;
     if !agent_loaded(spec.label) {
         if let Some(socket) = socket_path(spec) {
-            if !agent_loaded(spec.label) && socket.exists() {
+            if socket.exists() {
                 eprintln!(
                     "warn: stale {} without loaded {}; removing",
                     socket.display(),
@@ -721,7 +688,6 @@ fn stop_one(spec: ServiceSpec) -> Result<ServiceChange, Failure> {
         }
         eprintln!("vz-net stopped cleanly");
     }
-    let _ = plist;
     Ok(ServiceChange {
         spec,
         action: Action::Stop,
@@ -786,21 +752,12 @@ fn start_one(spec: ServiceSpec) -> Result<ServiceChange, Failure> {
         bootstrap(&plist)?;
     }
     kickstart(spec.label, spec.kickstart_kill)?;
-    Command::new("launchctl")
-        .arg("print")
-        .arg(launchd_target(spec.label))
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map_err(|error| Failure::new(EXIT_SERVICES, format!("launchctl print failed: {error}")))?
-        .success()
-        .then_some(())
-        .ok_or_else(|| {
-            Failure::new(
-                EXIT_SERVICES,
-                format!("{} is not loaded after start", spec.label),
-            )
-        })?;
+    if !agent_loaded(spec.label) {
+        return Err(Failure::new(
+            EXIT_SERVICES,
+            format!("{} is not loaded after start", spec.label),
+        ));
+    }
     if let Some(socket) = socket_path(spec) {
         if !wait_socket(&socket, SOCKET_READY_TIMEOUT_TENTHS) {
             return Err(Failure::new(
@@ -827,7 +784,7 @@ fn start_target(target: ServiceId) -> Result<Vec<ServiceChange>, Failure> {
         set_mcp_enabled(true)?;
     }
     let mut changes = Vec::new();
-    for spec in start_order(target) {
+    for spec in specs_for_target(target) {
         if target == ServiceId::All && spec.id == ServiceId::Mcp && mcp_disabled()? {
             continue;
         }
@@ -918,11 +875,6 @@ fn emit_status(format: Format, statuses: Vec<ServiceStatus>) -> ExitCode {
                 "SERVICE", "LABEL", "LOADED", "SOCKET"
             );
             for status in &statuses {
-                let socket = status
-                    .socket
-                    .as_ref()
-                    .map(|path| path.display().to_string())
-                    .unwrap_or_else(|| "-".into());
                 let socket_state = match status.socket_ready {
                     Some(true) => "ready",
                     Some(false) => "missing",
@@ -936,7 +888,6 @@ fn emit_status(format: Format, statuses: Vec<ServiceStatus>) -> ExitCode {
                     socket_state,
                     status.plist.display()
                 );
-                let _ = socket;
             }
             ExitCode::SUCCESS
         }
@@ -957,7 +908,7 @@ fn emit_status(format: Format, statuses: Vec<ServiceStatus>) -> ExitCode {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&json!({
-                    "apiVersion": API_VERSION,
+                    "apiVersion": CLI_API_VERSION,
                     "command": "services.status",
                     "status": "ok",
                     "exit_code": 0,
@@ -971,12 +922,7 @@ fn emit_status(format: Format, statuses: Vec<ServiceStatus>) -> ExitCode {
     }
 }
 
-fn emit_changes(
-    format: Format,
-    action: Action,
-    changes: Vec<ServiceChange>,
-    exit_code: u8,
-) -> ExitCode {
+fn emit_changes(format: Format, action: Action, changes: Vec<ServiceChange>) -> ExitCode {
     match format {
         Format::Human => {
             for change in &changes {
@@ -991,7 +937,7 @@ fn emit_changes(
             {
                 eprintln!("note: vz-edge and vz-supervisor were recycled after vz-net restart");
             }
-            ExitCode::from(exit_code)
+            ExitCode::SUCCESS
         }
         Format::Json => {
             let services: Vec<Value> = changes
@@ -1009,10 +955,10 @@ fn emit_changes(
             println!(
                 "{}",
                 serde_json::to_string_pretty(&json!({
-                    "apiVersion": API_VERSION,
+                    "apiVersion": CLI_API_VERSION,
                     "command": action.command(),
-                    "status": if exit_code == 0 { "ok" } else { "fail" },
-                    "exit_code": exit_code,
+                    "status": "ok",
+                    "exit_code": 0,
                     "summary": {
                         "changed": changes.iter().filter(|c| c.changed).count(),
                     },
@@ -1020,7 +966,7 @@ fn emit_changes(
                 }))
                 .unwrap()
             );
-            ExitCode::from(exit_code)
+            ExitCode::SUCCESS
         }
     }
 }
@@ -1063,7 +1009,7 @@ mod tests {
 
     #[test]
     fn start_order_core_starts_net_before_supervisor() {
-        let order = start_order(ServiceId::Core);
+        let order = specs_for_target(ServiceId::Core);
         assert_eq!(order[0].id, ServiceId::Net);
         assert_eq!(order[2].id, ServiceId::Supervisor);
         assert_eq!(order.len(), 3);

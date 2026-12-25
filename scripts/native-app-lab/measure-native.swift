@@ -150,7 +150,8 @@ func logIndex(of node: AXUIElement, prefix: String) -> Int? {
 // AX reads the scrolling LazyVStack across process boundaries. A stream event can
 // rebuild its visible children mid-traversal. Only a complete, unique sample counts.
 func waitForLogViewport(phase: String, seconds: Double = 20,
-                        sample: () -> [RenderedLogRow]) throws -> [RenderedLogRow] {
+                        sample: () -> [RenderedLogRow],
+                        diagnostic: () -> String = { "" }) throws -> [RenderedLogRow] {
     let deadline = ProcessInfo.processInfo.systemUptime + seconds
     var indices: [Int] = []
     repeat {
@@ -162,7 +163,7 @@ func waitForLogViewport(phase: String, seconds: Double = 20,
         if ProcessInfo.processInfo.systemUptime >= deadline { break }
         Thread.sleep(forTimeInterval: 0.05)
     } while true
-    throw Failure("\(phase): expected at least two unique visible log buttons; last indices: \(indices)")
+    throw Failure("\(phase): expected at least two unique visible log buttons; last indices: \(indices); \(diagnostic())")
 }
 
 struct WindowUI {
@@ -987,7 +988,9 @@ func pageUpInLogs(_ app: AXUIElement, ui: WindowUI, prefix: String) throws {
         _ = AXUIElementSetAttributeValue(logs, kAXFocusedAttribute as CFString, kCFBooleanTrue)
     }
     if focusedLogControl() == nil {
-        let visible = try waitForLogViewport(phase: "choose a visible log button", sample: visibleRows)
+        let visible = try waitForLogViewport(phase: "choose a visible log button", sample: visibleRows, diagnostic: {
+            "\(focusDiagnostic()); \(viewportDiagnostic([bounds.minY + 20, bounds.midY, bounds.maxY - 20]))"
+        })
         guard targetWindowIsFocused(), let row = visible.first(where: { bounds.contains($0.frame) }) ?? visible.first else {
             throw Failure("Log window lost focus before selecting a row: \(focusDiagnostic())")
         }

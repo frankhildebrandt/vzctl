@@ -17,6 +17,8 @@ depend() {
 }
 
 start_pre() {
+	# Socket directory of guest_publish; systemd guests get it from tmpfiles.d.
+	checkpath --directory --owner vzctl-agent:vzctl-agent --mode 0750 /run/vzctl
 	# Token is written by per-VM cloud-init; wait briefly on first boot.
 	ebegin "Waiting for vzctl agent token"
 	i=0

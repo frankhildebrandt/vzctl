@@ -6,7 +6,7 @@ Issues, Labels und Milestones für **frankhildebrandt/vzctl**.
 - Milestones: https://github.com/frankhildebrandt/vzctl/milestones
 - Labels: https://github.com/frankhildebrandt/vzctl/labels
 - Machine map: [`06-github-issue-map.json`](06-github-issue-map.json)
-- Bootstrap script: [`../../scripts/bootstrap-github-issues.py`](../../scripts/bootstrap-github-issues.py)
+- Bootstrap script: `scripts/bootstrap-github-issues.py` (entfernt, im Git-Verlauf)
 
 ## Code Due Diligence — 28.11.2026
 

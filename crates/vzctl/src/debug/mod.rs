@@ -10,15 +10,15 @@ use std::process::ExitCode;
 use self::nats::{
     build_kv_get_argv, build_kv_watch_argv, build_streams_argv, build_sub_argv, plan_nats_exec,
 };
-use self::prereq::{doctor_json, ensure_data_sources, exec_json, exec_with_timing};
+use self::prereq::{doctor_checks, ensure_data_sources, exec_json, exec_with_timing};
 use self::sources::{
-    list_sources_filtered, load_stack, resolve_nats_source, resolve_sql_source, source_json,
-    sql_env, SourceType,
+    list_sources, load_stack, resolve_nats_source, resolve_sql_source, source_json, sql_env,
+    SourceType,
 };
 use self::sql::{
-    build_mysql_argv, build_psql_argv, parse_mysql_tsv, parse_psql_tsv, validate_read_only_sql,
+    build_mysql_argv, build_psql_argv, parse_tsv, validate_read_only_sql, with_row_limit,
 };
-use crate::exit::{EXIT_DEBUG, EXIT_INVALID_INPUT, EXIT_SUPERVISOR, EXIT_USAGE};
+use crate::exit::{EXIT_DEBUG, EXIT_INVALID_INPUT, EXIT_USAGE};
 use crate::failure::Failure;
 
 const API_VERSION: &str = "vzctl.dev/v1";
@@ -208,7 +208,7 @@ fn sources_list(
     filter: Option<SourceType>,
     format: Format,
 ) -> ExitCode {
-    let payload = list_sources_filtered(&stack.environment, filter);
+    let payload = list_sources(&stack.environment, filter);
     emit_success(
         format,
         "debug.sources.list",
@@ -221,30 +221,22 @@ fn sources_list(
 }
 
 fn doctor(stack: &sources::LoadedStack, socket_path: &Path, format: Format) -> ExitCode {
-    match doctor_json(stack, socket_path) {
-        Ok(payload) => {
-            let ok = payload["ok"].as_bool().unwrap_or(false);
-            emit_success(
-                format,
-                "debug.doctor",
-                json!({
-                    "summary": {
-                        "message": if ok { "debug prerequisites ok" } else { "debug prerequisites failed" },
-                        "ok": ok,
-                    },
-                    "doctor": payload,
-                }),
-            );
-            if ok {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(EXIT_DEBUG)
-            }
-        }
-        Err(message) => {
-            emit_failure(format, "debug.doctor", &Failure::new(EXIT_DEBUG, message));
-            ExitCode::from(EXIT_DEBUG)
-        }
+    let (ok, checks) = doctor_checks(stack, socket_path);
+    let message = if ok {
+        "debug prerequisites ok"
+    } else {
+        "debug prerequisites failed"
+    };
+    let payload = json!({
+        "summary": { "message": message, "ok": ok },
+        "doctor": { "checks": checks, "ok": ok },
+    });
+    if ok {
+        emit_success(format, "debug.doctor", payload);
+        ExitCode::SUCCESS
+    } else {
+        emit_failure_payload(format, "debug.doctor", EXIT_DEBUG, payload, message);
+        ExitCode::from(EXIT_DEBUG)
     }
 }
 
@@ -282,11 +274,7 @@ fn sql_query(
             return ExitCode::from(EXIT_INVALID_INPUT);
         }
     };
-    let limited = if sql.to_ascii_uppercase().contains("LIMIT") {
-        sql
-    } else {
-        format!("{sql} LIMIT {}", max_rows.max(1))
-    };
+    let limited = with_row_limit(&sql, max_rows);
     let resolved = match resolve_sql_source(stack, source_type, source_name) {
         Ok(value) => value,
         Err(message) => {
@@ -315,9 +303,9 @@ fn sql_query(
     let (outcome, duration_ms) =
         match exec_with_timing(&resolved.via.vm_id, &argv, &env, timeout_ms, socket_path) {
             Ok(value) => value,
-            Err(message) => {
-                emit_failure(format, command, &Failure::new(EXIT_SUPERVISOR, message));
-                return ExitCode::from(EXIT_SUPERVISOR);
+            Err(failure) => {
+                emit_failure(format, command, &failure);
+                return ExitCode::from(failure.code);
             }
         };
     if outcome.exit != 0 {
@@ -338,11 +326,7 @@ fn sql_query(
         );
         return ExitCode::from(EXIT_DEBUG);
     }
-    let (columns, rows) = match source_type {
-        SourceType::Postgres => parse_psql_tsv(&outcome.stdout),
-        SourceType::Mysql => parse_mysql_tsv(&outcome.stdout),
-        SourceType::Nats => unreachable!(),
-    };
+    let (columns, rows) = parse_tsv(&outcome.stdout);
     let truncated = rows.len() >= max_rows as usize;
     emit_success(
         format,
@@ -493,22 +477,17 @@ fn run_nats(
             return ExitCode::from(EXIT_INVALID_INPUT);
         }
     };
-    let plan = match plan_nats_exec(&resolved, inner_argv) {
-        Ok(value) => value,
-        Err(message) => {
-            emit_failure(format, command, &Failure::new(EXIT_INVALID_INPUT, message));
-            return ExitCode::from(EXIT_INVALID_INPUT);
-        }
-    };
+    let plan = plan_nats_exec(&resolved, inner_argv);
+    let vm_id = &resolved.via.vm_id;
     let (outcome, duration_ms) =
-        match exec_with_timing(&plan.via.vm_id, &plan.cmd, &plan.env, 120_000, socket_path) {
+        match exec_with_timing(vm_id, &plan.cmd, &plan.env, 120_000, socket_path) {
             Ok(value) => value,
-            Err(message) => {
-                emit_failure(format, command, &Failure::new(EXIT_SUPERVISOR, message));
-                return ExitCode::from(EXIT_SUPERVISOR);
+            Err(failure) => {
+                emit_failure(format, command, &failure);
+                return ExitCode::from(failure.code);
             }
         };
-    let source = source_json(SourceType::Nats, &resolved.name, &plan.via);
+    let source = source_json(SourceType::Nats, &resolved.name, &resolved.via);
     if outcome.exit != 0 {
         emit_failure_payload(
             format,
