@@ -314,6 +314,7 @@ fn parse_vm_add(args: &[String]) -> Result<VmAddOptions, Failure> {
     let mut graphics = false;
     let mut roles = Vec::new();
     let mut cloud_init = None;
+    let mut host = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -325,6 +326,11 @@ fn parse_vm_add(args: &[String]) -> Result<VmAddOptions, Failure> {
             "--format" => {
                 index += 1;
                 common.format = parse_format_arg(args.get(index))?;
+                index += 1;
+            }
+            "--host" => {
+                index += 1;
+                host = Some(next_value(args, index, "--host requires a Mac name")?);
                 index += 1;
             }
             "--from" => {
@@ -413,6 +419,7 @@ fn parse_vm_add(args: &[String]) -> Result<VmAddOptions, Failure> {
             graphics,
             roles,
             cloud_init,
+            host,
         },
     })
 }
@@ -1172,7 +1179,7 @@ fn usage() -> &'static str {
 }
 
 fn vm_usage() -> &'static str {
-    "usage: vzctl stack vm add <name> [-C path] [--from image-key|pull-alias] [--network net] [--ip addr] [--disk size] [--cpus N] [--memory size] [--graphics] [--role router|docker] [--cloud-init path] [--format human|json]\n       vzctl stack vm remove <name> [-C path] [--format human|json]"
+    "usage: vzctl stack vm add <name> [-C path] [--from image-key|pull-alias] [--network net] [--ip addr] [--disk size] [--cpus N] [--memory size] [--graphics] [--role router|docker] [--cloud-init path] [--host mac] [--format human|json]\n       vzctl stack vm remove <name> [-C path] [--format human|json]"
 }
 
 fn net_usage() -> &'static str {

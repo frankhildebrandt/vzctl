@@ -398,3 +398,46 @@ fn apply_rejects_resume_and_abort_together_with_exit_three() {
     assert_eq!(envelope["status"], "fail");
     assert_eq!(envelope["exit_code"], 3);
 }
+
+#[test]
+fn a_shared_stack_is_refused_until_this_mac_has_a_name() {
+    let state = state_directory();
+    let source = fs::read_to_string(fixture()).unwrap();
+    let mut config: Value = serde_yaml::from_str(&source).unwrap();
+    config["spec"]["hosts"] = json!(["macbook"]);
+    for vm in config["spec"]["vms"].as_object_mut().unwrap().values_mut() {
+        vm["host"] = json!("macbook");
+    }
+    fs::write(
+        state.join("hypernetwork.config.yaml"),
+        serde_json::to_vec(&config).unwrap(),
+    )
+    .unwrap();
+    let vzctl = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_vzctl"))
+            .args(args)
+            .args(["--format", "json"])
+            .env("VZCTL_STATE_DIR", &state)
+            .output()
+            .unwrap();
+        let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output.status.code(), envelope)
+    };
+    let (code, status) = vzctl(&["cluster", "status"]);
+    assert_eq!((code, &status["summary"]["name"]), (Some(0), &Value::Null));
+
+    let server = serve_plan_rpcs(&state, Value::Null);
+    let directory = state.to_str().unwrap();
+    let (code, refused) = vzctl(&["plan", "-C", directory]);
+    assert_eq!(code, Some(3), "{refused}");
+    assert!(refused.to_string().contains("cluster init"), "{refused}");
+
+    let (code, named) = vzctl(&["cluster", "init", "--name", "macbook"]);
+    assert_eq!(
+        (code, &named["summary"]["name"]),
+        (Some(0), &json!("macbook"))
+    );
+    assert_eq!(vzctl(&["cluster", "init", "--name", "studio"]).0, Some(3));
+    drop(server);
+    fs::remove_dir_all(state).unwrap();
+}

@@ -344,6 +344,56 @@ sources:
 - Updates sind nur Fast-Forward bei sauberem Working Tree; nie `reset` oder
   `force`.
 
+## Mehrere Macs (optional)
+
+```yaml
+spec:
+  hosts: [macbook, studio]
+  networks:
+    lan: { cidr: 10.90.0.0/24, mode: shared, span: cluster }
+  vms:
+    web: { host: macbook, ... }
+    db: { host: studio, ... }
+```
+
+Jeder Mac wendet dieselbe Config an und verwaltet nur die VMs mit seinem Namen
+(`vzctl cluster init --name <name>`). Kein Mac steuert einen anderen. **Stand:**
+Die Netze verbinden die Macs noch nicht; VMs auf verschiedenen Macs erreichen
+sich nicht. `plan` und `apply` warnen davor.
+
+- `spec.hosts`: bis zu sieben eindeutige Namen, je ein kleingeschriebenes
+  DNS-Label. Die Reihenfolge vergibt später die Mac-Adressen; neue Macs nur
+  hinten anhängen. Ohne `hosts` ändert sich nichts.
+- `vms.*.host` ist mit `hosts` Pflicht und muss dort stehen, ohne `hosts` ist es
+  unzulässig. `stack vm add` setzt ohne `--host` den Namen dieses Macs.
+- `networks.*.span` (`local` Default, `cluster`): Ein vmnet mit VMs auf mehreren
+  Macs braucht `cluster`. Dann ist `.3`–`.9` für die Macs reserviert, und das
+  Netz muss mindestens ein /28 sein. `backend: docker` bleibt `local`.
+- Bei mehr als einem Eintrag in `hosts` sind `oidc`, `kubernetes.clusters`,
+  `serviceProviders` und `serviceClaims` noch nicht erlaubt.
+- Jeder Mac lässt weg, was nur andere betrifft: deren VMs, Images, Volumes und
+  Netze (außer `span: cluster`), Routen und Policies fremder Router sowie Ports,
+  Ingress-Routen und Probes, die zu fremden VMs führen. Auf eine fremde VM in
+  `dependsOn` wird nicht gewartet. Pfade von Volumes, die nur andere Macs
+  mounten, müssen lokal nicht existieren.
+
+Ändert sich `host`, gehen keine Daten verloren:
+
+| Mac | Plan-Aktion | Wirkung |
+|---|---|---|
+| bisheriger | `retain` (`breaking`) | VM wird gestoppt, ihre Platte bleibt. Löschen nur mit `vzctl vm delete` |
+| neuer | `create` (`breaking`) | VM startet mit leerer Platte. Daten werden nicht kopiert |
+| Rückkehr | `create` (`breaking`) | Die behaltene Platte wird weiterverwendet. Passen Größe, Rollen oder IPs nicht, bricht Apply ab |
+
+Der neue Mac erkennt den Umzug nur, wenn er den Stack schon einmal mit der VM auf
+dem anderen Mac angewendet hat; sonst ist es ein normales `create`. Eine ganz aus
+der Config entfernte VM löscht ihr Mac wie bisher.
+
+Ein Mac ohne Namen oder außerhalb von `hosts` bricht `plan`, `up`, `apply` und
+`stack status` mit Exit `3` ab, bevor sich etwas ändert. `down` funktioniert dort
+trotzdem: Es umfasst alle VMs des Stacks, die laut letztem Apply hier laufen.
+Nach einem Umzug behaltene Platten löscht auch `down --purge` nicht.
+
 ## Semantische Regeln
 
 - Image-, Network-, Route-, Policy- und VM-Referenzen müssen existieren.

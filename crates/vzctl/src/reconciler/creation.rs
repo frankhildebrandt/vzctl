@@ -127,6 +127,13 @@ pub(super) fn created_from(bundle: &Path, fingerprint: &str) -> Result<bool, Fai
     Ok(manifest[MANIFEST_FIELD] == fingerprint)
 }
 
+/// Whether the bundle is known to come from other settings. An older vzctl did
+/// not record them, which says nothing about the disk.
+pub(super) fn created_differently(bundle: &Path, fingerprint: &str) -> Result<bool, Failure> {
+    let manifest = crate::vm::read_manifest(bundle)?;
+    Ok(!manifest[MANIFEST_FIELD].is_null() && manifest[MANIFEST_FIELD] != fingerprint)
+}
+
 /// Remember in the bundle which settings the VM was created from.
 pub(super) fn record_creation(vm_id: &str, fingerprint: &str) -> Result<(), Failure> {
     let _mutation = crate::vm::lock_bundle(vm_id)?;

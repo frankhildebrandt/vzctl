@@ -5,6 +5,7 @@ mod containers;
 mod creation;
 mod deadline;
 mod guest;
+mod hosts;
 mod inputs;
 mod io;
 mod journal;
@@ -22,6 +23,7 @@ use ca_preflight::*;
 use containers::*;
 use creation::*;
 use guest::*;
+use hosts::*;
 use inputs::*;
 use io::*;
 use journal::*;
@@ -229,32 +231,14 @@ fn needs_confirmation(options: &Options, socket_path: &Path) -> bool {
         return false;
     }
     let plan = || -> Result<Plan, Failure> {
-        let environment = load_config(&options.config)?;
-        let desired = desired_with_inputs(&environment, options)?;
-        let state = rpc(
-            socket_path,
-            "stack.inspect",
-            json!({"stack_id": stack_id(&environment)}),
-        )?;
+        let stack_id = stack_id(&load_config(&options.config)?);
+        let state = rpc(socket_path, "stack.inspect", json!({"stack_id": stack_id}))?;
+        let actual = actual_resources(&state)?;
         let (mode, _) = effective_mode(options, &state)?;
-        Ok(build_plan(mode, desired, actual_resources(&state)?))
+        let desired = desired_state(options, mode, &actual)?;
+        Ok(build_plan(mode, desired.resources, actual))
     };
     plan().is_ok_and(|plan| plan.actions.iter().any(|action| action.breaking))
-}
-
-/// Desired resources including the fingerprints of referenced files.
-fn desired_with_inputs(
-    environment: &Environment,
-    options: &Options,
-) -> Result<Vec<Resource>, Failure> {
-    let mut desired = desired_resources(environment)?;
-    append_input_resources(
-        environment,
-        &options.config,
-        &crate::state_dir(),
-        &mut desired,
-    )?;
-    Ok(desired)
 }
 
 /// Mode and purge flag to execute; a resume continues those of the journal.
@@ -296,17 +280,7 @@ fn run(
     socket_path: &Path,
     progress: &mut ProgressReporter,
 ) -> Result<Value, Failure> {
-    let environment = load_config(&options.config)?;
-    let resource_budget = crate::resource_budget::assess(&environment);
-    if matches!(
-        options.mode,
-        Mode::Plan | Mode::Diff | Mode::Up | Mode::Apply
-    ) {
-        for warning in &resource_budget.warnings {
-            eprintln!("WARN: {warning}");
-        }
-    }
-    let stack_id = stack_id(&environment);
+    let stack_id = stack_id(&load_config(&options.config)?);
 
     if options.abort {
         let holder = holder();
@@ -324,12 +298,25 @@ fn run(
         }));
     }
 
-    let desired = desired_with_inputs(&environment, options)?;
-    let desired_digest = desired_hash(&environment, &desired)?;
-
     let state = rpc(socket_path, "stack.inspect", json!({"stack_id": stack_id}))?;
     let actual = actual_resources(&state)?;
     let (effective_mode, effective_purge) = effective_mode(options, &state)?;
+    let Desired {
+        environment,
+        resources: desired,
+        digest: desired_digest,
+        cluster,
+    } = desired_state(options, effective_mode, &actual)?;
+    let resource_budget = crate::resource_budget::assess(&environment);
+    if matches!(
+        options.mode,
+        Mode::Plan | Mode::Diff | Mode::Up | Mode::Apply
+    ) {
+        let cluster_warnings = cluster.iter().flat_map(|cluster| &cluster.warnings);
+        for warning in resource_budget.warnings.iter().chain(cluster_warnings) {
+            eprintln!("WARN: {warning}");
+        }
+    }
     require_supported(&environment, effective_mode)?;
 
     // Plan and apply use the same live ownership gate, before acquiring a lease
@@ -343,6 +330,9 @@ fn run(
         let mut output = plan_output(&stack_id, &plan);
         output["resource_budget"] = json!(resource_budget);
         output["journal"] = journal_summary(&state, &desired_digest);
+        if let Some(cluster) = &cluster {
+            output["cluster"] = cluster.json();
+        }
         return Ok(output);
     }
     if options.mode == Mode::Adopt {
@@ -476,13 +466,12 @@ fn run(
     let final_resources = if effective_mode == Mode::Down && effective_purge {
         Vec::new()
     } else {
-        recorded_resources(effective_mode, &plan.desired, actual)
+        recorded_resources(effective_mode, &plan.desired, actual.clone())
     };
     // Files are read again by subprocesses during apply. Refuse to commit an old
     // snapshot if a user edited the config or a referenced input in the meantime.
-    let current_environment = load_config(&options.config)?;
-    let current_desired = desired_with_inputs(&current_environment, options)?;
-    if desired_hash(&current_environment, &current_desired)? != desired_digest {
+    let current = desired_state(options, effective_mode, &actual)?;
+    if current.digest != desired_digest {
         return Err(Failure::new(EXIT_INCOMPLETE_JOURNAL,
             "configuration or referenced inputs changed during apply; abort the journal and apply again"));
     }
@@ -499,14 +488,18 @@ fn run(
         }),
     )?;
     progress.finished(true, &message);
-    Ok(json!({
+    let mut output = json!({
         "message": message,
         "stack_id": stack_id,
         "journal": {"id": journal_id, "status": "done"},
         "actions": plan.actions,
         "changed": !plan.actions.is_empty() || options.mode == Mode::Down,
         "resource_budget": resource_budget,
-    }))
+    });
+    if let Some(cluster) = &cluster {
+        output["cluster"] = cluster.json();
+    }
+    Ok(output)
 }
 
 fn steps_for(mode: Mode) -> &'static [&'static str] {
@@ -599,6 +592,8 @@ fn execute_step(
         "ensure_images" => ensure_images(environment, progress),
         "ensure_vms" => ensure_vms(environment, plan, &options.config, socket_path, progress),
         "attach_nets" => {
+            // Only a stopped VM can be detached.
+            retain_moved_vms(plan, socket_path, progress)?;
             ensure_attachments(environment, options.mode, socket_path)?;
             prune_networks(environment, options.mode, plan, socket_path)
         }
@@ -865,6 +860,8 @@ fn emit_failure(format: Format, command: &str, failure: &Failure) {
     }
 }
 
+#[cfg(test)]
+mod hosts_tests;
 #[cfg(test)]
 mod tests;
 

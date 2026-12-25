@@ -70,7 +70,13 @@ pub(super) fn desired_resources(environment: &Environment) -> Result<Vec<Resourc
         add("image", name, json!(image), state)?;
     }
     for (name, network) in &environment.spec.networks {
-        add("network", name, json!(network), "active")?;
+        // `span` changes nothing about the local vmnet, so it must not look
+        // like a change that recreates it.
+        let mut spec = json!(network);
+        if let Some(spec) = spec.as_object_mut() {
+            spec.remove("span");
+        }
+        add("network", name, spec, "active")?;
     }
     for (name, vm) in &environment.spec.vms {
         add(
@@ -178,6 +184,7 @@ pub(super) fn journal_context(state: &Value) -> Result<(Mode, bool), Failure> {
 
 pub(super) fn build_plan(mode: Mode, desired: Vec<Resource>, actual: Vec<Resource>) -> Plan {
     let actual = with_legacy_workloads(actual);
+    let moves = Moves::between(&desired, &actual);
     let desired_map = desired
         .iter()
         .map(|resource| ((resource.kind.clone(), resource.name.clone()), resource))
@@ -189,7 +196,13 @@ pub(super) fn build_plan(mode: Mode, desired: Vec<Resource>, actual: Vec<Resourc
     // `up` and `down` leave changed resources as they are.
     let updates = !matches!(mode, Mode::Up | Mode::Down);
     let mut actions = Vec::new();
+    if mode != Mode::Down {
+        actions.extend(moves.actions());
+    }
     for (key, wanted) in &desired_map {
+        if moves.covers(wanted) {
+            continue;
+        }
         match actual_map.get(key) {
             None => {
                 let recreate = wanted.kind == "container_binding"
@@ -255,7 +268,7 @@ pub(super) fn build_plan(mode: Mode, desired: Vec<Resource>, actual: Vec<Resourc
     }
     if updates {
         for (key, current) in &actual_map {
-            if !desired_map.contains_key(key) {
+            if !desired_map.contains_key(key) && !moves.covers(current) {
                 actions.push(removal(current));
             }
         }
@@ -298,7 +311,13 @@ pub(super) fn recorded_resources(
             vm.state = "stopped".to_string();
         }
     }
-    for current in with_legacy_workloads(actual) {
+    let actual = with_legacy_workloads(actual);
+    // Moving a VM to another Mac and back is in effect after `up`, too.
+    let moves = Moves::between(desired, &actual);
+    for current in actual {
+        if moves.covers(&current) {
+            continue;
+        }
         let entry = recorded
             .iter_mut()
             .find(|entry| entry.kind == current.kind && entry.name == current.name);
@@ -355,6 +374,7 @@ fn update_reason(kind: &str) -> &'static str {
     match kind {
         "container_binding" => "binding mounts changed; consumer container must be recreated",
         CONTAINER_KIND => "container config changed; apply recreates the container",
+        REMOTE_VM_KIND => "VM runs on a different Mac than before",
         COMPOSE_KIND => "Compose entry changed; apply brings the project up again",
         _ => "desired spec differs from actual state",
     }
@@ -362,8 +382,9 @@ fn update_reason(kind: &str) -> &'static str {
 
 /// Workloads are removed as routinely as they are recreated on change, and an
 /// `input` is only the fingerprint of a file the config no longer references.
+/// A VM on another Mac is that Mac's business.
 fn removal_is_routine(kind: &str) -> bool {
-    is_workload(kind) || kind == "input"
+    is_workload(kind) || matches!(kind, "input" | REMOTE_VM_KIND)
 }
 
 /// Plan action for a resource that left the desired state.
@@ -377,6 +398,7 @@ fn removal(current: &Resource) -> PlanAction {
         "service_claim" | "service_provider" => ("retain", "service declaration removed; external service resources are retained"),
         "container_binding" => ("recreate", "binding mounts removed; consumer container must be recreated"),
         CONTAINER_KIND => ("delete", "container removed from config; apply removes it (volumes are kept)"),
+        REMOTE_VM_KIND => ("delete", "VM on another Mac removed from config; nothing to do here"),
         COMPOSE_KIND => ("delete", "Compose entry removed from config; apply runs compose down (volumes are kept)"),
         _ => ("delete", "managed resource absent from desired state"),
     };
@@ -389,6 +411,7 @@ fn removal(current: &Resource) -> PlanAction {
     }
 }
 
+/// VMs with their dependencies first.
 pub(super) fn dependency_order(vms: &BTreeMap<String, VmConfig>) -> Result<Vec<String>, Failure> {
     fn visit(
         name: &str,
@@ -403,7 +426,12 @@ pub(super) fn dependency_order(vms: &BTreeMap<String, VmConfig>) -> Result<Vec<S
         if !visiting.insert(name.to_string()) {
             return Err(Failure::new(EXIT_INVALID_INPUT, "VM dependency cycle"));
         }
-        for dependency in &vms[name].depends_on {
+        let Some(vm) = vms.get(name) else {
+            // Runs on another Mac: waiting for it could block forever.
+            visiting.remove(name);
+            return Ok(());
+        };
+        for dependency in &vm.depends_on {
             visit(dependency, vms, visiting, visited, result)?;
         }
         visiting.remove(name);

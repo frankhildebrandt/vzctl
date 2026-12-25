@@ -45,9 +45,14 @@ pub(super) fn vm_workloads(vm_key: &str, vm: &VmConfig) -> Vec<(&'static str, St
     containers.chain(compose).collect()
 }
 
-/// VM spec without its Docker workloads.
+/// VM spec without its Docker workloads and without `host`: naming the Mac a
+/// VM already runs on must not recreate it.
 pub(super) fn vm_core_spec(vm: &VmConfig) -> Value {
-    strip_workloads(json!(vm))
+    let mut spec = strip_workloads(json!(vm));
+    if let Some(spec) = spec.as_object_mut() {
+        spec.remove("host");
+    }
+    spec
 }
 
 /// Compare stored VM specs without Docker workloads, which have their own resources.

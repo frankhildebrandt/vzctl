@@ -25,6 +25,14 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 - **Port-Forwards übertragen wieder die richtigen Daten.** In installierten Builds
   schickte `vz-edge` nach dem ersten Byte eigenen Speicherinhalt an beide Seiten.
 
+### Mehrere Macs (Vorstufe)
+
+- Mehrere Macs können dieselbe Stack-Config anwenden, jeder nur mit seinen
+  eigenen VMs: `spec.hosts`, `vms.*.host` und `vzctl cluster init --name <name>`.
+  **Die Netze verbinden die Macs noch nicht.**
+- Wechselt der `host` einer VM, stoppt der alte Mac sie und behält ihre Platte.
+  Daten werden nicht kopiert.
+
 ### Externer Datenträger
 
 - VMs und Images können auf einem externen APFS-Volume liegen, als Standard für

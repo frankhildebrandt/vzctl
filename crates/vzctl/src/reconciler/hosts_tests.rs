@@ -1,0 +1,343 @@
+//! VMs that change their Mac must never lose data unattended.
+use super::*;
+
+const STACK: &str = r#"
+apiVersion: hypernetwork/v1
+kind: Environment
+metadata: { name: shop }
+spec:
+  project: shop
+  domain: shop.vz.test
+  hosts: [macbook, studio]
+  dns: { enabled: true, hostResolver: false, hostListen: "127.0.0.1:15353", forward: { enabled: true, upstream: system } }
+  images: { base: { from: ubuntu-latest, role: base } }
+  networks:
+    lan: { cidr: 10.90.0.0/24, mode: shared, span: cluster }
+    containers: { cidr: 10.95.0.0/24, mode: shared, natEgress: false, backend: docker }
+  routes: []
+  policies: []
+  vms:
+    web: { host: macbook, from: base, disk: 4G, dependsOn: [db], networks: [{ name: lan, ip: 10.90.0.10 }] }
+    db:
+      host: macbook
+      from: base
+      disk: 8G
+      roles: [docker, router]
+      networks: [{ name: lan, ip: 10.90.0.20 }, { name: containers, ip: 10.95.0.2 }]
+      containers: { pg: { image: "postgres:17" } }
+"#;
+
+/// A Mac with its own state directory, for the span of one test.
+struct Mac {
+    state: tempfile::TempDir,
+    previous: Option<std::ffi::OsString>,
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Mac {
+    fn named(name: &str) -> Self {
+        let guard = crate::test_env::lock();
+        let mac = Self {
+            state: tempfile::tempdir().unwrap(),
+            previous: std::env::var_os("VZCTL_STATE_DIR"),
+            _guard: guard,
+        };
+        std::env::set_var("VZCTL_STATE_DIR", mac.state.path());
+        mac.rename(name);
+        mac
+    }
+
+    fn rename(&self, name: &str) {
+        let identity = json!({ "name": name }).to_string();
+        fs::write(self.state.path().join("cluster.json"), identity).unwrap();
+    }
+
+    fn desired(&self, source: &str, mode: Mode, actual: &[Resource]) -> Result<Desired, Failure> {
+        let config = self.state.path().join("hypernetwork.config.yaml");
+        fs::write(&config, source).unwrap();
+        desired_state(&options(mode, config), mode, actual)
+    }
+
+    fn bundle(&self, vm: &str, disk_gib: u64, ip: &str) -> PathBuf {
+        let bundle = self.state.path().join("vms/shop").join(vm);
+        fs::create_dir_all(&bundle).unwrap();
+        let manifest = json!({
+            "managed-by": "vzctl",
+            "roles": ["docker", "router"],
+            "disks": { "root": { "size_gib": disk_gib } },
+            "identity": { "nics": [{ "address": ip }] },
+        });
+        fs::write(bundle.join("vm.json"), manifest.to_string()).unwrap();
+        fs::write(bundle.join("root.raw"), "precious").unwrap();
+        bundle
+    }
+}
+
+impl Drop for Mac {
+    fn drop(&mut self) {
+        match &self.previous {
+            Some(path) => std::env::set_var("VZCTL_STATE_DIR", path),
+            None => std::env::remove_var("VZCTL_STATE_DIR"),
+        }
+    }
+}
+
+fn options(mode: Mode, config: PathBuf) -> Options {
+    Options {
+        mode,
+        config,
+        format: Format::Json,
+        force: true,
+        resume: false,
+        abort: false,
+        abort_reason: None,
+        purge: false,
+        progress: ProgressMode::Off,
+    }
+}
+
+fn moved(vm: &str) -> String {
+    let from = match vm {
+        "db" => "    db:\n      host: macbook",
+        _ => panic!("unknown VM"),
+    };
+    assert_eq!(STACK.matches(from).count(), 1);
+    STACK.replace(from, "    db:\n      host: studio")
+}
+
+fn vm_actions(plan: &Plan) -> Vec<(&'static str, &str, bool)> {
+    plan.actions
+        .iter()
+        .filter(|action| action.kind == "vm")
+        .map(|action| (action.action, action.name.as_str(), action.breaking))
+        .collect()
+}
+
+/// The apply steps that touch VMs and their disks, in their real order. Both
+/// VMs start out attached to `lan`.
+fn converge_vms(
+    environment: &Environment,
+    plan: &Plan,
+    config: &Path,
+) -> (Result<(), Failure>, Vec<String>) {
+    let attachment = |vm: &str, network: &str, ip: &str| {
+        json!({
+            "vm_id": vm, "network": network, "ip": ip,
+            "project": "shop", "stack": "shop:shop",
+        })
+    };
+    let snapshot = json!({ "networks": [], "attachments": [
+        attachment("shop/web", "lan", "10.90.0.10"),
+        attachment("shop/db", "lan", "10.90.0.20"),
+        attachment("shop/db", "containers", "10.95.0.2"),
+    ]});
+    let options = options(Mode::Apply, config.to_path_buf());
+    let (result, calls) = tests::network_rpc_requests(snapshot, |socket| {
+        let mut progress = ProgressReporter::new(ProgressMode::Off, None, &[]);
+        APPLY_STEPS
+            .iter()
+            .filter(|step| matches!(**step, "attach_nets" | "ensure_vms"))
+            .try_for_each(|step| {
+                execute_step(step, &options, environment, plan, socket, &mut progress)
+            })
+    });
+    let calls = calls
+        .iter()
+        .map(|call| format!("{} {}", call["method"], call["params"]["vm_id"]).replace('"', ""))
+        .collect();
+    (result, calls)
+}
+
+#[test]
+fn a_vm_that_moves_away_is_stopped_and_keeps_its_disk() {
+    let mac = Mac::named("macbook");
+    let before = mac.desired(STACK, Mode::Apply, &[]).unwrap().resources;
+    for mode in [Mode::Apply, Mode::Up] {
+        let after = mac.desired(&moved("db"), mode, &before).unwrap();
+        let plan = build_plan(mode, after.resources, before.clone());
+        // Only db moves; web depends on it and must not be recreated.
+        assert_eq!(vm_actions(&plan), [("retain", "shop/db", true)]);
+        assert!(plan
+            .actions
+            .iter()
+            .all(|action| action.kind != REMOTE_VM_KIND && !is_workload(&action.kind)));
+
+        let web = mac.bundle("web", 4, "10.90.0.10");
+        let db = mac.bundle("db", 8, "10.90.0.20");
+        let (result, calls) = converge_vms(&after.environment, &plan, mac.state.path());
+        result.unwrap();
+        // Stopped first: a running VM cannot be detached.
+        assert_eq!(
+            calls[..5],
+            [
+                "vm.stop shop/db",
+                "vm.list null",
+                "net.list null",
+                "net.detach shop/db",
+                "net.detach shop/db",
+            ]
+        );
+        for bundle in [web, db] {
+            assert_eq!(fs::read(bundle.join("root.raw")).unwrap(), b"precious");
+        }
+        // The next apply has nothing left to do and forgets nothing.
+        let recorded = recorded_resources(mode, &plan.desired, before.clone());
+        for next in [Mode::Apply, Mode::Up] {
+            let again = mac.desired(&moved("db"), next, &recorded).unwrap();
+            let actions = build_plan(next, again.resources, recorded.clone()).actions;
+            // `up` deletes no networks; only that is left for `apply`.
+            let left = (mode == Mode::Up && next == Mode::Apply) as usize;
+            assert_eq!(actions.len(), left, "{actions:?}");
+            assert!(actions.iter().all(|action| action.kind == "network"));
+        }
+    }
+}
+
+#[test]
+fn a_vm_that_moves_here_needs_confirmation() {
+    let mac = Mac::named("studio");
+    let before = mac.desired(STACK, Mode::Apply, &[]).unwrap().resources;
+    assert!(before.iter().all(|resource| resource.kind != "vm"));
+    let after = mac.desired(&moved("db"), Mode::Apply, &before).unwrap();
+    let plan = build_plan(Mode::Apply, after.resources, before.clone());
+    assert_eq!(vm_actions(&plan), [("create", "shop/db", true)]);
+    // Once here, it stays without another question.
+    for mode in [Mode::Apply, Mode::Up] {
+        let recorded = recorded_resources(mode, &plan.desired, before.clone());
+        let again = mac.desired(&moved("db"), mode, &recorded).unwrap();
+        assert!(build_plan(mode, again.resources, recorded)
+            .actions
+            .is_empty());
+    }
+}
+
+#[test]
+fn a_kept_disk_is_reused_only_if_it_fits() {
+    let mac = Mac::named("macbook");
+    let home = mac.desired(STACK, Mode::Apply, &[]).unwrap().resources;
+    let away = mac.desired(&moved("db"), Mode::Apply, &home).unwrap();
+    let leaving = build_plan(Mode::Apply, away.resources, home);
+    mac.bundle("web", 4, "10.90.0.10");
+    let bundle = mac.bundle("db", 8, "10.90.0.20");
+    converge_vms(&away.environment, &leaving, mac.state.path())
+        .0
+        .unwrap();
+
+    let resized = STACK.replace("disk: 8G", "disk: 16G");
+    let wanted = mac
+        .desired(&resized, Mode::Apply, &leaving.desired)
+        .unwrap();
+    let plan = build_plan(Mode::Apply, wanted.resources, leaving.desired.clone());
+    let failure = converge_vms(&wanted.environment, &plan, mac.state.path())
+        .0
+        .unwrap_err();
+    assert!(failure.message.contains("vm delete shop/db"), "{failure:?}");
+
+    let wanted = mac.desired(STACK, Mode::Apply, &leaving.desired).unwrap();
+    let plan = build_plan(Mode::Apply, wanted.resources, leaving.desired);
+    for _ in 0..2 {
+        // Also after an interrupted run.
+        converge_vms(&wanted.environment, &plan, mac.state.path())
+            .0
+            .unwrap();
+    }
+    assert_eq!(fs::read(bundle.join("root.raw")).unwrap(), b"precious");
+}
+
+#[test]
+fn a_returning_vm_takes_over_what_changed_meanwhile() {
+    let mac = Mac::named("macbook");
+    let bundle = mac.bundle("db", 8, "10.90.0.20");
+    mac.bundle("web", 4, "10.90.0.10");
+    let manifest = || crate::vm::read_manifest(&bundle).unwrap();
+    let away = mac.desired(&moved("db"), Mode::Apply, &[]).unwrap();
+    let bigger = STACK.replace("disk: 8G", "disk: 8G\n      cpus: 6");
+    let wanted = mac.desired(&bigger, Mode::Up, &away.resources).unwrap();
+    let plan = build_plan(Mode::Up, wanted.resources, away.resources);
+    let come_back = || {
+        fs::write(bundle.join("moved-away"), []).unwrap();
+        converge_vms(&wanted.environment, &plan, mac.state.path()).0
+    };
+    // A disk of an older vzctl does not say what it was created from.
+    come_back().unwrap();
+    assert_eq!(manifest()["resources"]["cpus"], 6);
+
+    // The image or cloud-init only counts at creation, so it must match.
+    let vm = &wanted.environment.spec.vms["db"];
+    let same = creation_fingerprint(vm, mac.state.path()).unwrap();
+    record_creation("shop/db", &same).unwrap();
+    come_back().unwrap();
+    record_creation("shop/db", "another image").unwrap();
+    let failure = come_back().unwrap_err();
+    assert!(failure.message.contains("vm delete shop/db"), "{failure:?}");
+    assert_eq!(fs::read(bundle.join("root.raw")).unwrap(), b"precious");
+}
+
+#[test]
+fn a_vm_that_leaves_the_config_is_still_deleted() {
+    let mac = Mac::named("macbook");
+    let before = mac.desired(STACK, Mode::Apply, &[]).unwrap().resources;
+    let start = STACK.find("    db:\n").unwrap();
+    let mut without = STACK[..start].replace(", dependsOn: [db]", "");
+    without = without.replace(
+        "    containers: { cidr: 10.95.0.0/24, mode: shared, natEgress: false, backend: docker }\n",
+        "",
+    );
+    let after = mac.desired(&without, Mode::Apply, &before).unwrap();
+    let plan = build_plan(Mode::Apply, after.resources, before);
+    assert!(vm_actions(&plan).contains(&("delete", "shop/db", true)));
+
+    // On the other Mac the same change is nothing to confirm.
+    mac.rename("studio");
+    let before = mac.desired(STACK, Mode::Apply, &[]).unwrap().resources;
+    let after = mac.desired(&without, Mode::Apply, &before).unwrap();
+    let plan = build_plan(Mode::Apply, after.resources, before);
+    let remote = plan
+        .actions
+        .iter()
+        .find(|action| action.name == "shop/db")
+        .unwrap();
+    assert_eq!((remote.action, remote.breaking), ("delete", false));
+}
+
+#[test]
+fn turning_a_single_mac_stack_into_a_shared_one_recreates_nothing() {
+    let mac = Mac::named("macbook");
+    let single = STACK
+        .replace("  hosts: [macbook, studio]\n", "")
+        .replace("host: macbook, ", "")
+        .replace("      host: macbook\n", "")
+        .replace(", span: cluster", "");
+    let before = mac.desired(&single, Mode::Apply, &[]).unwrap();
+    assert!(before.cluster.is_none());
+    let after = mac
+        .desired(STACK, Mode::Apply, &before.resources)
+        .unwrap()
+        .resources;
+    let plan = build_plan(Mode::Apply, after, before.resources);
+    assert!(plan.actions.is_empty(), "{:?}", plan.actions);
+}
+
+#[test]
+fn a_mac_outside_the_stack_changes_nothing_but_can_take_it_down() {
+    let mac = Mac::named("macbook");
+    let running = mac.desired(STACK, Mode::Apply, &[]).unwrap().resources;
+    mac.rename("mini");
+    for mode in [Mode::Plan, Mode::Up, Mode::Apply] {
+        assert!(mac.desired(STACK, mode, &running).is_err());
+    }
+    let down = mac.desired(STACK, Mode::Down, &running).unwrap();
+    assert_eq!(down.environment.spec.vms.len(), 2);
+
+    // A VM kept after a move is no longer part of what `down --purge` deletes.
+    mac.rename("macbook");
+    let away = mac.desired(&moved("db"), Mode::Apply, &running).unwrap();
+    let down = mac
+        .desired(&moved("db"), Mode::Down, &away.resources)
+        .unwrap();
+    let vms = down.environment.spec.vms.keys().collect::<Vec<_>>();
+    assert_eq!(vms, ["web"]);
+    // ... but one that still runs here is, although the config moved it.
+    let down = mac.desired(&moved("db"), Mode::Down, &running).unwrap();
+    assert_eq!(down.environment.spec.vms.len(), 2);
+}

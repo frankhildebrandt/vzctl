@@ -35,6 +35,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod builder;
 mod certs;
+mod cluster;
 mod config;
 mod controllers;
 mod debug;
@@ -402,6 +403,9 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
         Some("certs") => help::with_help("certs", args, |args| certs::command(args, &state_dir())),
         Some("oidc") => help::with_help("oidc", args, |args| oidc::command(args, &state_dir())),
         Some("image") => help::with_help("image", args, image_command),
+        Some("cluster") => {
+            help::with_help("cluster", args, |args| cluster::command(args, &state_dir()))
+        }
         Some("storage") => help::with_help("storage", args, |args| {
             storage::command(args, &state_dir(), &supervisor_socket_path())
         }),

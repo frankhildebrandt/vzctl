@@ -32,7 +32,8 @@ pub(super) fn declared_mounts(
         .collect()
 }
 
-/// Brings the mounts of kept VMs with a planned change in line with the config.
+/// Brings the mounts of kept VMs with a planned change in line with the config,
+/// including VMs that return to a disk kept on this Mac.
 /// `up` plans no changes and therefore leaves them alone.
 pub(super) fn update_declared_mounts(
     environment: &Environment,
@@ -70,7 +71,7 @@ pub(super) fn update_declared_mounts(
 fn recorded_mounts_of_changed_vm(plan: &Plan, vm_id: &str) -> Option<Vec<config::VmMount>> {
     plan.actions
         .iter()
-        .find(|action| action.name == vm_id && action.changes_vm())?;
+        .find(|action| action.name == vm_id && (action.changes_vm() || action.brings_vm_here()))?;
     let recorded = plan
         .actual
         .iter()

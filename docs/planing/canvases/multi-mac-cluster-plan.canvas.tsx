@@ -20,7 +20,7 @@ export default function MultiMacClusterPlan() {
           <Pill tone="success">Machbar: Prototyp läuft auf einem Mac</Pill>
           <Pill tone="warning">Zweiter Mac und echte Gäste noch ungetestet</Pill>
           <Pill tone="success">Entschieden: Variante A</Pill>
-          <Pill>Nichts implementiert</Pill>
+          <Pill tone="info">S2 umgesetzt, Tunnel noch nicht</Pill>
         </Row>
       </Stack>
 
@@ -124,7 +124,8 @@ spec:
           ["Netz mit VMs von mehreren Macs braucht span: cluster", "Sonst sind die VMs still getrennt"],
           ["Router-VM: alle ihre Netze gibt es auf ihrem Mac", "Weiterleiten kann nur, wer in beiden Netzen hängt"],
           ["backend: docker bleibt span: local", "Die Docker-Bridge gehört genau einer VM; andere Macs erreichen sie über deren Route"],
-          ["OIDC mit VMs auf mehreren Macs wird in v1 abgelehnt", "Jeder Mac hätte eigene Schlüssel, Tokens gälten nur lokal. Lösung in S6"],
+          ["OIDC, Kubernetes und Service-Claims werden bei mehreren Macs vorerst abgelehnt", "Jeder Mac hätte eigene Schlüssel und Daten. Lösung für OIDC in S6"],
+          ["span: cluster: mindestens /28, .3 bis .9 sind für die Macs reserviert", "Sonst kollidiert später eine VM mit einer Mac-Adresse"],
         ]}
       />
 
@@ -136,11 +137,13 @@ spec:
       <Table
         headers={["Fall", "Verhalten"]}
         rows={[
-          ["host einer VM wechselt von A nach B", "A stoppt die VM und behält das Bundle (neue Aktion retain). Löschen nur ausdrücklich mit vm delete"],
-          ["B soll die VM neu anlegen", "Plan ist breaking: neue leere Platte. Auto-Apply wartet auf Bestätigung. Daten ziehen in v1 nicht mit um"],
+          ["host einer VM wechselt von A nach B", "A stoppt die VM und behält das Bundle (neue Aktion retain). Löschen nur ausdrücklich mit vm delete. Beides ist breaking"],
+          ["VM kommt zurück zu A", "Die behaltene Platte wird weiterverwendet. Passt sie nicht mehr zur Config, bricht apply ab"],
+          ["Nur host oder span wird ergänzt", "Keine Änderung an VM oder Netz. Sonst würde schon das Umstellen auf mehrere Macs VMs neu anlegen"],
+          ["B soll die VM neu anlegen", "Plan ist breaking: neue leere Platte. Auto-Apply wartet auf Bestätigung. Daten ziehen in v1 nicht mit um. B erkennt den Umzug nur, wenn es den Stack vorher schon einmal angewendet hat"],
           ["Dieser Mac hat keinen Cluster-Namen oder steht nicht in spec.hosts", "apply bricht vor jeder Änderung ab. Sonst gälten alle VMs als fremd"],
           ["Mac wird aus spec.hosts entfernt", "Auf diesem Mac ebenfalls Abbruch; abbauen dort mit down --purge"],
-          ["down und down --purge", "Nur eigene VMs. Netze auf anderen Macs bleiben"],
+          ["down und down --purge", "Alle VMs, die laut letztem Apply hier laufen. Andere Macs und behaltene Platten bleiben unberührt"],
           ["Dieselbe IP läuft auf zwei Macs", "vz-mesh leitet für diese IP nichts weiter, beide Macs melden den Konflikt"],
           ["Configs unterscheiden sich", "Vergleich je Netz (CIDR, hosts, VM → IP/host). Bei Abweichung bleibt der Tunnel dieses Netzes zu, lokal läuft alles weiter"],
         ]}
@@ -186,7 +189,7 @@ spec:
         rows={[
           ["S0 ✓", "Machbarkeit auf einem Mac", "Prototyp misst 0,9 bis 1,3 Gbit/s", "–"],
           ["S1", "Prototyp auf zwei echten Macs mit echten VMs. Go/No-Go", "Checkliste unten bestanden", "zweiten Mac"],
-          ["S2", "Config und Schutzregeln: hosts, host, span, Aktion retain, Abbruch ohne Namen, vzctl cluster init", "Host-Wechsel in Tests ohne Datenverlust; Stacks ohne hosts liefern unveränderte Pläne", "–"],
+          ["S2 ✓", "Config und Schutzregeln: hosts, host, span, Aktion retain, Abbruch ohne Namen, vzctl cluster init", "Host-Wechsel in Tests ohne Datenverlust; Stacks ohne hosts liefern unveränderte Pläne", "–"],
           ["S3", "Kopplung: pair, status, leave; Schlüssel, Bonjour", "Unbekannter und entfernter Peer werden abgewiesen", "S1"],
           ["S4", "vz-mesh samt Spec, Installer, doctor", "VMs auf zwei Macs erreichen sich per IP; nach Sleep/Wake ohne Eingriff wieder", "S1, S3"],
           ["S5", "DNS, Ports, Ingress und Routen zu VMs auf anderen Macs", "Browser auf A öffnet Dienst auf B; Name löst auf beiden Macs gleich auf", "S2, S4"],

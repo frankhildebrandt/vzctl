@@ -255,6 +255,8 @@ fn collect_status(directory: &Path, socket_path: &Path) -> Result<StatusReport, 
     let config_file = config_path(directory);
     let environment = validate_path(&config_file)
         .map_err(|issues| (format_issues(&config_file, &issues), EXIT_INVALID_INPUT))?;
+    let environment = crate::cluster::local_view(environment, &crate::state_dir())
+        .map_err(|failure| (failure.message, failure.code))?;
     collect_status_from(&environment, socket_path)
 }
 

@@ -71,6 +71,7 @@ pub(crate) fn scaffold_environment(name: &str, cidr: &str) -> Result<Environment
                     upstream: "system".to_string(),
                 },
             },
+            hosts: Vec::new(),
             resilience: ResilienceConfig {
                 network: NetworkResilienceConfig::default(),
             },
@@ -90,6 +91,7 @@ pub(crate) fn scaffold_environment(name: &str, cidr: &str) -> Result<Environment
                     dhcp: false,
                     nat_egress: true,
                     backend: NetworkBackend::Vmnet,
+                    span: NetworkSpan::Local,
                 },
             )]),
             routes: Vec::new(),
@@ -171,6 +173,7 @@ pub(crate) struct AddVmOptions {
     pub(crate) graphics: bool,
     pub(crate) roles: Vec<String>,
     pub(crate) cloud_init: Option<String>,
+    pub(crate) host: Option<String>,
 }
 
 /// Resolve a VM `from` reference: image config key or pull alias (`spec.images.*.from`).
@@ -257,10 +260,20 @@ pub(crate) fn add_vm(
             )]
         })?,
     };
+    // In a shared stack a new VM belongs to the Mac it is added on.
+    let host = match &options.host {
+        None if !environment.spec.hosts.is_empty() => {
+            crate::cluster::host_name(&crate::state_dir()).map_err(|failure| {
+                vec![ValidationIssue::new("$.spec.hosts", failure.message, "io")]
+            })?
+        }
+        host => host.clone(),
+    };
     environment.spec.vms.insert(
         name.to_string(),
         VmConfig {
             from: from_image,
+            host,
             clone: CloneMode::Linked,
             disk: options.disk.clone(),
             cpus: options.cpus,
@@ -325,6 +338,7 @@ pub(crate) fn add_network(
             dhcp: false,
             nat_egress: options.nat_egress,
             backend: options.backend,
+            span: NetworkSpan::Local,
         },
     );
     Ok(())

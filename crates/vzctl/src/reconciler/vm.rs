@@ -164,7 +164,14 @@ pub(super) fn ensure_vms(
         }
         let bundle = crate::state_dir().join("vms").join(&runtime_id);
         if bundle.join("vm.json").is_file() {
-            let sizing = if changed { Some(vm_sizing(vm)?) } else { None };
+            reuse_kept_bundle(&runtime_id, &bundle, vm, &fingerprint)?;
+            // A disk kept from an earlier move still has the sizing of then.
+            let returned = action.is_some_and(PlanAction::brings_vm_here);
+            let sizing = if changed || returned {
+                Some(vm_sizing(vm)?)
+            } else {
+                None
+            };
             if crate::vm::sync_resources(&runtime_id, sizing, vm.graphics)? {
                 progress.log(format!(
                     "{runtime_id}: Ressourcenänderung wird beim nächsten VM-Start wirksam"

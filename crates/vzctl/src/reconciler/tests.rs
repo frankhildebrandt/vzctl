@@ -5,7 +5,7 @@ mod creation;
 mod drift;
 mod mounts;
 
-fn network_rpc_requests(
+pub(super) fn network_rpc_requests(
     snapshot: Value,
     work: impl FnOnce(&Path) -> Result<(), Failure>,
 ) -> (Result<(), Failure>, Vec<Value>) {

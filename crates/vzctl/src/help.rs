@@ -69,6 +69,7 @@ pub(crate) fn print_topic(topic: &str) -> bool {
         "adopt" => print_reconcile("adopt"),
         "image" => print_image(),
         "storage" => print_storage(),
+        "cluster" => print_cluster(),
         "vm" => print_vm(),
         "ps" => print_ps(),
         "net" => print_net(),
@@ -113,6 +114,7 @@ Commands:
   down, adopt      Stop / report stale helper locks
   image            Pull, bake, seal ARM64 base images
   storage          Keep VMs on an external APFS volume and move them
+  cluster          Name this Mac for stacks shared by several Macs
   vm, ps           VM lifecycle and host process list
   net, route       Networks and guest forwarding
   dns, docker, port, debug
@@ -175,6 +177,7 @@ vzctl stack — write hypernetwork.config.yaml (source of truth)
   sources switch <name> (--branch <ref> | --return) [-C path]
   vm add <name> [-C path] [--from image-key|pull-alias] [--network net] [--ip addr]
        [--disk SIZE] [--cpus N] [--memory SIZE] [--graphics] [--role router|docker] [--cloud-init path]
+       [--host mac]
   vm remove <name> [-C path]
   vm config [-C path] --format json
   vm edit <project/vm> [-C path] --format json  (edit JSON on stdin)
@@ -285,6 +288,22 @@ vzctl storage — keep VM disks on an external APFS volume
 Running VMs are shut down for the move and started again afterwards.
 Base images are copied along, so disks stay linked clones on the new volume.
 Without the volume its VMs are listed but cannot start (exit 27)."
+    );
+}
+
+fn print_cluster() {
+    println!(
+        "\
+vzctl cluster — share one stack config between several Macs
+
+  init --name <name> [--force] [--format human|json]
+  status [--format human|json]
+
+`init` names this Mac. A stack lists its Macs in `spec.hosts` and each VM names
+one in `host`; every Mac applies the same config and manages only its own VMs.
+If a VM's `host` changes, its old Mac stops it and keeps the disk; the new Mac
+creates it with an empty one. Nothing is copied. `vzctl vm delete` removes the
+kept disk. Networks do not connect the Macs yet."
     );
 }
 
