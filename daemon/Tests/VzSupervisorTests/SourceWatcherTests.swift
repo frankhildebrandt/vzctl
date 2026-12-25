@@ -70,6 +70,17 @@ struct SourceWatcherTests {
         watcher.runCycle(now: Date(timeIntervalSince1970: seconds))
     }
 
+    @Test func concurrentSettingsChangesAreNotLost() {
+        let fake = Fake()
+        let watcher = SourceWatcher(backend: fake.backend) { _, _ in }
+        DispatchQueue.concurrentPerform(iterations: 2_000) { _ in
+            _ = watcher.updateSettings(stackID: "s1") { settings in
+                settings.trustedHooksHash = String((settings.trustedHooksHash.flatMap(Int.init) ?? 0) + 1)
+            }
+        }
+        #expect(fake.settings.trustedHooksHash == "2000")
+    }
+
     @Test func inspectsOnConfigChangeAndFetchesEveryPollInterval() {
         let fake = Fake()
         let service = watcher(fake)
