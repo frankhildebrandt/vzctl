@@ -322,12 +322,12 @@ private struct ProjectWindow: View {
         case .networks: NetworkResourcesView(project: model.selectedProject, client: client,
                                               navigate: { navigate($0, model: model, project: model.selectedProject) },
                                               openTopology: { navigate(.topology, model: model, project: $0) }).id(refreshID)
-        case .containers: ContainerResourcesView(project: model.selectedProject, client: client, terminals: terminals,
-                                                  navigate: { navigate($0, model: model, project: model.selectedProject) }).id(refreshID)
+        case .containers: ContainerResourcesView(project: model.selectedProject, client: client, terminals: terminals, refreshID: refreshID,
+                                                  navigate: { navigate($0, model: model, project: model.selectedProject) })
         case .images: ImageResourceView(model: host.images)
         case .defaultDocker:
-            DefaultDockerPage(client: client, terminals: terminals,
-                              navigate: { navigate($0, model: model, project: model.selectedProject) }).id(refreshID)
+            DefaultDockerPage(client: client, terminals: terminals, refreshID: refreshID,
+                              navigate: { navigate($0, model: model, project: model.selectedProject) })
         case .topology:
             if let editor {
                 TopologyEditorView(model: editor, states: Dictionary(model.vms.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),

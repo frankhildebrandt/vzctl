@@ -8,6 +8,7 @@ struct ContainerPage: View {
     let project: SupervisorProject
     let client: SupervisorClient
     let terminals: TerminalDock
+    let refreshID: Int
     let navigate: ((WorkspacePage) -> Void)?
     @State private var feed = ResourceFeed<ContainerResources>()
     @State private var selectedID: String?
@@ -53,7 +54,7 @@ struct ContainerPage: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .toolbar { pageActions }
-        .task { await feed.poll(read) }
+        .task(id: refreshID) { await feed.poll(read) }
         .sheet(isPresented: $showRun) {
             ContainerRunForm { input in
                 guard let value = feed.value, case .running = value.host else { return }

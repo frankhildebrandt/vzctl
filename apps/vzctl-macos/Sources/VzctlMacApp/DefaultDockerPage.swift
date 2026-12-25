@@ -8,6 +8,8 @@ struct DefaultDockerPage: View {
     @Environment(\.language) private var l
     let client: SupervisorClient
     let terminals: TerminalDock
+    /// A new value reads again and keeps the open container and running job.
+    var refreshID = 0
     let navigate: (WorkspacePage) -> Void
     struct Snapshot: Sendable {
         let status: DefaultDockerStatus
@@ -43,7 +45,7 @@ struct DefaultDockerPage: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .toolbar { pageActions }
-        .task {
+        .task(id: refreshID) {
             let events = client.subscribeEvents {
                 $0.type == .defaultDockerStatus || $0.data.vm_id == DefaultDocker.project + "/" + DefaultDocker.vm
             }
@@ -104,9 +106,9 @@ struct DefaultDockerPage: View {
         }
     }
 
-    /// Lifecycle of the VM; an open container brings its own actions.
+    /// Lifecycle of the VM; an open container of a running VM brings its own actions.
     @ToolbarContentBuilder private var pageActions: some ToolbarContent {
-        if selectedID == nil, let status = feed.value?.status, status.enabled {
+        if let status = feed.value?.status, status.enabled, selectedID == nil || !status.isRunning {
             ToolbarSpacer(.fixed)
             ToolbarItemGroup {
                 Group {
