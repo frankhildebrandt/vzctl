@@ -4,6 +4,4 @@ package systemd
 
 import "context"
 
-func startWatcher(ctx context.Context, manager *Manager) *watcherHandle {
-	return nil
-}
+func startWatcher(context.Context, *Manager) {}

@@ -43,3 +43,13 @@ func TestTextMatchesQPipeAlternation(t *testing.T) {
 		t.Fatal("expected error match")
 	}
 }
+
+func TestParseJournalDecodesByteArrayMessages(t *testing.T) {
+	lines, err := parseJournalJSON("app.service", []byte(`{"MESSAGE":[27,91,51,50,109,111,107],"TAGS":["a","b"]}`))
+	if err != nil || len(lines) != 1 {
+		t.Fatalf("lines = %#v, err = %v", lines, err)
+	}
+	if lines[0].Text != "\x1b[32mok" || lines[0].Fields["TAGS"] != "[a b]" {
+		t.Fatalf("line = %#v", lines[0])
+	}
+}

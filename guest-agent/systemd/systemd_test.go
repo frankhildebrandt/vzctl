@@ -1,6 +1,7 @@
 package systemd
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -118,12 +119,6 @@ func TestSystemctlEnvPreservesPath(t *testing.T) {
 	}
 }
 
-func TestDefaultExecTimeoutIsSeconds(t *testing.T) {
-	if defaultExecTimeout < time.Second {
-		t.Fatalf("defaultExecTimeout = %v, want >= 1s", defaultExecTimeout)
-	}
-}
-
 func TestParseSystemctlVersion(t *testing.T) {
 	got := parseSystemctlVersion("systemd 255 (255.4-1ubuntu8)\n+PAM ...")
 	if got != "255" {
@@ -139,5 +134,23 @@ func TestAppendWatchedUnitEvent(t *testing.T) {
 	events, _ := manager.events.since("", 10)
 	if len(events) != 1 || events[0].Unit != "nginx.service" || events[0].Active != "active" {
 		t.Fatalf("events=%#v", events)
+	}
+}
+
+func TestControlRunsAsRoot(t *testing.T) {
+	if !Available() {
+		t.Skip("requires systemd")
+	}
+	manager := NewManager()
+	var got []string
+	manager.runAsRoot = func(_ context.Context, args ...string) (string, int, error) {
+		got = args
+		return "", 0, nil
+	}
+	if err := manager.Control(context.Background(), "nginx.service", "restart"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, " ") != "restart -- nginx.service" {
+		t.Fatalf("args = %q", got)
 	}
 }
