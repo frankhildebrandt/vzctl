@@ -3,7 +3,7 @@ use serde_yaml::Value as YamlValue;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::SocketAddr;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -1076,7 +1076,7 @@ mod tests {
     use serde_json::Value;
     use std::io::Write;
     use std::io::{BufRead, BufReader};
-    use std::net::Ipv6Addr;
+    use std::net::{Ipv6Addr, UdpSocket};
     use std::os::unix::fs::symlink;
     use std::os::unix::fs::PermissionsExt;
     use std::thread;

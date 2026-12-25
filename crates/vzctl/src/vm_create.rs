@@ -40,15 +40,12 @@ pub(crate) fn vm_command(mut args: impl Iterator<Item = String>) -> ExitCode {
                     }
                     ExitCode::SUCCESS
                 }
-                Err(failure) => {
-                    crate::emit_command_failure(
-                        format == OutputFormat::Json,
-                        "vm.check-create",
-                        failure.code,
-                        &failure.message,
-                    );
-                    ExitCode::from(failure.code)
-                }
+                Err(failure) => crate::emit_command_failure(
+                    format == OutputFormat::Json,
+                    "vm.check-create",
+                    failure.code,
+                    &failure.message,
+                ),
             }
         }
         Some(command) => vm::command(

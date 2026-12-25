@@ -35,24 +35,17 @@ pub(crate) fn stage_agent_payload(seed_directory: &Path, bundle_dir: &Path) -> R
 ///
 /// bootcmd runs before write_files, so the `vzctl-agent` user exists when the
 /// token is written with that owner.
-pub(crate) fn prepend_agent_bootcmd(config: &mut serde_yaml::Mapping) {
-    let key = serde_yaml::Value::String("bootcmd".into());
-    let mut commands = match config.remove(&key) {
-        Some(serde_yaml::Value::Sequence(items)) => items,
-        _ => Vec::new(),
-    };
-    commands.insert(0, agent_install_bootcmd());
-    config.insert(key, serde_yaml::Value::Sequence(commands));
+pub(crate) fn prepend_agent_bootcmd(config: &mut Value) {
+    let mut commands = vec![agent_install_bootcmd()];
+    if let Some(existing) = config["bootcmd"].as_array() {
+        commands.extend(existing.iter().cloned());
+    }
+    config["bootcmd"] = json!(commands);
 }
 
 /// bootcmd entry (argv form) that mounts the seed and runs `install-agent`.
-pub(crate) fn agent_install_bootcmd() -> serde_yaml::Value {
-    serde_yaml::Value::Sequence(
-        ["sh", "-c", &agent_install_script()]
-            .into_iter()
-            .map(|part| serde_yaml::Value::String(part.to_string()))
-            .collect(),
-    )
+fn agent_install_bootcmd() -> Value {
+    json!(["sh", "-c", agent_install_script()])
 }
 
 /// Shell snippet: locate `LABEL=cidata`, mount read-only, install, unmount.
@@ -94,18 +87,10 @@ mod tests {
 
     #[test]
     fn agent_bootcmd_runs_before_existing_entries() {
-        let mut config = serde_yaml::Mapping::new();
-        config.insert(
-            serde_yaml::Value::String("bootcmd".into()),
-            serde_yaml::to_value(vec![vec!["sh", "-ec", "router"]]).unwrap(),
-        );
+        let mut config = json!({ "bootcmd": [["sh", "-ec", "router"]] });
         prepend_agent_bootcmd(&mut config);
-        let commands = config[&serde_yaml::Value::String("bootcmd".into())]
-            .as_sequence()
-            .unwrap();
-        assert_eq!(commands.len(), 2);
-        assert_eq!(commands[0], agent_install_bootcmd());
-        assert_eq!(commands[1][2], serde_yaml::Value::String("router".into()));
+        let expected = [agent_install_bootcmd(), json!(["sh", "-ec", "router"])];
+        assert_eq!(config["bootcmd"], json!(expected));
     }
 
     #[test]
