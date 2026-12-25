@@ -178,6 +178,42 @@ actor TopologyFixture: TopologyFiles {
         #expect(model.document?.vm("b")?.cpus == 8)
     }
 
+    /// Text whose field is gone could neither be fixed nor committed and would block saving.
+    @Test func invalidDraftsLeaveWithTheirField() async {
+        let model = await editor()
+        model.createNetwork()
+        model.change { try $0.attach("a", to: "net") }
+        func typeInvalid(_ element: TopologyElement, _ key: String) {
+            model.type("?", in: .init(element: element, key: key), stored: "") { _ in throw NativeMessage("ungültig", "invalid") }
+        }
+        typeInvalid(.vm("a"), "ip:net")
+        model.confirmDeletion(.interface(vm: "a", network: "net"))
+        #expect(!model.isTyping)
+
+        model.allow(from: "lan", to: "internet")
+        model.allow(from: "lan", to: "net")
+        typeInvalid(.policy("lan-default"), "ports:0")
+        model.confirmDeletion(.rule(policy: "lan-default", index: 0))
+        #expect(!model.isTyping)
+
+        typeInvalid(.policy("lan-default"), "ports:0")
+        model.updateRule("lan-default", 0) { $0.proto = "icmp"; $0.ports = [] }
+        #expect(!model.isTyping)
+        model.requestSave()
+        #expect(model.reviewing)
+    }
+
+    @Test func choosingACellKeepsItWhenATypedNameIsApplied() async {
+        let model = await editor()
+        model.createNetwork()
+        model.select(.vm("a"))
+        model.type("web", in: .init(element: .vm("a"), key: "name"), stored: "a") { try model.rename(.vm("a"), to: $0) }
+        let cell = TopologyEditorModel.Pair(source: "lan", target: "net")
+        model.pair = cell
+        #expect(model.document?.vm("web") != nil)
+        #expect(model.pair == cell && model.selection.isEmpty)
+    }
+
     @Test func deletionAlwaysWaitsForConfirmation() async {
         let model = await editor()
         model.selectAll()
