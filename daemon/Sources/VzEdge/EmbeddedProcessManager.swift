@@ -374,7 +374,7 @@ final class EmbeddedProcessManager: @unchecked Sendable {
         repeat {
             guard process.isRunning else { return false }
             if let readiness {
-                if canConnect(host: readiness.host, port: readiness.port) { return true }
+                if TCPSocket.canConnect(address: readiness.host, port: readiness.port) { return true }
             } else {
                 Thread.sleep(forTimeInterval: 0.35)
                 return process.isRunning
@@ -382,21 +382,5 @@ final class EmbeddedProcessManager: @unchecked Sendable {
             Thread.sleep(forTimeInterval: 0.05)
         } while Date() < deadline
         return false
-    }
-
-    private func canConnect(host: String, port: UInt16) -> Bool {
-        let descriptor = Darwin.socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
-        guard descriptor >= 0 else { return false }
-        defer { Darwin.close(descriptor) }
-        var address = sockaddr_in()
-        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_port = port.bigEndian
-        guard inet_pton(AF_INET, host, &address.sin_addr) == 1 else { return false }
-        return withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
-            }
-        }
     }
 }
