@@ -79,7 +79,7 @@ struct DoctorView: View {
         ToolbarSpacer(.fixed)
         ToolbarItemGroup {
             if busy { ProgressView().controlSize(.small) }
-            Button(l("Erneut prüfen", "Run checks"), systemImage: "arrow.clockwise") { Task { await refresh() } }
+            Button(l("Erneut prüfen", "Run checks"), systemImage: "arrow.clockwise") { completed = false; Task { await refresh() } }
                 .disabled(busy).help(l("Alle Prüfungen erneut ausführen", "Run all checks again"))
                 .accessibilityIdentifier("doctor.refresh")
             if let report { CopyReport(report: report.report).help(l("Diagnose kopieren", "Copy diagnostics")) }

@@ -132,7 +132,7 @@ private struct ProjectWindow: View {
     @Environment(\.controlActiveState) private var activation
     @State private var windowID = UUID()
     @State private var editor: TopologyEditorModel?
-    @State private var pendingNavigation: Destination?
+    @State private var pendingNavigation: Navigation?
     @State private var terminals = TerminalDock()
     @State private var containerTerminal: ContainerTerminalPreference.Selection?
     @State private var setupIssue: DiagnosticIssue?
@@ -241,9 +241,9 @@ private struct ProjectWindow: View {
         .alert(l("Ungespeicherte Änderungen verwerfen?", "Discard unsaved changes?"),
                isPresented: Binding(get: { pendingNavigation != nil },
                                     set: { if !$0 { pendingNavigation = nil } }),
-               presenting: pendingNavigation) { destination in
+               presenting: pendingNavigation) { pending in
             Button(l("Abbrechen", "Cancel"), role: .cancel) {}
-            Button(l("Verwerfen", "Discard"), role: .destructive) { perform(destination, model: model) }
+            Button(l("Verwerfen", "Discard"), role: .destructive) { perform(pending.destination, model: model, step: pending.step) }
         } message: { _ in
             Text(l("Die Änderungen an der Topologie gehen beim Wechsel verloren.",
                    "Leaving this page will discard your topology changes."))
@@ -400,6 +400,12 @@ private struct ProjectWindow: View {
         let journalID: String?
     }
 
+    /// Waits until the user discards the topology draft.
+    private struct Navigation {
+        let destination: Destination
+        let step: Step
+    }
+
     private enum Step { case visit, back, forward }
 
     /// Choosing the current page again returns from a VM to its list.
@@ -415,7 +421,7 @@ private struct ProjectWindow: View {
             if let plan = destination.plan { planRequest = plan }
             return
         }
-        if editor?.hasChanges == true { pendingNavigation = destination } else { perform(destination, model: model, step: step) }
+        if editor?.hasChanges == true { pendingNavigation = Navigation(destination: destination, step: step) } else { perform(destination, model: model, step: step) }
     }
 
     private func perform(_ destination: Destination, model: ProjectWindowModel, step: Step = .visit) {

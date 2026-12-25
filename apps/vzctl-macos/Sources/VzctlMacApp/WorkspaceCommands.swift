@@ -226,7 +226,7 @@ struct ShortcutsWindow: View {
     private var groups: [(String, [(String, String)])] {
         [(l("Navigation", "Navigation"), [
             ("⌘K", l("Schnellzugriff", "Quick open")), ("⌘0", "Dashboard"),
-            ("⌘1 – ⌘7", l("Seiten des Projekts", "Project pages")), ("⌃1 – ⌃9", l("Projekt wechseln", "Switch project")),
+            ("⌘1 – ⌘8", l("Seiten des Projekts", "Project pages")), ("⌃1 – ⌃9", l("Projekt wechseln", "Switch project")),
             ("⌥⌘1 – ⌥⌘5", l("VMs, Netze, Images, Doctor, Fehler", "VMs, networks, images, Doctor, errors")),
             ("⌘[   ⌘]", l("Zurück, vorwärts", "Back, forward")), ("⌃⌘S", l("Seitenleiste", "Sidebar")),
             ("⌘R", l("Aktualisieren", "Refresh"))]),
