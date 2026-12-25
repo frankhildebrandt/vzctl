@@ -187,3 +187,11 @@ import VzDaemonKit
     #expect(resize.count == 4)
     #expect(try GuestAgentMux.exitStatus(from: Data([1, 0, 0, 0])) == 1)
 }
+
+@Test func execTimeoutBeyondIntegerRangeIsRejected() {
+    #expect(throws: RouteApplyError.self) {
+        try HelperAgentRequest.parseExec(.object([
+            "cmd": .array([.string("true")]), "timeout_ms": .number(Double(Int.max)),
+        ]))
+    }
+}

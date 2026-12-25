@@ -169,10 +169,6 @@ extension RestRouter {
         return nil
     }
 
-    func decodePathSegment(_ value: String) -> String {
-        value.removingPercentEncoding ?? value
-    }
-
     func createVM(_ request: RestHTTPRequest, checking: String? = nil) throws -> RestHTTPResponse {
         let obj = try bodyObject(request)
         guard case let .string(id)? = obj["id"], !id.isEmpty else {
@@ -184,11 +180,11 @@ extension RestRouter {
         guard checking == nil || checking == id else { throw RestRouteError(400, .badRequest, "VM ID mismatch") }
         var args = ["vm", checking == nil ? "create" : "check-create", id, "--from", from, "--format", "json"]
         var stdin: Data?
-        if case let .number(disk)? = obj["diskGib"] ?? obj["dataDiskGib"] {
-            args += ["--disk", String(Int(disk))]
+        if let disk = try wholeNumber("diskGib", in: obj) ?? wholeNumber("dataDiskGib", in: obj) {
+            args += ["--disk", String(disk)]
         }
-        if case let .number(cpus)? = obj["cpus"] {
-            args += ["--cpus", String(Int(cpus))]
+        if let cpus = try wholeNumber("cpus", in: obj) {
+            args += ["--cpus", String(cpus)]
         }
         if case let .string(memory)? = obj["memory"] {
             args += ["--memory", memory]
@@ -216,8 +212,8 @@ extension RestRouter {
     func modifyVM(vmId: String, request: RestHTTPRequest) throws -> RestHTTPResponse {
         let obj = try bodyObject(request)
         var args = ["vm", "modify", vmId, "--format", "json"]
-        if case let .number(cpus)? = obj["cpus"] {
-            args += ["--cpus", String(Int(cpus))]
+        if let cpus = try wholeNumber("cpus", in: obj) {
+            args += ["--cpus", String(cpus)]
         }
         if case let .string(memory)? = obj["memory"] {
             args += ["--memory", memory]

@@ -660,7 +660,7 @@ private func port(_ key: String, _ values: [String: JSONValue], default fallback
 }
 
 private func int64(_ key: String, _ values: [String: JSONValue]) throws -> Int64 {
-    guard case let .number(value)? = values[key], value >= 0 else {
+    guard let value = values[key]?.intValue, value >= 0 else {
         throw EdgeServerError.invalid("invalid \(key)")
     }
     return Int64(value)

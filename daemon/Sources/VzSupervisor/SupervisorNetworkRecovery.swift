@@ -184,15 +184,9 @@ extension SupervisorServer {
         guard case let .object(values) = value,
               case let .string(classification)? = values["classification"],
               case let .string(phase)? = values["phase"],
-              case let .number(latency)? = values["latency_ms"]
+              let latency = values["latency_ms"]?.intValue
         else {
             throw RouteApplyError.guest("network_probe returned invalid result")
-        }
-        let statusCode: Int?
-        if case let .number(value)? = values["status_code"] {
-            statusCode = Int(value)
-        } else {
-            statusCode = nil
         }
         let errorCode: String?
         if case let .string(value)? = values["error_code"] {
@@ -203,7 +197,7 @@ extension SupervisorServer {
         return NetworkEgressResult(
             classification: classification,
             phase: phase,
-            statusCode: statusCode,
+            statusCode: values["status_code"]?.intValue,
             latencyMS: Int64(latency),
             errorCode: errorCode
         )

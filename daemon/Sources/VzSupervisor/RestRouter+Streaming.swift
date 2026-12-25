@@ -143,12 +143,7 @@ extension RestRouter {
         if case .bool(true)? = obj["truncated"] {
             throw RestRouteError(502, .internalError, "guest service response exceeds the agent body cap")
         }
-        let status: Int
-        if case let .number(value)? = obj["status"] {
-            status = Int(value)
-        } else {
-            status = 200
-        }
+        let status = obj["status"]?.intValue ?? 200
         var headers: [String: String] = [:]
         if case let .object(raw)? = obj["headers"] {
             for (key, value) in raw {
@@ -216,17 +211,20 @@ extension RestRouter {
         copyUnixSocket(path: socket, to: client)
     }
 
+    /// Re-encodes the decoded route for the guest; reserved characters inside a
+    /// segment, key or value must not turn into separators there.
     func guestServicePath(rest: [String], query: [String: String]) -> String {
-        var path = "/" + rest.joined(separator: "/")
-        if !query.isEmpty {
-            let encoded = query.keys.sorted().map { key in
-                let value = query[key] ?? ""
-                let escaped = value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? value
-                return "\(key)=\(escaped)"
-            }
-            path += "?" + encoded.joined(separator: "&")
+        let unreserved = CharacterSet(charactersIn: "-._~").union(
+            CharacterSet(charactersIn: "A"..."Z").union(CharacterSet(charactersIn: "a"..."z"))
+                .union(CharacterSet(charactersIn: "0"..."9"))
+        )
+        func escaped(_ value: String) -> String {
+            value.addingPercentEncoding(withAllowedCharacters: unreserved) ?? value
         }
-        return path
+        let path = rest.map { "/" + escaped($0) }.joined()
+        guard !query.isEmpty else { return path }
+        let pairs = query.sorted { $0.key < $1.key }.map { "\(escaped($0.key))=\(escaped($0.value))" }
+        return path + "?" + pairs.joined(separator: "&")
     }
 
     func copyUnixSocket(path: String, to client: Int32) {

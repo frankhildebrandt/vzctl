@@ -78,6 +78,22 @@ struct RestHTTPParserTests {
         #expect(request.body == Data("ok".utf8))
     }
 
+    private func target(_ target: String) -> RestHTTPRequest? {
+        guard case let .complete(request) = parse("GET \(target) HTTP/1.1\r\n\r\n") else { return nil }
+        return request
+    }
+
+    @Test func queryPairsWithoutKeyOrValueAreParsedInsteadOfTrapping() {
+        #expect(target("/v1/x?=")?.query == ["": ""])
+        #expect(target("/v1/x?=a&b&c=&d=1=2")?.query == ["": "a", "b": "", "c": "", "d": "1=2"])
+    }
+
+    @Test func percentEncodingIsDecodedAsUTF8AndPlusOnlyInQueries() {
+        #expect(target("/v1/x?q=%C3%BCber+uns%2B")?.query == ["q": "über uns+"])
+        #expect(RestHTTP.pathSegments("/v1/stacks/caf%C3%A9+bar/demo%2Fweb/100%")
+            == ["v1", "stacks", "café+bar", "demo/web", "100%"])
+    }
+
     @Test func randomGarbageNeverCrashesTheParser() {
         var generator = SystemRandomNumberGenerator()
         let alphabet = Array("GETPOST /v1:-\r\n0123456789abcContent-Length".utf8) + [0x00, 0xFF]
