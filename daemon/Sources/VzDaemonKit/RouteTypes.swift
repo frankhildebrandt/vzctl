@@ -68,6 +68,23 @@ public struct PolicyAllow: Equatable, Sendable {
         self.ports = ports
     }
 
+    public init(json: JSONValue) throws {
+        guard case let .object(values) = json,
+              case let .string(to)? = values["to"],
+              case let .string(proto)? = values["proto"]
+        else {
+            throw RouteApplyError.invalid("invalid policy allow rule")
+        }
+        var ports: [Int] = []
+        if case let .array(items)? = values["ports"] {
+            ports = try items.map {
+                guard let port = $0.intValue else { throw RouteApplyError.invalid("invalid policy port") }
+                return port
+            }
+        }
+        self.init(to: to, proto: proto, ports: ports)
+    }
+
     public var json: JSONValue {
         .object([
             "to": .string(to),
@@ -97,6 +114,21 @@ public struct ForwardPolicy: Equatable, Sendable {
         self.forward = forward
         self.allow = allow
         self.via = via
+    }
+
+    public init(json: JSONValue) throws {
+        guard case let .object(values) = json,
+              case let .string(name)? = values["name"],
+              case let .string(network)? = values["network"],
+              case let .string(forward)? = values["forward"]
+        else {
+            throw RouteApplyError.invalid("invalid forward policy")
+        }
+        var allow: [PolicyAllow] = []
+        if case let .array(items)? = values["allow"] { allow = try items.map(PolicyAllow.init(json:)) }
+        var via: String?
+        if case let .string(value)? = values["via"] { via = value }
+        self.init(name: name, network: network, forward: forward, allow: allow, via: via)
     }
 
     public var json: JSONValue {
@@ -170,6 +202,16 @@ public struct StaticRoute: Equatable, Sendable {
     public init(destination: String, via: String) {
         self.destination = destination
         self.via = via
+    }
+
+    public init(json: JSONValue) throws {
+        guard case let .object(values) = json,
+              case let .string(destination)? = values["destination"],
+              case let .string(via)? = values["via"]
+        else {
+            throw RouteApplyError.invalid("invalid static route")
+        }
+        self.init(destination: destination, via: via)
     }
 
     public var json: JSONValue {
