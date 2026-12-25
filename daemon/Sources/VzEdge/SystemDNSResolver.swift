@@ -73,8 +73,8 @@ enum SystemDNSResolver {
             return nil
         }
         let records = box.wait(timeout: timeout)
-        DNSServiceRefDeallocate(service)
-        queue.sync {}
+        // dnssd only allows the release on the queue that runs the callback.
+        queue.sync { DNSServiceRefDeallocate(service) }
         guard let records else { return nil }
         return response(request: request, question: question, records: records)
     }
