@@ -169,10 +169,11 @@ pub fn needs_update(guest_bundle_id: Option<&str>, host_bundle_id: &str) -> bool
 }
 
 /// Script that atomically installs one of the bundled text files, which never
-/// contain the heredoc delimiter.
+/// contain the heredoc delimiter. Guests without OpenRC lack /etc/init.d, so the
+/// target directory is created first.
 fn deploy_file_shell(path: &str, mode: &str, content: &str) -> String {
     format!(
-        "set -eu\ntarget={path}\ncat >\"$target.new\" <<'{DEPLOY_HEREDOC}'\n{content}\n{DEPLOY_HEREDOC}\nchmod {mode} \"$target.new\"\nmv -f \"$target.new\" \"$target\"\n",
+        "set -eu\ntarget={path}\nmkdir -p \"${{target%/*}}\"\ncat >\"$target.new\" <<'{DEPLOY_HEREDOC}'\n{content}\n{DEPLOY_HEREDOC}\nchmod {mode} \"$target.new\"\nmv -f \"$target.new\" \"$target\"\n",
         path = sh_escape(path),
         content = content,
         mode = mode,
@@ -800,6 +801,7 @@ mod tests {
     fn deploy_file_shell_uses_heredoc() {
         let script = deploy_file_shell("/tmp/test", "0755", "#!/bin/sh\necho hi\n");
         assert!(script.contains("echo hi"));
+        assert!(script.contains("mkdir -p \"${target%/*}\"\n"));
         for file in guest_deploy_files() {
             let script = deploy_file_shell(file.path, file.mode, &file.content);
             assert_eq!(script.matches(DEPLOY_HEREDOC).count(), 2, "{}", file.path);

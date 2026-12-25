@@ -366,9 +366,9 @@ fn services_vm_exec_fallback(
             }
             argv
         }
-        ServicesAction::Control { verb, unit } => {
-            vec!["systemctl".to_string(), verb.clone(), unit.clone()]
-        }
+        ServicesAction::Control { verb, unit } => ["sudo", "-n", "systemctl", verb, unit]
+            .map(str::to_string)
+            .to_vec(),
     };
     let mut out = exec_vm(id, &cmd, None, &BTreeMap::new(), 30_000, socket_path)?;
     out["command"] = json!("vm.services");

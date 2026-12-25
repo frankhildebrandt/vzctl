@@ -1041,7 +1041,7 @@ fn unit_control_uses_systemctl_when_the_agent_lacks_systemd_support() {
     .unwrap();
     assert_eq!(
         envelope["services"]["cmd"],
-        json!(["systemctl", "stop", "app.service"])
+        json!(["sudo", "-n", "systemctl", "stop", "app.service"])
     );
     assert_eq!(envelope["systemd"]["available"], true);
 }
