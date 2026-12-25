@@ -2,9 +2,32 @@ use super::*;
 use crate::storage::Storage;
 use std::os::unix::fs::OpenOptionsExt;
 
+/// Held bundle locks. Dropping them unlocks explicitly: a process forked in
+/// parallel shares the descriptors until it execs and would keep them locked.
+pub(crate) struct BundleLock(Vec<std::fs::File>);
+
+#[cfg(test)]
+impl BundleLock {
+    /// Descriptors as a process forked right now would inherit them.
+    pub(super) fn duplicates(&self) -> Vec<std::fs::File> {
+        self.0
+            .iter()
+            .map(|file| file.try_clone().unwrap())
+            .collect()
+    }
+}
+
+impl Drop for BundleLock {
+    fn drop(&mut self) {
+        for file in &self.0 {
+            let _ = file.unlock();
+        }
+    }
+}
+
 /// Keep the same persistent flock as the supervisor across bundle mutations.
 /// Nested VMs share their namespace lock and exclusively lock their own VM.
-pub(crate) fn lock_bundle(id: &str) -> Result<Vec<std::fs::File>, Failure> {
+pub(crate) fn lock_bundle(id: &str) -> Result<BundleLock, Failure> {
     if !crate::vm_create::valid_vm_id(id) {
         return Err(Failure::new(
             EXIT_INVALID_INPUT,
@@ -31,11 +54,13 @@ pub(crate) fn lock_bundle(id: &str) -> Result<Vec<std::fs::File>, Failure> {
     };
     let failure =
         |error| Failure::new(EXIT_VM_DISK, format!("cannot lock VM bundle {id}: {error}"));
-    let mut locks = Vec::new();
+    let mut locks = BundleLock(Vec::new());
     if let Some((project, _)) = id.split_once('/') {
-        locks.push(acquire(project, true).map_err(failure)?);
+        locks.0.push(acquire(project, true).map_err(failure)?);
     }
-    locks.push(acquire(&id.replace('/', "%2F"), false).map_err(failure)?);
+    locks
+        .0
+        .push(acquire(&id.replace('/', "%2F"), false).map_err(failure)?);
     Ok(locks)
 }
 

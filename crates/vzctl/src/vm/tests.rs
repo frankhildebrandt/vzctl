@@ -1067,3 +1067,21 @@ fn guest_logs_fail_on_error_status_and_invalid_body() {
     assert!(failure.message.contains("HTTP 502): upstream down"));
     assert_eq!(read(200, "<html>").unwrap_err().code, EXIT_GUEST);
 }
+
+#[test]
+fn dropped_bundle_lock_is_free_although_a_duplicate_descriptor_lives_on() {
+    let _env = crate::test_env::lock();
+    let state = tempfile::tempdir().unwrap();
+    let previous = std::env::var_os("VZCTL_STATE_DIR");
+    std::env::set_var("VZCTL_STATE_DIR", state.path());
+    let lock = lock_bundle("lab/web").unwrap();
+    let inherited = lock.duplicates();
+    drop(lock);
+    let again = lock_bundle("lab/web");
+    match previous {
+        Some(path) => std::env::set_var("VZCTL_STATE_DIR", path),
+        None => std::env::remove_var("VZCTL_STATE_DIR"),
+    }
+    assert_eq!(inherited.len(), 2);
+    again.unwrap();
+}
