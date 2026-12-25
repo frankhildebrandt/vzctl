@@ -16,6 +16,9 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
   Stack: `vzctl vm agent upgrade`.
 - `.253` und `.254` sind für VMs reserviert; ein vmnet muss mindestens ein /29
   sein. `vzctl doctor` meldet einen Root-Helper aus einer anderen Version.
+- `sudo vzctl dns install-bind-helper` ersetzt einen laufenden Helper wieder
+  zuverlässig (bisher möglich: „Bootstrap failed: 5“). Ein zweiter Aufruf lädt
+  einen fehlenden Dienst neu.
 
 ### Externer Datenträger
 

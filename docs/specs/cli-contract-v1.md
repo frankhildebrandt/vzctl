@@ -835,6 +835,10 @@ optional `VZCTL_DNS_BIND_SHA256`) und atomar umbenannt. Der SHA-256 wird auf
 stderr ausgegeben. Mit Ad-hoc-Signaturen gibt es keine Team-ID; die Prüfung
 erkennt Manipulation/Austausch, ersetzt aber keine Developer-ID-Signatur.
 
+Beim Ersetzen wartet der Befehl bis zu zehn Sekunden, bis launchd den alten
+Dienst entladen hat, und lädt dann den neuen. Ist schon alles aktuell, startet
+er den Dienst neu und lädt ihn vorher, falls er in launchd fehlt.
+
 
 ### `vzctl services status|start|stop|restart`
 

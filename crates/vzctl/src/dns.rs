@@ -10,6 +10,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 mod bind_helper;
+mod helper_job;
 mod resolver;
 mod wire;
 
@@ -17,6 +18,7 @@ use crate::exit::{EXIT_DNS_QUERY, EXIT_INVALID_INPUT, EXIT_RESOLVER, EXIT_SUPERV
 use crate::failure::Failure;
 use crate::supervisor_rpc::{self, ExitPolicy, Timeouts};
 use bind_helper::{bind_helper_outdated, install_bind_helper, uninstall_bind_helper};
+use helper_job::HelperJob;
 use resolver::{install, uninstall};
 use wire::{build_query, execute_query, rcode_name, transaction_id, QueryResponse, QueryType};
 
@@ -1011,7 +1013,7 @@ pub(crate) fn doctor_bind_helper_check() -> DoctorBindHelperCheck {
             .unwrap_or(false);
     let socket_present = Path::new(&socket_path).exists();
     let socket_connectable = UnixStream::connect(&socket_path).is_ok();
-    let launchd_loaded = launchctl_bind_helper_loaded();
+    let launchd_loaded = HelperJob::system().is_loaded();
 
     let outdated = binary_present && bind_helper_outdated();
 
@@ -1089,14 +1091,6 @@ pub(crate) fn doctor_bind_helper_check() -> DoctorBindHelperCheck {
         ),
         details,
     }
-}
-
-fn launchctl_bind_helper_loaded() -> bool {
-    std::process::Command::new("launchctl")
-        .args(["print", &format!("system/{BIND_HELPER_LABEL}")])
-        .output()
-        .map(|output| output.status.success())
-        .unwrap_or(false)
 }
 
 #[cfg(test)]
