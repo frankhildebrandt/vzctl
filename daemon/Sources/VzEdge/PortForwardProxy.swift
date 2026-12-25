@@ -318,7 +318,11 @@ final class PortForwardProxy: @unchecked Sendable {
             }
             var written = 0
             while written < readCount {
-                let result = Darwin.write(destinationFD, &buffer[written], readCount - written)
+                // Not `&buffer[written]`: that may point to a copy of one byte, and
+                // the rest of the write would send whatever follows it on the stack.
+                let result = buffer.withUnsafeBytes {
+                    Darwin.write(destinationFD, $0.baseAddress! + written, readCount - written)
+                }
                 if result < 0, errno == EINTR { continue }
                 if result <= 0 {
                     close()
