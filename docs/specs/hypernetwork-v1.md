@@ -349,7 +349,9 @@ sources:
 - `networks.*.natEgress` (Default `true`): Host-NAT/Internet. Bei `false`
   ist das Netz host-only; Internet nur über Router + Policy `to: internet`.
 - Statische IPs müssen im CIDR liegen, dürfen weder Netzwerk/Broadcast noch
-  die reservierten Offsets `.0`/`.1` verwenden und dürfen nicht doppelt sein.
+  die reservierten Adressen `.1` und die beiden Mac-Adressen am Netzende
+  (`.254` Gateway/DNS, `.253` Ingress in einem /24) verwenden und dürfen nicht
+  doppelt sein. Ein vmnet muss mindestens ein /29 sein.
 - DHCP und statische VM-IP auf demselben Netz sind unzulässig. DHCP bleibt
   gemäß G0/Decision Log standardmäßig aus.
 - `dependsOn` darf nur bekannte VMs referenzieren und muss ein DAG bilden.

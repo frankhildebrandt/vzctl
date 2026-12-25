@@ -191,8 +191,7 @@ fn select_address(
         .map_err(|_| "invalid Docker management subnet")?;
     if !address.is_private()
         || !subnet.contains(&address)
-        || address == subnet.network()
-        || address == subnet.broadcast()
+        || crate::network::is_host_reserved(subnet, address)
         || selected.gateway == address.to_string()
     {
         return Err("Docker management address is not a private guest address".into());
@@ -290,7 +289,7 @@ mod tests {
 
     fn networks() -> Value {
         json!({"networks":[
-            {"id":"controller-lab/lan","name":"lan","cidr":"10.123.0.0/24","gateway":"10.123.0.0","dns":"10.123.0.0","backend":"vmnet","project":"controller-lab"},
+            {"id":"controller-lab/lan","name":"lan","cidr":"10.123.0.0/24","gateway":"10.123.0.254","dns":"10.123.0.254","backend":"vmnet","project":"controller-lab"},
             {"id":"controller-lab/containers","name":"containers","cidr":"10.124.0.0/24","gateway":"10.124.0.2","dns":"10.124.0.2","backend":"docker","project":"controller-lab"}],
             "attachments":[
             {"vm_id":"controller-lab/ops","network_id":"controller-lab/containers","network":"containers","ip":"10.124.0.2","project":"controller-lab"},
@@ -304,7 +303,7 @@ mod tests {
         let records = json!([{"vm_id":"default/docker","state":"running"},
             {"vm_id":"default/old","state":"running"}]);
         let network = json!({"networks":[
-            {"id":"default","name":"default","cidr":"10.169.0.0/24","gateway":"10.169.0.0","dns":"10.169.0.0","backend":"vmnet"}],
+            {"id":"default","name":"default","cidr":"10.169.0.0/24","gateway":"10.169.0.254","dns":"10.169.0.254","backend":"vmnet"}],
             "attachments":[
             {"vm_id":"default/docker","network_id":"default","network":"default","ip":"10.169.0.10"},
             {"vm_id":"default/old","network_id":"default","network":"default","ip":"10.169.0.11"}]});
@@ -394,7 +393,7 @@ mod tests {
                 "project" => net["attachments"][1]["project"] = json!("other"),
                 "loopback" => net["attachments"][1]["ip"] = json!("127.0.0.1"),
                 "outside" => net["attachments"][1]["ip"] = json!("10.125.0.10"),
-                "gateway" => net["attachments"][1]["ip"] = json!("10.123.0.0"),
+                "gateway" => net["attachments"][1]["ip"] = json!("10.123.0.254"),
                 "backend" => net["networks"][0]["backend"] = json!("unknown"),
                 _ => unreachable!(),
             }

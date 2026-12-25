@@ -150,7 +150,7 @@ impl Host {
                     "vm.list" => json!([]),
                     "net.list" => json!({ "networks": [], "attachments": [] }),
                     "vm.network.ensure" => json!({
-                        "network": { "name": "default", "cidr": "10.9.0.0/24", "gateway": "10.9.0.0", "dns": "10.9.0.0" },
+                        "network": { "name": "default", "cidr": "10.9.0.0/24", "gateway": "10.9.0.254", "dns": "10.9.0.254" },
                         "attachment": { "ip": "10.9.0.10" },
                         "prefix": 24, "automatic": true, "created": true,
                     }),

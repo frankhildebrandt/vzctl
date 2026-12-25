@@ -316,17 +316,17 @@ struct DnsBindAllowlistTests {
         let interfaces = [
             DnsBind.InterfaceAddress(name: "lo0", address: "127.0.0.1"),
             DnsBind.InterfaceAddress(name: "en0", address: "192.168.1.20"),
-            DnsBind.InterfaceAddress(name: "bridge100", address: "10.80.0.0"),
-            DnsBind.InterfaceAddress(name: "bridge101", address: "10.81.0.0"),
-            DnsBind.InterfaceAddress(name: "bridgeX", address: "10.99.0.0"),
+            DnsBind.InterfaceAddress(name: "bridge100", address: "10.80.0.254"),
+            DnsBind.InterfaceAddress(name: "bridge101", address: "10.81.0.254"),
+            DnsBind.InterfaceAddress(name: "bridgeX", address: "10.99.0.254"),
         ]
         #expect(DnsBind.isAllowedBindAddress("127.0.0.1", interfaces: interfaces))
-        #expect(DnsBind.isAllowedBindAddress("10.80.0.0", interfaces: interfaces))
-        #expect(DnsBind.isAllowedBindAddress("10.80.0.1", interfaces: interfaces))
-        #expect(DnsBind.isAllowedBindAddress("10.81.0.0", interfaces: interfaces))
+        #expect(DnsBind.isAllowedBindAddress("10.80.0.254", interfaces: interfaces))
+        #expect(DnsBind.isAllowedBindAddress("10.80.0.253", interfaces: interfaces))
+        #expect(DnsBind.isAllowedBindAddress("10.81.0.254", interfaces: interfaces))
         #expect(!DnsBind.isAllowedBindAddress("10.80.0.2", interfaces: interfaces))
         #expect(!DnsBind.isAllowedBindAddress("192.168.1.20", interfaces: interfaces))
-        #expect(!DnsBind.isAllowedBindAddress("10.99.0.0", interfaces: interfaces))
+        #expect(!DnsBind.isAllowedBindAddress("10.99.0.254", interfaces: interfaces))
         #expect(!DnsBind.isAllowedBindAddress("not-an-ip", interfaces: interfaces))
         #expect(DnsBind.isManagedBridge("bridge100"))
         #expect(!DnsBind.isManagedBridge("bridge"))

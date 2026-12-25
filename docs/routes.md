@@ -18,7 +18,7 @@ Anlegen der eigenen Deny-Tabelle. Eine Router-VM braucht mindestens zwei Attachm
 Für jedes Netz ist ausschließlich die aus dem CIDR abgeleitete `.2` zulässig
 (Ausnahme: Docker+Router-VMs — Parent-vmnet behält die Guest-IP, nur das
 `backend: docker`-Netz braucht `.2` als `bip`).
-Host-Gateway und DNS bleiben `.0`; normale Gäste beginnen bei `.10`.
+Host-Gateway und DNS liegen auf `.254`; normale Gäste beginnen bei `.10`.
 
 Peer-Router bekommen für `backend: docker`-CIDRs automatisch Static Routes
 (`ip route replace <cidr> via <docker-parent-ip>`).

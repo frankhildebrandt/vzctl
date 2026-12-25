@@ -695,7 +695,8 @@ pub(crate) fn check_vmnet_hint(macos_version: Option<u32>) -> Check {
             "custom vmnet API baseline is available; CRUD/rebuild is supervisor-managed",
             json!({
                 "doctor_creates_network": false,
-                "host_gateway_dns_suffix": ".0",
+                "host_gateway_dns_suffix": ".254",
+                "host_service_suffix": ".253",
                 "router_suffix": ".2",
                 "guest_range": ".10+",
                 "bridged_networking": "out_of_scope",

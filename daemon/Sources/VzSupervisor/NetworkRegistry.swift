@@ -694,6 +694,9 @@ final class NetworkRegistry: @unchecked Sendable {
         } catch {
             throw NetworkRegistryError.invalid(String(describing: error))
         }
+        guard normalizedBackend == NetworkRecord.backendDocker || cidr.fitsVmnet else {
+            throw NetworkRegistryError.invalid("vmnet \(cidr.canonical) is too small; use /29 or larger")
+        }
         let existing = try database.networks()
         let identity = project.map { "\($0)/\(name)" } ?? name
         guard !existing.contains(where: { $0.name == name && $0.project == project }) else {

@@ -3,7 +3,7 @@ import Dispatch
 import Foundation
 import VzDaemonKit
 
-/// TCP proxy: guest-facing gateway `.0:80/:443` (+ loopback) → Caddy on unprivileged ports.
+/// TCP proxy: guest-facing host service `.253:80/:443` (+ loopback) → Caddy on unprivileged ports.
 final class HostGatewayIngressProxy: @unchecked Sendable {
     typealias AcceptStreamFactory = @Sendable (Binding) throws -> DnsBindClient.TCPAcceptStream
     struct Binding: Equatable, Sendable {
@@ -45,7 +45,7 @@ final class HostGatewayIngressProxy: @unchecked Sendable {
     }
 
     /// Ensures gateway listeners. Per-binding bind failures are skipped
-    /// (same soft-fail pattern as DNS `.0:53`) so host loopback Caddy still starts.
+    /// (same soft-fail pattern as DNS `.254:53`) so host loopback Caddy still starts.
     func ensure(_ desired: [Binding], forceReopen: Bool = false) -> EnsureResult {
         lock.lock()
         defer { lock.unlock() }

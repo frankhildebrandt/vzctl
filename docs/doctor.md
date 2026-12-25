@@ -42,7 +42,7 @@ Wichtige Hinweise:
 - Freier Port `127.0.0.1:15353` ist vor dem DNS-Start normal. Existiert zugleich
   eine passende `/etc/resolver/*.vz.test`, ist sie wahrscheinlich verwaist.
 - vmnet wird nicht live angelegt. `doctor` bestätigt nur die macOS-26-Baseline
-  und erinnert an die G0-Konvention: Host/DNS `.0`, Router `.2`, Gäste `.10+`.
+  und erinnert an die G0-Konvention: Host/DNS `.254`, Router `.2`, Gäste `.10+`.
 - `image.backend` prüft offline, ob lokales `virt-customize`/`qemu-img` oder
   eine gecachte Builder-Appliance unter `images/builder/` verfügbar ist.
   Fehlender Cache ist WARN (First-Use-Download bzw. Auto-Provision aus

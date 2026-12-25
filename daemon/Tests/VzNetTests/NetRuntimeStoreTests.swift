@@ -35,7 +35,7 @@ import Testing
         cidr: "10.80.0.0/24",
         mode: "shared",
         natEgress: true,
-        gateway: "10.80.0.0"
+        gateway: "10.80.0.254"
     )
     let parsed = try VzNetNetworkInfo(json: info.json)
     #expect(parsed == info)

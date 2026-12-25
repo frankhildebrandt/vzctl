@@ -23,6 +23,12 @@
 
 ## IP-Konvention
 
+> **Überholt (2026-12-25):** Der Mac liegt jetzt auf `.254` (Gateway/DNS) und
+> `.253` (Ingress). Nachmessung auf macOS 27.2.1: vmnet setzt die Bridge genau
+> auf die als `subnet_addr` übergebene Adresse. `.0` war also keine Vorgabe von
+> Apple, sondern der übergebene Wert. Mit `.254` funktionieren ICMP, NAT und
+> auch TCP zum Mac. Die Tabelle unten ist der historische Stand.
+
 | Rolle | Adresse |
 |---|---|
 | Host bridge / gw / DNS | **`.0`** (UDP) |

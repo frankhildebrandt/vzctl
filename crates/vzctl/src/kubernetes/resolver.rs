@@ -23,7 +23,7 @@ pub(super) fn upstream(
         .cidr
         .parse::<ipnet::Ipv4Net>()
         .map_err(|_| "K3s resolver CIDR invalid")?;
-    let dns = cidr.network();
+    let dns = crate::network::host_gateway_address(cidr);
     if network.backend != NetworkBackend::Vmnet
         || dns.is_loopback()
         || dns.is_link_local()
@@ -37,11 +37,11 @@ pub(super) fn upstream(
         let ip = node_ip(environment, cluster, vm)?
             .parse::<std::net::Ipv4Addr>()
             .map_err(|_| "K3s resolver node address invalid")?;
-        if !cidr.contains(&ip) || ip == cidr.network() || ip == cidr.broadcast() {
+        if !cidr.contains(&ip) || crate::network::is_host_reserved(cidr, ip) {
             return Err("K3s resolver node address outside selected network".into());
         }
     }
-    Ok(Some(cidr.network().to_string()))
+    Ok(Some(dns.to_string()))
 }
 
 pub(super) fn header(project: &str, cluster: &str) -> String {
