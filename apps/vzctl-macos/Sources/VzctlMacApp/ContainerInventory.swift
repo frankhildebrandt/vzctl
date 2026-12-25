@@ -36,7 +36,7 @@ struct ContainerInventory: View {
                     detail(row)
                 } else { ContentUnavailableView(l("Container fehlt", "Container missing"), systemImage: WorkspaceSymbol.container) }
             } else if resources.containers.isEmpty {
-                ContentUnavailableView(l("Keine Container", "No containers"), systemImage: WorkspaceSymbol.container).frame(maxHeight: .infinity)
+                ContentUnavailableView(l("Keine Container", "No containers"), systemImage: WorkspaceSymbol.container).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 list
             }

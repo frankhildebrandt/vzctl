@@ -32,16 +32,17 @@ struct ContainerPage: View {
                             Button(l("Topologie öffnen", "Open topology")) { navigate(.topology) }
                             Button(l("Default-Docker öffnen", "Open default Docker")) { navigate(.defaultDocker) }
                         }
-                    }.frame(maxHeight: .infinity)
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 case .inactive(let state):
                     if state == "stopped" {
                         ContentUnavailableView {
                             Label(l("Docker-VM ist gestoppt", "Docker VM is stopped"), systemImage: "pause.circle")
                         } actions: {
                             if let navigate { Button(l("Zum Betrieb", "Go to operations")) { navigate(.project(project.id)) } }
-                        }.frame(maxHeight: .infinity)
+                        }.frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         ContentUnavailableView(l("Docker-VM: \(state)", "Docker VM: \(state)"), systemImage: WorkspaceSymbol.vm)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 case .running(let vmID):
                     ContainerInventory(resources: value, vmID: vmID, scopeID: project.id, client: client,

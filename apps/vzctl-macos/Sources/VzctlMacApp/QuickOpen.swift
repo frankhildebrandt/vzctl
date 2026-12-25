@@ -153,7 +153,7 @@ struct QuickOpenView: View {
             .padding(16)
             Divider()
             if rows.isEmpty {
-                ContentUnavailableView.search(text: query).frame(maxHeight: .infinity)
+                ContentUnavailableView.search(text: query).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {

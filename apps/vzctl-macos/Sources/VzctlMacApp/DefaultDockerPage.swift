@@ -81,7 +81,7 @@ struct DefaultDockerPage: View {
                 Label(l("Default-Docker-VM ist deaktiviert", "Default Docker VM is disabled"), systemImage: "pause.circle")
             } actions: {
                 Button(l("Einstellungen öffnen", "Open settings")) { navigate(.settings) }
-            }.frame(maxHeight: .infinity)
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let containers = value.containers, case .running(let vmID) = containers.host {
             ContainerInventory(resources: containers, vmID: vmID, scopeID: DefaultDocker.project, client: client,
                                terminals: terminals, locked: locked, selectedID: $selectedID) { action in
@@ -99,10 +99,11 @@ struct DefaultDockerPage: View {
                 Button(status.exists ? l("Starten", "Start") : l("Anlegen und starten", "Create and start")) { run(.ensure) }
                     .disabled(locked)
                     .accessibilityIdentifier("default-docker.start")
-            }.frame(maxHeight: .infinity)
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ContentUnavailableView(l("Default-Docker-VM: \(status.state)", "Default Docker VM: \(status.state)"),
                                    systemImage: WorkspaceSymbol.vm)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 

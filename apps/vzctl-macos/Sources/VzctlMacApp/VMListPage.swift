@@ -45,9 +45,9 @@ struct VMListPage: View {
                     : l("Lege eine VM an. Sie wird in hypernetwork.config.yaml eingetragen und mit Up gestartet.",
                         "Create a VM. It is added to hypernetwork.config.yaml and started by Up."))
             }
-            .frame(maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if rows.isEmpty && !query.isEmpty {
-            ContentUnavailableView.search(text: query).frame(maxHeight: .infinity)
+            ContentUnavailableView.search(text: query).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {

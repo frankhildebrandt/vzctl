@@ -13,13 +13,18 @@ struct VMLogView: View {
             LogBrowser(model: model, source: source, l: l)
                 .id(source)
         } else if model.detailState == .ready {
-            if let vm, !vm.present {
-                ContentUnavailableView(l("VM ist noch nicht angelegt", "VM has not been created"), systemImage: "desktopcomputer")
-            } else if vm?.state == "stopped" {
-                ContentUnavailableView(l("VM ist gestoppt", "VM is stopped"), systemImage: "pause.circle")
-            } else {
-                ContentUnavailableView(l("Keine Logquelle verfügbar", "No log source available"), systemImage: "text.alignleft")
+            Group {
+                if let vm, !vm.present {
+                    ContentUnavailableView(l("VM ist noch nicht angelegt", "VM has not been created"), systemImage: "desktopcomputer")
+                } else if vm?.state == "stopped" {
+                    ContentUnavailableView(l("VM ist gestoppt", "VM is stopped"), systemImage: "pause.circle",
+                                           description: Text(l("Die letzte Bootausgabe steht unter „Serielles Log“.",
+                                                               "The last boot output is under “Serial log”.")))
+                } else {
+                    ContentUnavailableView(l("Keine Logquelle verfügbar", "No log source available"), systemImage: "text.alignleft")
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }

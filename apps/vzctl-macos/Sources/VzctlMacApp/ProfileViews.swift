@@ -81,7 +81,7 @@ struct RecentProjectsView: View {
             if recent.projects.isEmpty {
                 ContentUnavailableView(l("Keine zuletzt geöffneten Projekte", "No recent projects"), systemImage: "folder",
                                        description: Text(l("Öffne einen Ordner mit hypernetwork.config.yaml (⌘O).", "Open a folder with hypernetwork.config.yaml (⌘O).")))
-                    .frame(maxHeight: .infinity)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     WorkspaceListPanel {
