@@ -113,6 +113,19 @@ Stack runtime IDs are `{project}/{vm}`. Config keys stay short (`web`).
 `--project` prefixes a flat create id. Interactive `exec -it` needs guest
 capability `exec_tty`.
 
+## Storage (external volume)
+
+```bash
+vzctl storage status
+vzctl storage default <volume|internal> [--migrate]
+vzctl storage move <stack> --to <volume|internal|default>
+```
+
+VM disks and images can live on an external APFS volume. Moves stop the running
+VMs of the stack and start them again. While the volume is away its VMs stay
+listed (`storage.state: missing`), and starting one exits 27: ask the user to
+connect the volume. Never move without being asked.
+
 ## Network, DNS, Docker, host
 
 ```bash
@@ -160,4 +173,4 @@ vzctl skill help
 Use `vzctl help exit-codes`. Short map: `0` ok (warnings allowed), `1` stack degraded,
 `2` usage or stack critical, `3` invalid, `5` journal, `6` lease, `10` supervisor, `11` host, `12` unavailable,
 `13-16` image/disk, `17` net, `18` route/agent, `19` resolver, `20` DNS query,
-`21-23` image fetch, `24` reconciler, `25` services.
+`21-23` image fetch, `24` reconciler, `25` services, `27` external volume missing or move failed.

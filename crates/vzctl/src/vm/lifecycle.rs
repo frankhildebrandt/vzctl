@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::Storage;
 use std::os::unix::fs::OpenOptionsExt;
 
 /// Keep the same persistent flock as the supervisor across bundle mutations.
@@ -41,6 +42,7 @@ pub(crate) fn lock_bundle(id: &str) -> Result<Vec<std::fs::File>, Failure> {
 pub(crate) fn start_vm(id: &str, socket_path: &Path) -> Result<Value, Failure> {
     let bundle = bundle_path(id);
     let manifest = read_manifest(&bundle)?;
+    Storage::open(&crate::state_dir()).require_disks(id)?;
     let result = rpc(
         socket_path,
         "vm.start",
@@ -149,6 +151,11 @@ pub(super) fn delete_vm(id: &str, force: bool, socket_path: &Path) -> Result<Val
         }
     }
 
+    let storage = Storage::open(&crate::state_dir());
+    if !force {
+        storage.require_disks(id)?;
+    }
+
     // Prefer supervisor purge (clears helper bookkeeping + SQLite attachments/ports).
     // Fall back to stop + detach when purge is unavailable (older supervisor).
     let mut detached = Vec::new();
@@ -213,10 +220,15 @@ pub(super) fn delete_vm(id: &str, force: bool, socket_path: &Path) -> Result<Val
         Err(failure) => return Err(failure),
     }
 
+    let mut abandoned = Vec::new();
     let purged = if bundle.is_dir() {
-        fs::remove_dir_all(&bundle).map_err(|error| {
-            Failure::new(EXIT_VM_DISK, format!("purge {}: {error}", bundle.display()))
-        })?;
+        abandoned = storage.remove_bundle(&bundle, force)?;
+        for disk in &abandoned {
+            eprintln!(
+                "volume is not connected; disk of {id} stays at {}",
+                disk.display()
+            );
+        }
         true
     } else {
         manifest.is_some()
@@ -247,6 +259,7 @@ pub(super) fn delete_vm(id: &str, force: bool, socket_path: &Path) -> Result<Val
             "deleted": true,
             "bundle": bundle,
             "purged_bundle": purged,
+            "abandoned_disks": abandoned,
             "purged_runtime": purged_runtime,
             "detached_networks": detached,
             "ports_removed": ports_removed,

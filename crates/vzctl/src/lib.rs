@@ -66,6 +66,7 @@ mod sha_crypt;
 mod skill;
 mod sources;
 mod stack;
+mod storage;
 mod supervisor_rpc;
 #[cfg(test)]
 mod test_env;
@@ -403,6 +404,9 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
             oidc::command(args, &state_dir(), &supervisor_socket_path())
         }),
         Some("image") => help::with_help("image", args, image_command),
+        Some("storage") => help::with_help("storage", args, |args| {
+            storage::command(args, &state_dir(), &supervisor_socket_path())
+        }),
         Some("vm") => help::with_help("vm", args, vm_command),
         Some("ps") => help::with_help("ps", args, |args| {
             vm::ps_command(args, &supervisor_socket_path())

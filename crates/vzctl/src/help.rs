@@ -68,6 +68,7 @@ pub(crate) fn print_topic(topic: &str) -> bool {
         "down" => print_reconcile("down"),
         "adopt" => print_reconcile("adopt"),
         "image" => print_image(),
+        "storage" => print_storage(),
         "vm" => print_vm(),
         "ps" => print_ps(),
         "net" => print_net(),
@@ -111,6 +112,7 @@ Commands:
   up, apply        Create / reconcile
   down, adopt      Stop / report stale helper locks
   image            Pull, bake, seal ARM64 base images
+  storage          Keep VMs on an external APFS volume and move them
   vm, ps           VM lifecycle and host process list
   net, route       Networks and guest forwarding
   dns, docker, port, debug
@@ -153,6 +155,7 @@ vzctl exit codes
   24  reconciler or VM lifecycle operation failed
   25  host service lifecycle failed
   26  debug data source exec or prerequisites failed
+  27  external volume missing or unusable, or storage move failed
 
 stdout is data; stderr is diagnostics. JSON uses apiVersion vzctl.dev/v1
 (except vm.create: vzctl.dev/v2). WARN stays exit 0 unless documented as hard-fail."
@@ -264,6 +267,24 @@ talos-latest.
 
 Workflow: pull → bake --tag → seal --tag. Stack YAML pins `spec.images.*.tag`.
 Apply skips bake/seal when that tag is already sealed."
+    );
+}
+
+fn print_storage() {
+    println!(
+        "\
+vzctl storage — keep VM disks on an external APFS volume
+
+  status [--format human|json]
+  default <volume|internal> [--migrate] [--format human|json]
+  move <stack> --to <volume|internal|default> [--format human|json]
+
+<volume> is a name, mount point or UUID. `default` sets where new VMs go;
+`--migrate` also moves the image library and every stack without its own choice.
+`move` gives one stack (or standalone VM) its own location and moves it there.
+Running VMs are shut down for the move and started again afterwards.
+Base images are copied along, so disks stay linked clones on the new volume.
+Without the volume its VMs are listed but cannot start (exit 27)."
     );
 }
 

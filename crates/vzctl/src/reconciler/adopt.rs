@@ -87,7 +87,7 @@ pub(super) fn helper_lock_path(vm_id: &str) -> PathBuf {
         .join(format!("{}.lock", state_file_component(vm_id)))
 }
 
-pub(super) fn discover_vm_manifests(vms_dir: &Path) -> Vec<(String, PathBuf)> {
+pub(crate) fn discover_vm_manifests(vms_dir: &Path) -> Vec<(String, PathBuf)> {
     let mut found = Vec::new();
     let Ok(entries) = fs::read_dir(vms_dir) else {
         return found;
