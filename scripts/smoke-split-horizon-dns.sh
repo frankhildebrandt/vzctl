@@ -92,7 +92,7 @@ mask_b="$(cidr_value "$cidr_b" mask)"
 assert_alias() {
   local address="$1"
   local mask="$2"
-  if ! ifconfig | grep -Eq "^[[:space:]]*inet ${address//./\\.} netmask $mask([[:space:]]|$)"; then
+  if ! grep -Eq "^[[:space:]]*inet ${address//./\\.} netmask $mask([[:space:]]|$)" <<<"$(ifconfig)"; then
     fail "Alias $address mit Netzmaske $mask fehlt"
   fi
 }
@@ -108,7 +108,7 @@ for address in "$alias_a" "$alias_b"; do
     || fail "PF-Blockregel für $address fehlt"
 done
 for gateway in "$gateway_a" "$gateway_b"; do
-  grep -F "$gateway" <<<"$pf_redirects" | grep -Fq "$dns_backend_port" \
+  grep -Fq "$dns_backend_port" <<<"$(grep -F "$gateway" <<<"$pf_redirects")" \
     || fail "DNS-Redirect $gateway:53 -> $gateway:$dns_backend_port fehlt"
 done
 

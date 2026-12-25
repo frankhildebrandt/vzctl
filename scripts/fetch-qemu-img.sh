@@ -95,7 +95,7 @@ resolve_dylib() {
 ensure_rpath() {
   local macho=$1
   local rpath=$2
-  if otool -arch "$OTOOL_ARCH" -l "$macho" | grep -q "path $rpath "; then
+  if grep -q "path $rpath " <<<"$(otool -arch "$OTOOL_ARCH" -l "$macho")"; then
     return 0
   fi
   install_name_tool -add_rpath "$rpath" "$macho"
