@@ -50,31 +50,20 @@ enum TopologyStyle {
     }
 }
 
-extension ProjectVM {
-    var topologyLabel: (NativeLanguage) -> String {
-        { l in
-            switch state {
-            case "running": l("läuft", "running")
-            case "stopped", "created": l("gestoppt", "stopped")
-            default: state
-            }
-        }
-    }
-}
-
+/// Filled while the VM runs, otherwise a ring in the colour of its state.
 struct TopologyStateDot: View {
     let vm: ProjectVM
     @Environment(\.workspacePalette) private var palette
     @Environment(\.language) private var l
 
     var body: some View {
-        let running = vm.state == "running"
+        let color = vm.stateColor(palette)
         Circle()
-            .fill(running ? palette.positive : .clear)
-            .strokeBorder(running ? palette.positive : palette.muted, lineWidth: 1.5)
+            .fill(vm.isRunning ? color : .clear)
+            .strokeBorder(color, lineWidth: 1.5)
             .frame(width: 9, height: 9)
-            .help(vm.topologyLabel(l))
-            .accessibilityLabel(vm.topologyLabel(l))
+            .help(vm.stateLabel(l))
+            .accessibilityLabel(vm.stateLabel(l))
     }
 }
 
@@ -397,7 +386,7 @@ struct TopologyMapView: View {
         var spoken: [String] = [vm.name]
         spoken += vm.nics.map { "\($0.network) \($0.ip)" }
         spoken += vm.roles
-        if let state { spoken.append(state.topologyLabel(l)) }
+        if let state { spoken.append(state.stateLabel(l)) }
         if let problem { spoken.append(problem.message.text(l)) }
         return ZStack(alignment: .topLeading) {
             ForEach(card.ports, id: \.network) { port in

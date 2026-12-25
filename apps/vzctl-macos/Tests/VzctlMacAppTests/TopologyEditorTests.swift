@@ -391,7 +391,7 @@ actor TopologyFixture: TopologyFiles {
         try controls(map.content(TopologyMapLayout(document), nil)) { found in
             for id in ["topology.node.internet", "topology.node.net:lan", "topology.node.vm:b", "topology.add.vm.lan", "topology.add.net.lane"] { #expect(found[id] != nil, "\(id)") }
             let card = try #require(found["topology.node.vm:a"])
-            #expect(card.accessibilityLabel?() == "a, lan 10.0.0.10, " + l("läuft", "running"))
+            #expect(card.accessibilityLabel?() == "a, lan 10.0.0.10, " + l("Läuft", "Running"))
             #expect(card.accessibilityPerformPress?() == true)
             #expect(model.selected == .vm("a"))
             let custom: [NSAccessibilityCustomAction]? = card.accessibilityCustomActions?() ?? nil

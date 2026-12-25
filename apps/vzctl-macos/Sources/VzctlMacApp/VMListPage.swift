@@ -123,11 +123,13 @@ struct VMStatePill: View {
     let vm: ProjectVM
 
     var body: some View {
-        WorkspaceStatusPill(title: vm.stateLabel(l), symbol: vm.stateSymbol(), color: color)
+        WorkspaceStatusPill(title: vm.stateLabel(l), symbol: vm.stateSymbol(), color: vm.stateColor(palette))
     }
+}
 
-    private var color: Color {
-        switch vm.present ? vm.state : "absent" {
+extension ProjectVM {
+    func stateColor(_ palette: WorkspacePalette) -> Color {
+        switch present ? state : "absent" {
         case "running": palette.positive
         case "failed": palette.danger
         case "starting", "stopping": palette.accent
