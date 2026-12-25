@@ -102,6 +102,18 @@ pub(crate) fn validate_read_only_sql(sql: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+/// Bounds a row-returning query that has no `LIMIT` yet. `SHOW`, `DESCRIBE` and
+/// `EXPLAIN` do not accept or need one.
+pub(crate) fn with_row_limit(sql: &str, max_rows: u32) -> String {
+    let upper = sql.to_ascii_uppercase();
+    let returns_rows = matches!(upper.split_whitespace().next(), Some("SELECT" | "WITH"));
+    if returns_rows && !contains_keyword(&upper, "LIMIT") {
+        format!("{sql} LIMIT {}", max_rows.max(1))
+    } else {
+        sql.to_string()
+    }
+}
+
 fn first_keyword(sql: &str) -> Option<Cow<'_, str>> {
     let mut words = sql.split_whitespace();
     let first = words.next()?;
@@ -167,8 +179,11 @@ pub(crate) fn build_psql_argv(
         database.into(),
         "-P".into(),
         "pager=off".into(),
-        "-t".into(),
+        "-P".into(),
+        "footer=off".into(),
         "-A".into(),
+        "-F".into(),
+        "\t".into(),
         "-c".into(),
         PSQL_BEGIN_READ_ONLY.into(),
         "-c".into(),
@@ -196,40 +211,20 @@ pub(crate) fn build_mysql_argv(
         user.into(),
         "-D".into(),
         database.into(),
-        "-N".into(),
         "-B".into(),
         "-e".into(),
         sql.into(),
     ]
 }
 
-pub(crate) fn parse_psql_tsv(stdout: &str) -> (Vec<String>, Vec<Vec<String>>) {
-    let lines: Vec<&str> = stdout.lines().filter(|line| !line.is_empty()).collect();
-    if lines.is_empty() {
-        return (Vec::new(), Vec::new());
-    }
-    let columns: Vec<String> = lines[0].split('|').map(str::to_string).collect();
-    let rows = if lines.len() == 1 && columns.len() == 1 && !stdout.contains('|') {
-        vec![columns.clone()]
-    } else {
-        lines
-            .iter()
-            .map(|line| line.split('|').map(str::to_string).collect())
-            .collect()
-    };
-    (columns, rows)
-}
-
-pub(crate) fn parse_mysql_tsv(stdout: &str) -> (Vec<String>, Vec<Vec<String>>) {
-    let mut lines = stdout.lines().filter(|line| !line.is_empty()).peekable();
-    let Some(first) = lines.next() else {
-        return (Vec::new(), Vec::new());
-    };
-    let columns: Vec<String> = first.split('\t').map(str::to_string).collect();
-    let rows = lines
-        .map(|line| line.split('\t').map(str::to_string).collect())
-        .collect();
-    (columns, rows)
+/// Splits the header line and the rows of tab-separated client output.
+///
+/// Blank lines are rows too: psql prints one for a single NULL or empty column.
+pub(crate) fn parse_tsv(stdout: &str) -> (Vec<String>, Vec<Vec<String>>) {
+    let mut lines = stdout
+        .lines()
+        .map(|line| line.split('\t').map(str::to_string).collect());
+    (lines.next().unwrap_or_default(), lines.collect())
 }
 
 #[cfg(test)]
@@ -285,5 +280,40 @@ mod tests {
     fn mysql_sets_read_only_session() {
         let argv = build_mysql_argv("127.0.0.1", 3306, "u", "db", "select 1");
         assert_eq!(argv[1], "--init-command=SET SESSION TRANSACTION READ ONLY");
+    }
+
+    #[test]
+    fn row_limit_applies_only_to_unbounded_queries() {
+        for (sql, expected) in [
+            ("select 1", "select 1 LIMIT 5"),
+            (
+                "select rate_limits from t",
+                "select rate_limits from t LIMIT 5",
+            ),
+            ("select 1 limit 2", "select 1 limit 2"),
+            ("SHOW TABLES", "SHOW TABLES"),
+            ("describe users", "describe users"),
+            ("explain select 1", "explain select 1"),
+        ] {
+            assert_eq!(with_row_limit(sql, 5), expected);
+        }
+    }
+
+    #[test]
+    fn clients_print_the_header_the_parser_expects() {
+        let psql = build_psql_argv("h", 5432, "u", "db", "select 1");
+        assert!(!psql.contains(&"-t".to_string()));
+        assert!(psql.contains(&"footer=off".to_string()));
+        let mysql = build_mysql_argv("h", 3306, "u", "db", "select 1");
+        assert!(!mysql.contains(&"-N".to_string()));
+    }
+
+    #[test]
+    fn tsv_keeps_every_row_below_the_header() {
+        let (columns, rows) = parse_tsv("a\tb\n1\t\n2\tx\n");
+        assert_eq!(columns, ["a", "b"]);
+        assert_eq!(rows, [["1", ""], ["2", "x"]]);
+        assert_eq!(parse_tsv("n\n\nz\n").1, [[""], ["z"]]);
+        assert_eq!(parse_tsv(""), (vec![], vec![]));
     }
 }
