@@ -47,6 +47,10 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 - Bedienung überarbeitet: vollständige Menüs mit Tastaturkürzeln, Schnellzugriff (⌘K),
   Symbol in der Menüleiste, Verlauf mit Zurück und Vorwärts, Kontextmenüs. Der Betrieb nennt
   den nächsten Schritt und kann Aufträge abbrechen. VMs werden direkt auf ihrer Seite verwaltet.
+- Logs sind lesbarer: Zeit, Stufe und Text stehen in Spalten, Warnungen und Fehler sind
+  farbig hinterlegt. Gefilterte Zeilen lassen sich gesammelt kopieren. Terminal-Steuercodes
+  erscheinen nicht mehr als Zeichenmüll. Das serielle Log lädt bei laufender VM nach, und
+  Auftragslogs laufen während eines Auftrags mit.
 - Terminal und Topologie-Editor sind nativ; die App enthält keine Webview mehr. Die Topologie
   zeigt Netze als Spuren, dazu eine Zugriffsmatrix und eine Liste. Vor dem Speichern zeigt sie
   die Änderungen an `hypernetwork.config.yaml`.

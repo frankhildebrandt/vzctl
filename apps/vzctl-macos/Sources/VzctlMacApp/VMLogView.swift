@@ -33,54 +33,31 @@ private struct LogBrowser: View {
     @State private var scrollingByHand = false
     @State private var position = ScrollPosition(idType: GuestLogLine.ID.self)
     @State private var viewport = CGRect.zero
-    @AppStorage("logs.showTime") private var showTime = false
+    @AppStorage("logs.showTime") private var showTime = true
 
     var body: some View {
-        HStack {
-            Picker(l("Quelle", "Source"), selection: Binding(get: { source }, set: { model.selectSource($0) })) {
-                ForEach(model.sources) { item in Text(item.name).tag(item.name) }
-            }
-            .fixedSize()
-            .accessibilityIdentifier("logs.source")
-            WorkspaceSearchField(prompt: l("Text filtern", "Filter text"), text: $filter.text, identifier: "logs.filter")
-                .help(l("Suchbegriffe mit | trennen", "Separate search terms with |"))
-            Picker(l("Mindeststufe", "Minimum level"), selection: $filter.minimumLevel) {
-                ForEach(GuestLogLevel.allCases, id: \.self) { level in
-                    Text(level == .all ? l("Alle", "All") : level.name).tag(level)
-                }
-            }
-            .fixedSize()
-            .accessibilityIdentifier("logs.level")
-            Toggle(l("Zeit", "Time"), isOn: $showTime)
-                .toggleStyle(.button)
-                .help(l("Zeitstempel vor jeder Zeile anzeigen", "Show a timestamp before each line"))
-                .accessibilityIdentifier("logs.time")
-            if !model.isFollowingLogs { PendingLogCount(model: model, l: l) }
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 8)
-        .toolbar { followActions }
+        filterBar
         LoadStatus(state: model.historyState)
 
         let rows = filter.apply(to: model.displayedLines)
+        let columns = LogColumns(lines: rows, wantsTime: showTime)
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 3) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(rows) { line in
-                    Button { detail = line } label: {
-                        LogRow(line: line, showTime: showTime)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(line.text)
-                    .accessibilityValue(line.severity.rawValue >= GuestLogLevel.warn.rawValue ? line.severity.name : "")
-                    .accessibilityHint(l("Zeilendetails öffnen", "Open line details"))
-                    .onKeyPress(.pageUp, action: pageUp)
+                    Button { detail = line } label: { LogRow(line: line, columns: columns) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(line.text)
+                        .accessibilityValue(line.severity.rawValue >= GuestLogLevel.warn.rawValue ? line.severity.name : "")
+                        .accessibilityHint(l("Zeilendetails öffnen", "Open line details"))
+                        .contextMenu {
+                            Button(l("Zeile kopieren", "Copy line"), systemImage: "doc.on.doc") { ProjectFolder.copy(line.text) }
+                        }
+                        .onKeyPress(.pageUp, action: pageUp)
                 }
             }
             .scrollTargetLayout()
-            .font(.system(.body, design: .monospaced))
-            .padding(.horizontal, 20)
+            .font(.callout.monospaced())
+            .padding(.vertical, 6)
         }
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(.topLeading, for: .alignment)
@@ -119,15 +96,59 @@ private struct LogBrowser: View {
             }
         }
         .accessibilityIdentifier("workspace.log")
+        .overlay(alignment: .bottomTrailing) {
+            if !model.isFollowingLogs { PendingLogButton(model: model, l: l).padding(12) }
+        }
+        .consoleSurface()
+        .padding(.horizontal, 20).padding(.bottom, 16)
         .sheet(item: $detail) { line in
             LogLineDetail(line: line, source: source, l: l)
         }
+    }
+
+    private var filterBar: some View {
+        HStack(spacing: 8) {
+            Picker(l("Quelle", "Source"), selection: Binding(get: { source }, set: { model.selectSource($0) })) {
+                ForEach(model.sources) { item in Text(item.name).tag(item.name) }
+            }
+            .labelsHidden()
+            .frame(maxWidth: 220)
+            .fixedSize()
+            .help(l("Logquelle", "Log source"))
+            .accessibilityIdentifier("logs.source")
+            WorkspaceSearchField(prompt: l("Text filtern", "Filter text"), text: $filter.text, identifier: "logs.filter")
+                .frame(minWidth: 120)
+                .help(l("Suchbegriffe mit | trennen", "Separate search terms with |"))
+            Picker(l("Mindeststufe", "Minimum level"), selection: $filter.minimumLevel) {
+                ForEach(GuestLogLevel.allCases, id: \.self) { level in
+                    Text(level == .all ? l("Alle Stufen", "All levels") : level.name).tag(level)
+                }
+            }
+            .labelsHidden()
+            .fixedSize()
+            .help(l("Mindeststufe", "Minimum level"))
+            .accessibilityIdentifier("logs.level")
+            Toggle(l("Zeit", "Time"), systemImage: "clock", isOn: $showTime)
+                .toggleStyle(.button)
+                .labelStyle(.iconOnly)
+                .help(l("Zeitstempel vor jeder Zeile anzeigen", "Show a timestamp before each line"))
+                .accessibilityIdentifier("logs.time")
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
+        .toolbar { followActions }
     }
 
     /// Reading position controls live in the title bar while the logs are shown.
     @ToolbarContentBuilder private var followActions: some ToolbarContent {
         ToolbarSpacer(.fixed)
         ToolbarItemGroup {
+            Button(l("Sichtbare Zeilen kopieren", "Copy shown lines"), systemImage: "doc.on.doc") {
+                ProjectFolder.copy(filter.apply(to: model.displayedLines).map(\.text).joined(separator: "\n"))
+            }
+            .disabled(model.displayedLines.isEmpty)
+            .help(l("Alle Zeilen kopieren, die zum Filter passen", "Copy all lines that match the filter"))
+            .accessibilityIdentifier("logs.copy-shown")
             if model.supportsLogHistory {
                 Button(l("Ältere Zeilen laden", "Load older lines"), systemImage: "clock.arrow.circlepath", action: model.loadOlder)
                     .disabled(!model.canLoadOlder)
@@ -159,24 +180,41 @@ private struct LogBrowser: View {
     }
 }
 
-/// One log line: optional time, a badge for warnings and errors, the text.
+/// The columns in front of the text. A source without times or levels leaves no gap.
+private struct LogColumns {
+    let time, level: Bool
+
+    init(lines: [GuestLogLine], wantsTime: Bool) {
+        time = wantsTime && lines.contains { $0.ts != nil }
+        level = lines.contains { $0.severity != .all }
+    }
+}
+
+/// One log line in columns: time, level, text. Warnings and errors tint the row.
 private struct LogRow: View {
     let line: GuestLogLine
-    let showTime: Bool
+    let columns: LogColumns
     @Environment(\.workspacePalette) private var palette
+    @State private var hovered = false
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            if showTime { Text(verbatim: Self.time(line.ts)).foregroundStyle(palette.muted) }
-            if let color = tone {
-                Text(verbatim: line.severity.name)
-                    .font(.caption.monospaced().weight(.semibold))
-                    .foregroundStyle(color)
-                    .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            if columns.time { Text(verbatim: Self.time(line.ts)).foregroundStyle(palette.muted) }
+            if columns.level {
+                Text(verbatim: "ERROR").hidden().overlay(alignment: .leading) {
+                    Text(verbatim: line.severity == .all ? "" : line.severity.name)
+                        .fontWeight(tone == nil ? .regular : .semibold)
+                        .foregroundStyle(tone ?? palette.muted)
+                }
             }
-            Text(verbatim: line.text).foregroundStyle(tone ?? palette.ink)
+            Text(verbatim: line.text).foregroundStyle(palette.ink)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(.horizontal, 12).padding(.vertical, 2.5)
+        .background(hovered ? palette.raised : tone?.opacity(0.10) ?? .clear)
+        .overlay(alignment: .leading) { Rectangle().fill(tone ?? .clear).frame(width: 3) }
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
     }
 
     private var tone: Color? {
@@ -197,22 +235,27 @@ private struct LogRow: View {
     }
 }
 
-// Incoming lines update this label while the filtered rows stay still.
-private struct PendingLogCount: View {
+/// Counts the lines that arrived while reading and jumps to them. Incoming
+/// lines update only this button while the filtered rows stay still.
+private struct PendingLogButton: View {
     let model: ProjectWindowModel
     let l: (String, String) -> String
 
     var body: some View {
         let count = model.unseenLogCount
         if count > 0 {
-            Text(count == 1 ? l("1 neue Zeile", "1 new line") : l("\(count) neue Zeilen", "\(count) new lines"))
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .help(l("Seit der Pause live empfangene Zeilen dieser Quelle, einschließlich ausgefilterter Zeilen.",
-                        "Lines received live from this source since pausing, including filtered-out lines."))
-                .accessibilityLabel(l("Neue Logzeilen", "New log lines"))
-                .accessibilityValue(String(count))
-                .accessibilityIdentifier("logs.pending")
+            Button(action: model.returnToLive) {
+                Label(count == 1 ? l("1 neue Zeile", "1 new line") : l("\(count) neue Zeilen", "\(count) new lines"),
+                      systemImage: "arrow.down")
+                    .font(.callout.monospacedDigit())
+            }
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .help(l("Seit der Pause live empfangene Zeilen dieser Quelle, einschließlich ausgefilterter Zeilen.",
+                    "Lines received live from this source since pausing, including filtered-out lines."))
+            .accessibilityLabel(l("Neue Logzeilen", "New log lines"))
+            .accessibilityValue(String(count))
+            .accessibilityIdentifier("logs.pending")
         }
     }
 }

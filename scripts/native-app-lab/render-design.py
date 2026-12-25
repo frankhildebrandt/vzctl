@@ -35,13 +35,25 @@ GUEST_LOGS = '/v1/vms/edge-dmz%2Fhost/guest-services/'
 JOURNAL = [
     ('info', 'Started docker.service - Docker Application Container Engine.'),
     ('info', 'API listen on /run/docker.sock'),
+    ('debug', '\x1b[36mLoading containers\x1b[0m: start.'),
     ('info', 'Loading containers: done.'),
     ('warning', 'No swap limit support'),
     ('info', 'Docker daemon version=27.3.1 storage-driver=overlay2'),
+    ('error', 'Handler for POST /v1.47/containers/create returned error: No such image: ghcr.io/example/web-proxy:2.4 '
+              '(manifest unknown, retry after pull)'),
     ('info', 'Processing signal: reload'),
     ('info', 'Container web-proxy started'),
     ('info', 'Container postgres started'),
 ]
+SERIAL = ['\x1b[!p\x1b]104\x07\x1b[?7h\x1b[6n\r', '[  OK  ] Reached target multi-user.target - Multi-User System.',
+          'Ubuntu 24.04.5 LTS host hvc0', '', 'host login: ']
+
+
+def journal_lines():
+    anchor = datetime(2026, 12, 3, 10, 0, tzinfo=timezone.utc)
+    return [dict(text=text, index=i, session=1, level=level, source='docker.service',
+                 ts=(anchor + timedelta(seconds=3 * i)).isoformat().replace('+00:00', 'Z'))
+            for i, (level, text) in enumerate(JOURNAL)]
 
 
 def machines(index):
@@ -63,7 +75,7 @@ def payload(path, query=''):
     if path == '/v1/vms/edge-dmz%2Fhost':
         return dict(vm=dict(id='edge-dmz/host', state='running', resources=dict(cpus=3, memory_mib=768), roles=['docker']),
                     agent=dict(state='ready', capabilities=['exec', 'exec_tty', 'stats', 'systemd']),
-                    networks=[dict(ip='10.80.2.10')], logs={'journald': ['vzctl-agent.service', 'docker.service']})
+                    networks=[dict(ip='10.80.2.10')], logs={'journald': ['docker.service', 'systemd-networkd-wait-online.service']})
     if path == '/v1/vms/edge-dmz%2Fhost/stats':
         return dict(cpu=dict(percent=12.5), memory=dict(used_mib=137, total_mib=768), disk=dict(read_iops=3.5, write_iops=4.5))
     if path == '/v1/stacks/edge-dmz/vm-config':
@@ -78,11 +90,8 @@ def payload(path, query=''):
             dict(name='cloud-final.service', active='active', sub='exited', description='Cloud-init final stage'),
             dict(name='cron.service', active='inactive', sub='dead', description='Regular background program processing daemon'),
         ]}
-    if path.startswith(GUEST_LOGS) and path.endswith('/api/logs'):
-        anchor = datetime(2026, 12, 3, 10, 0, tzinfo=timezone.utc)
-        return {'lines': [dict(text=text, index=i, session=1, level=level, source='docker.service',
-                               ts=(anchor + timedelta(seconds=3 * i)).isoformat().replace('+00:00', 'Z'))
-                          for i, (level, text) in enumerate(JOURNAL)]}
+    if path == '/v1/vms/edge-dmz%2Fhost/logs/serial':
+        return {'lines': SERIAL}
     if path == '/v1/images':
         return {'images': [dict(alias=name) for name in ('ubuntu', 'debian', 'alpine')], 'catalog': []}
     if path == '/v1/nets/default':
@@ -125,6 +134,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Type', 'text/event-stream')
             self.end_headers()
             self.wfile.write(b': ready\n\n')
+            if path.startswith(GUEST_LOGS):
+                for line in journal_lines():
+                    self.wfile.write(b'event: line\ndata: ' + json.dumps(line).encode() + b'\n\n')
             self.server.stopped.wait()
             return
         data = payload(path, url.query)
@@ -152,7 +164,7 @@ def main():
                 for theme in ('light', 'dark') for suffix in ('', '-narrow')]
     expected += ['dashboard-light-1100.png', 'operations-dark-1100.png', 'dashboard-light-en.png',
                  'services-light-de.png', 'services-dark-en.png']
-    expected += [f'{page}-{theme}.png' for page in ('vms', 'vm-live', 'vm-overview', 'operations-stopped', 'quick-open',
+    expected += [f'{page}-{theme}.png' for page in ('vms', 'vm-live', 'vm-live-wide', 'vm-serial', 'vm-overview', 'operations-stopped', 'quick-open',
                                                     'shortcuts', 'networks') for theme in ('light', 'dark')]
     with tempfile.TemporaryDirectory(prefix='vz-preview-', dir='/private/tmp') as state:
         with Server(str(Path(state) / 'api.sock'), Handler) as server:
