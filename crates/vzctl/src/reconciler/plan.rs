@@ -1,8 +1,9 @@
 use super::*;
 
 impl PlanAction {
+    /// A confirmed VM change; hardware changes may still keep the bundle.
     pub(super) fn replaces_vm(&self) -> bool {
-        self.kind == "vm" && self.action == "update" && self.breaking
+        self.kind == "vm" && self.breaking && matches!(self.action, "update" | "recreate")
     }
 }
 
@@ -172,6 +173,8 @@ pub(super) fn build_plan(mode: Mode, desired: Vec<Resource>, actual: Vec<Resourc
         .iter()
         .map(|resource| ((resource.kind.clone(), resource.name.clone()), resource))
         .collect::<BTreeMap<_, _>>();
+    // `up` and `down` leave changed resources as they are.
+    let updates = !matches!(mode, Mode::Up | Mode::Down);
     let mut actions = Vec::new();
     for (key, wanted) in &desired_map {
         match actual_map.get(key) {
@@ -193,7 +196,20 @@ pub(super) fn build_plan(mode: Mode, desired: Vec<Resource>, actual: Vec<Resourc
             }
             Some(current) => {
                 let change = spec_change(current, wanted);
-                if change != SpecChange::Unchanged && mode != Mode::Up {
+                let replaced = if wanted.kind == "vm" {
+                    changed_creation_fields(current, wanted, &actual, &desired)
+                } else {
+                    Vec::new()
+                };
+                if !replaced.is_empty() && updates {
+                    actions.push(PlanAction {
+                        action: "recreate",
+                        kind: wanted.kind.clone(),
+                        name: wanted.name.clone(),
+                        breaking: true,
+                        reason: replacement_reason(&replaced),
+                    });
+                } else if change != SpecChange::Unchanged && updates {
                     actions.push(PlanAction {
                         action: if wanted.kind == "container_binding" {
                             "recreate"
@@ -226,7 +242,7 @@ pub(super) fn build_plan(mode: Mode, desired: Vec<Resource>, actual: Vec<Resourc
             }
         }
     }
-    if !matches!(mode, Mode::Up | Mode::Down) {
+    if updates {
         for (key, current) in &actual_map {
             if !desired_map.contains_key(key) {
                 actions.push(removal(current));
@@ -272,7 +288,7 @@ pub(super) fn recorded_resources(
             .iter_mut()
             .find(|entry| entry.kind == current.kind && entry.name == current.name);
         match entry {
-            Some(entry) if mode == Mode::Down || !up_applies_changes(&entry.kind) => {
+            Some(entry) if mode == Mode::Down || !up_applies_changes(entry) => {
                 entry.labels = current.labels;
             }
             Some(_) => {}
@@ -282,9 +298,10 @@ pub(super) fn recorded_resources(
     recorded
 }
 
-/// `up` keeps changed VMs as they are and never withdraws a disabled edge section.
-fn up_applies_changes(kind: &str) -> bool {
-    !matches!(kind, "vm" | "ingress" | "oidc")
+/// `up` keeps changed VMs and their cloud-init as they are and never withdraws
+/// a disabled edge section.
+fn up_applies_changes(resource: &Resource) -> bool {
+    !matches!(resource.kind.as_str(), "vm" | "ingress" | "oidc") && !is_cloud_init_input(resource)
 }
 
 #[derive(Debug, Eq, PartialEq)]

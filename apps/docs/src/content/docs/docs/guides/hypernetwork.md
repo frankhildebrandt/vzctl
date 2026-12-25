@@ -69,6 +69,9 @@ Unvollständige Apply-Journals: `--resume` (nur bei unveränderter Config) oder 
   (ohne `tag`: clone-safe Upstream-Image, Agent kommt beim ersten Boot)
 - **VMs:** `from`, `disk` (Root-Kapazität), mindestens ein Netz mit `name` + `ip`
 - **Optional:** `cpus`, `memory`, `graphics`, `cloudInit`, `dependsOn`, `roles` (`router`, `docker`)
+- **Nur beim Erzeugen wirksam:** `from`, `cloudInit` (auch der Dateiinhalt) und `mounts`.
+  Änderst du sie bei einer bestehenden VM, löscht `apply` die VM samt Disk und legt sie neu an,
+  aber erst nach Bestätigung oder mit `--force`. Für Mounts ohne Neuanlage gibt es `vzctl vm mount`
 - **Policies:** bei mehreren passenden Routern `policies.*.via` setzen
 
 VMs ohne explizites Netz landen im konfigurierbaren Default-Netz (shared, NAT-Egress).

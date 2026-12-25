@@ -62,18 +62,20 @@ pub(super) fn append_input_resources(
     }
     for path in paths {
         let digest = file_fingerprint(&path)?;
+        let mut labels = BTreeMap::from([
+            ("managed-by".into(), "vzctl".into()),
+            ("project".into(), environment.spec.project.clone()),
+            ("stack_id".into(), stack_id(environment)),
+            (
+                "spec".into(),
+                serde_json::to_string(&json!({"sha256": digest})).unwrap(),
+            ),
+        ]);
+        labels.extend(cloud_init_label(environment, &base, &path));
         resources.push(Resource {
             kind: "input".into(),
             name: path.display().to_string(),
-            labels: BTreeMap::from([
-                ("managed-by".into(), "vzctl".into()),
-                ("project".into(), environment.spec.project.clone()),
-                ("stack_id".into(), stack_id(environment)),
-                (
-                    "spec".into(),
-                    serde_json::to_string(&json!({"sha256": digest})).unwrap(),
-                ),
-            ]),
+            labels,
             state: "active".into(),
         });
     }

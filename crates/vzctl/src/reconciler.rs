@@ -2,6 +2,7 @@
 mod adopt;
 mod ca_preflight;
 mod containers;
+mod creation;
 mod deadline;
 mod guest;
 mod inputs;
@@ -18,6 +19,7 @@ pub(crate) use adopt::discover_vm_manifests;
 use adopt::*;
 use ca_preflight::*;
 use containers::*;
+use creation::*;
 use guest::*;
 use inputs::*;
 use io::*;
@@ -269,9 +271,19 @@ fn authorize_breaking(
     if force || !actions.iter().any(|action| action.breaking) || confirm(actions)? {
         return Ok(());
     }
+    let refused = actions
+        .iter()
+        .filter(|action| action.breaking)
+        .map(|action| {
+            format!(
+                "\n  {} {} {}: {}",
+                action.action, action.kind, action.name, action.reason
+            )
+        })
+        .collect::<String>();
     Err(Failure::new(
         EXIT_INVALID_INPUT,
-        "breaking changes require confirmation or --force",
+        format!("breaking changes require confirmation or --force:{refused}"),
     ))
 }
 
@@ -332,6 +344,12 @@ fn run(
         return adopt_report(&stack_id, &desired, &actual, socket_path);
     }
 
+    let mut message = format!("{} completed", effective_mode.command());
+    if effective_mode == Mode::Up {
+        if let Some(unapplied) = unapplied_vm_changes(&desired, &actual) {
+            message = format!("{message}; {unapplied}");
+        }
+    }
     let plan = build_plan(effective_mode, desired, actual.clone());
     let vm_ids = if effective_mode != Mode::Down {
         let vm_ids = dependency_order(&environment.spec.vms)?
@@ -475,9 +493,9 @@ fn run(
             "resources": final_resources,
         }),
     )?;
-    progress.finished(true, format!("{} completed", effective_mode.command()));
+    progress.finished(true, &message);
     Ok(json!({
-        "message": format!("{} completed", effective_mode.command()),
+        "message": message,
         "stack_id": stack_id,
         "journal": {"id": journal_id, "status": "done"},
         "actions": plan.actions,
@@ -751,7 +769,10 @@ fn confirm_breaking(actions: &[PlanAction]) -> Result<bool, Failure> {
     }
     eprintln!("Breaking changes:");
     for action in actions.iter().filter(|action| action.breaking) {
-        eprintln!("  {} {} {}", action.action, action.kind, action.name);
+        eprintln!(
+            "  {} {} {}: {}",
+            action.action, action.kind, action.name, action.reason
+        );
     }
     eprint!("Continue? [y/N] ");
     std::io::stderr()

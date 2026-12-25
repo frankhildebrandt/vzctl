@@ -1,7 +1,7 @@
 //! What a run applies, withdraws and records when the config moved on.
 use super::*;
 
-fn action(action: &'static str, kind: &str, name: &str, breaking: bool) -> Plan {
+pub(super) fn action(action: &'static str, kind: &str, name: &str, breaking: bool) -> Plan {
     Plan {
         actions: vec![PlanAction {
             action,
@@ -14,7 +14,7 @@ fn action(action: &'static str, kind: &str, name: &str, breaking: bool) -> Plan 
     }
 }
 
-fn methods(requests: &[Value]) -> Vec<&str> {
+pub(super) fn methods(requests: &[Value]) -> Vec<&str> {
     requests
         .iter()
         .filter_map(|request| request["method"].as_str())
@@ -22,7 +22,7 @@ fn methods(requests: &[Value]) -> Vec<&str> {
 }
 
 /// Runs `work` with `VZCTL_STATE_DIR` pointing at a fresh directory.
-fn with_state_dir<T>(work: impl FnOnce(&Path) -> T) -> T {
+pub(super) fn with_state_dir<T>(work: impl FnOnce(&Path) -> T) -> T {
     let _env = crate::test_env::lock();
     let state = tempfile::tempdir().unwrap();
     let previous = std::env::var_os("VZCTL_STATE_DIR");

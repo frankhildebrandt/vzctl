@@ -65,12 +65,12 @@ base writable.
 | `clone` | no | only `linked` |
 | `cpus` | no | positive int; default 2 |
 | `memory` | no | ≥256 MiB; `2048`, `2048MiB`, `2Gi` |
-| `cloudInit` | no | relative path; merged with system NoCloud |
+| `cloudInit` | no | relative path; merged with system NoCloud; changing it recreates the VM |
 | `dependsOn` | no | known VMs; must be a DAG |
 | `roles` | no | `router` and/or `docker` only |
 | `requires` | no | e.g. `[oidc]` when ingress/OIDC protect the VM |
 | `ports` | no | `"8080:80"` or `"127.0.0.1:8080:80"` |
-| `mounts` | no | `{ source: <volume>, target: /abs, readOnly?: false }` |
+| `mounts` | no | `{ source: <volume>, target: /abs, readOnly?: false }`; changing it recreates the VM |
 | `composeFiles` | docker role | compose files relative to the YAML |
 | `containers` | docker role | managed map (image or build); see below |
 

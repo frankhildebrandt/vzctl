@@ -58,7 +58,7 @@ vzctl adopt [-C path]                   # report-only stale helper locks
 | `validate` | schema + semantics, no supervisor |
 | `plan` / `diff` | desired vs actual, no mutate |
 | `up` | create missing, start stopped; no deletes |
-| `apply` | reconcile drift; breaking VM/net recreate needs confirm or `--force` |
+| `apply` | reconcile drift; breaking VM/net recreate needs confirm or `--force`; changed `from`/`cloudInit`/`mounts` delete and recreate the VM |
 | `down` | graceful stop (reverse dependsOn) |
 | `down --purge` | SIGKILL helpers, delete managed resources |
 | `adopt` | report stale locks only |

@@ -147,12 +147,16 @@ pub(super) fn ensure_vms(
             .iter()
             .find(|action| action.kind == "vm" && action.name == runtime_id);
         let changed = action.is_some_and(PlanAction::replaces_vm);
+        let fingerprint = creation_fingerprint(vm, &config_dir)?;
         if changed {
             let _mutation = crate::vm::lock_bundle(&runtime_id)?;
             let bundle = crate::state_dir().join("vms").join(&runtime_id);
             // After a failed later step, stack resources stay stale and plan keeps
             // asking for a breaking update. Don't wipe a bundle that already matches.
-            if !bundle_matches_vm(&bundle, vm)? {
+            let outdated = action.is_some_and(|action| action.action == "recreate")
+                && bundle.join("vm.json").is_file()
+                && !created_from(&bundle, &fingerprint)?;
+            if outdated || !bundle_matches_vm(&bundle, vm)? {
                 stop_one(&runtime_id, socket_path)?;
                 wait_stopped(&runtime_id, socket_path)?;
                 remove_managed_vm(&runtime_id)?;
@@ -258,6 +262,7 @@ pub(super) fn ensure_vms(
         progress.job_start(&create_job);
         match run_self(&refs, progress) {
             Ok(result) => {
+                record_creation(&runtime_id, &fingerprint)?;
                 add_cloud_init_summary_details(
                     progress,
                     &format!("vm:{runtime_id}:cloud-init"),
