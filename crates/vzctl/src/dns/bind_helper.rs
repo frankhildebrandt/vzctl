@@ -1,5 +1,6 @@
 //! Install/uninstall of the root `vz-dns-bind` LaunchDaemon that hands port 53
-//! to vz-edge (binary verification, marker, plist, launchctl).
+//! to vz-edge (binary verification, marker, plist).
+use super::helper_job::HelperJob;
 use super::resolver::{atomic_write, read_existing};
 use super::*;
 use crate::exit::{EXIT_INVALID_INPUT, EXIT_RESOLVER};
@@ -42,7 +43,7 @@ pub(super) fn install_bind_helper(explicit_uid: Option<u32>) -> Result<(PathBuf,
                 && fs::read(&binary).ok().as_deref() == fs::read(&source).ok().as_deref();
             let plist_same = read_existing(&plist)?.as_deref() == Some(desired_plist.as_str());
             if existing == desired_marker && binary_same && plist_same {
-                launchctl_kickstart_bind_helper()?;
+                HelperJob::system().restart(&plist)?;
                 return Ok((plist, Change::Unchanged));
             }
             Change::Updated
@@ -66,9 +67,7 @@ pub(super) fn install_bind_helper(explicit_uid: Option<u32>) -> Result<(PathBuf,
     fs::set_permissions(&plist, fs::Permissions::from_mode(0o644))
         .map_err(|error| io_failure("set permissions on", &plist, error))?;
 
-    launchctl_bootout_bind_helper();
-    launchctl_bootstrap_bind_helper(&plist)?;
-    launchctl_kickstart_bind_helper()?;
+    HelperJob::system().reload(&plist)?;
     Ok((plist, change))
 }
 
@@ -87,7 +86,7 @@ pub(super) fn uninstall_bind_helper() -> Result<(PathBuf, Change), Failure> {
         )),
         Some(existing) => {
             ensure_bind_helper_owned(&marker, &existing)?;
-            launchctl_bootout_bind_helper();
+            HelperJob::system().unload()?;
             let cleanup = std::process::Command::new(&binary)
                 .arg("cleanup")
                 .status()
@@ -398,52 +397,6 @@ fn ensure_bind_helper_owned(path: &Path, content: &str) -> Result<(), Failure> {
                 "bind-helper collision at {}; file is not managed by vzctl",
                 path.display()
             ),
-        ))
-    }
-}
-
-fn launchctl_bootout_bind_helper() {
-    let _ = std::process::Command::new("launchctl")
-        .args(["bootout", &format!("system/{BIND_HELPER_LABEL}")])
-        .status();
-}
-
-fn launchctl_bootstrap_bind_helper(plist: &Path) -> Result<(), Failure> {
-    let status = std::process::Command::new("launchctl")
-        .args(["bootstrap", "system", &plist.display().to_string()])
-        .status()
-        .map_err(|error| {
-            Failure::new(
-                EXIT_RESOLVER,
-                format!("launchctl bootstrap failed: {error}; run this command with sudo"),
-            )
-        })?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(Failure::new(
-            EXIT_RESOLVER,
-            "launchctl bootstrap failed; run this command with sudo",
-        ))
-    }
-}
-
-fn launchctl_kickstart_bind_helper() -> Result<(), Failure> {
-    let status = std::process::Command::new("launchctl")
-        .args(["kickstart", "-k", &format!("system/{BIND_HELPER_LABEL}")])
-        .status()
-        .map_err(|error| {
-            Failure::new(
-                EXIT_RESOLVER,
-                format!("launchctl kickstart failed: {error}"),
-            )
-        })?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(Failure::new(
-            EXIT_RESOLVER,
-            "launchctl kickstart failed; run this command with sudo",
         ))
     }
 }
