@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 const MIB: usize = 1 << 20;
 
@@ -46,11 +47,20 @@ impl Volume {
         Path::new("/Volumes").join(&self.name)
     }
 
+    /// Retries for a while: on a busy Mac, macOS refuses to eject a volume that
+    /// another process still looks at.
     fn eject(&self) {
-        let status = hdiutil(&["detach", "-quiet", "-force"])
-            .arg(self.path())
-            .status();
-        assert!(status.unwrap().success());
+        let ejected = (0..20).any(|_| {
+            let status = hdiutil(&["detach", "-quiet", "-force"])
+                .arg(self.path())
+                .status();
+            let gone = status.unwrap().success() || !self.path().exists();
+            if !gone {
+                thread::sleep(Duration::from_millis(500));
+            }
+            gone
+        });
+        assert!(ejected, "cannot eject {}", self.name);
     }
 }
 
@@ -233,7 +243,7 @@ fn stacks_move_survive_an_eject_and_come_back() {
     assert_eq!(device(&host.disk("shop/db")), device(&volume.path()));
     assert_ne!(device(&host.disk("lab/one")), device(&volume.path()));
     // Two 40 MiB disks and their base share blocks.
-    assert!(used_bytes(&volume) - before < 60 * MIB as u64);
+    assert!(used_bytes(&volume) < before + 60 * MIB as u64);
     // Only the VM that ran was stopped, and it runs again.
     assert_eq!(
         *host.calls.lock().unwrap(),
@@ -329,7 +339,7 @@ fn migrating_the_default_moves_everything_without_its_own_choice() {
         "shop",
     ]);
     assert_eq!(device(&host.disk("shop/new")), device(&volume.path()));
-    assert!(used_bytes(&volume) - before < 10 * MIB as u64);
+    assert!(used_bytes(&volume) < before + 10 * MIB as u64);
     assert_eq!(
         host.run(&[
             "vm",
