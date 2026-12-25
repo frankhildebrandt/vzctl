@@ -59,11 +59,7 @@ impl UplinkSource {
     }
 }
 
-pub(crate) fn command(
-    args: impl Iterator<Item = String>,
-    state_dir: &Path,
-    _socket: &Path,
-) -> ExitCode {
+pub(crate) fn command(args: impl Iterator<Item = String>, state_dir: &Path) -> ExitCode {
     let args = args.collect::<Vec<_>>();
     let requested = if args
         .windows(2)
@@ -187,15 +183,11 @@ pub(crate) fn merge_uplink(
 ) -> Result<Option<ResolvedUplink>, String> {
     use crate::config::OidcUplinkType;
 
-    if host.is_none() && project_uplink.is_none() {
-        return Ok(None);
-    }
-
     let source = match (host.is_some(), project_uplink.is_some()) {
         (true, true) => UplinkSource::Merged,
         (true, false) => UplinkSource::Host,
         (false, true) => UplinkSource::Project,
-        (false, false) => unreachable!(),
+        (false, false) => return Ok(None),
     };
 
     let uplink_type = project_uplink
@@ -426,14 +418,13 @@ fn resolve_oidc_runtime(state_dir: &Path, project: Option<&str>) -> (PathBuf, Op
 
     if let Some(name) = project {
         let edge = edge_root.join(name);
-        if edge.join("oidc.pid").exists() || edge.join("dex.pid").exists() || edge.is_dir() {
-            return (edge, Some(name.to_string()));
-        }
         let legacy = legacy_root.join(name);
-        if legacy.is_dir() {
-            return (legacy, Some(name.to_string()));
-        }
-        return (edge, Some(name.to_string()));
+        let runtime = if !edge.is_dir() && legacy.is_dir() {
+            legacy
+        } else {
+            edge
+        };
+        return (runtime, Some(name.to_string()));
     }
 
     // No project: prefer any edge project with a live pid, else first edge dir, else legacy.
@@ -467,29 +458,14 @@ fn find_oidc_project_dir(root: &Path, require_live: bool) -> Option<(PathBuf, Op
     None
 }
 
+/// PID of the running IdP child recorded in `runtime`, if that process is alive.
 fn read_live_oidc_pid(runtime: &Path) -> Option<i32> {
-    for name in ["oidc.pid", "dex.pid"] {
-        let pid_path = runtime.join(name);
-        let Some(pid) = fs::read_to_string(&pid_path)
-            .ok()
-            .and_then(|raw| raw.trim().parse::<i32>().ok())
-        else {
-            continue;
-        };
-        if path_exists(&format!("/proc/{pid}")) {
-            return Some(pid);
-        }
-        // macOS: check with kill -0
-        let alive = std::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .status()
-            .ok()
-            .is_some_and(|s| s.success());
-        if alive {
-            return Some(pid);
-        }
-    }
-    None
+    ["oidc.pid", "dex.pid"].into_iter().find_map(|name| {
+        let raw = fs::read_to_string(runtime.join(name)).ok()?;
+        let pid = raw.trim().parse::<i32>().ok().filter(|pid| *pid > 0)?;
+        // SAFETY: signal 0 only checks for existence and has no memory effects.
+        (unsafe { libc::kill(pid, 0) } == 0).then_some(pid)
+    })
 }
 
 fn clients(format_project: (Format, Option<String>), state_dir: &Path) -> ExitCode {
@@ -530,10 +506,6 @@ fn clients(format_project: (Format, Option<String>), state_dir: &Path) -> ExitCo
     };
     emit(format, "oidc.clients", data);
     ExitCode::SUCCESS
-}
-
-fn path_exists(path: &str) -> bool {
-    Path::new(path).exists()
 }
 
 fn uplink_type_str(t: crate::config::OidcUplinkType) -> &'static str {
@@ -648,6 +620,8 @@ pub(crate) fn auto_clients(
     }).map_err(|error| error.to_string())
 }
 
+/// One client per VM and per OIDC route. A route belongs to the VM named by the
+/// first label of its host.
 fn build_auto_clients(
     project: &str,
     domain: &str,
@@ -659,7 +633,7 @@ fn build_auto_clients(
     for name in vm_names {
         let host = route_hosts
             .iter()
-            .find(|(h, reqs)| reqs.iter().any(|r| r == "oidc") && h.contains(name.as_str()))
+            .find(|(h, reqs)| reqs.iter().any(|r| r == "oidc") && h.split('.').next() == Some(name))
             .map(|(h, _)| h.clone())
             .unwrap_or_else(|| format!("{name}.svc.{domain}"));
         let secret = secret_for(name)?;
@@ -693,45 +667,6 @@ fn build_auto_clients(
         "issuer": format!("https://auth.svc.{domain}"),
         "clients": clients,
     }))
-}
-
-/// Persist host uplink YAML (no secret inline) under Application Support.
-#[cfg(test)]
-pub(crate) fn write_host_uplink(state_dir: &Path, uplink: &OidcUplink) -> Result<PathBuf, String> {
-    let path = host_uplink_path(state_dir);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
-    }
-    let mut to_store = uplink.clone();
-    if to_store.uplink_type.is_none() {
-        to_store.uplink_type = Some(crate::config::OidcUplinkType::Oidc);
-    }
-    // Always point secret at the canonical host secret file name when storing host defaults.
-    if to_store
-        .client_secret_file
-        .as_deref()
-        .is_none_or(|s| s.is_empty() || s == "host")
-    {
-        to_store.client_secret_file = Some("client-secret".into());
-    }
-    let cfg = HostOidcConfig {
-        uplink: Some(to_store),
-    };
-    let raw = serde_yaml::to_string(&cfg).map_err(|e| e.to_string())?;
-    fs::write(&path, raw).map_err(|e| format!("write {}: {e}", path.display()))?;
-    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-    Ok(path)
-}
-
-/// Write host client secret (0600).
-#[cfg(test)]
-pub(crate) fn write_host_secret(state_dir: &Path, secret: &str) -> Result<PathBuf, String> {
-    let dir = host_oidc_dir(state_dir);
-    fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-    let path = host_secret_path(state_dir);
-    fs::write(&path, secret.trim()).map_err(|e| format!("write {}: {e}", path.display()))?;
-    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-    Ok(path)
 }
 
 /// Render JSON config for `vzctl-oidc-simple`.
@@ -1016,6 +951,8 @@ pub(crate) fn render_dex_config(
     serde_yaml::to_string(&serde_yaml::Value::Mapping(document)).map_err(|e| e.to_string())
 }
 
+/// Renders the Dex connector. Discord has no native one and uses the generic
+/// `oauth` type.
 fn render_connector(up: &ResolvedUplink, dex_issuer: &str) -> Result<Value, String> {
     use crate::config::OidcUplinkType;
 
@@ -1068,9 +1005,8 @@ fn render_connector(up: &ResolvedUplink, dex_issuer: &str) -> Result<Value, Stri
                 "config": config,
             })
         }
-        // Discord has no native Dex connector — use generic oauth2.
         OidcUplinkType::Discord => json!({
-            "type": "oauth2",
+            "type": "oauth",
             "id": "uplink",
             "name": "Discord",
             "config": {
@@ -1082,7 +1018,11 @@ fn render_connector(up: &ResolvedUplink, dex_issuer: &str) -> Result<Value, Stri
                 "userInfoURL": "https://discord.com/api/users/@me",
                 "scopes": up.scopes,
                 "userIDKey": "id",
-                "claimMapping": { "userNameKey": "username", "emailKey": "email" },
+                "claimMapping": {
+                    "userNameKey": "username",
+                    "emailKey": "email",
+                    "emailVerifiedKey": "verified",
+                },
             },
         }),
     };
@@ -1108,6 +1048,12 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn write_host_secret(state: &Path, secret: &str) {
+        fs::create_dir_all(host_oidc_dir(state)).unwrap();
+        fs::write(host_secret_path(state), secret).unwrap();
+        fs::set_permissions(host_secret_path(state), fs::Permissions::from_mode(0o600)).unwrap();
     }
 
     fn sample_clients() -> Value {
@@ -1320,7 +1266,7 @@ mod tests {
     #[test]
     fn merge_host_only_resolves_secret() {
         let state = test_dir("merge-host");
-        write_host_secret(&state, "host-secret").unwrap();
+        write_host_secret(&state, "host-secret");
         let host = OidcUplink {
             uplink_type: Some(OidcUplinkType::Oidc),
             issuer: Some("https://login.example.com".into()),
@@ -1347,7 +1293,7 @@ mod tests {
     #[test]
     fn merge_project_overrides_host_fields() {
         let state = test_dir("merge-override");
-        write_host_secret(&state, "host-secret").unwrap();
+        write_host_secret(&state, "host-secret");
         let host = OidcUplink {
             uplink_type: Some(OidcUplinkType::Oidc),
             issuer: Some("https://login.example.com".into()),
@@ -1699,7 +1645,8 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!(yaml.contains("type: oauth2"));
+        assert!(yaml.contains("type: oauth\n"), "{yaml}");
+        assert!(yaml.contains("emailVerifiedKey: verified"));
         assert!(yaml.contains("name: Discord"));
         assert!(yaml.contains("discord.com/api/oauth2/authorize"));
         let _ = fs::remove_dir_all(&state);
@@ -1769,23 +1716,68 @@ mod tests {
     }
 
     #[test]
-    fn write_host_uplink_roundtrip() {
-        let state = test_dir("host-write");
-        write_host_secret(&state, "sec").unwrap();
-        let uplink = OidcUplink {
-            uplink_type: Some(OidcUplinkType::Oidc),
-            issuer: Some("https://login.example.com".into()),
-            tenant: None,
-            client_id: Some("vzctl-dex".into()),
-            client_secret_file: None,
-            scopes: None,
-            get_user_info: None,
-        };
-        write_host_uplink(&state, &uplink).unwrap();
+    fn host_uplink_loads_from_its_file() {
+        let state = test_dir("host-load");
+        assert!(load_host_uplink(&state).unwrap().is_none());
+        write_host_secret(&state, "sec");
+        fs::write(
+            host_uplink_path(&state),
+            "uplink:\n  type: oidc\n  issuer: https://login.example.com\n  clientID: vzctl-dex\n  clientSecretFile: client-secret\n",
+        )
+        .unwrap();
         let loaded = load_host_uplink(&state).unwrap().unwrap();
         assert_eq!(loaded.issuer.as_deref(), Some("https://login.example.com"));
         assert_eq!(loaded.client_id.as_deref(), Some("vzctl-dex"));
         assert_eq!(loaded.client_secret_file.as_deref(), Some("client-secret"));
         let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn auto_client_redirects_match_the_route_of_the_vm_only() {
+        let routes = ["api-gateway.svc.api.vz.test", "web.example.test"]
+            .map(|host| (host.to_string(), vec!["oidc".to_string()]));
+        let data = build_auto_clients(
+            "api",
+            "api.vz.test",
+            &["api".into(), "web".into()],
+            &routes,
+            &mut |name| Ok(format!("secret-{name}")),
+        )
+        .unwrap();
+        let redirects: Vec<_> = data["clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|client| (client["id"].as_str().unwrap(), &client["redirectURIs"][0]))
+            .collect();
+        assert_eq!(
+            redirects,
+            [
+                ("api", &json!("https://api.svc.api.vz.test/oauth2/callback")),
+                ("web", &json!("https://web.example.test/oauth2/callback")),
+                (
+                    "api-gateway",
+                    &json!("https://api-gateway.svc.api.vz.test/oauth2/callback")
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_live_positive_pid_counts_as_running() {
+        let runtime = test_dir("pid");
+        for (content, expected) in [
+            ("0", None),
+            ("-1", None),
+            ("junk", None),
+            (
+                &std::process::id().to_string(),
+                Some(std::process::id() as i32),
+            ),
+        ] {
+            fs::write(runtime.join("oidc.pid"), content).unwrap();
+            assert_eq!(read_live_oidc_pid(&runtime), expected, "{content}");
+        }
+        let _ = fs::remove_dir_all(&runtime);
     }
 }

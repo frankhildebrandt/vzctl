@@ -399,9 +399,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
         Some("mcp") => help::with_help("mcp", args, mcp::command),
         Some("skill") => help::with_help("skill", args, skill::command),
         Some("certs") => help::with_help("certs", args, |args| certs::command(args, &state_dir())),
-        Some("oidc") => help::with_help("oidc", args, |args| {
-            oidc::command(args, &state_dir(), &supervisor_socket_path())
-        }),
+        Some("oidc") => help::with_help("oidc", args, |args| oidc::command(args, &state_dir())),
         Some("image") => help::with_help("image", args, image_command),
         Some("vm") => help::with_help("vm", args, vm_command),
         Some("ps") => help::with_help("ps", args, |args| {
