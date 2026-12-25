@@ -502,3 +502,29 @@ struct RestJobShutdownTests {
     predecessor.waitUntilExit()
     #expect(hello(pid: getpid()) == .object(["ok": .bool(true)]))
 }
+
+/// No edge listens in the temporary state directory, so every reconcile is rejected.
+@Test func rejectedEdgeStateIsNotKept() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try SupervisorServer(stateDirectory: root)
+    defer { server.stop() }
+    let port = server.dispatchRPC(method: "port.ensure", params: .object([
+        "project": .string("p"), "stack": .string("s"),
+        "ports": .array([.object([
+            "bind": .string("127.0.0.1"), "host_port": .number(8080),
+            "guest_ip": .string("10.0.0.10"), "guest_port": .number(80), "vm_id": .string("p/web"),
+        ])]),
+    ]))
+    let records = server.dispatchRPC(method: "dns.records.ensure", params: .object([
+        "project": .string("p"), "records": .array([.object(["name": .string("web")])]),
+    ]))
+    let oidc = server.dispatchRPC(method: "oidc.ensure", params: .object([
+        "project": .string("p"), "config": .string("issuer: x"),
+    ]))
+    #expect([port, records, oidc].allSatisfy { $0.error != nil })
+    #expect(try server.database.portForwards().isEmpty)
+    let project = try server.database.edgeProjects().first { $0.project == "p" }
+    #expect(project?.dnsRecords ?? .array([]) == .array([]))
+    #expect(project?.oidc == nil)
+}
