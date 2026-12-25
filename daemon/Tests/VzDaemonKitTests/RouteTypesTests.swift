@@ -91,7 +91,7 @@ import Testing
     )
 
     #expect(plan.networks.map(\.address) == ["10.80.0.2", "10.90.0.2"])
-    #expect(IPv4CIDR.gateway(for: networks[0].cidr) == "10.80.0.0")
+    #expect(IPv4CIDR.gateway(for: networks[0].cidr) == "10.80.0.254")
     #expect(IPv4CIDR.router(for: networks[0].cidr) == "10.80.0.2")
 }
 

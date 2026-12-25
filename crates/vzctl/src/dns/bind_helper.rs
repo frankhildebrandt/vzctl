@@ -194,6 +194,19 @@ fn bind_helper_source_binary() -> Result<PathBuf, Failure> {
     ))
 }
 
+/// Whether the installed root helper differs from the one shipped next to vzctl.
+/// Both sides derive the Mac's network addresses, so they must match.
+pub(super) fn bind_helper_outdated() -> bool {
+    let shipped = bind_helper_source_candidates()
+        .into_iter()
+        .find(|path| path.is_file())
+        .and_then(|path| fs::read(path).ok());
+    match (shipped, fs::read(BIND_HELPER_LIBEXEC)) {
+        (Some(shipped), Ok(installed)) => shipped != installed,
+        _ => false,
+    }
+}
+
 /// Ownership/permission policy for the source binary and its directory: owned
 /// by root or the allowed user, not writable by group/others (F67).
 pub(super) fn check_bind_helper_source_permissions(

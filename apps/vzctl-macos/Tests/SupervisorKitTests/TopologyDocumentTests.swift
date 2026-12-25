@@ -92,7 +92,8 @@ private func difference(_ old: String, _ new: String) -> (removed: [String], add
         #expect(message { _ = try document.nextIP(on: "containers") } == "Docker-Netz containers hat bereits einen Owner (.2)")
         #expect(message { _ = try document.nextIP(on: "x") } == "Netz x fehlt")
         try document.updateNetwork("lan", .init(cidr: "10.90.0.0/28"))
-        for _ in 0..<4 { try document.createVM(document.uniqueVMName("vm"), network: "lan") }
+        // .10 and .11 are taken; .13 and .14 belong to the Mac.
+        try document.createVM(document.uniqueVMName("vm"), network: "lan")
         #expect(message { _ = try document.nextIP(on: "lan") } == "Kein freier IP-Slot in lan")
         try document.updateNetwork("lan", .init(cidr: "nonsense"))
         #expect(message { _ = try document.nextIP(on: "lan") } == "Ungültiges CIDR nonsense")
@@ -386,12 +387,12 @@ private func difference(_ old: String, _ new: String) -> (removed: [String], add
         networks: { a: { cidr: 10.0.0.0/24, dhcp: true } }
         vms:
           one: { from: b, disk: 1G, networks: [ { name: a, ip: 10.0.0.1 } ], roles: [gateway], dependsOn: [gone] }
-          two: { from: b, disk: 1G, networks: [ { name: a, ip: 10.0.0.255 }, { name: x, ip: 10.0.0.9 } ] }
+          two: { from: b, disk: 1G, networks: [ { name: a, ip: 10.0.0.254 }, { name: x, ip: 10.0.0.9 } ] }
           three: { from: b, disk: 1G, networks: [ { name: a, ip: 10.0.1.9 } ] }
           four: { from: b, disk: 1G, networks: [ { name: a, ip: 10.0.1.9 } ] }
           five: { from: b, disk: 1G, networks: [] }
-        """) == ["error VM one: IP 10.0.0.1 ist reserviert (.0/.1)", "error VM one: unbekannte Role gateway", "error VM one: dependsOn gone unbekannt",
-                 "error VM two: IP 10.0.0.255 ist reserviert (.0/.1)", "error VM two: Netz x fehlt", "error VM three: IP 10.0.1.9 nicht in 10.0.0.0/24",
+        """) == ["error VM one: IP 10.0.0.1 ist reserviert (.0/.1 oder Mac-Adresse am Netzende)", "error VM one: unbekannte Role gateway", "error VM one: dependsOn gone unbekannt",
+                 "error VM two: IP 10.0.0.254 ist reserviert (.0/.1 oder Mac-Adresse am Netzende)", "error VM two: Netz x fehlt", "error VM three: IP 10.0.1.9 nicht in 10.0.0.0/24",
                  "error VM four: IP 10.0.1.9 nicht in 10.0.0.0/24", "error Doppelte IP 10.0.1.9 auf a (three, four)", "warning VM five hat kein Netzwerk",
                  "error Netz a: DHCP und statische IPs unzulässig"])
     }

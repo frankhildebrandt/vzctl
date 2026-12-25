@@ -457,7 +457,7 @@ Only active, non-loopback interface addresses are reported. Link-local
 addresses may be included and must be identifiable by their CIDR. Attachment
 matching is a helper/E2E concern in #15.
 
-G0 reserves each subnet's `.0` for the host bridge/gateway/DNS UDP listener,
+Each subnet reserves `.254` for the host bridge/gateway/DNS UDP listener,
 `.2` for the router and `.10+` for guests. This is context for validation only:
 `report_ip` does not configure networking or implement DNS/vmnet, and `.0`
 must not be accepted as a guest address.

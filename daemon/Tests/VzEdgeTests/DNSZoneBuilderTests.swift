@@ -181,7 +181,7 @@ import VzDaemonKit
     )
 
     #expect(zone.addresses(for: "auth.svc.edge-dmz.vz.test", horizon: .host) == ["127.0.0.1"])
-    #expect(zone.addresses(for: "auth.svc.edge-dmz.vz.test", horizon: guestHorizon()) == ["10.80.0.1"])
+    #expect(zone.addresses(for: "auth.svc.edge-dmz.vz.test", horizon: guestHorizon()) == ["10.80.0.253"])
     #expect(zone.addresses(for: "web.dmz.edge-dmz.vz.test", horizon: guestHorizon()) == ["10.80.0.10"])
 }
 
@@ -230,11 +230,11 @@ import VzDaemonKit
     #expect(zone.addresses(for: "main-node.svc.neti.vz.test", horizon: .host) == ["127.0.0.1"])
     #expect(zone.addresses(
         for: "main-node.svc.neti.vz.test",
-        horizon: guestHorizon(network: "core", project: "neti", gateway: "10.90.0.0")
+        horizon: guestHorizon(network: "core", project: "neti", gateway: "10.90.0.254")
     ) == ["10.90.0.2"])
     #expect(zone.addresses(
         for: "main-node.svc.neti.vz.test",
-        horizon: guestHorizon(network: "external", project: "neti", gateway: "10.91.0.0")
+        horizon: guestHorizon(network: "external", project: "neti", gateway: "10.91.0.254")
     ) == ["10.91.0.2"])
 }
 
@@ -268,7 +268,7 @@ import VzDaemonKit
     let dmzIps = aRecords(in: server.response(for: query, horizon: guestHorizon()))
     let lanIps = aRecords(in: server.response(
         for: query,
-        horizon: guestHorizon(network: "lan", gateway: "10.90.0.0")
+        horizon: guestHorizon(network: "lan", gateway: "10.90.0.254")
     ))
     let foreign = server.response(
         for: query,
@@ -276,8 +276,8 @@ import VzDaemonKit
     )
 
     #expect(hostIps == ["127.0.0.1"])
-    #expect(dmzIps == ["10.80.0.1"])
-    #expect(lanIps == ["10.90.0.1"])
+    #expect(dmzIps == ["10.80.0.253"])
+    #expect(lanIps == ["10.90.0.253"])
     #expect(dnsResponseCode(foreign) == 3)
 }
 
@@ -322,11 +322,11 @@ import VzDaemonKit
     #expect(zone.addresses(for: "web.svc.edge-dmz.vz.test", horizon: .host) == [
         "127.0.0.1",
     ])
-    #expect(zone.addresses(for: "web.svc.edge-dmz.vz.test", horizon: guestHorizon()) == ["10.80.0.1"])
+    #expect(zone.addresses(for: "web.svc.edge-dmz.vz.test", horizon: guestHorizon()) == ["10.80.0.253"])
     #expect(zone.addresses(
         for: "web.svc.edge-dmz.vz.test",
-        horizon: guestHorizon(network: "lan", gateway: "10.90.0.0")
-    ) == ["10.90.0.1"])
+        horizon: guestHorizon(network: "lan", gateway: "10.90.0.254")
+    ) == ["10.90.0.253"])
 }
 
 @Test func zoneBuilderCreatesVMARecordFromActualAttachments() {
@@ -423,11 +423,11 @@ import VzDaemonKit
     )
     let dmz = DNSHorizon.guest(DNSGuestContext(
         network: "dmz", project: "shop", stack: "shop",
-        gateway: "10.80.0.0", hostService: "10.80.0.1"
+        gateway: "10.80.0.254", hostService: "10.80.0.253"
     ))
     let lan = DNSHorizon.guest(DNSGuestContext(
         network: "lan", project: "shop", stack: "shop",
-        gateway: "10.90.0.0", hostService: "10.90.0.1"
+        gateway: "10.90.0.254", hostService: "10.90.0.253"
     ))
 
     #expect(zone.addresses(for: "web.dmz.shop.vz.test", horizon: .host) == ["10.80.0.10"])
@@ -978,7 +978,7 @@ private enum FixtureError: Error {
 private func guestHorizon(
     network: String = "dmz",
     project: String? = "edge-dmz",
-    gateway: String = "10.80.0.0"
+    gateway: String = "10.80.0.254"
 ) -> DNSHorizon {
     let prefix = gateway.split(separator: ".").dropLast().joined(separator: ".")
     return .guest(DNSGuestContext(
@@ -986,7 +986,7 @@ private func guestHorizon(
         project: project,
         stack: project,
         gateway: gateway,
-        hostService: "\(prefix).1"
+        hostService: "\(prefix).253"
     ))
 }
 

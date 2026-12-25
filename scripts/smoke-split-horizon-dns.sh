@@ -70,9 +70,9 @@ import sys
 
 network = ipaddress.ip_network(sys.argv[1], strict=True)
 if sys.argv[2] == "alias":
-    print(network.network_address + 1)
+    print(network.broadcast_address - 2)
 elif sys.argv[2] == "gateway":
-    print(network.network_address)
+    print(network.broadcast_address - 1)
 elif sys.argv[2] == "mask":
     print(f"0x{int(network.netmask):08x}")
 else:

@@ -112,8 +112,8 @@ public extension TopologyDocument {
                         "VM \(name): IP \(nic.ip) not in \(network.cidr)")
                 }
                 if cidr?.isReserved(nic.ip) == true {
-                    add("IP_RESERVED", .error, element, key, "VM \(name): IP \(nic.ip) ist reserviert (.0/.1)",
-                        "VM \(name): IP \(nic.ip) is reserved (.0/.1)")
+                    add("IP_RESERVED", .error, element, key, "VM \(name): IP \(nic.ip) ist reserviert (.0/.1 oder Mac-Adresse am Netzende)",
+                        "VM \(name): IP \(nic.ip) is reserved (.0/.1 or Mac address at the end of the network)")
                 }
                 if network.isDocker, let cidr, cidr.offset(nic.ip) != 2 {
                     add("DOCKER_BACKEND_BIP", .error, element, key, "VM \(name): backend-docker-Netz \(nic.network) braucht Router-IP .2",

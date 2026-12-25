@@ -418,10 +418,14 @@ pub(super) fn ensure_guest_utils(
     })
     .map_err(|error| Failure::new(EXIT_OPERATION, error.message))?;
     for result in results {
+        let vm = result["vm_id"].as_str().unwrap_or_default();
         if result["agent_restarted"] == true {
-            if let Some(vm) = result["vm_id"].as_str() {
-                progress.log(format!("{vm}: guest utils upgraded, vzctl-agent restarted"));
-            }
+            progress.log(format!("{vm}: guest utils upgraded, vzctl-agent restarted"));
+        }
+        if result["host_address_moved"] == true {
+            progress.log(format!(
+                "{vm}: gateway and DNS moved to the current Mac address"
+            ));
         }
     }
     Ok(())

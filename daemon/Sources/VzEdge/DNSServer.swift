@@ -13,7 +13,7 @@ private struct DNSListener {
     /// Left once the cancel handler closed the socket.
     let released: DispatchGroup
     /// Fixed at bind time so concurrent DispatchSource handlers cannot mis-classify
-    /// guest `.0:53` sockets as the host horizon (which maps `*.svc` → 127.0.0.1).
+    /// guest `.254:53` sockets as the host horizon (which maps `*.svc` → 127.0.0.1).
     let horizon: DNSHorizon
 }
 

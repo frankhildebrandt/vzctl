@@ -8,35 +8,35 @@ import VzDaemonKit
     #expect(!DnsBind.needsPrivilege(port: 15353))
 
     #expect(throws: DnsBind.ValidationError.portNotPrivileged(15353)) {
-        try DnsBind.validate(DnsBind.BindRequest(address: "10.80.0.0", port: 15353))
+        try DnsBind.validate(DnsBind.BindRequest(address: "10.80.0.254", port: 15353))
     }
     #expect(throws: DnsBind.ValidationError.invalidAddress("not-an-ip")) {
         try DnsBind.validate(DnsBind.BindRequest(address: "not-an-ip", port: 53))
     }
     #expect(throws: DnsBind.ValidationError.portInvalid) {
-        try DnsBind.validate(DnsBind.BindRequest(address: "10.80.0.0", port: 0))
+        try DnsBind.validate(DnsBind.BindRequest(address: "10.80.0.254", port: 0))
     }
 
-    let ok = try DnsBind.parseRequest(Data(#"{"op":"bind","address":"10.80.0.0","port":53}"#.utf8))
-    #expect(ok.address == "10.80.0.0")
+    let ok = try DnsBind.parseRequest(Data(#"{"op":"bind","address":"10.80.0.254","port":53}"#.utf8))
+    #expect(ok.address == "10.80.0.254")
     #expect(ok.port == 53)
     #expect(ok.proto == DnsBind.protoUDP)
 
     let tcp = try DnsBind.parseRequest(
-        Data(#"{"op":"bind","address":"10.80.0.0","port":443,"proto":"tcp"}"#.utf8)
+        Data(#"{"op":"bind","address":"10.80.0.254","port":443,"proto":"tcp"}"#.utf8)
     )
     #expect(tcp.proto == DnsBind.protoTCP)
     #expect(tcp.port == 443)
 
     #expect(throws: DnsBind.ValidationError.invalidProto("sctp")) {
-        try DnsBind.validate(DnsBind.BindRequest(address: "10.80.0.0", port: 80, proto: "sctp"))
+        try DnsBind.validate(DnsBind.BindRequest(address: "10.80.0.254", port: 80, proto: "sctp"))
     }
 
     #expect(throws: DnsBind.ValidationError.invalidJSON) {
         try DnsBind.parseRequest(Data(#"{"op":"nope"}"#.utf8))
     }
     #expect(throws: DnsBind.ValidationError.unsupportedOp("listen")) {
-        try DnsBind.parseRequest(Data(#"{"op":"listen","address":"10.80.0.0","port":53}"#.utf8))
+        try DnsBind.parseRequest(Data(#"{"op":"listen","address":"10.80.0.254","port":53}"#.utf8))
     }
 
     let alias = try DnsBind.parseOperation(
@@ -119,19 +119,20 @@ import VzDaemonKit
         interfaceByCIDR: ["10.80.0.0/24": "bridge100", "10.90.0.0/24": "bridge101"]
     )
     #expect(rules.contains(
-        "rdr pass on bridge101 inet proto udp from { 10.90.0.0/24, 10.95.0.0/24 } to 10.90.0.0 port 53 -> 10.90.0.0 port 15054"
+        "rdr pass on bridge101 inet proto udp from { 10.90.0.0/24, 10.95.0.0/24 } to 10.90.0.254 port 53 -> 10.90.0.254 port 15054"
     ))
     #expect(rules.contains(
-        "block in quick on bridge101 inet proto udp from any to 10.90.0.0 port 53"
+        "block in quick on bridge101 inet proto udp from any to 10.90.0.254 port 53"
     ))
     #expect(rules.contains(
         "pass in quick on bridge101 inet proto udp from { 10.90.0.0/24, 10.95.0.0/24 } to 224.0.0.251 port 5353 keep state"
     ))
-    #expect(rules.contains("block in quick on bridge100 inet from any to 10.80.0.1"))
+    #expect(rules.contains("block in quick on bridge100 inet from any to 10.80.0.253"))
+    #expect(rules.contains("block in quick on bridge100 inet proto tcp from any to 10.80.0.254"))
     #expect(rules.contains(
-        "pass in quick on bridge101 inet proto tcp from { 10.90.0.0/24, 10.95.0.0/24 } to 10.90.0.1 port { 80, 443 }"
+        "pass in quick on bridge101 inet proto tcp from { 10.90.0.0/24, 10.95.0.0/24 } to 10.90.0.253 port { 80, 443 }"
     ))
-    #expect(rules.contains("block in quick on bridge101 inet from any to 10.90.0.1"))
+    #expect(rules.contains("block in quick on bridge101 inet from any to 10.90.0.253"))
 }
 
 @Test func unixFDPassingRoundTripsDescriptor() throws {

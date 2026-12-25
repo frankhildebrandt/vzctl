@@ -15,11 +15,13 @@ pub use payload::{
 pub const VIRTIOFS_BIND_SCRIPT: &str = include_str!("../../../guest-agent/scripts/virtiofs-bind");
 pub const ROUTER_APPLY_SCRIPT: &str = include_str!("../../../guest-agent/scripts/router-apply");
 pub const MEMBER_ROUTES_SCRIPT: &str = include_str!("../../../guest-agent/scripts/member-routes");
+pub const HOST_GATEWAY_SCRIPT: &str = include_str!("../../../guest-agent/scripts/host-gateway");
 pub const CA_INJECT_SCRIPT: &str = include_str!("../../../guest-agent/scripts/ca-inject");
 pub const INSTALL_AGENT_SCRIPT: &str = include_str!("../../../guest-agent/scripts/install-agent");
 pub const AGENT_SYSTEMD_UNIT: &str =
     include_str!("../../../guest-agent/systemd/vzctl-agent.service");
 pub const GUEST_MANIFEST_PATH: &str = "/var/lib/vzctl/utils.manifest.json";
+pub const HOST_GATEWAY_GUEST_PATH: &str = "/usr/local/lib/vzctl/host-gateway";
 pub const AGENT_BINARY_GUEST_PATH: &str = "/usr/local/sbin/vzctl-agent";
 pub const AGENT_METADATA_GUEST_PATH: &str = "/usr/lib/vzctl-agent/image-metadata.json";
 
@@ -111,6 +113,12 @@ pub fn guest_deploy_files() -> Vec<GuestFile> {
             content: "vzctl-agent ALL=(root) NOPASSWD: /usr/local/lib/vzctl/member-routes\n"
                 .to_string(),
             mode: "0440",
+        },
+        // Runs through the broad vzctl-agent sudo rule below.
+        GuestFile {
+            path: HOST_GATEWAY_GUEST_PATH,
+            content: HOST_GATEWAY_SCRIPT.to_string(),
+            mode: "0755",
         },
         GuestFile {
             path: "/usr/local/lib/vzctl/ca-inject",
@@ -268,10 +276,15 @@ pub fn rollout_targets<F>(
 where
     F: FnMut(&str, Value) -> Result<Value, String>,
 {
+    let snapshot = call("net.list", json!({})).map_err(GuestUtilsError::new)?;
     let mut results = Vec::new();
     let mut failures = Vec::new();
     for vm_id in targets {
-        match rollout_to_vm(vm_id, bundle, call) {
+        let result = rollout_to_vm(vm_id, bundle, call).and_then(|mut result| {
+            result["host_address_moved"] = json!(move_host_addresses(vm_id, &snapshot, call)?);
+            Ok(result)
+        });
+        match result {
             Ok(result) => results.push(result),
             Err(error) => failures.push(format!("{vm_id}: {error}")),
         }
@@ -284,6 +297,56 @@ where
             failures.join("; ")
         )))
     }
+}
+
+/// Old and current Mac address of every vmnet `vm_id` is attached to. Guests
+/// created before the Mac moved to the end of the network still use `.0`.
+fn moved_host_addresses(vm_id: &str, snapshot: &Value) -> Vec<(String, String)> {
+    let list = |key: &str| snapshot[key].as_array().cloned().unwrap_or_default();
+    let networks = list("networks");
+    list("attachments")
+        .iter()
+        .filter(|attachment| attachment["vm_id"] == vm_id)
+        .filter_map(|attachment| {
+            networks.iter().find(|network| {
+                network["id"] == attachment["network_id"]
+                    && network["backend"].as_str().unwrap_or("vmnet") == "vmnet"
+            })
+        })
+        .filter_map(|network| network["cidr"].as_str()?.parse::<ipnet::Ipv4Net>().ok())
+        .map(|cidr| {
+            (
+                cidr.network().to_string(),
+                crate::network::host_gateway_address(cidr).to_string(),
+            )
+        })
+        .collect()
+}
+
+/// Points default route and DNS of an existing guest at the current Mac
+/// address. Works without guest networking (vsock) and is a no-op when done.
+fn move_host_addresses<F>(
+    vm_id: &str,
+    snapshot: &Value,
+    call: &mut F,
+) -> Result<bool, GuestUtilsError>
+where
+    F: FnMut(&str, Value) -> Result<Value, String>,
+{
+    let mut moved = false;
+    for (old, new) in moved_host_addresses(vm_id, snapshot) {
+        let command = ["sudo", "-n", HOST_GATEWAY_GUEST_PATH, &old, &new];
+        let command = command.map(str::to_string).to_vec();
+        let (exit, stdout, stderr, _) = guest_exec(call, vm_id, command, None, 30_000)?;
+        if exit != 0 {
+            return Err(GuestUtilsError::new(format!(
+                "cannot move host address {old} to {new} (exit {exit}): {}",
+                stderr.trim()
+            )));
+        }
+        moved |= stdout.contains("changed");
+    }
+    Ok(moved)
 }
 
 fn read_guest_bundle_id<F>(vm_id: &str, call: &mut F) -> Result<Option<String>, GuestUtilsError>
@@ -726,6 +789,46 @@ mod tests {
         assert_eq!(result["status"], "unchanged");
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].0, "vm.exec");
+    }
+
+    #[test]
+    fn existing_guests_move_to_the_current_host_address() {
+        let snapshot = json!({
+            "networks": [
+                {"id": "demo/lan", "cidr": "10.90.0.0/24", "backend": "vmnet"},
+                {"id": "demo/ctr", "cidr": "10.91.0.0/24", "backend": "docker"},
+                {"id": "other/lan", "cidr": "10.92.0.0/24", "backend": "vmnet"},
+            ],
+            "attachments": [
+                {"vm_id": "demo/web", "network_id": "demo/lan", "ip": "10.90.0.10"},
+                {"vm_id": "demo/web", "network_id": "demo/ctr", "ip": "10.91.0.2"},
+                {"vm_id": "other/web", "network_id": "other/lan", "ip": "10.92.0.10"},
+            ],
+        });
+        let mut commands = Vec::new();
+        let moved = move_host_addresses("demo/web", &snapshot, &mut |method, params| {
+            assert_eq!(method, "vm.exec");
+            commands.push(params["cmd"].clone());
+            Ok(json!({"exit": 0, "stdout": "changed\n", "stderr": ""}))
+        });
+        assert!(moved.unwrap());
+        assert_eq!(
+            commands,
+            [json!([
+                "sudo",
+                "-n",
+                HOST_GATEWAY_GUEST_PATH,
+                "10.90.0.0",
+                "10.90.0.254"
+            ])]
+        );
+        let failed = move_host_addresses("demo/web", &snapshot, &mut |_, _| {
+            Ok(json!({"exit": 1, "stdout": "", "stderr": "read-only file system"}))
+        });
+        assert!(failed
+            .unwrap_err()
+            .message
+            .contains("read-only file system"));
     }
 
     #[test]

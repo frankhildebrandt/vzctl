@@ -56,8 +56,8 @@ wird nicht automatisch auf öffentlichen Host-Adressen freigegeben.
 
 Bei aktivem Stack-DNS pinnt vzctl auf Server und Agents eine eigene Resolverdatei
 `/etc/rancher/k3s/vzctl-resolv.conf` (0600) über K3s `resolv-conf`. Der Nameserver
-ist die Bridge-Adresse `.0` des expliziten `cluster.network` im selben Projekt;
-Ingress `.1`, Router `.2` und ein anderes zuerst gefundenes VM-Netz werden nicht
+ist die Bridge-Adresse `.254` des expliziten `cluster.network` im selben Projekt;
+Ingress `.253`, Router `.2` und ein anderes zuerst gefundenes VM-Netz werden nicht
 verwendet. Mehrdeutige Attachments, fremde Resolverdateien, Symlinks und nicht
 brauchbare Unicast-Netze scheitern vor dem Überschreiben. Der Vertrag schränkt
 bestehende gültige vmnet-CIDRs nicht zusätzlich auf RFC1918 ein.

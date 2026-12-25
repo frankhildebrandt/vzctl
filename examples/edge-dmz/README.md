@@ -6,7 +6,7 @@ und `lan` und der Docker-Bridge `containers`:
 - `router` hängt mit der reservierten Router-Adresse `.2` an `dmz` und `lan`;
 - `web` liegt im DMZ-Netz, `docker` und `host` liegen im LAN; alle VMs sind APFS
   Linked Clones;
-- vzctl-DNS bedient Guests über die Bridge-Adresse `.0` und den Host über
+- vzctl-DNS bedient Guests über die Bridge-Adresse `.254` und den Host über
   `127.0.0.1:15353`;
 - Forwarding ist standardmäßig gesperrt. Die Policy erlaubt aus der DMZ nur
   TCP/5432 ins LAN sowie TCP/80 innerhalb der DMZ.

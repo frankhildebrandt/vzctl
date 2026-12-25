@@ -17,7 +17,7 @@ oder `--api-listen`).
 `vz-helper` owns exactly one `VZVirtualMachine` per process.
 
 `vz-edge` betreibt außerdem den autoritativen
-[Dual-DNS](../docs/dns.md): Host `127.0.0.1:15353`, Guest-Bridge `.0:53`,
+[Dual-DNS](../docs/dns.md): Host `127.0.0.1:15353`, Guest-Bridge `.254:53`,
 Actual-State-A-Records und UDP-Forwarding. Guest-`:53` braucht den Root-Helper:
 
 ```sh

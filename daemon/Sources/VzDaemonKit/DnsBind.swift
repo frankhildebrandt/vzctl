@@ -258,8 +258,8 @@ public enum DnsBind {
     }
 
     /// Runtime allowlist (root helper): loopback (`127.0.0.0/8`) or an address of
-    /// a vmnet bridge (`bridgeN`) — its gateway `.0` (guest DNS) or the host
-    /// service `.1` next to it (ingress alias, created on demand for TCP).
+    /// a vmnet bridge (`bridgeN`) — its gateway `.254` (guest DNS) or the host
+    /// service `.253` next to it (ingress alias, created on demand for TCP).
     public static func isAllowedBindAddress(_ address: String, interfaces: [InterfaceAddress]) -> Bool {
         var target = in_addr()
         guard inet_pton(AF_INET, address, &target) == 1 else { return false }
@@ -269,7 +269,7 @@ public enum DnsBind {
             var bridge = in_addr()
             guard inet_pton(AF_INET, interface.address, &bridge) == 1 else { continue }
             let bridgeHost = UInt32(bigEndian: bridge.s_addr)
-            if host == bridgeHost || host == bridgeHost &+ 1 { return true }
+            if host == bridgeHost || host == bridgeHost &- 1 { return true }
         }
         return false
     }
@@ -345,6 +345,7 @@ public enum DnsBind {
                 )
             }
             let hostService = IPv4CIDR.hostService(for: binding.cidr)
+            let gateway = IPv4CIDR.gateway(for: binding.cidr)
             let sources = Array(Set(binding.allowedSources)).sorted()
             let ports = Array(Set(binding.tcpPorts)).sorted()
             if !sources.isEmpty {
@@ -357,7 +358,6 @@ public enum DnsBind {
                dnsPort != backendPort,
                !sources.isEmpty
             {
-                let gateway = IPv4CIDR.gateway(for: binding.cidr)
                 translations.append(
                     "rdr pass on \(interface) inet proto udp from { \(sources.joined(separator: ", ")) } to \(gateway) port \(dnsPort) -> \(gateway) port \(backendPort)"
                 )
@@ -371,6 +371,8 @@ public enum DnsBind {
                 )
             }
             filters.append("block in quick on \(interface) inet from any to \(hostService)")
+            // Mac services listening on all addresses stay hidden behind the gateway.
+            filters.append("block in quick on \(interface) inet proto tcp from any to \(gateway)")
         }
         let rules = translations + filters
         return rules.isEmpty ? "" : rules.joined(separator: "\n") + "\n"

@@ -78,9 +78,10 @@ MCP tools do **not** replace YAML authoring — still write and validate
 
 ## Hard rules
 
-- **IPs:** network/broadcast, `.0`, and `.1` are reserved. Router/docker-backend
+- **IPs:** network/broadcast, `.1`, and the Mac addresses at the end of the
+  network (`.254` gateway/DNS, `.253` ingress in a /24) are reserved. Router/docker-backend
   owners use `.2`. Guests start at `.10`.
-- **DNS:** guest nameserver is bridge `.0:53`. Host resolver is
+- **DNS:** guest nameserver is bridge `.254:53`. Host resolver is
   `127.0.0.1:15353`. Domain must end with `.vz.test`.
   FQDN: `{vm}.{net}.{project}.vz.test`.
 - **Images:** ARM64 cloud disks only. Pin `spec.images.*.tag`. Workflow is

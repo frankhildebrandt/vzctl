@@ -330,7 +330,7 @@ enum VzDnsBindMain {
         guard descriptor >= 0 else { throw ServeError.system("socket", errno) }
         // SO_REUSEADDR is required to bind UDP :53 alongside mDNSResponder's *:53.
         // Guest answers must not rely on winning that race — ingress *.svc names use
-        // split horizon (host → 127.0.0.1, guest → host-service `.1`).
+        // split horizon (host → 127.0.0.1, guest → host-service `.253`).
         var reuse: Int32 = 1
         setsockopt(
             descriptor,
@@ -452,12 +452,13 @@ enum VzDnsBindMain {
         var target = in_addr()
         guard inet_pton(AF_INET, address, &target) == 1 else { return nil }
         let targetHost = UInt32(bigEndian: target.s_addr)
-        guard targetHost > 0 else { return nil }
-        let gateway = ipv4String(targetHost - 1)
+        guard targetHost < UInt32.max else { return nil }
+        let gateway = ipv4String(targetHost + 1)
         guard let bridge = ipv4Interfaces().first(where: { $0.address == gateway }),
-              let prefix = prefixLength(netmask: bridge.netmask)
+              let prefix = prefixLength(netmask: bridge.netmask), prefix > 0
         else { return nil }
-        return "\(gateway)/\(prefix)"
+        let cidr = "\(ipv4String(targetHost & (UInt32.max << UInt32(32 - prefix))))/\(prefix)"
+        return IPv4CIDR.hostService(for: cidr) == address ? cidr : nil
     }
 
     private static func prefixLength(netmask: String) -> Int? {

@@ -63,7 +63,7 @@ public extension TopologyDocument {
         }
         for host in 10..<254 {
             let ip = cidr.address(host)
-            if !used.contains(ip), cidr.contains(ip) { return ip }
+            if !used.contains(ip), cidr.contains(ip), !cidr.isReserved(ip) { return ip }
         }
         throw NativeMessage("Kein freier IP-Slot in \(name)", "No free IP slot in \(name)")
     }
@@ -491,10 +491,11 @@ struct TopologyCIDR: CustomStringConvertible, Equatable {
         return [24, 16, 8, 0].map { String(value >> UInt32($0) & 255) }.joined(separator: ".")
     }
 
-    /// Network and broadcast address, and .1.
+    /// Network and broadcast address, .1, and the Mac's two addresses at the end
+    /// (gateway/DNS .254 and ingress .253 in a /24).
     func isReserved(_ ip: String) -> Bool {
         guard let address = Self.address(ip) else { return false }
-        return address == network | ~mask || address &- network <= 1
+        return address &- network <= 1 || (network | ~mask) &- address <= 2
     }
 
     var description: String { address(0) + "/" + String(prefix) }

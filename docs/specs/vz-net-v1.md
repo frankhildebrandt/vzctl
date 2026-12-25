@@ -40,7 +40,7 @@ Result:
 ### `net.acquire`
 
 Reserve (or re-attach to) a named shared/host vmnet network and ensure the host
-bridge is up so gateway `.0` is bindable.
+bridge is up so gateway `.254` is bindable.
 
 Params:
 
@@ -68,7 +68,7 @@ Result:
   "cidr": "10.80.0.0/24",
   "mode": "shared",
   "nat_egress": true,
-  "gateway": "10.80.0.0"
+  "gateway": "10.80.0.254"
 }
 ```
 
@@ -104,7 +104,7 @@ Result:
       "cidr": "10.80.0.0/24",
       "mode": "shared",
       "nat_egress": true,
-      "gateway": "10.80.0.0"
+      "gateway": "10.80.0.254"
     }
   ]
 }
@@ -132,7 +132,7 @@ The blob is only valid while `vz-net` still holds the original ref.
 
 Params: none or `{}`. Die Methode mutiert nichts. Sie prüft pro Live-Netz den
 vorhandenen Ref, eine frische `vmnet_network_copy_serialization` und die
-Bridge-Adresse `.0`.
+Bridge-Adresse `.254`.
 
 ```json
 {"networks":[{"name":"dmz","cidr":"10.80.0.0/24","ref_ok":true,"serialization_ok":true,"bridge_ok":true,"error":null}]}

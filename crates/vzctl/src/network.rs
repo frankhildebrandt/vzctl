@@ -296,6 +296,27 @@ fn parse_attach(args: Vec<String>) -> Result<Options, Failure> {
     })
 }
 
+/// Smallest usable vmnet: router `.2` plus the two Mac addresses at the end.
+pub(crate) const MAX_VMNET_PREFIX: u8 = 29;
+
+/// Mac-side gateway and DNS address of a vmnet: the last usable one (`.254` in
+/// a /24). Mirrors `IPv4CIDR.gateway(for:)` in the daemon.
+pub(crate) fn host_gateway_address(cidr: ipnet::Ipv4Net) -> Ipv4Addr {
+    Ipv4Addr::from(u32::from(cidr.broadcast()).saturating_sub(1))
+}
+
+/// Mac-side ingress address of a vmnet (`.253` in a /24). Mirrors
+/// `IPv4CIDR.hostService(for:)` in the daemon.
+pub(crate) fn host_service_address(cidr: ipnet::Ipv4Net) -> Ipv4Addr {
+    Ipv4Addr::from(u32::from(cidr.broadcast()).saturating_sub(2))
+}
+
+/// Addresses no VM may use: network, `.1`, the two Mac addresses and broadcast.
+pub(crate) fn is_host_reserved(cidr: ipnet::Ipv4Net, ip: Ipv4Addr) -> bool {
+    let ip = u32::from(ip);
+    ip <= u32::from(cidr.network()).saturating_add(1) || ip >= u32::from(host_service_address(cidr))
+}
+
 fn validate_cidr(value: &str) -> Result<(), Failure> {
     let (address, prefix) = value
         .split_once('/')
@@ -306,7 +327,7 @@ fn validate_cidr(value: &str) -> Result<(), Failure> {
     let prefix = prefix
         .parse::<u8>()
         .ok()
-        .filter(|prefix| (8..=30).contains(prefix))
+        .filter(|prefix| (8..=MAX_VMNET_PREFIX).contains(prefix))
         .ok_or_else(|| invalid(format!("invalid IPv4 CIDR prefix: {value}")))?;
     let raw = u32::from(address);
     let mask = u32::MAX << (32 - u32::from(prefix));
@@ -802,9 +823,9 @@ mod tests {
         let snapshot = json!({
             "networks": [
                 {"id":"a/lan", "name":"lan", "project":"a", "cidr":"10.80.0.0/24",
-                 "gateway":"10.80.0.0", "dns":"10.80.0.0"},
+                 "gateway":"10.80.0.254", "dns":"10.80.0.254"},
                 {"id":"b/lan", "name":"lan", "project":"b", "cidr":"10.90.0.0/24",
-                 "gateway":"10.90.0.0", "dns":"10.90.0.0"}
+                 "gateway":"10.90.0.254", "dns":"10.90.0.254"}
             ],
             "attachments": [
                 {"vm_id":"a/web", "network":"lan", "network_id":"a/lan",
@@ -817,7 +838,7 @@ mod tests {
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].network_id, "a/lan");
         assert_eq!(selected[0].network, "lan");
-        assert_eq!(selected[0].dns, "10.80.0.0");
+        assert_eq!(selected[0].dns, "10.80.0.254");
         assert_eq!(selected[0].cidr, "10.80.0.0/24");
 
         let mut legacy_ambiguous = snapshot.clone();
@@ -854,7 +875,7 @@ mod tests {
             &json!({
                 "networks": [{
                     "name":"lan", "project":"network-owner", "cidr":"10.80.0.0/24",
-                    "gateway":"10.80.0.0", "dns":"10.80.0.0"
+                    "gateway":"10.80.0.254", "dns":"10.80.0.254"
                 }],
                 "attachments": [{
                     "vm_id":"app/web", "network":"lan", "project":"app", "ip":"10.80.0.10"
@@ -873,8 +894,8 @@ mod tests {
             "network": {
                 "name": "dmz",
                 "cidr": "10.80.0.0/24",
-                "gateway": "10.80.0.0",
-                "dns": "10.80.0.0",
+                "gateway": "10.80.0.254",
+                "dns": "10.80.0.254",
                 "project": "network-project"
             },
             "attachment": {
@@ -888,8 +909,8 @@ mod tests {
         .unwrap();
 
         assert_eq!(selection.project.as_deref(), Some("edge-dmz"));
-        assert_eq!(selection.gateway, "10.80.0.0");
-        assert_eq!(selection.dns, "10.80.0.0");
+        assert_eq!(selection.gateway, "10.80.0.254");
+        assert_eq!(selection.dns, "10.80.0.254");
     }
 
     #[test]
@@ -960,6 +981,10 @@ mod tests {
         .into_iter()
         .map(str::to_string);
         assert_eq!(parse(bad_label).unwrap_err().code, EXIT_INVALID_INPUT);
+        let too_small = ["create", "dmz", "--cidr", "10.80.0.0/30"]
+            .into_iter()
+            .map(str::to_string);
+        assert!(parse(too_small).is_err());
         let noncanonical = ["create", "dmz", "--cidr", "10.80.0.1/24"]
             .into_iter()
             .map(str::to_string);
