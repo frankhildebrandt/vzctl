@@ -4,6 +4,8 @@ mod agent_payload;
 
 use crate::vm_create::vm_id_basename;
 use crate::*;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 
 pub(crate) fn new_vm_identity(vm_id: &str, nic_count: usize) -> Result<VmIdentity, Failure> {
     let mut random = [0_u8; 32];
@@ -119,7 +121,7 @@ pub(crate) fn prepare_cloud_init_seed(
                 format!("cannot generate guest-agent token: {error}"),
             )
         })?;
-    let token = base64url_unpadded(&token_bytes);
+    let token = URL_SAFE_NO_PAD.encode(token_bytes);
     write_private_file(agent_token_path, format!("{token}\n").as_bytes())?;
 
     let seed_directory = bundle_path.join(".cidata.seed");
@@ -148,57 +150,17 @@ pub(crate) fn prepare_cloud_init_seed(
     );
     let network_config = render_cloud_init_network_config(identity, networks);
 
-    let mut system = serde_yaml::Mapping::new();
-    system.insert(
-        serde_yaml::Value::String("preserve_hostname".into()),
-        serde_yaml::Value::Bool(false),
-    );
-    system.insert(
-        serde_yaml::Value::String("hostname".into()),
-        serde_yaml::Value::String(identity.hostname.clone()),
-    );
-    system.insert(
-        serde_yaml::Value::String("fqdn".into()),
-        serde_yaml::Value::String(identity.fqdn.clone()),
-    );
-    system.insert(
-        serde_yaml::Value::String("prefer_fqdn_over_hostname".into()),
-        serde_yaml::Value::Bool(true),
-    );
-    system.insert(
-        serde_yaml::Value::String("manage_etc_hosts".into()),
-        serde_yaml::Value::Bool(true),
-    );
-    system.insert(
-        serde_yaml::Value::String("ssh_deletekeys".into()),
-        serde_yaml::Value::Bool(true),
-    );
-    system.insert(
-        serde_yaml::Value::String("ssh_genkeytypes".into()),
-        serde_yaml::Value::Sequence(vec![
-            serde_yaml::Value::String("ed25519".into()),
-            serde_yaml::Value::String("rsa".into()),
-        ]),
-    );
-    system.insert(
-        serde_yaml::Value::String("growpart".into()),
-        serde_yaml::Value::Mapping({
-            let mut growpart = serde_yaml::Mapping::new();
-            growpart.insert(
-                serde_yaml::Value::String("mode".into()),
-                serde_yaml::Value::String("auto".into()),
-            );
-            growpart.insert(
-                serde_yaml::Value::String("devices".into()),
-                serde_yaml::Value::Sequence(vec![serde_yaml::Value::String("/".into())]),
-            );
-            growpart
-        }),
-    );
-    system.insert(
-        serde_yaml::Value::String("resize_rootfs".into()),
-        serde_yaml::Value::Bool(true),
-    );
+    let mut system = json!({
+        "preserve_hostname": false,
+        "hostname": identity.hostname,
+        "fqdn": identity.fqdn,
+        "prefer_fqdn_over_hostname": true,
+        "manage_etc_hosts": true,
+        "ssh_deletekeys": true,
+        "ssh_genkeytypes": ["ed25519", "rsa"],
+        "growpart": { "mode": "auto", "devices": ["/"] },
+        "resize_rootfs": true,
+    });
     if let Some(password) = root_password {
         // F64: only a SHA-512-crypt hash lands in the seed (no plaintext at
         // rest) and SSH password auth is never enabled implicitly; opt in via
@@ -206,57 +168,18 @@ pub(crate) fn prepare_cloud_init_seed(
         let password = crate::sha_crypt::sha512_crypt(password).map_err(|error| {
             Failure::new(EXIT_VM_DISK, format!("cannot hash root password: {error}"))
         })?;
-        system.insert(
-            serde_yaml::Value::String("disable_root".into()),
-            serde_yaml::Value::Bool(false),
-        );
-        let mut user = serde_yaml::Mapping::new();
-        user.insert(
-            serde_yaml::Value::String("name".into()),
-            serde_yaml::Value::String("root".into()),
-        );
-        user.insert(
-            serde_yaml::Value::String("password".into()),
-            serde_yaml::Value::String(password),
-        );
-        user.insert(
-            serde_yaml::Value::String("type".into()),
-            serde_yaml::Value::String("hash".into()),
-        );
-        let mut chpasswd = serde_yaml::Mapping::new();
-        chpasswd.insert(
-            serde_yaml::Value::String("expire".into()),
-            serde_yaml::Value::Bool(false),
-        );
-        chpasswd.insert(
-            serde_yaml::Value::String("users".into()),
-            serde_yaml::Value::Sequence(vec![serde_yaml::Value::Mapping(user)]),
-        );
-        system.insert(
-            serde_yaml::Value::String("chpasswd".into()),
-            serde_yaml::Value::Mapping(chpasswd),
-        );
+        system["disable_root"] = json!(false);
+        system["chpasswd"] = json!({
+            "expire": false,
+            "users": [{ "name": "root", "password": password, "type": "hash" }],
+        });
     }
 
-    let mut write_files = vec![serde_yaml::Value::Mapping({
-        let mut file = serde_yaml::Mapping::new();
-        file.insert(
-            serde_yaml::Value::String("path".into()),
-            serde_yaml::Value::String("/var/lib/vzctl/agent.token".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("owner".into()),
-            serde_yaml::Value::String("vzctl-agent:vzctl-agent".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("permissions".into()),
-            serde_yaml::Value::String("0600".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("content".into()),
-            serde_yaml::Value::String(format!("{token}\n")),
-        );
-        file
+    let mut write_files = vec![json!({
+        "path": "/var/lib/vzctl/agent.token",
+        "owner": "vzctl-agent:vzctl-agent",
+        "permissions": "0600",
+        "content": format!("{token}\n"),
     })];
     append_virtiofs_bind_files(&mut write_files);
     append_router_apply_files(&mut write_files);
@@ -264,27 +187,7 @@ pub(crate) fn prepare_cloud_init_seed(
     let mut runcmd = Vec::new();
     append_agent_privilege_files(&mut write_files, &mut runcmd);
     if let Ok(ca_files) = crate::certs::nocloud_ca_write_files(&state_dir()) {
-        for file in ca_files {
-            let path = file["path"].as_str().unwrap_or_default();
-            let content = file["content"].as_str().unwrap_or_default();
-            let permissions = file["permissions"].as_str().unwrap_or("0644");
-            write_files.push(serde_yaml::Value::Mapping({
-                let mut map = serde_yaml::Mapping::new();
-                map.insert(
-                    serde_yaml::Value::String("path".into()),
-                    serde_yaml::Value::String(path.into()),
-                );
-                map.insert(
-                    serde_yaml::Value::String("permissions".into()),
-                    serde_yaml::Value::String(permissions.into()),
-                );
-                map.insert(
-                    serde_yaml::Value::String("content".into()),
-                    serde_yaml::Value::String(content.into()),
-                );
-                map
-            }));
-        }
+        write_files.extend(ca_files);
         append_ca_trust_update_command(&mut runcmd);
     }
 
@@ -292,139 +195,59 @@ pub(crate) fn prepare_cloud_init_seed(
         // Packages are installed before cloud-final runcmd. bootcmd protects
         // earlier starts; service guards also cover package-triggered Docker
         // startup before cloud-final has enabled forwarding.
-        system.insert(
-            serde_yaml::Value::String("packages".into()),
-            serde_yaml::to_value(json!(["nftables", "python3"])).expect("static package list"),
-        );
-        system.insert(
-            serde_yaml::Value::String("bootcmd".into()),
-            serde_yaml::to_value(json!([["sh", "-ec",
-                "if command -v nft >/dev/null 2>&1; then nft list table inet vzctl >/dev/null 2>&1 || printf '%s\\n' 'table inet vzctl { chain forward { type filter hook forward priority 0; policy drop; }; }' | nft -f -; else sysctl -q -w net.ipv4.ip_forward=0; fi"
-            ]])).expect("static bootstrap command"),
-        );
+        system["packages"] = json!(["nftables", "python3"]);
+        system["bootcmd"] = json!([["sh", "-ec",
+            "if command -v nft >/dev/null 2>&1; then nft list table inet vzctl >/dev/null 2>&1 || printf '%s\\n' 'table inet vzctl { chain forward { type filter hook forward priority 0; policy drop; }; }' | nft -f -; else sysctl -q -w net.ipv4.ip_forward=0; fi"
+        ]]);
         for service in ["vzctl-agent", "docker"] {
             if service == "docker" && !roles.iter().any(|role| role == "docker") {
                 continue;
             }
-            write_files.push(serde_yaml::to_value(json!({
-                "path": format!("/etc/systemd/system/{service}.service.d/20-vzctl-router-bootstrap.conf"),
-                "owner": "root:root",
-                "permissions": "0644",
-                "content": "# Managed by vzctl router-apply\n[Unit]\nAfter=systemd-sysctl.service nftables.service\n\n[Service]\nExecStartPre=+/usr/local/lib/vzctl/router-apply --bootstrap\n",
-            })).expect("static router service guard"));
+            write_files.push(root_file(
+                &format!("/etc/systemd/system/{service}.service.d/20-vzctl-router-bootstrap.conf"),
+                "0644",
+                "# Managed by vzctl router-apply\n[Unit]\nAfter=systemd-sysctl.service nftables.service\n\n[Service]\nExecStartPre=+/usr/local/lib/vzctl/router-apply --bootstrap\n",
+            ));
         }
-        write_files.push(serde_yaml::Value::Mapping({
-            let mut file = serde_yaml::Mapping::new();
-            file.insert(
-                serde_yaml::Value::String("path".into()),
-                serde_yaml::Value::String("/etc/sysctl.d/90-vzctl-router.conf".into()),
-            );
-            file.insert(
-                serde_yaml::Value::String("owner".into()),
-                serde_yaml::Value::String("root:root".into()),
-            );
-            file.insert(
-                serde_yaml::Value::String("permissions".into()),
-                serde_yaml::Value::String("0644".into()),
-            );
-            file.insert(
-                serde_yaml::Value::String("content".into()),
-                serde_yaml::Value::String("net.ipv4.ip_forward=0\n".into()),
-            );
-            file
-        }));
+        write_files.push(root_file(
+            "/etc/sysctl.d/90-vzctl-router.conf",
+            "0644",
+            "net.ipv4.ip_forward=0\n",
+        ));
         runcmd.insert(
             0,
-            serde_yaml::to_value(json!([
+            json!([
                 "sh",
                 "-ec",
                 "sysctl --system && /usr/local/lib/vzctl/router-apply --bootstrap"
-            ]))
-            .expect("static router bootstrap command"),
+            ]),
         );
     }
 
     if agent_payload.is_some() {
         agent_payload::prepend_agent_bootcmd(&mut system);
     }
-
-    if roles.iter().any(|role| role == "docker") {
+    system["write_files"] = json!(write_files);
+    system["runcmd"] = json!(runcmd);
+    let mut merged = serde_yaml::to_value(system)
+        .map_err(|error| Failure::new(EXIT_VM_DISK, error.to_string()))?;
+    let has_docker = roles.iter().any(|role| role == "docker");
+    if has_docker {
         let project = project.unwrap_or("default");
         let (_, pubkey) = docker::ensure_ssh_keypair(&state_dir(), project)
             .map_err(|error| Failure::new(EXIT_VM_DISK, error))?;
         let include_engine = cloud_init.is_none();
         let docker_cfg = docker::docker_role_cloud_config(&pubkey, include_engine, docker_bip);
-        let system_value = serde_yaml::Value::Mapping(system.clone());
-        let mut merged = docker::merge_cloud_config(system_value, Some(docker_cfg));
-        if let Some(path) = cloud_init {
-            let user = docker::load_user_cloud_init(path)
-                .map_err(|error| Failure::new(EXIT_VM_DISK, error))?;
-            merged = docker::merge_cloud_config(merged, Some(user));
-        }
-        if let Some(bip) = docker_bip {
-            // User cloud-init may omit daemon.json; ensure bip after merge.
-            merged = docker::ensure_docker_daemon_bip(merged, bip);
-        }
-        if let serde_yaml::Value::Mapping(ref mut map) = merged {
-            let existing_files = map
-                .remove(serde_yaml::Value::String("write_files".into()))
-                .and_then(|value| match value {
-                    serde_yaml::Value::Sequence(items) => Some(items),
-                    _ => None,
-                })
-                .unwrap_or_default();
-            let mut combined = write_files.clone();
-            combined.extend(existing_files);
-            map.insert(
-                serde_yaml::Value::String("write_files".into()),
-                serde_yaml::Value::Sequence(combined),
-            );
-            let existing_runcmd = map
-                .remove(serde_yaml::Value::String("runcmd".into()))
-                .and_then(|value| match value {
-                    serde_yaml::Value::Sequence(items) => Some(items),
-                    _ => None,
-                })
-                .unwrap_or_default();
-            let mut combined_cmd = runcmd.clone();
-            combined_cmd.extend(existing_runcmd);
-            if !combined_cmd.is_empty() {
-                map.insert(
-                    serde_yaml::Value::String("runcmd".into()),
-                    serde_yaml::Value::Sequence(combined_cmd),
-                );
-            }
-        }
-        let summary = summarize_cloud_init(&merged, roles, cloud_init.is_some());
-        let user_data =
-            docker::render_user_data(&merged).map_err(|error| Failure::new(EXIT_VM_DISK, error))?;
-        write_cloud_init_iso(
-            backend,
-            &seed_directory,
-            cidata_path,
-            &meta_data,
-            &network_config,
-            &user_data,
-            agent_payload,
-        )?;
-        return Ok(summary);
+        merged = docker::merge_cloud_config(merged, Some(docker_cfg));
     }
-
-    system.insert(
-        serde_yaml::Value::String("write_files".into()),
-        serde_yaml::Value::Sequence(write_files),
-    );
-    if !runcmd.is_empty() {
-        system.insert(
-            serde_yaml::Value::String("runcmd".into()),
-            serde_yaml::Value::Sequence(runcmd),
-        );
-    }
-    let mut merged = serde_yaml::Value::Mapping(system);
     if let Some(path) = cloud_init {
         let user = docker::load_user_cloud_init(path)
             .map_err(|error| Failure::new(EXIT_VM_DISK, error))?;
         merged = docker::merge_cloud_config(merged, Some(user));
+    }
+    if let Some(bip) = docker_bip.filter(|_| has_docker) {
+        // User cloud-init may omit daemon.json; ensure bip after merge.
+        merged = docker::ensure_docker_daemon_bip(merged, bip);
     }
     let summary = summarize_cloud_init(&merged, roles, cloud_init.is_some());
     let user_data =
@@ -553,152 +376,47 @@ pub(crate) fn write_cloud_init_iso(
     Ok(())
 }
 
-pub(crate) fn append_virtiofs_bind_files(write_files: &mut Vec<serde_yaml::Value>) {
+/// `write_files` entry owned by root.
+fn root_file(path: &str, permissions: &str, content: &str) -> Value {
+    json!({
+        "path": path,
+        "owner": "root:root",
+        "permissions": permissions,
+        "content": content,
+    })
+}
+
+/// A bundled guest script plus the sudoers rule that lets the agent run it.
+fn append_privileged_script(write_files: &mut Vec<Value>, name: &str, sudoers: &str, script: &str) {
+    let path = format!("/usr/local/lib/vzctl/{name}");
+    write_files.push(root_file(&path, "0755", script));
+    write_files.push(root_file(
+        &format!("/etc/sudoers.d/{sudoers}"),
+        "0440",
+        &format!("vzctl-agent ALL=(root) NOPASSWD: {path}\n"),
+    ));
+}
+
+fn append_virtiofs_bind_files(write_files: &mut Vec<Value>) {
     let script = guest_utils::VIRTIOFS_BIND_SCRIPT;
-    write_files.push(serde_yaml::Value::Mapping({
-        let mut file = serde_yaml::Mapping::new();
-        file.insert(
-            serde_yaml::Value::String("path".into()),
-            serde_yaml::Value::String("/usr/local/lib/vzctl/virtiofs-bind".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("owner".into()),
-            serde_yaml::Value::String("root:root".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("permissions".into()),
-            serde_yaml::Value::String("0755".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("content".into()),
-            serde_yaml::Value::String(script.to_string()),
-        );
-        file
-    }));
-    write_files.push(serde_yaml::Value::Mapping({
-        let mut file = serde_yaml::Mapping::new();
-        file.insert(
-            serde_yaml::Value::String("path".into()),
-            serde_yaml::Value::String("/etc/sudoers.d/vzctl-virtiofs".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("owner".into()),
-            serde_yaml::Value::String("root:root".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("permissions".into()),
-            serde_yaml::Value::String("0440".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("content".into()),
-            serde_yaml::Value::String(
-                "vzctl-agent ALL=(root) NOPASSWD: /usr/local/lib/vzctl/virtiofs-bind\n".into(),
-            ),
-        );
-        file
-    }));
+    append_privileged_script(write_files, "virtiofs-bind", "vzctl-virtiofs", script);
 }
 
-pub(crate) fn append_router_apply_files(write_files: &mut Vec<serde_yaml::Value>) {
+fn append_router_apply_files(write_files: &mut Vec<Value>) {
     let script = guest_utils::ROUTER_APPLY_SCRIPT;
-    write_files.push(serde_yaml::Value::Mapping({
-        let mut file = serde_yaml::Mapping::new();
-        file.insert(
-            serde_yaml::Value::String("path".into()),
-            serde_yaml::Value::String("/usr/local/lib/vzctl/router-apply".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("owner".into()),
-            serde_yaml::Value::String("root:root".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("permissions".into()),
-            serde_yaml::Value::String("0755".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("content".into()),
-            serde_yaml::Value::String(script.to_string()),
-        );
-        file
-    }));
-    write_files.push(serde_yaml::Value::Mapping({
-        let mut file = serde_yaml::Mapping::new();
-        file.insert(
-            serde_yaml::Value::String("path".into()),
-            serde_yaml::Value::String("/etc/sudoers.d/vzctl-router".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("owner".into()),
-            serde_yaml::Value::String("root:root".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("permissions".into()),
-            serde_yaml::Value::String("0440".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("content".into()),
-            serde_yaml::Value::String(
-                "vzctl-agent ALL=(root) NOPASSWD: /usr/local/lib/vzctl/router-apply\n".into(),
-            ),
-        );
-        file
-    }));
+    append_privileged_script(write_files, "router-apply", "vzctl-router", script);
 }
 
-pub(crate) fn append_ca_inject_files(write_files: &mut Vec<serde_yaml::Value>) {
+pub(crate) fn append_ca_inject_files(write_files: &mut Vec<Value>) {
     let script = guest_utils::CA_INJECT_SCRIPT;
-    write_files.push(serde_yaml::Value::Mapping({
-        let mut file = serde_yaml::Mapping::new();
-        file.insert(
-            serde_yaml::Value::String("path".into()),
-            serde_yaml::Value::String("/usr/local/lib/vzctl/ca-inject".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("owner".into()),
-            serde_yaml::Value::String("root:root".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("permissions".into()),
-            serde_yaml::Value::String("0755".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("content".into()),
-            serde_yaml::Value::String(script.to_string()),
-        );
-        file
-    }));
-    write_files.push(serde_yaml::Value::Mapping({
-        let mut file = serde_yaml::Mapping::new();
-        file.insert(
-            serde_yaml::Value::String("path".into()),
-            serde_yaml::Value::String("/etc/sudoers.d/vzctl-ca".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("owner".into()),
-            serde_yaml::Value::String("root:root".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("permissions".into()),
-            serde_yaml::Value::String("0440".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("content".into()),
-            serde_yaml::Value::String(
-                "vzctl-agent ALL=(root) NOPASSWD: /usr/local/lib/vzctl/ca-inject\n".into(),
-            ),
-        );
-        file
-    }));
+    append_privileged_script(write_files, "ca-inject", "vzctl-ca", script);
 }
 
-pub(crate) fn append_ca_trust_update_command(runcmd: &mut Vec<serde_yaml::Value>) {
-    runcmd.push(serde_yaml::Value::Sequence(vec![
-        serde_yaml::Value::String("sh".into()),
-        serde_yaml::Value::String("-c".into()),
-        serde_yaml::Value::String(
-            "/usr/sbin/update-ca-certificates && openssl verify -CAfile /etc/ssl/certs/ca-certificates.crt /usr/local/share/ca-certificates/vzctl-local.crt"
-                .into(),
-        ),
+pub(crate) fn append_ca_trust_update_command(runcmd: &mut Vec<Value>) {
+    runcmd.push(json!([
+        "sh",
+        "-c",
+        "/usr/sbin/update-ca-certificates && openssl verify -CAfile /etc/ssl/certs/ca-certificates.crt /usr/local/share/ca-certificates/vzctl-local.crt",
     ]));
 }
 
@@ -709,61 +427,22 @@ pub(crate) fn append_ca_trust_update_command(runcmd: &mut Vec<serde_yaml::Value>
 /// so the first start can still inherit the sealed unit's `no_new_privs`.
 /// `daemon-reload` + `restart` in runcmd (cloud-final) restarts under the
 /// rewritten unit; later boots already read the on-disk unit.
-pub(crate) fn append_agent_privilege_files(
-    write_files: &mut Vec<serde_yaml::Value>,
-    runcmd: &mut Vec<serde_yaml::Value>,
-) {
-    let unit = guest_utils::AGENT_SYSTEMD_UNIT;
-    write_files.push(serde_yaml::Value::Mapping({
-        let mut file = serde_yaml::Mapping::new();
-        file.insert(
-            serde_yaml::Value::String("path".into()),
-            serde_yaml::Value::String("/etc/sudoers.d/vzctl-agent".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("owner".into()),
-            serde_yaml::Value::String("root:root".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("permissions".into()),
-            serde_yaml::Value::String("0440".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("content".into()),
-            // F66: intentionally broad; see guest-agent-v1.md "Privilege model".
-            serde_yaml::Value::String("vzctl-agent ALL=(ALL) NOPASSWD:ALL\n".into()),
-        );
-        file
-    }));
-    write_files.push(serde_yaml::Value::Mapping({
-        let mut file = serde_yaml::Mapping::new();
-        file.insert(
-            serde_yaml::Value::String("path".into()),
-            serde_yaml::Value::String("/etc/systemd/system/vzctl-agent.service".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("owner".into()),
-            serde_yaml::Value::String("root:root".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("permissions".into()),
-            serde_yaml::Value::String("0644".into()),
-        );
-        file.insert(
-            serde_yaml::Value::String("content".into()),
-            serde_yaml::Value::String(unit.to_string()),
-        );
-        file
-    }));
-    runcmd.push(serde_yaml::Value::Sequence(vec![
-        serde_yaml::Value::String("systemctl".into()),
-        serde_yaml::Value::String("daemon-reload".into()),
-    ]));
-    runcmd.push(serde_yaml::Value::Sequence(vec![
-        serde_yaml::Value::String("systemctl".into()),
-        serde_yaml::Value::String("restart".into()),
-        serde_yaml::Value::String("vzctl-agent.service".into()),
-    ]));
+///
+/// F66: the sudo rule is intentionally broad; see guest-agent-v1.md
+/// "Privilege model".
+fn append_agent_privilege_files(write_files: &mut Vec<Value>, runcmd: &mut Vec<Value>) {
+    write_files.push(root_file(
+        "/etc/sudoers.d/vzctl-agent",
+        "0440",
+        "vzctl-agent ALL=(ALL) NOPASSWD:ALL\n",
+    ));
+    write_files.push(root_file(
+        "/etc/systemd/system/vzctl-agent.service",
+        "0644",
+        guest_utils::AGENT_SYSTEMD_UNIT,
+    ));
+    runcmd.push(json!(["systemctl", "daemon-reload"]));
+    runcmd.push(json!(["systemctl", "restart", "vzctl-agent.service"]));
 }
 
 pub(crate) fn render_cloud_init_network_config(
@@ -859,25 +538,6 @@ pub(crate) fn write_private_file(path: &Path, contents: &[u8]) -> Result<(), Fai
                 format!("cannot write private file {}: {error}", path.display()),
             )
         })
-}
-
-pub(crate) fn base64url_unpadded(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut output = String::with_capacity((bytes.len() * 4).div_ceil(3));
-    for chunk in bytes.chunks(3) {
-        let value = (u32::from(chunk[0]) << 16)
-            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
-            | u32::from(*chunk.get(2).unwrap_or(&0));
-        output.push(ALPHABET[((value >> 18) & 0x3f) as usize] as char);
-        output.push(ALPHABET[((value >> 12) & 0x3f) as usize] as char);
-        if chunk.len() > 1 {
-            output.push(ALPHABET[((value >> 6) & 0x3f) as usize] as char);
-        }
-        if chunk.len() > 2 {
-            output.push(ALPHABET[(value & 0x3f) as usize] as char);
-        }
-    }
-    output
 }
 
 pub(crate) fn emit_vm_create_failure(format: OutputFormat, failure: &Failure) {

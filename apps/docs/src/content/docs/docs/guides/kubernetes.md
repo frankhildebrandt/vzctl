@@ -5,8 +5,7 @@ description: K3s und lokale Manifeste pro Stack; gemeinsame Dienste für VM, Doc
 
 Kubernetes-Dateien werden beim jeweiligen Stack in `hypernetwork.config.yaml`
 angegeben. `spec.kubernetes` ist optional; vorhandene VM-/Docker-Stacks behalten
-ihren bisherigen Ablauf. Der neue Funktionsumfang befindet sich in der
-Release-Abnahme; die native Live-Prüfung ist noch nicht abgeschlossen.
+ihren bisherigen Ablauf.
 
 ## Cluster und Manifestdateien
 

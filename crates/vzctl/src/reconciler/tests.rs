@@ -1,6 +1,10 @@
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod creation;
+mod drift;
+mod mounts;
+
 /// A supervisor that answers with `snapshot`. VMs listed in its `running` are
 /// up until stopped and, like in the real one, refuse network changes.
 pub(super) fn network_rpc_requests(
@@ -59,7 +63,7 @@ pub(super) fn network_rpc_requests(
 
 fn force_networks(environment: &Environment, socket: &Path) -> Result<(), Failure> {
     let mut progress = ProgressReporter::new(ProgressMode::Off, None, &[]);
-    ensure_networks(environment, true, socket, &mut progress)
+    ensure_networks(environment, true, &no_plan(), socket, &mut progress)
 }
 
 fn scoped_network_environment() -> Environment {
@@ -68,6 +72,14 @@ fn scoped_network_environment() -> Environment {
             .join("tests/fixtures/validate/valid-kubernetes.yaml"),
     )
     .unwrap()
+}
+
+fn no_plan() -> Plan {
+    Plan {
+        actions: vec![],
+        desired: vec![],
+        actual: vec![],
+    }
 }
 
 #[test]
@@ -111,7 +123,7 @@ fn enabling_graphics_preserves_existing_bundle_and_running_session() {
     std::env::set_var("VZCTL_STATE_DIR", state.path());
     let (result, calls) = network_rpc_requests(json!({}), |socket| {
         let mut progress = ProgressReporter::new(ProgressMode::Off, None, &[]);
-        ensure_vms(&after, false, &plan, state.path(), socket, &mut progress)?;
+        ensure_vms(&after, &plan, state.path(), socket, &mut progress)?;
         await_cloud_init(&after, &plan, socket, &mut progress)
     });
     match previous {
@@ -158,11 +170,11 @@ fn apply_delete_and_forced_recreate_respect_bundle_mutation_lock() {
                 reason: "fixture".into(),
             }],
             desired: vec![],
+            actual: vec![],
         };
         let (result, calls) = network_rpc_requests(json!({}), |socket| {
             ensure_vms(
                 &environment,
-                true,
                 &plan,
                 &state,
                 socket,
@@ -194,8 +206,9 @@ fn stack_route_apply_always_transmits_its_project_scope() {
         "name":"own-policy","network":"lan","forward":"deny-all","allow":[]
     }]))
     .unwrap();
-    let (result, requests) =
-        network_rpc_requests(json!({}), |socket| apply_routes(&environment, socket));
+    let (result, requests) = network_rpc_requests(json!({}), |socket| {
+        apply_routes(&environment, &no_plan(), socket)
+    });
     result.unwrap();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0]["method"], "route.apply");

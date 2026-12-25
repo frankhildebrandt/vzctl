@@ -46,42 +46,37 @@ func setPTYSize(ptm *os.File, cols, rows uint16) error {
 	}
 	size.Row = rows
 	size.Col = cols
-	_, _, errno := syscall.Syscall(
-		syscall.SYS_IOCTL,
-		ptm.Fd(),
-		uintptr(syscall.TIOCSWINSZ),
-		uintptr(unsafe.Pointer(&size)),
-	)
-	if errno != 0 {
-		return errno
-	}
-	return nil
+	return ptyIoctl(ptm, syscall.TIOCSWINSZ, unsafe.Pointer(&size))
 }
 
 func unlockpt(f *os.File) error {
 	var unlock int32
-	_, _, errno := syscall.Syscall(
-		syscall.SYS_IOCTL,
-		f.Fd(),
-		uintptr(syscall.TIOCSPTLCK),
-		uintptr(unsafe.Pointer(&unlock)),
-	)
-	if errno != 0 {
-		return errno
-	}
-	return nil
+	return ptyIoctl(f, syscall.TIOCSPTLCK, unsafe.Pointer(&unlock))
 }
 
 func ptsname(f *os.File) (string, error) {
 	var n uint32
-	_, _, errno := syscall.Syscall(
-		syscall.SYS_IOCTL,
-		f.Fd(),
-		uintptr(syscall.TIOCGPTN),
-		uintptr(unsafe.Pointer(&n)),
-	)
-	if errno != 0 {
-		return "", errno
+	if err := ptyIoctl(f, syscall.TIOCGPTN, unsafe.Pointer(&n)); err != nil {
+		return "", err
 	}
 	return fmt.Sprintf("/dev/pts/%d", n), nil
+}
+
+// ptyIoctl goes through SyscallConn because File.Fd would switch the PTY to
+// blocking mode, after which Close no longer interrupts a pending Read.
+func ptyIoctl(f *os.File, request uintptr, arg unsafe.Pointer) error {
+	conn, err := f.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var errno syscall.Errno
+	if err := conn.Control(func(fd uintptr) {
+		_, _, errno = syscall.Syscall(syscall.SYS_IOCTL, fd, request, uintptr(arg))
+	}); err != nil {
+		return err
+	}
+	if errno != 0 {
+		return errno
+	}
+	return nil
 }

@@ -32,6 +32,7 @@ struct DoctorCheckRow: View {
                 Menu { menuItems } label: { Image(systemName: "ellipsis") }
                     .menuIndicator(.hidden).buttonStyle(.borderless).fixedSize()
                     .help(l("Weitere Aktionen", "More actions"))
+                    .accessibilityLabel(l("Weitere Aktionen", "More actions"))
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)

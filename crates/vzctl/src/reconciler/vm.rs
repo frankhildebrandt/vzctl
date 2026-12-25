@@ -119,13 +119,11 @@ fn image_base_path(image: &ImageConfig) -> Result<PathBuf, Failure> {
 
 pub(super) fn ensure_vms(
     environment: &Environment,
-    force: bool,
     plan: &Plan,
     config_path: &Path,
     socket_path: &Path,
     progress: &mut ProgressReporter,
 ) -> Result<(), Failure> {
-    require_force_to_replace(plan, force)?;
     for action in plan.actions.iter().filter(|action| action.deletes_vm()) {
         let _mutation = crate::vm::lock_bundle(&action.name)?;
         stop_one(&action.name, socket_path)?;
@@ -133,10 +131,7 @@ pub(super) fn ensure_vms(
         remove_managed_vm(&action.name)?;
     }
     let order = dependency_order(&environment.spec.vms)?;
-    let config_dir = config::config_path(config_path)
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."));
+    let config_dir = config::config_dir(config_path);
     for name in order {
         let runtime_id = vm_runtime_id(environment, &name);
         let create_job = format!("vm:{runtime_id}:create");
@@ -145,12 +140,17 @@ pub(super) fn ensure_vms(
             .actions
             .iter()
             .find(|action| action.kind == "vm" && action.name == runtime_id);
-        if action.is_some_and(PlanAction::replaces_vm) {
+        let changed = action.is_some_and(PlanAction::replaces_vm);
+        let fingerprint = creation_fingerprint(vm, &config_dir)?;
+        if changed {
             let _mutation = crate::vm::lock_bundle(&runtime_id)?;
             let bundle = crate::state_dir().join("vms").join(&runtime_id);
             // After a failed later step, stack resources stay stale and plan keeps
             // asking for a breaking update. Don't wipe a bundle that already matches.
-            if !bundle_matches_vm(&bundle, vm)? {
+            let outdated = action.is_some_and(|action| action.action == "recreate")
+                && bundle.join("vm.json").is_file()
+                && !created_from(&bundle, &fingerprint)?;
+            if outdated || !bundle_matches_vm(&bundle, vm)? {
                 stop_one(&runtime_id, socket_path)?;
                 wait_stopped(&runtime_id, socket_path)?;
                 remove_managed_vm(&runtime_id)?;
@@ -158,10 +158,17 @@ pub(super) fn ensure_vms(
         }
         let bundle = crate::state_dir().join("vms").join(&runtime_id);
         if bundle.join("vm.json").is_file() {
-            reuse_kept_bundle(&runtime_id, &bundle, vm)?;
-            if crate::vm::sync_graphics(&runtime_id, vm.graphics)? {
+            reuse_kept_bundle(&runtime_id, &bundle, vm, &fingerprint)?;
+            // A disk kept from an earlier move still has the sizing of then.
+            let returned = action.is_some_and(PlanAction::brings_vm_here);
+            let sizing = if changed || returned {
+                Some(vm_sizing(vm)?)
+            } else {
+                None
+            };
+            if crate::vm::sync_resources(&runtime_id, sizing, vm.graphics)? {
                 progress.log(format!(
-                    "{runtime_id}: Grafikänderung wird beim nächsten VM-Start wirksam"
+                    "{runtime_id}: Ressourcenänderung wird beim nächsten VM-Start wirksam"
                 ));
             }
             progress.log(format!("vm {runtime_id} already exists"));
@@ -183,12 +190,6 @@ pub(super) fn ensure_vms(
             environment.spec.project.clone(),
         ];
         if let Some(cpus) = vm.cpus {
-            if cpus == 0 {
-                return Err(Failure::new(
-                    EXIT_INVALID_INPUT,
-                    format!("VM {name} cpus must be greater than zero"),
-                ));
-            }
             owned.extend(["--cpus".to_string(), cpus.to_string()]);
         }
         if let Some(memory) = &vm.memory {
@@ -217,30 +218,8 @@ pub(super) fn ensure_vms(
                 path.to_string_lossy().into_owned(),
             ]);
         }
-        for mount in &vm.mounts {
-            let Some(volume_path) = environment.spec.volumes.get(&mount.source) else {
-                return Err(Failure::new(
-                    EXIT_INVALID_INPUT,
-                    format!("VM {name} mount source {:?} is unknown", mount.source),
-                ));
-            };
-            let resolved = crate::config::checked_volume_path(volume_path, config_dir.as_path())
-                .map_err(|message| {
-                    Failure::new(
-                        EXIT_INVALID_INPUT,
-                        format!("VM {name} mount source {:?}: {message}", mount.source),
-                    )
-                })?;
-            let mut flag = format!(
-                "tag={},source={},target={}",
-                mount.source,
-                resolved.display(),
-                mount.target
-            );
-            if mount.read_only {
-                flag.push_str(",ro");
-            }
-            owned.extend(["--mount".to_string(), flag]);
+        for mount in declared_mounts(environment, &name, &config_dir)? {
+            owned.extend(["--mount".to_string(), mount.to_flag()]);
         }
         if vm.roles.iter().any(|role| role == "docker") {
             let project_dir = crate::mounts::resolve_project_dir(config_path)
@@ -262,6 +241,7 @@ pub(super) fn ensure_vms(
         progress.job_start(&create_job);
         match run_self(&refs, progress) {
             Ok(result) => {
+                record_creation(&runtime_id, &fingerprint)?;
                 add_cloud_init_summary_details(
                     progress,
                     &format!("vm:{runtime_id}:cloud-init"),
@@ -276,6 +256,15 @@ pub(super) fn ensure_vms(
         }
     }
     Ok(())
+}
+
+/// CPUs and memory (MiB) the config asks for, with the `vm create` defaults.
+fn vm_sizing(vm: &VmConfig) -> Result<(u32, u64), Failure> {
+    let memory_mib = match &vm.memory {
+        Some(memory) => memory_mib(memory)?,
+        None => crate::DEFAULT_VM_MEMORY_MIB,
+    };
+    Ok((vm.cpus.unwrap_or(crate::DEFAULT_VM_CPUS), memory_mib))
 }
 
 pub(super) fn start_helpers(
@@ -491,17 +480,6 @@ pub(super) fn stop_for_network_change(
     progress.log(format!("vm {vm_id}: stopping it, its network changes"));
     stop_one(vm_id, socket_path)?;
     wait_stopped(vm_id, socket_path)
-}
-
-/// Refuses before any VM is stopped for a replacement that will not happen.
-pub(super) fn require_force_to_replace(plan: &Plan, force: bool) -> Result<(), Failure> {
-    if !force && plan.actions.iter().any(PlanAction::replaces_vm) {
-        return Err(Failure::new(
-            EXIT_INVALID_INPUT,
-            "VM recreate requires --force",
-        ));
-    }
-    Ok(())
 }
 
 pub(super) fn purge_managed(

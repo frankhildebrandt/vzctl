@@ -60,7 +60,9 @@ public extension NativeLanguage {
         case "missingSecret": self("Bitte ein Client-Secret eingeben.", "Enter a client secret.")
         case "invalidClient": self("Die Client-ID fehlt.", "Enter a client ID.")
         case "invalidTenant": self("Der Microsoft-Tenant fehlt.", "Enter a Microsoft tenant.")
-        case "changed", "conflict": self("Die Datei wurde geändert. Bitte neu laden.", "The file has changed. Reload before saving.")
+        case "conflict": self("Ein anderer Vorgang läuft oder der Stand hat sich geändert. Bitte neu laden und erneut versuchen.",
+                              "Another operation is running or the state has changed. Reload and try again.")
+        case "changed": self("Die Datei wurde geändert. Bitte neu laden.", "The file has changed. Reload before saving.")
         case "busy": self("Die Datei wird gerade bearbeitet.", "Another writer is updating the file.")
         case "source_busy": self("Eine Git-Prüfung oder ein Stack-Vorgang läuft. Versuche es gleich erneut.",
                                  "A Git check or stack operation is running. Try again shortly.")

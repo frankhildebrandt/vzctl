@@ -6,7 +6,7 @@ use crate::failure::Failure;
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 pub(super) fn install(
@@ -135,9 +135,9 @@ fn managed_reverse_resolvers(resolver_dir: &Path) -> Result<Vec<PathBuf>, Failur
 }
 
 fn remove_regular_file(path: &Path) -> Result<(), Failure> {
-    let before = fs::symlink_metadata(path).map_err(|error| io_failure("inspect", path, error))?;
-    let after = fs::symlink_metadata(path).map_err(|error| io_failure("inspect", path, error))?;
-    if before.dev() != after.dev() || before.ino() != after.ino() || !after.file_type().is_file() {
+    let metadata =
+        fs::symlink_metadata(path).map_err(|error| io_failure("inspect", path, error))?;
+    if !metadata.file_type().is_file() {
         return Err(Failure::new(
             EXIT_RESOLVER,
             format!(

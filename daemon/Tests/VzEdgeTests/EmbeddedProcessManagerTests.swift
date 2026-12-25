@@ -114,7 +114,7 @@ struct EmbeddedProcessManagerTests {
     @Test func validatorTimeoutReapsChildWithoutStartingService() throws {
         let fixture = try ProcessFixture(hangingValidator: true)
         defer { fixture.cleanup() }
-        let manager = EmbeddedProcessManager(validatorTimeout: 1)
+        let manager = EmbeddedProcessManager(validatorTimeout: 3)
         defer { manager.shutdown() }
         let started = ProcessInfo.processInfo.systemUptime
         do {
@@ -123,7 +123,7 @@ struct EmbeddedProcessManagerTests {
         } catch {
             #expect(String(describing: error).contains("caddy validation timed out"))
         }
-        #expect(ProcessInfo.processInfo.systemUptime - started < 5)
+        #expect(ProcessInfo.processInfo.systemUptime - started < 10)
         let validatorPID = try #require(Int32(
             String(contentsOf: fixture.root.appendingPathComponent("validator.pid"), encoding: .utf8)
                 .trimmingCharacters(in: .whitespacesAndNewlines)

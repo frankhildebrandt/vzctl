@@ -36,7 +36,7 @@ struct ContainerInventory: View {
                     detail(row)
                 } else { ContentUnavailableView(l("Container fehlt", "Container missing"), systemImage: WorkspaceSymbol.container) }
             } else if resources.containers.isEmpty {
-                ContentUnavailableView(l("Keine Container", "No containers"), systemImage: WorkspaceSymbol.container).frame(maxHeight: .infinity)
+                ContentUnavailableView(l("Keine Container", "No containers"), systemImage: WorkspaceSymbol.container).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 list
             }
@@ -132,12 +132,11 @@ struct ContainerInventory: View {
                     value: terminalTarget(row).flatMap { target in
                         terminals.selected(.container(target)).map { .init(projectID: scopeID, tabID: $0) }
                     })
-        .task(id: "\(row.id)/\(inspectRevision)") {
-            inspect = ""
-            inspectError = nil
+        .onChange(of: row.id) { inspect = ""; inspectError = nil }
+        .polling(id: "\(row.id)/\(inspectRevision)") {
             do {
                 let text = try await client.inspectContainer(projectName: resources.projectName, id: row.id)
-                if !Task.isCancelled { inspect = text }
+                if !Task.isCancelled { inspect = text; inspectError = nil }
             } catch { if !Task.isCancelled { inspectError = NativeMessage(error) } }
         }
     }

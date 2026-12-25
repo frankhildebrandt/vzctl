@@ -17,7 +17,8 @@ pub(super) struct Finished {
 }
 
 /// Spawns `command` with stdin closed and waits up to `timeout`, killing it
-/// afterwards. Streams the caller set to `Stdio::piped()` are captured.
+/// afterwards. Streams the caller set to `Stdio::piped()` are captured. After a
+/// timeout nobody waits for the pipes: a grandchild (ssh below git) may hold them.
 pub(super) fn run(command: &mut Command, timeout: Duration) -> Result<Finished, String> {
     let program = command.get_program().to_string_lossy().into_owned();
     let mut child = command
@@ -26,15 +27,12 @@ pub(super) fn run(command: &mut Command, timeout: Duration) -> Result<Finished, 
         .map_err(|error| format!("cannot run {program}: {error}"))?;
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
-    let status = wait(&mut child, timeout, &program);
-    let stdout = stdout.join().unwrap_or_default();
-    let stderr = stderr.join().unwrap_or_default();
-    let status = status?;
+    let status = wait(&mut child, timeout, &program)?;
     Ok(Finished {
         success: status.success(),
         code: status.code(),
-        stdout,
-        stderr,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
     })
 }
 
@@ -65,5 +63,24 @@ fn wait(
             Ok(None) => thread::sleep(POLL),
             Err(error) => return Err(format!("cannot wait for {program}: {error}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeout_does_not_wait_for_a_grandchild_holding_the_pipes() {
+        let started = Instant::now();
+        let result = run(
+            Command::new("sh")
+                .args(["-c", "sleep 5 & wait"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+            Duration::from_millis(200),
+        );
+        assert!(result.is_err_and(|error| error.contains("timed out")));
+        assert!(started.elapsed() < Duration::from_secs(3));
     }
 }

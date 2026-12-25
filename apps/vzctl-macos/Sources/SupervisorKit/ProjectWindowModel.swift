@@ -76,6 +76,8 @@ public final class ProjectWindowModel {
         }
     }
 
+    /// Registers the folder and selects its project. A rejected folder goes to
+    /// `onError` and leaves the inventory running.
     public func openProject(folder: URL, loadVMs: Bool = true,
                             onOpen: ((SupervisorProject) -> Void)? = nil,
                             onError: ((any Error) -> Void)? = nil) {
@@ -98,7 +100,8 @@ public final class ProjectWindowModel {
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                self?.failure(error, operation: .openProject, state: \.inventoryState)
+                self?.reportFailure?(.openProject, DiagnosticIssue(error))
+                self?.loadInventory()
                 onError?(error)
             }
         }
@@ -208,7 +211,7 @@ public final class ProjectWindowModel {
         inventoryState = .loading
         inventoryTask = Task { [weak self, api, selectedProject, loadsVMs, pollInterval, retryInterval] in
             guard !Task.isCancelled else { return }
-            let updates = (loadsVMs ? api as? SupervisorClient : nil)?.subscribeEvents { $0.affectsVMInventory }
+            let updates = (api as? SupervisorClient)?.subscribeEvents { $0.affectsInventory }
                 ?? SupervisorEventSubscription()
             defer { updates.cancel() }
             while !Task.isCancelled {
@@ -239,6 +242,9 @@ public final class ProjectWindowModel {
         detailTask?.cancel()
         detailState = .loading
         detailTask = Task { [weak self, api, pollInterval, retryInterval] in
+            let updates = (api as? SupervisorClient)?.subscribeEvents { $0.data.vm_id == id }
+                ?? SupervisorEventSubscription()
+            defer { updates.cancel() }
             while !Task.isCancelled {
                 var interval = pollInterval
                 do {
@@ -267,7 +273,7 @@ public final class ProjectWindowModel {
                     self?.failure(error, operation: .inspection, state: \.detailState)
                     if SupervisorClient.isTransient(error) { interval = retryInterval }
                 }
-                do { try await Task.sleep(for: interval) } catch { return }
+                await updates.waitForRefresh(upTo: interval)
             }
         }
     }

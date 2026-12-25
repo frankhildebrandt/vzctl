@@ -3,7 +3,6 @@
 use super::*;
 use crate::exit::EXIT_IMAGE_STATE;
 use crate::failure::Failure;
-use catalog::HashAlgorithm;
 use serde_json::{json, Value};
 use std::fs;
 use std::io;
@@ -11,10 +10,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
 pub const DEFAULT_IMAGE_TAG: &str = "v1";
-
-pub fn resolve_alias(images_dir: &Path, alias: &str) -> Result<Option<PathBuf>, String> {
-    resolve_alias_pulled(images_dir, alias)
-}
 
 /// Prefer a tagged sealed image for VM create (`vm create --from <alias>`).
 pub fn resolve_alias_for_vm(images_dir: &Path, alias: &str) -> Result<Option<PathBuf>, String> {
@@ -62,67 +57,76 @@ pub fn resolve_alias_tag(
     alias: &str,
     tag: &str,
 ) -> Result<Option<PathBuf>, String> {
-    if !valid_image_tag(tag) {
-        return Err(format!("invalid image tag {tag}"));
-    }
+    require_valid_tag(tag)?;
     let Some(manifest) = read_alias_manifest(images_dir, alias)? else {
         return Ok(None);
     };
-    let Some(entry) = manifest.pointer(&format!("/tags/{tag}")) else {
+    let Some((kind, path)) = tagged_product(images_dir, &manifest["tags"][tag])? else {
         return Ok(None);
     };
-    if entry.get("sealed") == Some(&Value::Bool(true)) {
-        let relative = safe_relative_image_path(entry, &["sealed_image", "path"], "sealed")
-            .map_err(|error| error.message)?;
-        let path = images_dir.join(relative);
-        if !path.is_file() {
-            return Err(format!(
-                "alias {alias} tag {tag} references missing sealed image {}",
-                path.display()
-            ));
-        }
-        return Ok(Some(path));
+    if !path.is_file() {
+        return Err(format!(
+            "alias {alias} tag {tag} references missing {kind} image {}",
+            path.display()
+        ));
     }
-    if entry.get("baked") == Some(&Value::Bool(true)) {
-        let relative = safe_relative_image_path(entry, &["baked_image", "path"], "baked")
-            .map_err(|error| error.message)?;
-        let path = images_dir.join(relative);
-        if !path.is_file() {
-            return Err(format!(
-                "alias {alias} tag {tag} references missing baked image {}",
-                path.display()
-            ));
-        }
-        return Ok(Some(path));
+    Ok(Some(path))
+}
+
+/// Kind and path of the most finished product recorded in a tag entry.
+fn tagged_product(
+    images_dir: &Path,
+    entry: &Value,
+) -> Result<Option<(&'static str, PathBuf)>, String> {
+    let (kind, key) = if entry["sealed"] == true {
+        ("sealed", "sealed_image")
+    } else if entry["baked"] == true {
+        ("baked", "baked_image")
+    } else {
+        return Ok(None);
+    };
+    let relative =
+        safe_relative_image_path(entry, &[key, "path"], kind).map_err(|error| error.message)?;
+    Ok(Some((kind, images_dir.join(relative))))
+}
+
+fn require_valid_tag(tag: &str) -> Result<(), String> {
+    if valid_image_tag(tag) {
+        Ok(())
+    } else {
+        Err(format!("invalid image tag {tag}"))
     }
-    Ok(None)
+}
+
+fn canonical_alias(manifest: &Value) -> Result<&str, String> {
+    manifest["canonical_alias"]
+        .as_str()
+        .filter(|value| is_safe_alias(value))
+        .ok_or_else(|| "alias manifest has invalid canonical_alias".to_string())
+}
+
+/// Copies an image to a writable work file; copy-on-write when APFS allows it.
+fn copy_writable(source: &Path, destination: &Path) -> io::Result<()> {
+    match fs::remove_file(destination) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    fs::copy(source, destination)?;
+    fs::set_permissions(destination, fs::Permissions::from_mode(0o600))
 }
 
 /// True when `alias`/`tag` already has a sealed raw + seal marker (apply skip path).
 pub fn tagged_seal_ready(images_dir: &Path, alias: &str, tag: &str) -> Result<bool, String> {
-    if !valid_image_tag(tag) {
-        return Err(format!("invalid image tag {tag}"));
-    }
+    require_valid_tag(tag)?;
     let Some(manifest) = read_alias_manifest(images_dir, alias)? else {
         return Ok(false);
     };
-    let Some(entry) = manifest.pointer(&format!("/tags/{tag}")) else {
+    let entry = &manifest["tags"][tag];
+    let Some(("sealed", path)) = tagged_product(images_dir, entry)? else {
         return Ok(false);
     };
-    if entry.get("sealed") != Some(&Value::Bool(true)) {
-        return Ok(false);
-    }
-    let relative = safe_relative_image_path(entry, &["sealed_image", "path"], "sealed")
-        .map_err(|error| error.message)?;
-    let path = images_dir.join(&relative);
-    if !path.is_file() {
-        return Ok(false);
-    }
-    let marker = entry["sealed_image"]["marker"]
-        .as_str()
-        .map(PathBuf::from)
-        .filter(|marker| marker.is_file());
-    Ok(marker.is_some())
+    let marker = entry["sealed_image"]["marker"].as_str();
+    Ok(path.is_file() && marker.is_some_and(|marker| Path::new(marker).is_file()))
 }
 
 pub(super) fn read_alias_manifest(images_dir: &Path, alias: &str) -> Result<Option<Value>, String> {
@@ -159,81 +163,57 @@ pub struct SealTarget {
     pub fresh: bool,
 }
 
-/// Returns the file `image seal` works on for `alias`/`tag`. A sealed
-/// (read-only) product is never overwritten without `force`, even when the
-/// alias manifest lost its tag entry; sealing then only repairs metadata.
+/// Returns the file `image seal` works on for `alias`/`tag`.
+///
+/// A new bake of the tag replaces its older sealed product. Without a tag entry
+/// (the alias manifest lost it) a sealed, read-only product is kept unless
+/// `force` is set; sealing then only repairs metadata.
 pub fn prepare_alias_for_seal(
     images_dir: &Path,
     alias: &str,
     tag: &str,
     force: bool,
 ) -> Result<Option<SealTarget>, String> {
-    if !valid_image_tag(tag) {
-        return Err(format!("invalid image tag {tag}"));
-    }
+    require_valid_tag(tag)?;
     let Some(manifest) = read_alias_manifest(images_dir, alias)? else {
         return Ok(None);
     };
-    if let Some(entry) = manifest.pointer(&format!("/tags/{tag}")) {
-        if entry.get("sealed") == Some(&Value::Bool(true)) && !force {
-            return Ok(resolve_alias_tag(images_dir, alias, tag)?
-                .map(|path| SealTarget { path, fresh: false }));
-        }
+    if manifest["tags"][tag]["sealed"] == true && !force {
+        return Ok(resolve_alias_tag(images_dir, alias, tag)?
+            .map(|path| SealTarget { path, fresh: false }));
     }
-
-    let source = if let Some(entry) = manifest.pointer(&format!("/tags/{tag}")) {
-        if entry.get("baked") == Some(&Value::Bool(true)) {
-            images_dir.join(
-                safe_relative_image_path(entry, &["baked_image", "path"], "baked")
-                    .map_err(|error| error.message)?,
-            )
-        } else {
-            images_dir.join(safe_object_path(&manifest).map_err(|error| error.message)?)
-        }
+    let baked = manifest["tags"][tag]["baked"] == true;
+    let source = images_dir.join(if baked {
+        safe_relative_image_path(&manifest["tags"][tag], &["baked_image", "path"], "baked")
+            .map_err(|error| error.message)?
     } else {
-        images_dir.join(safe_object_path(&manifest).map_err(|error| error.message)?)
-    };
+        safe_object_path(&manifest).map_err(|error| error.message)?
+    });
     if !source.is_file() {
         return Err(format!(
             "alias {alias} references missing image {}",
             source.display()
         ));
     }
-    let canonical = manifest["canonical_alias"]
-        .as_str()
-        .filter(|value| is_safe_alias(value))
-        .ok_or_else(|| "alias manifest has invalid canonical_alias".to_string())?;
     let sealed_directory = images_dir.join("sealed");
     fs::create_dir_all(&sealed_directory)
         .map_err(|error| format!("cannot create {}: {error}", sealed_directory.display()))?;
-    let destination = sealed_directory.join(format!("{canonical}@{tag}.raw"));
-    if destination.exists() {
-        let mut permissions = fs::metadata(&destination)
-            .map_err(|error| format!("cannot inspect {}: {error}", destination.display()))?
-            .permissions();
-        if !force && permissions.mode() & 0o222 == 0 {
-            return Ok(Some(SealTarget {
-                path: destination,
-                fresh: false,
-            }));
-        }
-        permissions.set_mode(0o600);
-        fs::set_permissions(&destination, permissions)
-            .map_err(|error| format!("cannot make {} writable: {error}", destination.display()))?;
+    let destination = sealed_directory.join(format!("{}@{tag}.raw", canonical_alias(&manifest)?));
+    let sealed_before =
+        fs::metadata(&destination).is_ok_and(|metadata| metadata.permissions().mode() & 0o222 == 0);
+    if sealed_before && !baked && !force {
+        return Ok(Some(SealTarget {
+            path: destination,
+            fresh: false,
+        }));
     }
-    fs::copy(&source, &destination).map_err(|error| {
+    copy_writable(&source, &destination).map_err(|error| {
         format!(
             "cannot materialize alias {alias} tag {tag} from {} to {}: {error}",
             source.display(),
             destination.display()
         )
     })?;
-    let mut permissions = fs::metadata(&destination)
-        .map_err(|error| format!("cannot inspect {}: {error}", destination.display()))?
-        .permissions();
-    permissions.set_mode(0o600);
-    fs::set_permissions(&destination, permissions)
-        .map_err(|error| format!("cannot make {} writable: {error}", destination.display()))?;
     Ok(Some(SealTarget {
         path: destination,
         fresh: true,
@@ -250,42 +230,38 @@ pub struct BakeResult {
     pub unchanged: bool,
 }
 
+/// Unbaked copy of a pulled object and the path its finished bake gets.
+#[derive(Debug, Eq, PartialEq)]
+pub struct BakeTarget {
+    pub canonical_alias: String,
+    pub work: PathBuf,
+    pub destination: PathBuf,
+}
+
+/// Creates the bake work file; the previous bake of the tag stays untouched.
 pub fn prepare_alias_for_bake(
     images_dir: &Path,
     alias: &str,
     tag: &str,
     agent_version: &str,
     force: bool,
-) -> Result<(PathBuf, Value, PathBuf), String> {
+) -> Result<BakeTarget, String> {
     if !is_safe_alias(alias) {
         return Err(format!("invalid image alias {alias}"));
     }
-    if !valid_image_tag(tag) {
-        return Err(format!("invalid image tag {tag}"));
-    }
+    require_valid_tag(tag)?;
     let Some(manifest) = read_alias_manifest(images_dir, alias)? else {
         return Err(format!(
             "alias {alias} not found; run `vzctl image pull {alias}` first"
         ));
     };
-    if let Some(entry) = manifest.pointer(&format!("/tags/{tag}")) {
-        if entry.get("sealed") == Some(&Value::Bool(true)) {
-            let recorded = entry
-                .pointer("/baked_image/agent_version")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if !force && recorded == agent_version {
-                return Err(format!(
-                    "alias {alias} tag {tag} is already sealed with guest toolkit {recorded}; rebake with --force or bump guest-agent/VERSION"
-                ));
-            }
-        }
+    let entry = &manifest["tags"][tag];
+    if entry["sealed"] == true && !force && entry["baked_image"]["agent_version"] == agent_version {
+        return Err(format!(
+            "alias {alias} tag {tag} is already sealed with guest toolkit {agent_version}; rebake with --force or bump guest-agent/VERSION"
+        ));
     }
-    let canonical = manifest["canonical_alias"]
-        .as_str()
-        .filter(|value| is_safe_alias(value))
-        .ok_or_else(|| "alias manifest has invalid canonical_alias".to_string())?
-        .to_string();
+    let canonical_alias = canonical_alias(&manifest)?.to_string();
     let source = images_dir.join(safe_object_path(&manifest).map_err(|error| error.message)?);
     if !source.is_file() {
         return Err(format!(
@@ -296,52 +272,85 @@ pub fn prepare_alias_for_bake(
     let baked_directory = images_dir.join("baked");
     fs::create_dir_all(&baked_directory)
         .map_err(|error| format!("cannot create {}: {error}", baked_directory.display()))?;
-    let destination = baked_directory.join(format!("{canonical}@{tag}.raw"));
-    if destination.exists() {
-        let mut permissions = fs::metadata(&destination)
-            .map_err(|error| format!("cannot inspect {}: {error}", destination.display()))?
-            .permissions();
-        permissions.set_mode(0o600);
-        fs::set_permissions(&destination, permissions)
-            .map_err(|error| format!("cannot make {} writable: {error}", destination.display()))?;
-    }
-    fs::copy(&source, &destination)
+    let destination = baked_directory.join(format!("{canonical_alias}@{tag}.raw"));
+    let work = destination.with_extension("work.raw");
+    copy_writable(&source, &work)
         .map_err(|error| format!("cannot materialize bake target for {alias}@{tag}: {error}"))?;
-    let mut permissions = fs::metadata(&destination)
-        .map_err(|error| format!("cannot inspect {}: {error}", destination.display()))?
-        .permissions();
-    permissions.set_mode(0o600);
-    fs::set_permissions(&destination, permissions)
-        .map_err(|error| format!("cannot make {} writable: {error}", destination.display()))?;
-    let manifest_path = images_dir.join("aliases").join(format!("{alias}.json"));
-    Ok((destination, manifest, manifest_path))
+    Ok(BakeTarget {
+        canonical_alias,
+        work,
+        destination,
+    })
 }
 
+/// Record a finished bake for `tag` and drop the seal state it replaces.
 pub fn mark_aliases_baked(
     images_dir: &Path,
     baked_path: &Path,
     tag: &str,
     agent_version: &str,
 ) -> Result<(), String> {
-    if !valid_image_tag(tag) {
-        return Err(format!("invalid image tag {tag}"));
-    }
-    let aliases_directory = images_dir.join("aliases");
-    if !aliases_directory.is_dir() {
+    let aliases = tagged_aliases(images_dir, baked_path, "baked", tag)?;
+    if aliases.is_empty() {
         return Ok(());
     }
-    let relative_baked = baked_path.strip_prefix(images_dir).map_err(|_| {
-        format!(
-            "baked image {} is outside {}",
-            baked_path.display(),
-            images_dir.display()
-        )
-    })?;
-    let expected = relative_baked
-        .to_str()
-        .ok_or_else(|| "baked path is not UTF-8".to_string())?
-        .to_string();
-    let digest = hash_file(baked_path, HashAlgorithm::Sha256).map_err(|error| error.message)?;
+    let digest = sha256_file(baked_path).map_err(|error| error.message)?;
+    for (manifest_path, mut manifest) in aliases {
+        let previous = &manifest["tags"][tag];
+        if previous["sealed"] == true {
+            if let Some(marker) = previous["sealed_image"]["marker"].as_str() {
+                let _ = fs::remove_file(images_dir.join(marker));
+            }
+        }
+        let baked_image = json!({
+            "path": relative_image_path(images_dir, baked_path),
+            "format": "raw",
+            "sha256": digest,
+            "agent_version": agent_version,
+        });
+        manifest["tags"][tag] = json!({"baked": true, "baked_image": baked_image});
+        // Convenience mirrors for tools that still read flat fields.
+        manifest["baked"] = Value::Bool(true);
+        manifest["baked_image"] = baked_image;
+        let any_sealed = any_tag_sealed(&manifest);
+        manifest["sealed"] = Value::Bool(any_sealed);
+        if let (false, Some(fields)) = (any_sealed, manifest.as_object_mut()) {
+            fields.remove("sealed_image");
+        }
+        write_json_atomic(&manifest_path, &manifest).map_err(|error| error.message)?;
+    }
+    Ok(())
+}
+
+pub(super) fn any_tag_sealed(manifest: &Value) -> bool {
+    manifest["tags"]
+        .as_object()
+        .is_some_and(|tags| tags.values().any(|entry| entry["sealed"] == true))
+}
+
+/// Path of an image relative to the store; `None` for images outside of it.
+fn relative_image_path<'a>(images_dir: &Path, image_path: &'a Path) -> Option<&'a str> {
+    image_path.strip_prefix(images_dir).ok()?.to_str()
+}
+
+/// Manifests whose `{kind}/{canonical}@{tag}.raw` is `image_path`.
+///
+/// Empty for images that do not belong to any alias, such as sealed paths.
+fn tagged_aliases(
+    images_dir: &Path,
+    image_path: &Path,
+    kind: &str,
+    tag: &str,
+) -> Result<Vec<(PathBuf, Value)>, String> {
+    require_valid_tag(tag)?;
+    let aliases_directory = images_dir.join("aliases");
+    let Some(relative) = relative_image_path(images_dir, image_path) else {
+        return Ok(Vec::new());
+    };
+    if !aliases_directory.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut aliases = Vec::new();
     for entry in fs::read_dir(&aliases_directory)
         .map_err(|error| format!("cannot read {}: {error}", aliases_directory.display()))?
     {
@@ -359,67 +368,21 @@ pub fn mark_aliases_baked(
                 manifest_path.display()
             )
         })?;
-        if manifest["apiVersion"] != "vzctl.dev/image-alias/v1" {
+        let matches = manifest["apiVersion"] == "vzctl.dev/image-alias/v1"
+            && canonical_alias(&manifest)
+                .is_ok_and(|canonical| format!("{kind}/{canonical}@{tag}.raw") == relative);
+        if !matches {
             continue;
         }
-        let Some(canonical) = manifest["canonical_alias"]
-            .as_str()
-            .filter(|value| is_safe_alias(value))
-        else {
-            continue;
-        };
-        if format!("baked/{canonical}@{tag}.raw") != expected {
-            continue;
-        }
-        if !manifest.get("tags").map(Value::is_object).unwrap_or(false) {
+        if !manifest["tags"].is_object() {
             manifest["tags"] = json!({});
         }
-        if let Some(previous) = manifest.pointer(&format!("/tags/{tag}")) {
-            if previous.get("sealed") == Some(&Value::Bool(true)) {
-                if let Some(marker) = previous
-                    .pointer("/sealed_image/marker")
-                    .and_then(Value::as_str)
-                {
-                    let marker_path = PathBuf::from(marker);
-                    let resolved = if marker_path.is_absolute() {
-                        marker_path
-                    } else {
-                        images_dir.join(marker_path)
-                    };
-                    let _ = fs::remove_file(resolved);
-                }
-            }
-        }
-        manifest["tags"][tag] = json!({
-            "baked": true,
-            "baked_image": {
-                "path": relative_baked,
-                "format": "raw",
-                "sha256": digest,
-                "agent_version": agent_version,
-            },
-        });
-        // Convenience mirrors for tools that still read flat fields.
-        manifest["baked"] = Value::Bool(true);
-        manifest["baked_image"] = manifest["tags"][tag]["baked_image"].clone();
-        let any_sealed = manifest["tags"]
-            .as_object()
-            .map(|tags| {
-                tags.values()
-                    .any(|entry| entry.get("sealed") == Some(&Value::Bool(true)))
-            })
-            .unwrap_or(false);
-        manifest["sealed"] = Value::Bool(any_sealed);
-        if !any_sealed {
-            if let Some(object) = manifest.as_object_mut() {
-                object.remove("sealed_image");
-            }
-        }
-        write_json_atomic(&manifest_path, &manifest).map_err(|error| error.message)?;
+        aliases.push((manifest_path, manifest));
     }
-    Ok(())
+    Ok(aliases)
 }
 
+/// Existing product of `tag` that already contains guest toolkit `agent_version`.
 pub fn already_baked(
     images_dir: &Path,
     alias: &str,
@@ -432,53 +395,11 @@ pub fn already_baked(
     let Some(manifest) = read_alias_manifest(images_dir, alias)? else {
         return Ok(None);
     };
-    let Some(entry) = manifest.pointer(&format!("/tags/{tag}")) else {
+    let entry = &manifest["tags"][tag];
+    let Some((_, path)) = tagged_product(images_dir, entry)? else {
         return Ok(None);
     };
-    if entry.get("baked") != Some(&Value::Bool(true))
-        && entry.get("sealed") != Some(&Value::Bool(true))
-    {
-        return Ok(None);
-    }
-    if entry.get("sealed") == Some(&Value::Bool(true)) {
-        let recorded = entry
-            .pointer("/baked_image/agent_version")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if recorded != agent_version {
-            return Ok(None);
-        }
-        let path = images_dir.join(
-            safe_relative_image_path(entry, &["sealed_image", "path"], "sealed")
-                .map_err(|error| error.message)?,
-        );
-        if !path.is_file() {
-            return Ok(None);
-        }
-        return Ok(Some(BakeResult {
-            requested_alias: alias.to_string(),
-            canonical_alias: manifest["canonical_alias"]
-                .as_str()
-                .unwrap_or(alias)
-                .to_string(),
-            tag: tag.to_string(),
-            image_path: path,
-            agent_version: agent_version.to_string(),
-            unchanged: true,
-        }));
-    }
-    let recorded = entry
-        .pointer("/baked_image/agent_version")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if recorded != agent_version {
-        return Ok(None);
-    }
-    let path = images_dir.join(
-        safe_relative_image_path(entry, &["baked_image", "path"], "baked")
-            .map_err(|error| error.message)?,
-    );
-    if !path.is_file() {
+    if entry["baked_image"]["agent_version"] != agent_version || !path.is_file() {
         return Ok(None);
     }
     Ok(Some(BakeResult {
@@ -505,75 +426,27 @@ pub fn mark_aliases_sealed(
     tag: &str,
     digest: Option<&str>,
 ) -> Result<(), String> {
-    if !valid_image_tag(tag) {
-        return Err(format!("invalid image tag {tag}"));
-    }
-    let aliases_directory = images_dir.join("aliases");
-    if !aliases_directory.is_dir() {
+    let aliases = tagged_aliases(images_dir, sealed_path, "sealed", tag)?;
+    if aliases.is_empty() {
         return Ok(());
     }
-    let relative_sealed = sealed_path.strip_prefix(images_dir).map_err(|_| {
-        format!(
-            "sealed image {} is outside {}",
-            sealed_path.display(),
-            images_dir.display()
-        )
-    })?;
-    let expected = relative_sealed
-        .to_str()
-        .ok_or_else(|| "sealed path is not UTF-8".to_string())?
-        .to_string();
     let digest = match digest {
         Some(value) => value.to_string(),
-        None => hash_file(sealed_path, HashAlgorithm::Sha256).map_err(|error| error.message)?,
+        None => sha256_file(sealed_path).map_err(|error| error.message)?,
     };
-    for entry in fs::read_dir(&aliases_directory)
-        .map_err(|error| format!("cannot read {}: {error}", aliases_directory.display()))?
-    {
-        let manifest_path = entry
-            .map_err(|error| format!("cannot read alias entry: {error}"))?
-            .path();
-        if manifest_path.extension().and_then(|value| value.to_str()) != Some("json") {
-            continue;
-        }
-        let bytes = fs::read(&manifest_path)
-            .map_err(|error| format!("cannot read {}: {error}", manifest_path.display()))?;
-        let mut manifest: Value = serde_json::from_slice(&bytes).map_err(|error| {
-            format!(
-                "invalid alias manifest {}: {error}",
-                manifest_path.display()
-            )
-        })?;
-        if manifest["apiVersion"] != "vzctl.dev/image-alias/v1" {
-            continue;
-        }
-        let Some(canonical) = manifest["canonical_alias"]
-            .as_str()
-            .filter(|value| is_safe_alias(value))
-        else {
-            continue;
-        };
-        if format!("sealed/{canonical}@{tag}.raw") != expected {
-            continue;
-        }
-        if !manifest.get("tags").map(Value::is_object).unwrap_or(false) {
-            manifest["tags"] = json!({});
-        }
-        let mut tag_entry = manifest["tags"]
-            .get(tag)
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        tag_entry["sealed"] = Value::Bool(true);
-        tag_entry["baked"] = Value::Bool(true);
-        tag_entry["sealed_image"] = json!({
-            "path": relative_sealed,
+    for (manifest_path, mut manifest) in aliases {
+        let sealed_image = json!({
+            "path": relative_image_path(images_dir, sealed_path),
             "format": "raw",
             "sha256": digest,
             "marker": marker_path,
         });
-        manifest["tags"][tag] = tag_entry;
+        let entry = &mut manifest["tags"][tag];
+        entry["sealed"] = Value::Bool(true);
+        entry["baked"] = Value::Bool(true);
+        entry["sealed_image"] = sealed_image.clone();
         manifest["sealed"] = Value::Bool(true);
-        manifest["sealed_image"] = manifest["tags"][tag]["sealed_image"].clone();
+        manifest["sealed_image"] = sealed_image;
         write_json_atomic(&manifest_path, &manifest).map_err(|error| error.message)?;
     }
     Ok(())

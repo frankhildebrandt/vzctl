@@ -3,7 +3,6 @@
 use rmcp::{handler::server::wrapper::Parameters, schemars, tool, tool_router};
 use serde::Deserialize;
 
-use crate::extensions;
 use crate::util::json_pretty;
 use crate::VzctlMcp;
 
@@ -66,6 +65,41 @@ struct DebugNatsKvWatchParams {
     timeout_ms: Option<u64>,
 }
 
+/// Turns a set option into its flag and value.
+fn option(flag: &str, value: Option<impl ToString>) -> Vec<String> {
+    value.map_or_else(Vec::new, |value| vec![flag.into(), value.to_string()])
+}
+
+impl VzctlMcp {
+    /// Runs `vzctl debug <command> -C <stack_path> --format json <rest>`.
+    fn debug_json(
+        &self,
+        command: &[&str],
+        stack_path: &str,
+        rest: &[Vec<String>],
+    ) -> Result<String, String> {
+        let mut args = vec!["debug"];
+        args.extend(command);
+        args.extend(["-C", stack_path, "--format", "json"]);
+        args.extend(rest.iter().flatten().map(String::as_str));
+        Ok(json_pretty(&self.cli.run_json(&args)?))
+    }
+
+    /// Runs a read-only query; the SQL follows `--` so it is never parsed as a flag.
+    fn debug_query(&self, engine: &str, params: DebugSqlQueryParams) -> Result<String, String> {
+        self.debug_json(
+            &[engine, "query"],
+            &params.stack_path,
+            &[
+                option("--source", params.source),
+                option("--max-rows", params.max_rows),
+                option("--timeout-ms", params.timeout_ms),
+                vec!["--".into(), params.sql],
+            ],
+        )
+    }
+}
+
 #[tool_router(router = debug_router, vis = "pub(crate)")]
 impl VzctlMcp {
     #[tool(
@@ -79,21 +113,11 @@ impl VzctlMcp {
             source_type,
         }): Parameters<DebugStackPathParams>,
     ) -> Result<String, String> {
-        let mut args = vec![
-            "debug".to_string(),
-            "sources".to_string(),
-            "list".to_string(),
-            "-C".to_string(),
-            stack_path,
-            "--format".to_string(),
-            "json".to_string(),
-        ];
-        if let Some(kind) = source_type {
-            args.push("--type".into());
-            args.push(kind);
-        }
-        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-        Ok(json_pretty(&self.cli.run_json(&argv)?))
+        self.debug_json(
+            &["sources", "list"],
+            &stack_path,
+            &[option("--type", source_type)],
+        )
     }
 
     #[tool(
@@ -104,15 +128,7 @@ impl VzctlMcp {
         &self,
         Parameters(DebugStackPathParams { stack_path, .. }): Parameters<DebugStackPathParams>,
     ) -> Result<String, String> {
-        let args = [
-            "debug",
-            "doctor",
-            "-C",
-            stack_path.as_str(),
-            "--format",
-            "json",
-        ];
-        Ok(json_pretty(&self.cli.run_json(&args)?))
+        self.debug_json(&["doctor"], &stack_path, &[])
     }
 
     #[tool(
@@ -121,23 +137,9 @@ impl VzctlMcp {
     )]
     fn debug_postgres_query(
         &self,
-        Parameters(DebugSqlQueryParams {
-            stack_path,
-            sql,
-            source,
-            max_rows,
-            timeout_ms,
-        }): Parameters<DebugSqlQueryParams>,
+        Parameters(params): Parameters<DebugSqlQueryParams>,
     ) -> Result<String, String> {
-        extensions::run_sql_query(
-            &self.cli,
-            "postgres",
-            &stack_path,
-            &sql,
-            &source,
-            max_rows,
-            timeout_ms,
-        )
+        self.debug_query("postgres", params)
     }
 
     #[tool(
@@ -146,23 +148,9 @@ impl VzctlMcp {
     )]
     fn debug_mysql_query(
         &self,
-        Parameters(DebugSqlQueryParams {
-            stack_path,
-            sql,
-            source,
-            max_rows,
-            timeout_ms,
-        }): Parameters<DebugSqlQueryParams>,
+        Parameters(params): Parameters<DebugSqlQueryParams>,
     ) -> Result<String, String> {
-        extensions::run_sql_query(
-            &self.cli,
-            "mysql",
-            &stack_path,
-            &sql,
-            &source,
-            max_rows,
-            timeout_ms,
-        )
+        self.debug_query("mysql", params)
     }
 
     #[tool(
@@ -173,18 +161,11 @@ impl VzctlMcp {
         &self,
         Parameters(DebugSourceParams { stack_path, source }): Parameters<DebugSourceParams>,
     ) -> Result<String, String> {
-        let mut args = vec![
-            "debug".into(),
-            "nats".into(),
-            "streams".into(),
-            "-C".into(),
-            stack_path,
-            "--format".into(),
-            "json".into(),
-        ];
-        extensions::push_source(&mut args, &source);
-        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-        Ok(json_pretty(&self.cli.run_json(&argv)?))
+        self.debug_json(
+            &["nats", "streams"],
+            &stack_path,
+            &[option("--source", source)],
+        )
     }
 
     #[tool(
@@ -201,25 +182,16 @@ impl VzctlMcp {
             timeout_ms,
         }): Parameters<DebugNatsSubParams>,
     ) -> Result<String, String> {
-        let mut args = vec![
-            "debug".into(),
-            "nats".into(),
-            "sub".into(),
-            "-C".into(),
-            stack_path,
-            "--format".into(),
-            "json".into(),
-            "--subject".into(),
-            subject,
-        ];
-        extensions::push_source(&mut args, &source);
-        if let Some(value) = count {
-            args.push("--count".into());
-            args.push(value.to_string());
-        }
-        extensions::push_timeout_ms(&mut args, &timeout_ms);
-        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-        Ok(json_pretty(&self.cli.run_json(&argv)?))
+        self.debug_json(
+            &["nats", "sub"],
+            &stack_path,
+            &[
+                option("--subject", Some(subject)),
+                option("--source", source),
+                option("--count", count),
+                option("--timeout-ms", timeout_ms),
+            ],
+        )
     }
 
     #[tool(
@@ -235,23 +207,15 @@ impl VzctlMcp {
             source,
         }): Parameters<DebugNatsKvGetParams>,
     ) -> Result<String, String> {
-        let mut args = vec![
-            "debug".into(),
-            "nats".into(),
-            "kv".into(),
-            "get".into(),
-            "-C".into(),
-            stack_path,
-            "--format".into(),
-            "json".into(),
-            "--bucket".into(),
-            bucket,
-            "--key".into(),
-            key,
-        ];
-        extensions::push_source(&mut args, &source);
-        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-        Ok(json_pretty(&self.cli.run_json(&argv)?))
+        self.debug_json(
+            &["nats", "kv", "get"],
+            &stack_path,
+            &[
+                option("--bucket", Some(bucket)),
+                option("--key", Some(key)),
+                option("--source", source),
+            ],
+        )
     }
 
     #[tool(
@@ -268,25 +232,15 @@ impl VzctlMcp {
             timeout_ms,
         }): Parameters<DebugNatsKvWatchParams>,
     ) -> Result<String, String> {
-        let mut args = vec![
-            "debug".into(),
-            "nats".into(),
-            "kv".into(),
-            "watch".into(),
-            "-C".into(),
-            stack_path,
-            "--format".into(),
-            "json".into(),
-            "--bucket".into(),
-            bucket,
-        ];
-        if let Some(key) = key {
-            args.push("--key".into());
-            args.push(key);
-        }
-        extensions::push_source(&mut args, &source);
-        extensions::push_timeout_ms(&mut args, &timeout_ms);
-        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-        Ok(json_pretty(&self.cli.run_json(&argv)?))
+        self.debug_json(
+            &["nats", "kv", "watch"],
+            &stack_path,
+            &[
+                option("--bucket", Some(bucket)),
+                option("--key", key),
+                option("--source", source),
+                option("--timeout-ms", timeout_ms),
+            ],
+        )
     }
 }

@@ -34,11 +34,11 @@ Embedded Caddy reverse proxy on Host loopback. Config comes from
       und Kubernetes-NodePorts. Caddy behält die numerische Backend-IP und den
       Backend-Port; der öffentliche DNS-Name wird nie als Upstream verwendet.
       Ohne aktives Gateway entsteht kein Guest-Override auf VM-IP oder Loopback.
-  - Supervisor `HostGatewayIngressProxy`: public `:80/:443` on vmnet `.253` **and**
+  - `vz-edge` `HostGatewayIngressProxy`: public `:80/:443` on vmnet `.253` **and**
     `ingress.bind` (default `127.0.0.1`) → Caddy on unprivileged loopback ports
     (`http_port+18000` / `https_port+18000`, e.g. `18080`/`18443`)
   - Privileged TCP: `vz-dns-bind` aliases `.253` on the bridge if needed, listens,
-    and streams accepted client FDs to the supervisor. Guest-UDP `.254:53` wird im
+    and streams accepted client FDs to `vz-edge`. Guest-UDP `.254:53` wird im
     PF-Anchor auf den exklusiven `vz-edge`-Port `.254:15054` umgeleitet, damit der
     macOS-Wildcard-DNS keine Host-Antwort übernehmen kann.
   - Der Helper legt `.253` für jedes aktive vmnet an. Ein PF-Anchor

@@ -18,7 +18,7 @@ pub(crate) use writer::{
     ConfigLock,
 };
 
-const CONFIG_FILE: &str = "hypernetwork.config.yaml";
+pub(crate) const CONFIG_FILE: &str = "hypernetwork.config.yaml";
 
 pub(crate) fn config_path(path: &Path) -> PathBuf {
     if path.is_dir() {
@@ -26,6 +26,15 @@ pub(crate) fn config_path(path: &Path) -> PathBuf {
     } else {
         path.to_path_buf()
     }
+}
+
+/// Directory holding the config file; a bare file name lives in `.`.
+pub(crate) fn config_dir(path: &Path) -> PathBuf {
+    config_path(path)
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .to_path_buf()
 }
 
 pub(crate) use cli::command;
@@ -50,8 +59,9 @@ pub(crate) use sources::{SourceConfig, SourceHooks, AUTO_BRANCH};
 pub(crate) use validation::validate_source;
 pub(crate) use validation::{
     checked_volume_path, collect_port_forwards, is_valid_systemd_unit,
-    journald_units_for_runtime_vm, parse_port_forward, split_runtime_vm_id, valid_volume_name,
-    validate_ingress_host, validate_path, validate_source_with_base, ValidationIssue,
+    journald_units_for_runtime_vm, parse_port_forward, split_runtime_vm_id, unsupported_settings,
+    valid_volume_name, validate_ingress_host, validate_path, validate_source_with_base,
+    ValidationIssue, UNSUPPORTED_HOST_MODE,
 };
 
 #[cfg(test)]

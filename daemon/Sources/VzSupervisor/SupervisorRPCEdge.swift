@@ -53,8 +53,11 @@ extension SupervisorServer {
                         )
                     )
                 }
+                let previous = try database.portForwards(project: project, stack: stack)
                 try database.replacePortForwards(project: project, stack: stack, records: records)
-                try reconcileEdgeThrowing(reason: "port.ensure")
+                try commitEdge(reason: "port.ensure") {
+                    try database.replacePortForwards(project: project, stack: stack, records: previous)
+                }
                 emit(
                     type: "port.ensured",
                     data: [
@@ -116,8 +119,11 @@ extension SupervisorServer {
                         id: request.id ?? .null
                     )
                 }
+                let snapshot = try edgeProjectMutationSnapshot(project: project)
                 try database.setEdgeDNSRecords(project: project, records: records)
-                let edge = try reconcileEdgeThrowing(reason: "dns.records.ensure")
+                let edge = try commitEdge(reason: "dns.records.ensure") {
+                    try database.setEdgeDNSRecords(project: project, records: snapshot.dnsRecords)
+                }
                 return JSONRPCResponse(
                     result: .object([
                         "project": .string(project),
@@ -187,13 +193,9 @@ extension SupervisorServer {
                     try database.setEdgeHostServices(project: project, hosts: hostsValue)
                 }
                 try database.setEdgeIngress(project: project, value: .object(stored))
-                let edge: JSONValue
-                do {
-                    edge = try reconcileEdgeThrowing(reason: "ingress.ensure")
-                } catch {
-                    try restoreEdgeProjectMutation(project: project, snapshot: snapshot)
-                    _ = try? reconcileEdgeThrowing(reason: "ingress.ensure.rollback")
-                    throw error
+                let edge = try commitEdge(reason: "ingress.ensure") {
+                    try database.setEdgeIngress(project: project, value: snapshot.ingress)
+                    try database.setEdgeHostServices(project: project, hosts: snapshot.hostServices)
                 }
 
                 emit(
@@ -237,8 +239,11 @@ extension SupervisorServer {
                     stored["binary"] = .string(stateDirectory.appendingPathComponent("bin/dex").path)
                 }
                 if stored["processName"] == nil { stored["processName"] = .string("dex-\(project)") }
+                let snapshot = try edgeProjectMutationSnapshot(project: project)
                 try database.setEdgeOIDC(project: project, value: .object(stored))
-                let edge = try reconcileEdgeThrowing(reason: "oidc.ensure")
+                let edge = try commitEdge(reason: "oidc.ensure") {
+                    try database.setEdgeOIDC(project: project, value: snapshot.oidc)
+                }
                 let processName = try requiredString("processName", from: stored)
                 emit(type: "oidc.ensured", data: [
                     "project": .string(project),
@@ -287,27 +292,36 @@ extension SupervisorServer {
         }
     }
 
+    /// Applies a changed desired state. One that the edge rejects is rolled back:
+    /// it would fail every later reconcile, also those of other stacks.
+    @discardableResult
+    func commitEdge(reason: String, rollback: () throws -> Void) throws -> JSONValue {
+        do {
+            return try reconcileEdgeThrowing(reason: reason)
+        } catch {
+            try rollback()
+            _ = try? reconcileEdgeThrowing(reason: "\(reason).rollback")
+            throw error
+        }
+    }
+
     struct EdgeProjectMutationSnapshot {
-        let ingress: JSONValue?
-        let hostServices: JSONValue
+        var ingress: JSONValue?
+        var hostServices: JSONValue = .array([])
+        var dnsRecords: JSONValue = .array([])
+        var oidc: JSONValue?
     }
 
     func edgeProjectMutationSnapshot(project: String) throws -> EdgeProjectMutationSnapshot {
         guard let record = try database.edgeProjects().first(where: { $0.project == project }) else {
-            return EdgeProjectMutationSnapshot(ingress: nil, hostServices: .array([]))
+            return EdgeProjectMutationSnapshot()
         }
         return EdgeProjectMutationSnapshot(
             ingress: record.ingress,
-            hostServices: record.hostServices
+            hostServices: record.hostServices,
+            dnsRecords: record.dnsRecords,
+            oidc: record.oidc
         )
-    }
-
-    func restoreEdgeProjectMutation(
-        project: String,
-        snapshot: EdgeProjectMutationSnapshot
-    ) throws {
-        try database.setEdgeIngress(project: project, value: snapshot.ingress)
-        try database.setEdgeHostServices(project: project, hosts: snapshot.hostServices)
     }
 
     @discardableResult
@@ -373,8 +387,12 @@ extension SupervisorServer {
         let guestWarning = values["ingress_guest_warning"].map { $0 != .null } ?? false
         guard loopbackBroken || guestWarning else { return }
         let now = Date()
-        guard now.timeIntervalSince(lastIngressWatchdogReconcile) >= 60 else { return }
-        lastIngressWatchdogReconcile = now
+        let due = stateLock.withLock { () -> Bool in
+            guard now.timeIntervalSince(lastIngressWatchdogReconcile) >= 60 else { return false }
+            lastIngressWatchdogReconcile = now
+            return true
+        }
+        guard due else { return }
         reconcileEdge(reason: "ingress.watchdog")
     }
 

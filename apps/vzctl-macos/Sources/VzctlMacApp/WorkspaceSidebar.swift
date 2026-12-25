@@ -33,7 +33,7 @@ struct WorkspaceSidebar: View {
                 } header: { header("Host") }
                 Section {
                     row("Doctor", "stethoscope", "nav.doctor", .doctor, model.selectedProject)
-                    row(l("Fehler dieser Sitzung", "Session errors"), "exclamationmark.triangle",
+                    row(l("Sitzungsfehler", "Session errors"), "exclamationmark.triangle",
                         "nav.errors", .errors, model.selectedProject, badge: errorCount)
                 } header: { header(l("Diagnose", "Diagnostics")) }
             }

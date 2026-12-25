@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -206,6 +207,8 @@ func mapEntry(unit string, index int, entry map[string]any) Line {
 	}
 }
 
+// stringifyField renders one journal field. journalctl encodes values with
+// non-printable bytes, such as ANSI colors, as an array of byte values.
 func stringifyField(value any) string {
 	switch typed := value.(type) {
 	case nil:
@@ -214,11 +217,26 @@ func stringifyField(value any) string {
 		return typed
 	case float64:
 		return strconv.FormatInt(int64(typed), 10)
-	case json.Number:
-		return typed.String()
+	case []any:
+		if text, ok := decodeByteArray(typed); ok {
+			return text
+		}
+		return fmt.Sprint(typed)
 	default:
 		return fmt.Sprint(typed)
 	}
+}
+
+func decodeByteArray(values []any) (string, bool) {
+	raw := make([]byte, len(values))
+	for i, value := range values {
+		number, ok := value.(float64)
+		if !ok || number < 0 || number > 255 {
+			return "", false
+		}
+		raw[i] = byte(number)
+	}
+	return string(raw), true
 }
 
 func formatTimestamp(raw string) string {
@@ -319,7 +337,7 @@ func observedFields(lines []Line) []string {
 	for key := range seen {
 		out = append(out, key)
 	}
-	sortStrings(out)
+	sort.Strings(out)
 	return out
 }
 
@@ -337,18 +355,8 @@ func groupValues(lines []Line, field string) []string {
 	for value := range seen {
 		out = append(out, value)
 	}
-	sortStrings(out)
+	sort.Strings(out)
 	return out
-}
-
-func sortStrings(values []string) {
-	for i := 0; i < len(values); i++ {
-		for j := i + 1; j < len(values); j++ {
-			if values[j] < values[i] {
-				values[i], values[j] = values[j], values[i]
-			}
-		}
-	}
 }
 
 func buildStatus(unit string, lines []Line, query Query) Status {

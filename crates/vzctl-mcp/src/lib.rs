@@ -6,7 +6,6 @@
 mod api;
 mod bounded;
 mod cli;
-mod extensions;
 mod handler;
 pub mod http;
 mod logs;

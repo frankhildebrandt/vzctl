@@ -29,6 +29,7 @@ struct TopologyEditorView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.canvas)
         .task(id: model.sessionID) { await model.load() }
+        .polling(id: model.sessionID, every: .seconds(2)) { await model.follow() }
         .sheet(isPresented: $model.reviewing) { TopologySaveReview(model: model) }
         .sheet(item: $model.deletion) { TopologyDeletionSheet(model: model, deletion: $0) }
         .sheet(item: $model.drop) { TopologyDropSheet(model: model, drop: $0) }
@@ -125,6 +126,14 @@ private struct TopologyMessages: View {
                 }
                 .accessibilityIdentifier("topology.reload")
             }
+        } else if model.changedOutside {
+            banner(palette.warning, "arrow.triangle.2.circlepath",
+                   l("Die Projektdateien wurden außerhalb dieses Fensters geändert. Dein Entwurf beruht auf dem alten Stand.",
+                     "The project files were changed outside this window. Your draft is based on the previous version."),
+                   id: "topology.changed-outside", dismissable: false) {
+                Button(l("Neu laden …", "Reload…")) { model.confirmingReload = true }
+                    .accessibilityIdentifier("topology.reload")
+            }
         } else if let notice = model.notice {
             banner(palette.positive, "checkmark.circle.fill",
                    notice.text(l) + " " + l("Mit Plan/Apply aktivieren.", "Activate with plan/apply."), id: "topology.notice") {
@@ -134,14 +143,17 @@ private struct TopologyMessages: View {
         }
     }
 
-    private func banner(_ color: Color, _ symbol: String, _ text: String, id: String, @ViewBuilder actions: () -> some View) -> some View {
+    private func banner(_ color: Color, _ symbol: String, _ text: String, id: String, dismissable: Bool = true,
+                        @ViewBuilder actions: () -> some View) -> some View {
         HStack(spacing: 10) {
             Image(systemName: symbol).foregroundStyle(color).accessibilityHidden(true)
             Text(text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier(id)
             Spacer(minLength: 4)
             actions()
-            Button(l("Schließen", "Dismiss"), systemImage: "xmark") { model.dismissMessages() }
-                .labelStyle(.iconOnly).buttonStyle(.borderless)
+            if dismissable {
+                Button(l("Schließen", "Dismiss"), systemImage: "xmark") { model.dismissMessages() }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+            }
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
         .background(color.opacity(0.12))

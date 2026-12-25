@@ -8,6 +8,8 @@ struct DefaultDockerPage: View {
     @Environment(\.language) private var l
     let client: SupervisorClient
     let terminals: TerminalDock
+    /// A new value reads again and keeps the open container and running job.
+    var refreshID = 0
     let navigate: (WorkspacePage) -> Void
     struct Snapshot: Sendable {
         let status: DefaultDockerStatus
@@ -43,7 +45,7 @@ struct DefaultDockerPage: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .toolbar { pageActions }
-        .task {
+        .task(id: refreshID) {
             let events = client.subscribeEvents {
                 $0.type == .defaultDockerStatus || $0.data.vm_id == DefaultDocker.project + "/" + DefaultDocker.vm
             }
@@ -79,7 +81,7 @@ struct DefaultDockerPage: View {
                 Label(l("Default-Docker-VM ist deaktiviert", "Default Docker VM is disabled"), systemImage: "pause.circle")
             } actions: {
                 Button(l("Einstellungen öffnen", "Open settings")) { navigate(.settings) }
-            }.frame(maxHeight: .infinity)
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let containers = value.containers, case .running(let vmID) = containers.host {
             ContainerInventory(resources: containers, vmID: vmID, scopeID: DefaultDocker.project, client: client,
                                terminals: terminals, locked: locked, selectedID: $selectedID) { action in
@@ -97,16 +99,17 @@ struct DefaultDockerPage: View {
                 Button(status.exists ? l("Starten", "Start") : l("Anlegen und starten", "Create and start")) { run(.ensure) }
                     .disabled(locked)
                     .accessibilityIdentifier("default-docker.start")
-            }.frame(maxHeight: .infinity)
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ContentUnavailableView(l("Default-Docker-VM: \(status.state)", "Default Docker VM: \(status.state)"),
                                    systemImage: WorkspaceSymbol.vm)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    /// Lifecycle of the VM; an open container brings its own actions.
+    /// Lifecycle of the VM; an open container of a running VM brings its own actions.
     @ToolbarContentBuilder private var pageActions: some ToolbarContent {
-        if selectedID == nil, let status = feed.value?.status, status.enabled {
+        if let status = feed.value?.status, status.enabled, selectedID == nil || !status.isRunning {
             ToolbarSpacer(.fixed)
             ToolbarItemGroup {
                 Group {

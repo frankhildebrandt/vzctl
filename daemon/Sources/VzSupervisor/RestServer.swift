@@ -79,6 +79,9 @@ final class RestServer: @unchecked Sendable {
         for client in state.3 { Darwin.shutdown(client, SHUT_RDWR) }
     }
 
+    /// Every connection gets its own thread: event and log streams block while the
+    /// client stays connected, and the shared dispatch pool would run dry far
+    /// below `maxConnections`.
     private func acceptLoop(_ fd: Int32) {
         while true {
             let alive = lock.withLock { listenerFD == fd }
@@ -108,7 +111,7 @@ final class RestServer: @unchecked Sendable {
                 Darwin.close(client)
                 continue
             }
-            DispatchQueue.global().async { [self] in
+            Thread.detachNewThread { [self] in
                 handleClient(client)
                 lock.withLock { _ = activeClients.remove(client) }
                 Darwin.close(client)

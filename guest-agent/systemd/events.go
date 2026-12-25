@@ -1,8 +1,6 @@
 package systemd
 
 import (
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 )
@@ -102,28 +100,4 @@ func lastID(events []Event) string {
 		return ""
 	}
 	return events[len(events)-1].ID
-}
-
-func eventIDLess(left, right string) bool {
-	if left == right {
-		return false
-	}
-	leftAt, leftUnit := splitEventID(left)
-	rightAt, rightUnit := splitEventID(right)
-	if leftAt != rightAt {
-		return leftAt < rightAt
-	}
-	return leftUnit < rightUnit
-}
-
-func splitEventID(id string) (int64, string) {
-	parts := strings.SplitN(id, ":", 2)
-	if len(parts) != 2 {
-		return 0, id
-	}
-	at, err := strconv.ParseInt(parts[0], 10, 64)
-	if err != nil {
-		return 0, id
-	}
-	return at, parts[1]
 }

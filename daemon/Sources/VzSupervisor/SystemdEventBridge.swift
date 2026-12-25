@@ -46,6 +46,7 @@ final class SystemdEventBridge: @unchecked Sendable {
         }
     }
 
+    /// Runs on `queue`, which owns `cursors`.
     private func poll() {
         guard hasSubscriber() else { return }
         for vmID in runningVMs() {
@@ -54,7 +55,7 @@ final class SystemdEventBridge: @unchecked Sendable {
     }
 
     private func pollVM(_ vmID: String) {
-        let since = queue.sync { cursors[vmID] }
+        let since = cursors[vmID]
         var params: [String: JSONValue] = ["vm_id": .string(vmID), "limit": .number(100)]
         if let since, !since.isEmpty {
             params["since"] = .string(since)
@@ -77,7 +78,7 @@ final class SystemdEventBridge: @unchecked Sendable {
             return
         }
         if case let .string(cursor)? = payload["cursor"], !cursor.isEmpty {
-            queue.sync { cursors[vmID] = cursor }
+            cursors[vmID] = cursor
         }
         for event in events {
             guard case let .object(record) = event else { continue }

@@ -144,7 +144,7 @@ public struct GuestLogLine: Decodable, Equatable, Identifiable, Sendable {
     private enum CodingKeys: CodingKey { case text, index, session, source, level, ts, fields }
     public init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(text: try fields.decode(String.self, forKey: .text),
+        self.init(text: try fields.decode(String.self, forKey: .text).withoutTerminalCodes,
                   index: try fields.decodeIfPresent(Int.self, forKey: .index),
                   session: try fields.decodeIfPresent(Int.self, forKey: .session),
                   source: try fields.decodeIfPresent(String.self, forKey: .source),

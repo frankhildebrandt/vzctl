@@ -65,7 +65,8 @@ Events bleibt erhalten.
 
 ### `vm.state`
 
-Wird bei `helper.hello` und jeder `helper.state`-Änderung emittiert.
+Wird emittiert, wenn sich eine VM erstmals meldet oder sich Zustand, Prozess,
+Bundle oder Fehler ändern. Das regelmäßige Lebenszeichen ist kein Event.
 
 ```json
 {"vm_id":"web","state":"running","pid":1234,"bundle":"/path/to/web.bundle"}
@@ -190,6 +191,16 @@ reicht nicht.
 Idle-Stop), `missing`, `starting`, `stopping`, `disabled`; ein gescheiterter
 Lauf meldet `Degraded` mit `reason` (`MaintainFailed`,
 `MaintainDeadlineExceeded`, `MaintainCancelled`).
+
+### `stack.registry.changed`
+
+Ein Stack wurde registriert oder entfernt. `change` ist `registered` oder
+`removed`, `stackId` die ID aus `GET /v1/stacks`. `vzctl stack init`, `up`,
+`apply` und `down` ohne `--purge` registrieren ihr Verzeichnis selbst.
+
+```json
+{"stackId":"shop","change":"registered"}
+```
 
 ### `storage.status.changed`
 

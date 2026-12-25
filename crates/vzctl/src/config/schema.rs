@@ -494,10 +494,13 @@ pub(crate) enum NetworkBackend {
     Docker,
 }
 
+/// Only `shared` exists. `host` never had an effect; it stays readable so that
+/// existing stacks can be stopped and removed (see `unsupported_settings`).
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum NetworkMode {
     Shared,
+    #[schemars(skip)]
     Host,
 }
 
@@ -665,6 +668,17 @@ fn default_clone() -> CloneMode {
 pub(crate) struct VmNetwork {
     pub(crate) name: String,
     pub(crate) ip: String,
+}
+
+/// The exported schema plus retired spellings of configs that exist already.
+pub(super) fn readable_schema() -> Value {
+    let mut schema = json_schema();
+    schema
+        .pointer_mut("/definitions/NetworkMode/enum")
+        .and_then(Value::as_array_mut)
+        .expect("network mode is an enum")
+        .push(json!("host"));
+    schema
 }
 
 pub(crate) fn json_schema() -> Value {

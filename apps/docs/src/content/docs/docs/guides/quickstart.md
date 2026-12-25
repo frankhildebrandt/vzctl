@@ -52,7 +52,7 @@ vzctl dns status
 vzctl down -C ./examples/edge-dmz
 ```
 
-Ressourcen inkl. Docker-Context und Port-Forwards hart entfernen:
+Alle Ressourcen des Stacks entfernen, auch Docker-Context und Port-Forwards:
 
 ```bash
 vzctl down -C ./examples/edge-dmz --purge

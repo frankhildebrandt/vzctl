@@ -103,6 +103,9 @@ public struct StackStatus: Decodable, Sendable {
         public let journal: Journal?
         public let lease: Lease?
 
+        /// Some client holds the lease, for instance `vzctl apply` in a terminal.
+        public func isActive(at now: Date) -> Bool { lease?.blocks(at: now) == true }
+
         enum CodingKeys: CodingKey { case journal, lease }
         public init(from decoder: any Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)

@@ -59,6 +59,10 @@ struct ProjectDebugView: View {
             if !sources.isEmpty && sources.values.allSatisfy({ viaVM($0.via)?.state == "running" }) && !Task.isCancelled {
                 await check()
             }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+                await followSources()
+            }
         }
     }
 
@@ -159,6 +163,13 @@ struct ProjectDebugView: View {
             if sources[kind.rawValue] == nil { kind = DebugKind.allCases.first { sources[$0.rawValue] != nil } ?? .postgres }
             selectDefault()
         } catch { sources = [:]; record(error, .debugSources) }
+    }
+
+    /// Takes over sources changed elsewhere; a selection that still exists stays.
+    private func followSources() async {
+        guard !busy, let latest = try? await client.debugSources(project.id), !busy, latest != sources else { return }
+        sources = latest
+        if latest[kind.rawValue]?.entries.contains(source) != true { selectDefault() }
     }
 
     private func check() async {

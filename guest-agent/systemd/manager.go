@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
-	"time"
 )
 
 // SystemctlRunner executes systemctl with argv-only semantics.
@@ -17,26 +16,33 @@ type SystemctlRunner func(ctx context.Context, args ...string) (stdout string, e
 
 // Manager implements guest systemd list/show/control and event buffering.
 type Manager struct {
-	mu      sync.Mutex
-	events  *eventBuffer
-	watcher *watcherHandle
-	run     SystemctlRunner
-}
-
-type watcherHandle struct {
-	cancel context.CancelFunc
+	events    *eventBuffer
+	watchOnce sync.Once
+	run       SystemctlRunner
+	runAsRoot SystemctlRunner
 }
 
 // NewManager constructs a systemd manager with the default systemctl runner.
 func NewManager() *Manager {
 	return &Manager{
-		events: newEventBuffer(defaultEventCapacity),
-		run:    defaultSystemctlRunner,
+		events:    newEventBuffer(defaultEventCapacity),
+		run:       runSystemctl,
+		runAsRoot: runSystemctlAsRoot,
 	}
 }
 
-func defaultSystemctlRunner(ctx context.Context, args ...string) (string, int, error) {
-	cmd := exec.CommandContext(ctx, systemctlBinary(), args...)
+func runSystemctl(ctx context.Context, args ...string) (string, int, error) {
+	return runCommand(ctx, systemctlBinary(), args...)
+}
+
+// runSystemctlAsRoot changes unit state: systemd refuses that to the
+// unprivileged agent user.
+func runSystemctlAsRoot(ctx context.Context, args ...string) (string, int, error) {
+	return runCommand(ctx, "sudo", append([]string{"-n", systemctlBinary()}, args...)...)
+}
+
+func runCommand(ctx context.Context, name string, args ...string) (string, int, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = systemctlEnv()
 	output, err := cmd.CombinedOutput()
 	stdout := string(output)
@@ -157,9 +163,10 @@ func (m *Manager) Show(ctx context.Context, unit string) (map[string]string, err
 		return nil, err
 	}
 	stdout, exit, err := m.run(ctx,
-		"show", unit,
+		"show",
 		"--property=LoadState,ActiveState,SubState,Description,UnitFileState,FragmentPath,Id",
 		"--no-pager",
+		"--", unit,
 	)
 	if err != nil {
 		return nil, err
@@ -257,7 +264,7 @@ func (m *Manager) Control(ctx context.Context, unit, action string) error {
 	if err := ValidateControlAction(action); err != nil {
 		return err
 	}
-	stdout, exit, err := m.run(ctx, action, unit)
+	stdout, exit, err := m.runAsRoot(ctx, action, "--", unit)
 	if err != nil {
 		return err
 	}
@@ -277,12 +284,7 @@ func (m *Manager) Events(since string, limit int) ([]Event, string) {
 
 // EnsureWatcher starts the D-Bus-backed watcher once per manager.
 func (m *Manager) EnsureWatcher(ctx context.Context) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.watcher != nil {
-		return
-	}
-	m.watcher = startWatcher(ctx, m)
+	m.watchOnce.Do(func() { startWatcher(ctx, m) })
 }
 
 func stringField(row map[string]any, keys ...string) string {
@@ -298,8 +300,6 @@ func stringField(row map[string]any, keys ...string) string {
 	}
 	return ""
 }
-
-const defaultExecTimeout = 30 * time.Second
 
 // ErrUnavailable is returned when the guest does not run systemd.
 var ErrUnavailable = errors.New("systemd is not available on this guest")

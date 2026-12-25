@@ -30,6 +30,37 @@ final class RestStatusCache: @unchecked Sendable {
         condition.unlock()
     }
 
+    /// Drops the snapshots an event made obsolete: those of its project, or all
+    /// of them when the event concerns the host.
+    func invalidate(after event: String, data: [String: JSONValue]) {
+        switch event {
+        case "vm.state": invalidate(project: Self.project(of: data["vm_id"], separator: "/"))
+        case "apply.started", "apply.finished": invalidate(project: Self.project(of: data["stack_id"], separator: ":"))
+        case "apply.failed", "storage.status.changed": invalidate()
+        default: break
+        }
+    }
+
+    private static func project(of id: JSONValue?, separator: Character) -> String? {
+        guard case let .string(id)? = id, let end = id.firstIndex(of: separator) else { return nil }
+        return String(id[..<end])
+    }
+
+    private func invalidate(project: String?) {
+        guard let project else { return invalidate() }
+        condition.withLock {
+            generation += 1
+            entries = entries.filter { Self.project(ofBundle: $0.value.value) != project }
+        }
+    }
+
+    private static func project(ofBundle bundle: JSONValue) -> String? {
+        guard case let .object(root) = bundle, case let .object(sections)? = root["sections"],
+              case let .object(stack)? = sections["stack"], case let .object(data)? = stack["data"],
+              case let .string(project)? = data["project"] else { return nil }
+        return project
+    }
+
     func get(path: String, config: Data?, build: () throws -> JSONValue) throws -> JSONValue {
         condition.lock()
         while collecting.contains(path) { condition.wait() }

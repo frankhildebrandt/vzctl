@@ -1,11 +1,21 @@
 use super::*;
 
-/// A graphics-only stack change must never restart the guest or replace its disk.
-pub(crate) fn sync_graphics(id: &str, enabled: bool) -> Result<bool, Failure> {
+/// Writes a stack's graphics and, when given, CPU/memory (MiB) into the
+/// manifest without restarting the guest or replacing its disk. Returns whether
+/// anything changed; a change takes effect on the next start.
+pub(crate) fn sync_resources(
+    id: &str,
+    sizing: Option<(u32, u64)>,
+    graphics: bool,
+) -> Result<bool, Failure> {
     let _mutation = lock_bundle(id)?;
     let bundle = bundle_path(id);
     let mut manifest = read_manifest(&bundle)?;
-    if manifest["resources"]["graphics"].as_bool().unwrap_or(false) == enabled {
+    let current = &manifest["resources"];
+    let sizing_matches = sizing.is_none_or(|(cpus, memory_mib)| {
+        current["cpus"] == cpus && current["memory_mib"] == memory_mib
+    });
+    if sizing_matches && current["graphics"].as_bool().unwrap_or(false) == graphics {
         return Ok(false);
     }
     if manifest["managed-by"] != "vzctl" {
@@ -14,7 +24,8 @@ pub(crate) fn sync_graphics(id: &str, enabled: bool) -> Result<bool, Failure> {
             format!("refusing to change unmanaged VM {id}"),
         ));
     }
-    patch_resources(&bundle, &mut manifest, None, None, Some(enabled))?;
+    let (cpus, memory_mib) = sizing.unzip();
+    patch_resources(&bundle, &mut manifest, cpus, memory_mib, Some(graphics))?;
     Ok(true)
 }
 

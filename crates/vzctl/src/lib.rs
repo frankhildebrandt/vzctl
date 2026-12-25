@@ -118,9 +118,9 @@ struct EventsOptions {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-struct ImageSealOptions {
+struct ImageTagOptions {
     input: String,
-    tag: Option<String>,
+    tag: String,
     format: OutputFormat,
     force: bool,
 }
@@ -370,7 +370,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
             controllers::run(args, &supervisor_socket_path())
         }),
         Some("kubernetes") => help::with_help("kubernetes", args, |args| {
-            kubernetes::command(args, &state_dir(), &supervisor_socket_path())
+            kubernetes::command(args, &supervisor_socket_path())
         }),
         Some("diagnose") => help::with_help("diagnose", args, |args| {
             diagnose::command(args, &state_dir(), &supervisor_socket_path())
@@ -401,9 +401,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
         Some("mcp") => help::with_help("mcp", args, mcp::command),
         Some("skill") => help::with_help("skill", args, skill::command),
         Some("certs") => help::with_help("certs", args, |args| certs::command(args, &state_dir())),
-        Some("oidc") => help::with_help("oidc", args, |args| {
-            oidc::command(args, &state_dir(), &supervisor_socket_path())
-        }),
+        Some("oidc") => help::with_help("oidc", args, |args| oidc::command(args, &state_dir())),
         Some("image") => help::with_help("image", args, image_command),
         Some("cluster") => {
             help::with_help("cluster", args, |args| cluster::command(args, &state_dir()))
@@ -500,8 +498,10 @@ fn version_json(version: &str, commit: &str, source_root: &str) -> Value {
     })
 }
 
+/// Runtime state directory. An empty `VZCTL_STATE_DIR` counts as unset, as in
+/// the MCP server; it would otherwise resolve to the working directory.
 fn state_dir() -> PathBuf {
-    if let Some(directory) = std::env::var_os("VZCTL_STATE_DIR") {
+    if let Some(directory) = std::env::var_os("VZCTL_STATE_DIR").filter(|dir| !dir.is_empty()) {
         return PathBuf::from(directory);
     }
     let home = std::env::var_os("HOME").unwrap_or_default();

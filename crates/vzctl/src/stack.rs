@@ -1,3 +1,4 @@
+pub(crate) mod registry;
 mod sources;
 mod vm_config;
 mod workloads;
@@ -32,44 +33,8 @@ pub(crate) fn command(args: impl Iterator<Item = String>, socket_path: &Path) ->
             crate::help::print_topic("stack");
             ExitCode::SUCCESS
         }
-        Some("init") => init_command(&args[1..], requested_format),
-        Some("vm")
-            if args
-                .get(1)
-                .map(String::as_str)
-                .is_some_and(crate::help::is_help) =>
-        {
-            crate::help::print_topic("stack");
-            ExitCode::SUCCESS
-        }
-        Some("net")
-            if args
-                .get(1)
-                .map(String::as_str)
-                .is_some_and(crate::help::is_help) =>
-        {
-            crate::help::print_topic("stack");
-            ExitCode::SUCCESS
-        }
-        Some("volume")
-            if args
-                .get(1)
-                .map(String::as_str)
-                .is_some_and(crate::help::is_help) =>
-        {
-            crate::help::print_topic("stack");
-            ExitCode::SUCCESS
-        }
-        Some("mount")
-            if args
-                .get(1)
-                .map(String::as_str)
-                .is_some_and(crate::help::is_help) =>
-        {
-            crate::help::print_topic("stack");
-            ExitCode::SUCCESS
-        }
-        Some("container" | "compose")
+        Some("init") => init_command(&args[1..], requested_format, socket_path),
+        Some("vm" | "net" | "volume" | "mount" | "container" | "compose")
             if args
                 .get(1)
                 .map(String::as_str)
@@ -106,7 +71,7 @@ pub(crate) fn command(args: impl Iterator<Item = String>, socket_path: &Path) ->
     }
 }
 
-fn init_command(args: &[String], requested_format: Format) -> ExitCode {
+fn init_command(args: &[String], requested_format: Format, socket_path: &Path) -> ExitCode {
     let options = match parse_init(args) {
         Ok(options) => options,
         Err(failure) => {
@@ -146,6 +111,7 @@ fn init_command(args: &[String], requested_format: Format) -> ExitCode {
     };
     match write_environment_atomic(&config_file, &environment) {
         Ok(validated) => {
+            registry::announce(&config_file, &validated, socket_path);
             emit_success(
                 format,
                 "stack.init",
@@ -589,15 +555,17 @@ fn parse_net_add(args: &[String]) -> Result<NetAddOptions, Failure> {
             }
             "--mode" => {
                 index += 1;
-                let raw = next_value(args, index, "--mode requires shared or host")?;
+                let raw = next_value(args, index, "--mode requires shared")?;
                 mode = match raw.as_str() {
                     "shared" => NetworkMode::Shared,
-                    "host" => NetworkMode::Host,
-                    _ => {
+                    "host" => {
                         return Err(Failure::new(
                             EXIT_INVALID_INPUT,
-                            "--mode must be shared or host",
+                            crate::config::UNSUPPORTED_HOST_MODE,
                         ));
+                    }
+                    _ => {
+                        return Err(Failure::new(EXIT_INVALID_INPUT, "--mode must be shared"));
                     }
                 };
                 index += 1;
@@ -1198,7 +1166,7 @@ fn emit_validation_failure(format: Format, command: &str, path: &Path, issues: &
 }
 
 fn emit_failure(format: Format, command: &str, failure: &Failure) {
-    crate::emit_command_failure(
+    let _ = crate::emit_command_failure(
         format == Format::Json,
         command,
         failure.code,
@@ -1215,7 +1183,7 @@ fn vm_usage() -> &'static str {
 }
 
 fn net_usage() -> &'static str {
-    "usage: vzctl stack net add <name> --cidr CIDR [-C path] [--mode shared|host] [--backend vmnet|docker] [--nat-egress|--no-nat-egress] [--format human|json]\n       vzctl stack net remove <name> [-C path] [--format human|json]"
+    "usage: vzctl stack net add <name> --cidr CIDR [-C path] [--mode shared] [--backend vmnet|docker] [--nat-egress|--no-nat-egress] [--format human|json]\n       vzctl stack net remove <name> [-C path] [--format human|json]"
 }
 
 fn volume_usage() -> &'static str {

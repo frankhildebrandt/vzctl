@@ -2,7 +2,7 @@
 
 macOS Virtualization.framework–based **devstack supervisor**: Git-native multi-VM environments, custom networks, Hypervisor-DNS, linked clones, Docker context.
 
-> Status: **Alpha · 0.3.0-alpha4**. Deklarative VM-/Docker-/K3s-Stacks, die native UI und gemeinsame Controller für HTTPS-Ingress, OIDC/OAuth2, PostgreSQL und S3 sind implementiert und mit realen Anwendungen abgenommen. Pakete und Versionshinweise: [Releases](https://github.com/frankhildebrandt/vzctl/releases). Die saubere PKG-Erstinstallation und das PKG-Update auf einem separaten Mac mit macOS26 bleiben offen ([#76](https://github.com/frankhildebrandt/vzctl/issues/76)). Nachweise und Fortschritt: [`docs/planing/`](docs/planing/).
+> Status: **Alpha · 0.3.0-alpha5**. Deklarative VM-/Docker-/K3s-Stacks, die native UI und gemeinsame Controller für HTTPS-Ingress, OIDC/OAuth2, PostgreSQL und S3 sind implementiert und mit realen Anwendungen abgenommen. Pakete und Versionshinweise: [Releases](https://github.com/frankhildebrandt/vzctl/releases). Die saubere PKG-Erstinstallation und das PKG-Update auf einem separaten Mac mit macOS 26 bleiben offen ([#76](https://github.com/frankhildebrandt/vzctl/issues/76)). Nachweise und Fortschritt: [`docs/planing/`](docs/planing/).
 
 ## Quick start
 
@@ -84,10 +84,11 @@ make install-vendor  # → Application Support/vzctl/{bin,libexec}/
 make validate        # examples/edge-dmz Schema
 ```
 
-Die SwiftUI-Beta läuft neben der installierten App. Beide greifen
-standardmäßig auf denselben Supervisor zu. Die Beta hat eine eigene
-Bundle-ID für ihre Einstellungen. Die Anleitung beschreibt auch den Start mit
-einem separaten Test-Supervisor. [SwiftUI-Beta bauen und starten](apps/vzctl-macos/README.md#bauen-und-starten)
+Ein Entwicklungs-Build der nativen App (`vzctl Native Beta`) läuft neben der
+installierten App. Beide greifen standardmäßig auf denselben Supervisor zu. Der
+Entwicklungs-Build hat eine eigene Bundle-ID für seine Einstellungen. Die
+Anleitung beschreibt auch den Start mit einem separaten Test-Supervisor.
+[App bauen und starten](apps/vzctl-macos/README.md#bauen-und-starten)
 
 ## Tests
 

@@ -2,6 +2,7 @@
 mod adopt;
 mod ca_preflight;
 mod containers;
+mod creation;
 mod deadline;
 mod guest;
 mod hosts;
@@ -9,6 +10,7 @@ mod inputs;
 mod io;
 mod journal;
 mod lease;
+mod mounts;
 mod network;
 mod plan;
 mod services;
@@ -19,12 +21,14 @@ pub(crate) use adopt::discover_vm_manifests;
 use adopt::*;
 use ca_preflight::*;
 use containers::*;
+use creation::*;
 use guest::*;
 use hosts::*;
 use inputs::*;
 use io::*;
 use journal::*;
 use lease::*;
+use mounts::*;
 use network::*;
 use plan::*;
 use services::*;
@@ -121,6 +125,8 @@ struct PlanAction {
 struct Plan {
     actions: Vec<PlanAction>,
     desired: Vec<Resource>,
+    /// State recorded by the last successful run.
+    actual: Vec<Resource>,
 }
 
 pub(crate) fn command(
@@ -137,11 +143,21 @@ pub(crate) fn command(
             return ExitCode::from(failure.code);
         }
     };
-    if options.progress == ProgressMode::Ui && progress::ui_available() {
+    let wants_ui = options.progress == ProgressMode::Ui;
+    let asks_first =
+        wants_ui && progress::ui_available() && needs_confirmation(&options, socket_path);
+    if wants_ui && progress::ui_available() && !asks_first {
         return run_with_ui(&options, socket_path);
     }
-    let progress_mode = if options.progress == ProgressMode::Ui {
-        eprintln!("progress dashboard requires an interactive terminal; using plain output");
+    let progress_mode = if wants_ui {
+        eprintln!(
+            "{}; using plain output",
+            if asks_first {
+                "breaking changes need confirmation"
+            } else {
+                "progress dashboard requires an interactive terminal"
+            }
+        );
         ProgressMode::Plain
     } else {
         options.progress
@@ -207,6 +223,58 @@ fn run_with_ui(options: &Options, socket_path: &Path) -> ExitCode {
     }
 }
 
+/// Whether `run` will ask before breaking changes. The dashboard owns the
+/// keyboard, so the question only works in plain output. Errors are left for
+/// `run` to report.
+fn needs_confirmation(options: &Options, socket_path: &Path) -> bool {
+    if options.force || options.abort {
+        return false;
+    }
+    let plan = || -> Result<Plan, Failure> {
+        let stack_id = stack_id(&load_config(&options.config)?);
+        let state = rpc(socket_path, "stack.inspect", json!({"stack_id": stack_id}))?;
+        let actual = actual_resources(&state)?;
+        let (mode, _) = effective_mode(options, &state)?;
+        let desired = desired_state(options, mode, &actual)?;
+        Ok(build_plan(mode, desired.resources, actual))
+    };
+    plan().is_ok_and(|plan| plan.actions.iter().any(|action| action.breaking))
+}
+
+/// Mode and purge flag to execute; a resume continues those of the journal.
+fn effective_mode(options: &Options, state: &Value) -> Result<(Mode, bool), Failure> {
+    if options.resume {
+        journal_context(state)
+    } else {
+        Ok((options.mode, options.purge))
+    }
+}
+
+/// Lets breaking actions pass only with `--force` or an explicit confirmation.
+fn authorize_breaking(
+    force: bool,
+    actions: &[PlanAction],
+    confirm: impl FnOnce(&[PlanAction]) -> Result<bool, Failure>,
+) -> Result<(), Failure> {
+    if force || !actions.iter().any(|action| action.breaking) || confirm(actions)? {
+        return Ok(());
+    }
+    let refused = actions
+        .iter()
+        .filter(|action| action.breaking)
+        .map(|action| {
+            format!(
+                "\n  {} {} {}: {}",
+                action.action, action.kind, action.name, action.reason
+            )
+        })
+        .collect::<String>();
+    Err(Failure::new(
+        EXIT_INVALID_INPUT,
+        format!("breaking changes require confirmation or --force:{refused}"),
+    ))
+}
+
 fn run(
     options: &Options,
     socket_path: &Path,
@@ -232,11 +300,7 @@ fn run(
 
     let state = rpc(socket_path, "stack.inspect", json!({"stack_id": stack_id}))?;
     let actual = actual_resources(&state)?;
-    let (effective_mode, effective_purge) = if options.resume {
-        journal_context(&state)?
-    } else {
-        (options.mode, options.purge)
-    };
+    let (effective_mode, effective_purge) = effective_mode(options, &state)?;
     let Desired {
         environment,
         resources: desired,
@@ -253,6 +317,7 @@ fn run(
             eprintln!("WARN: {warning}");
         }
     }
+    require_supported(&environment, effective_mode)?;
 
     // Plan and apply use the same live ownership gate, before acquiring a lease
     // or creating any network. Force never authorizes touching a foreign owner.
@@ -271,9 +336,15 @@ fn run(
         return Ok(output);
     }
     if options.mode == Mode::Adopt {
-        return adopt_report(&stack_id, &environment, &desired, &actual, socket_path);
+        return adopt_report(&stack_id, &desired, &actual, socket_path);
     }
 
+    let mut message = format!("{} completed", effective_mode.command());
+    if effective_mode == Mode::Up {
+        if let Some(unapplied) = unapplied_vm_changes(&desired, &actual) {
+            message = format!("{message}; {unapplied}");
+        }
+    }
     let plan = build_plan(effective_mode, desired, actual.clone());
     let vm_ids = if effective_mode != Mode::Down {
         let vm_ids = dependency_order(&environment.spec.vms)?
@@ -291,6 +362,9 @@ fn run(
         Vec::new()
     };
 
+    if !effective_purge {
+        crate::stack::registry::announce(&options.config, &environment, socket_path);
+    }
     let holder = holder();
     let mode = if options.resume {
         "resume"
@@ -319,19 +393,13 @@ fn run(
         &holder,
         Duration::from_secs(30),
     )?;
-    if plan.actions.iter().any(|action| action.breaking)
-        && !options.force
-        && !confirm_breaking(&plan.actions)?
-    {
+    if let Err(failure) = authorize_breaking(options.force, &plan.actions, confirm_breaking) {
         let _ = rpc(
             socket_path,
             "stack.abort",
             json!({"stack_id": stack_id, "holder": holder}),
         );
-        return Err(Failure::new(
-            EXIT_INVALID_INPUT,
-            "breaking changes require confirmation or --force",
-        ));
+        return Err(failure);
     }
     let steps = steps_for(effective_mode);
     let resume_step = options.resume.then(|| journal["step"].as_str()).flatten();
@@ -397,19 +465,8 @@ fn run(
 
     let final_resources = if effective_mode == Mode::Down && effective_purge {
         Vec::new()
-    } else if effective_mode == Mode::Down {
-        plan.desired
-            .iter()
-            .cloned()
-            .map(|mut resource| {
-                if resource.kind == "vm" {
-                    resource.state = "stopped".to_string();
-                }
-                resource
-            })
-            .collect()
     } else {
-        plan.desired.clone()
+        recorded_resources(effective_mode, &plan.desired, actual.clone())
     };
     // Files are read again by subprocesses during apply. Refuse to commit an old
     // snapshot if a user edited the config or a referenced input in the meantime.
@@ -430,9 +487,9 @@ fn run(
             "resources": final_resources,
         }),
     )?;
-    progress.finished(true, format!("{} completed", effective_mode.command()));
+    progress.finished(true, &message);
     let mut output = json!({
-        "message": format!("{} completed", effective_mode.command()),
+        "message": message,
         "stack_id": stack_id,
         "journal": {"id": journal_id, "status": "done"},
         "actions": plan.actions,
@@ -530,20 +587,12 @@ fn execute_step(
     progress: &mut ProgressReporter,
 ) -> Result<(), Failure> {
     match step {
-        "ensure_nets" => ensure_networks(environment, options.force, socket_path, progress),
+        "ensure_nets" => ensure_networks(environment, options.force, plan, socket_path, progress),
         "ensure_dns" => ensure_dns(environment, &options.config, socket_path, progress),
         "ensure_images" => ensure_images(environment, progress),
-        "ensure_vms" => ensure_vms(
-            environment,
-            options.force,
-            plan,
-            &options.config,
-            socket_path,
-            progress,
-        ),
+        "ensure_vms" => ensure_vms(environment, plan, &options.config, socket_path, progress),
         "attach_nets" => {
             // Only a stopped VM can be detached.
-            require_force_to_replace(plan, options.force)?;
             retain_moved_vms(plan, socket_path, progress)?;
             ensure_attachments(environment, options.mode, plan, socket_path, progress)?;
             prune_networks(environment, options.mode, plan, socket_path)
@@ -560,17 +609,26 @@ fn execute_step(
         "await_cloud_init" => await_cloud_init(environment, plan, socket_path, progress),
         "ensure_guest_utils" => ensure_guest_utils(environment, socket_path, progress),
         "ensure_docker_project_mount" => {
-            ensure_docker_project_mount(environment, &options.config, socket_path, progress)
+            ensure_docker_project_mount(environment, &options.config, progress)?;
+            update_declared_mounts(environment, plan, &options.config, &mut |args| {
+                run_mount_command(args, progress)
+            })
         }
         "ensure_ca" => ensure_ca(environment),
-        "ensure_oidc" => ensure_oidc(environment, &options.config, socket_path),
+        "ensure_oidc" => {
+            withdraw_disabled_edge(environment, plan, "oidc", socket_path)?;
+            ensure_oidc(environment, &options.config, socket_path)
+        }
         "ensure_ingress"
             if !environment.spec.service_claims.is_empty()
                 || !environment.spec.kubernetes.clusters.is_empty() =>
         {
-            Ok(())
+            withdraw_disabled_edge(environment, plan, "ingress", socket_path)
         }
-        "ensure_ingress" => ensure_ingress(environment, socket_path),
+        "ensure_ingress" => {
+            withdraw_disabled_edge(environment, plan, "ingress", socket_path)?;
+            ensure_ingress(environment, socket_path)
+        }
         "ensure_ca_rollout" => ensure_ca_rollout(environment, socket_path),
         "ensure_oidc_inject" => ensure_oidc_inject(environment, socket_path),
         "ensure_docker_context" => ensure_docker_context(environment),
@@ -589,7 +647,7 @@ fn execute_step(
         )
         .map_err(|error| Failure::new(EXIT_OPERATION, format!("Kubernetes reconcile: {error}"))),
         "ensure_ports" => ensure_ports(environment, socket_path),
-        "apply_routes_policies" => apply_routes(environment, socket_path),
+        "apply_routes_policies" => apply_routes(environment, plan, socket_path),
         "disable_service_controllers" => rpc(
             socket_path,
             "controller.unregister",
@@ -714,7 +772,10 @@ fn confirm_breaking(actions: &[PlanAction]) -> Result<bool, Failure> {
     }
     eprintln!("Breaking changes:");
     for action in actions.iter().filter(|action| action.breaking) {
-        eprintln!("  {} {} {}", action.action, action.kind, action.name);
+        eprintln!(
+            "  {} {} {}: {}",
+            action.action, action.kind, action.name, action.reason
+        );
     }
     eprint!("Continue? [y/N] ");
     std::io::stderr()

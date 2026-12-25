@@ -219,8 +219,7 @@ final class ControllerReconciler: @unchecked Sendable {
 
     /// Called under lock. Time changes are persisted without producing semantic events.
     private func persistStatuses() {
-        let values = lastSummary.mapValues { _ in [String: JSONValue]() }
-        var records = values
+        var records: [String: [String: JSONValue]] = [:]
         for (project, summary) in lastSummary {
             records[project] = ["lastStatus": summary, "lastAttemptAt": lastAttemptAt[project] ?? .null]
         }

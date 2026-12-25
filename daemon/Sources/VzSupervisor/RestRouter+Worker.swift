@@ -152,10 +152,6 @@ extension RestRouter {
         if let data = trimmed.data(using: .utf8),
            let value = try? JSONDecoder().decode(JSONValue.self, from: data)
         {
-            if result.exitCode != 0 {
-                // Still return envelope so UI can inspect status/fail.
-                return value
-            }
             return value
         }
         if result.exitCode != 0 {
@@ -199,13 +195,15 @@ extension RestRouter {
     }
 
     func optionalInt(_ value: JSONValue?) -> Int? {
-        switch value {
-        case let .number(raw)?:
-            return Int(raw)
-        case let .string(raw)?:
-            return Int(raw)
-        default:
-            return nil
+        value?.intValue ?? value?.stringValue.flatMap { Int($0) }
+    }
+
+    /// An optional whole number of a request body; other numbers are a 400.
+    func wholeNumber(_ key: String, in body: [String: JSONValue]) throws -> Int? {
+        guard case let .number(raw)? = body[key] else { return nil }
+        guard let value = Int(exactly: raw) else {
+            throw RestRouteError(400, .badRequest, "\(key) must be a whole number")
         }
+        return value
     }
 }

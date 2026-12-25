@@ -72,33 +72,41 @@ pub(super) fn execute_query(
     }
     let transaction_id = transaction_id();
     let request = build_query(transaction_id, &canonical_name, query_type);
-    let bind_address = match server_address.ip() {
-        IpAddr::V4(_) => "0.0.0.0:0",
-        IpAddr::V6(_) => "[::]:0",
-    };
-    let socket = UdpSocket::bind(bind_address)
-        .map_err(|error| dns_query_failure(server, "create UDP socket", error))?;
-    socket
-        .set_read_timeout(Some(DNS_TIMEOUT))
-        .map_err(|error| dns_query_failure(server, "set UDP timeout", error))?;
-    socket
-        .connect(server_address)
-        .map_err(|error| dns_query_failure(server, "connect UDP socket", error))?;
-    socket
-        .send(&request)
-        .map_err(|error| dns_query_failure(server, "send UDP query", error))?;
-
-    let mut buffer = [0_u8; u16::MAX as usize];
-    let count = socket
-        .recv(&mut buffer)
-        .map_err(|error| dns_query_failure(server, "receive UDP response", error))?;
+    let response = udp_exchange(server_address, &request)
+        .map_err(|(operation, error)| dns_query_failure(server, operation, error))?;
     parse_response(
-        &buffer[..count],
+        &response,
         transaction_id,
         &canonical_name,
         query_type,
         server,
     )
+}
+
+/// Sends one datagram and waits for one answer. Errors name the failed step.
+pub(super) fn udp_exchange(
+    address: SocketAddr,
+    request: &[u8],
+) -> Result<Vec<u8>, (&'static str, io::Error)> {
+    let step = |operation| move |error| (operation, error);
+    let bind_address = match address.ip() {
+        IpAddr::V4(_) => "0.0.0.0:0",
+        IpAddr::V6(_) => "[::]:0",
+    };
+    let socket = UdpSocket::bind(bind_address).map_err(step("create UDP socket"))?;
+    socket
+        .set_read_timeout(Some(DNS_TIMEOUT))
+        .map_err(step("set UDP timeout"))?;
+    socket
+        .connect(address)
+        .map_err(step("connect UDP socket"))?;
+    socket.send(request).map_err(step("send UDP query"))?;
+    let mut buffer = vec![0_u8; u16::MAX as usize];
+    let count = socket
+        .recv(&mut buffer)
+        .map_err(step("receive UDP response"))?;
+    buffer.truncate(count);
+    Ok(buffer)
 }
 
 fn validate_query_name(name: &str) -> Result<String, Failure> {
@@ -305,11 +313,7 @@ fn decode_record_data(
             let mut name_offset = offset;
             decode_name(packet, &mut name_offset)
         }
-        _ => Ok(bytes
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<Vec<_>>()
-            .join("")),
+        _ => Ok(hex::encode(bytes)),
     }
 }
 

@@ -194,6 +194,11 @@ impl PlanAction {
     pub(super) fn retains_vm(&self) -> bool {
         self.kind == "vm" && self.action == "retain"
     }
+
+    /// Unlike the creation of a new VM, which breaks nothing.
+    pub(super) fn brings_vm_here(&self) -> bool {
+        self.kind == "vm" && self.action == "create" && self.breaking
+    }
 }
 
 /// Stops VMs that moved to another Mac. Their disks stay untouched; only
@@ -229,17 +234,18 @@ pub(super) fn reuse_kept_bundle(
     runtime_id: &str,
     bundle: &Path,
     vm: &VmConfig,
+    fingerprint: &str,
 ) -> Result<(), Failure> {
     let marker = bundle.join(KEPT_MARKER);
     if !marker.exists() {
         return Ok(());
     }
-    if !bundle_matches_vm(bundle, vm)? {
+    if !bundle_matches_vm(bundle, vm)? || created_differently(bundle, fingerprint)? {
         return Err(Failure::new(
             EXIT_INVALID_INPUT,
             format!(
                 "VM {runtime_id} moved back to this Mac, but the disk kept here does not match \
-                 its config (disk size, roles or IPs). Restore the old values, or delete the kept \
+                 its config (image, cloud-init, disk size, roles or IPs). Restore the old values, or delete the kept \
                  disk with `vzctl vm delete {runtime_id}` and apply again"
             ),
         ));

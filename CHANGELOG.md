@@ -62,10 +62,105 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
   durch: Die Arbeitskopie eines schreibgeschützten Images ist jetzt beschreibbar,
   und `qemu-img` schreibt nicht mehr in die JSON-Ausgabe.
 
+### App zeigt den Live-Stand
+
+- Stacks, die über CLI, REST-API oder MCP angelegt oder gesteuert werden,
+  erscheinen ohne Zutun in der App. `vzctl stack init`, `up`, `apply` und `down`
+  melden ihr Verzeichnis beim Supervisor an.
+- Alle Seiten folgen Änderungen von außen: Dashboard, VMs, Images, Container,
+  Topologie, Diagnose, Debug und Einstellungen. Ungespeicherte Eingaben bleiben
+  dabei erhalten.
+- Ein `apply` aus dem Terminal erscheint als laufender Vorgang und nicht mehr als
+  abgebrochen.
+- Zwei Stacks in gleichnamigen Ordnern überschreiben sich nicht mehr.
+
 ### Router-VMs
 
 - Neu angelegte Router-VMs starten wieder: Die Bootstrap-Regel für `nft` hatte
   einen Syntaxfehler, dadurch blieb der Guest-Agent dauerhaft aus.
+
+### Guest-Agent 0.1.9
+
+- `exec` mit `sudo` endet jetzt beim Timeout oder Abbruch. Bisher lief der
+  Prozess weiter und belegte eine Verbindung.
+- Terminal-Sitzungen und Log-Streams hinterlassen nach dem Trennen keine
+  Prozesse mehr. Offene Terminals setzen die Health nicht mehr auf `degraded`.
+- Der Agent startet und stoppt systemd-Units über `sudo`.
+- Dienste, die ein anderer Benutzer im Gast registriert, bleiben sichtbar.
+- Farbige Journald-Meldungen erscheinen als Text statt als Zahlenliste.
+- Alpine: Der Installer legt die Gruppe `vzctl-agent` an, der Dienst das
+  Verzeichnis `/run/vzctl`.
+
+### Stacks und `apply`
+
+- Eine bestätigte Rückfrage wirkt jetzt wie `--force`. Bisher brach `apply` nach
+  dem Ja trotzdem ab. Steht eine Rückfrage an, nutzt `apply` die einfache Ausgabe
+  statt des Dashboards.
+- Geänderte `cpus` und `memory` landen in der bestehenden VM, ohne die Platte zu
+  ersetzen. Sie gelten ab dem nächsten Start.
+- Entfernte Policies und Routen verschwinden auch auf dem Router. Abgeschaltetes
+  Ingress oder OIDC wird zurückgezogen.
+- `up` und `down` merken sich nur noch, was sie wirklich umgesetzt haben. Ein
+  späteres `apply` sieht offene Änderungen wieder.
+- Schlägt das Schreiben von `oidc.env` im Gast fehl, meldet `apply` das.
+- Geändertes `from` und `cloudInit` (auch nur der Dateiinhalt) gilt bei
+  bestehenden VMs nicht mehr stillschweigend als erledigt. Der Plan nennt VM und
+  Feld. Nach Bestätigung oder mit `--force` wird die VM **samt Disk** gelöscht und
+  neu erzeugt. `up` lässt sie unverändert und weist darauf hin.
+- Geänderte `mounts` übernimmt `apply` in der laufenden VM. Platte und VM bleiben.
+- `down` braucht auch bei geänderter Config keine Bestätigung mehr.
+- `networks.*.mode: host` hatte nie eine Wirkung und wird jetzt mit Hinweis auf
+  `natEgress: false` abgelehnt. Bestehende Stacks lassen sich weiter ansehen,
+  bearbeiten und stoppen.
+- Kubernetes: Bricht `apply` vor dem Neustart von K3s ab, holt der nächste Lauf
+  ihn nach.
+- Ist GitHub nicht erreichbar, verteilt `apply` keine Guest-Utils ohne `iwatch`
+  mehr. Geprüfte Releases bleiben lokal gespeichert.
+- VM-Sperren werden sofort freigegeben; vereinzelte Fehler „cannot lock VM bundle“
+  entfallen.
+- Zwei Ingress-Hosts mit gleichem ersten Namensteil legen Caddy nicht mehr lahm.
+- `-C hypernetwork.config.yaml` ohne Verzeichnis findet referenzierte Dateien.
+- Git-Quellen überstehen abgebrochene Klone und folgen einer geänderten `url`.
+- `vm.json` wird atomar ersetzt und bleibt bei einem Absturz lesbar.
+
+### Hostdienste
+
+- `vz-supervisor` stürzt nicht mehr ab, wenn ein Client systemd-Ereignisse
+  abonniert oder eine Anfrage ungültige Zahlen oder Parameter enthält.
+- Auftragslogs bleiben nach 500 Zeilen nicht mehr stehen. Geschlossene
+  Log-Ansichten geben ihre Verbindung wieder frei.
+- Viele offene Verbindungen blockieren die Dienste und den Ingress nicht mehr.
+- Ein angehaltenes `vzctl vm attach` oder eine volle Platte friert die VM nicht
+  mehr ein.
+- Ein belegter Host-Port macht nur noch das eigene `apply` ungültig, nicht mehr
+  die Netzwerkdienste aller Stacks.
+- Port-Forwards lassen sich auf ein neues Ziel umstellen und verlieren keine
+  Antworten mehr, wenn der Client das Senden beendet.
+- Router erhalten wieder die Routen zu Docker-Netzen anderer VMs.
+- Ein abgestürzter VM-Helper meldet sich nach dem Neustart wieder an.
+- Das serielle Log des letzten Laufs bleibt nach einem VM-Neustart als
+  `<vm>.serial.log.previous` erhalten.
+
+### Images und Builder
+
+- Ein fehlgeschlagener Bake- oder Seal-Schritt gilt nicht mehr als Erfolg.
+- `image bake --force` behält den alten Stand, bis der neue fertig ist. Nach
+  einem neuen Bake liefert `image seal` nicht mehr das alte Image.
+- `opensuse-latest` lässt sich wieder laden (fest auf Leap 16.0).
+- Ein widerrufener Signaturschlüssel wird abgelehnt. Ein ungültiger Wert in
+  `VZCTL_IMAGE_SIGNATURE` endet mit Exit 3 statt still mit `auto`.
+- Hängende Downloads brechen ab, und Auftragslogs nennen den Fehler von `curl`.
+
+### VMs, Debug und OIDC
+
+- `vm exec` meldet Fehler des Guest-Agents mit Exit 18 statt 10. Eine
+  gescheiterte Aktion von `vm services` läuft nicht mehr ein zweites Mal.
+- `debug mysql|postgres` verschluckt keine Ergebniszeile mehr; `columns` enthält
+  die echten Spaltennamen. NATS-Zugangsdaten funktionieren.
+- `events subscribe` bricht bei Umlauten an einer Lesegrenze nicht mehr ab.
+- `oidc-simple` leitet nach dem Login mit 303 weiter und schickt das Formular
+  nicht mehr an die Anwendung. Discord als Uplink startet wieder.
+- Guest-Utils lassen sich auch auf Gästen ohne `/etc/init.d` ausrollen.
 
 ### Default-Docker
 
@@ -97,16 +192,19 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 ### Native macOS-App
 
 - Auf macOS 26 wird die SwiftUI-App zum Standard. Sie öffnet die vorhandenen
-  Projektdateien und verwaltet dieselben VMs über den Supervisor. Das Übergangsrelease
-  enthält die native App (`-native.pkg`) und den Tauri-Rückfall (`-tauri-compat.pkg`).
+  Projektdateien und verwaltet dieselben VMs über den Supervisor.
 - Bedienung überarbeitet: vollständige Menüs mit Tastaturkürzeln, Schnellzugriff (⌘K),
   Symbol in der Menüleiste, Verlauf mit Zurück und Vorwärts, Kontextmenüs. Der Betrieb nennt
   den nächsten Schritt und kann Aufträge abbrechen. VMs werden direkt auf ihrer Seite verwaltet.
+- Logs sind lesbarer: Zeit, Stufe und Text stehen in Spalten, Warnungen und Fehler sind
+  farbig hinterlegt. Gefilterte Zeilen lassen sich gesammelt kopieren. Terminal-Steuercodes
+  erscheinen nicht mehr als Zeichenmüll. Das serielle Log lädt bei laufender VM nach, und
+  Auftragslogs laufen während eines Auftrags mit.
 - Terminal und Topologie-Editor sind nativ; die App enthält keine Webview mehr. Die Topologie
   zeigt Netze als Spuren, dazu eine Zugriffsmatrix und eine Liste. Vor dem Speichern zeigt sie
   die Änderungen an `hypernetwork.config.yaml`.
 - Wer den Verlauf, die Sprache und das Farbschema aus Alpha 3 oder Alpha 4
-  mitnehmen möchte, installiert zuerst das Tauri-Kompatibilitätspaket und
+  mitnehmen möchte, installiert zuerst das `-tauri-compat.pkg` aus `v0.3.0-alpha5` und
   exportiert dort das Profil. Danach lässt es sich in der nativen App
   importieren. [Anleitung für den Umstieg](apps/docs/src/content/docs/docs/guides/install.md#umstieg-von-der-tauri-app)
 - Die Tauri-App (`apps/vzctl-ui`) wird nicht mehr gebaut, getestet oder paketiert;

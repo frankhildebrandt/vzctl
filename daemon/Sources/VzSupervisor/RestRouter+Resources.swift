@@ -25,7 +25,7 @@ extension RestRouter {
             }
         }
         guard rest.count >= 2 else { throw RestRouteError(404, .notFound, "net route") }
-        let name = decodePathSegment(rest[1])
+        let name = rest[1]
         if rest.count == 2, method == "DELETE" {
             var params: [String: JSONValue] = ["name": .string(name)]
             if let project = request.query["project"], !project.isEmpty {
@@ -71,9 +71,7 @@ extension RestRouter {
                 throw RestRouteError(400, .badRequest, "image \(action) requires body.tag")
             }
             arguments += ["--tag", tag]
-            if action == "rebake" {
-                // rebake always forces bake+seal
-            } else if case let .bool(force)? = body["force"], force {
+            if action != "rebake", case let .bool(force)? = body["force"], force {
                 arguments.append("--force")
             }
         }

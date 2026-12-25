@@ -171,7 +171,7 @@ final class HelperControlServer: @unchecked Sendable {
         return JSONRPCError(code: -32019, message: String(describing: error))
     }
 
-    private static func plan(from value: JSONValue?) throws -> RouterPlan {
+    static func plan(from value: JSONValue?) throws -> RouterPlan {
         guard case let .object(params)? = value,
               case let .string(vmID)? = params["vm_id"],
               case let .array(rawNetworks)? = params["networks"]
@@ -188,58 +188,16 @@ final class HelperControlServer: @unchecked Sendable {
             }
             return RouterNetwork(name: name, cidr: cidr, address: address)
         }
-        let rawPolicies: [JSONValue]
-        if case let .array(items)? = params["policies"] {
-            rawPolicies = items
-        } else {
-            rawPolicies = []
-        }
-        let policies = try rawPolicies.map { item -> ForwardPolicy in
-            guard case let .object(values) = item,
-                  case let .string(name)? = values["name"],
-                  case let .string(network)? = values["network"],
-                  case let .string(forward)? = values["forward"]
-            else {
-                throw RouteApplyError.invalid("invalid forward policy")
-            }
-            let rawAllows: [JSONValue]
-            if case let .array(items)? = values["allow"] {
-                rawAllows = items
-            } else {
-                rawAllows = []
-            }
-            let allows = try rawAllows.map { raw -> PolicyAllow in
-                guard case let .object(allow) = raw,
-                      case let .string(to)? = allow["to"],
-                      case let .string(proto)? = allow["proto"]
-                else {
-                    throw RouteApplyError.invalid("invalid allow rule in policy \(name)")
-                }
-                let ports: [Int]
-                if case let .array(values)? = allow["ports"] {
-                    ports = try values.map {
-                        guard case let .number(value) = $0, value.rounded() == value else {
-                            throw RouteApplyError.invalid("invalid port in policy \(name)")
-                        }
-                        return Int(value)
-                    }
-                } else {
-                    ports = []
-                }
-                return PolicyAllow(to: to, proto: proto, ports: ports)
-            }
-            return ForwardPolicy(
-                name: name,
-                network: network,
-                forward: forward,
-                allow: allows,
-                via: {
-                    if case let .string(via)? = values["via"] { return via }
-                    return nil
-                }()
-            )
-        }
-        return try RouterPlan(vmID: vmID, networks: networks, policies: policies)
+        return try RouterPlan(
+            vmID: vmID,
+            networks: networks,
+            policies: list("policies", in: params).map(ForwardPolicy.init(json:)),
+            staticRoutes: list("static_routes", in: params).map(StaticRoute.init(json:))
+        )
+    }
+
+    private static func list(_ key: String, in params: [String: JSONValue]) -> [JSONValue] {
+        if case let .array(items)? = params[key] { items } else { [] }
     }
 }
 

@@ -345,10 +345,10 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
         release: "16.0",
         clone_safe: true,
         resolver: Resolver::Static {
-            url: "https://download.opensuse.org/distribution/openSUSE-current/appliances/Leap-16.0-Minimal-VM.aarch64-Cloud.qcow2",
+            url: "https://download.opensuse.org/distribution/leap/16.0/appliances/Leap-16.0-Minimal-VM.aarch64-Cloud.qcow2",
             filename: "Leap-16.0-Minimal-VM.aarch64-Cloud.qcow2",
             checksum: Checksum::Remote {
-                url: "https://download.opensuse.org/distribution/openSUSE-current/appliances/Leap-16.0-Minimal-VM.aarch64-Cloud.qcow2.sha256",
+                url: "https://download.opensuse.org/distribution/leap/16.0/appliances/Leap-16.0-Minimal-VM.aarch64-Cloud.qcow2.sha256",
                 algorithm: HashAlgorithm::Sha256,
             },
             format: SourceFormat::Qcow2,

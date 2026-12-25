@@ -78,6 +78,22 @@ struct RestHTTPParserTests {
         #expect(request.body == Data("ok".utf8))
     }
 
+    private func target(_ target: String) -> RestHTTPRequest? {
+        guard case let .complete(request) = parse("GET \(target) HTTP/1.1\r\n\r\n") else { return nil }
+        return request
+    }
+
+    @Test func queryPairsWithoutKeyOrValueAreParsedInsteadOfTrapping() {
+        #expect(target("/v1/x?=")?.query == ["": ""])
+        #expect(target("/v1/x?=a&b&c=&d=1=2")?.query == ["": "a", "b": "", "c": "", "d": "1=2"])
+    }
+
+    @Test func percentEncodingIsDecodedAsUTF8AndPlusOnlyInQueries() {
+        #expect(target("/v1/x?q=%C3%BCber+uns%2B")?.query == ["q": "über uns+"])
+        #expect(RestHTTP.pathSegments("/v1/stacks/caf%C3%A9+bar/demo%2Fweb/100%")
+            == ["v1", "stacks", "café+bar", "demo/web", "100%"])
+    }
+
     @Test func randomGarbageNeverCrashesTheParser() {
         var generator = SystemRandomNumberGenerator()
         let alphabet = Array("GETPOST /v1:-\r\n0123456789abcContent-Length".utf8) + [0x00, 0xFF]
@@ -463,4 +479,52 @@ struct RestJobShutdownTests {
         #expect(runner.get(id)?.error?.contains("shut down") == true)
         #expect(throws: RestRouteError.self) { _ = try runner.start(kind: "apply", arguments: []) }
     }
+}
+
+@Test func restartedHelperReplacesOnlyADeadPredecessor() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try SupervisorServer(stateDirectory: root)
+    defer { server.stop() }
+    let predecessor = Process()
+    predecessor.executableURL = URL(fileURLWithPath: "/bin/sleep")
+    predecessor.arguments = ["30"]
+    try predecessor.run()
+    func hello(pid: Int32) -> JSONValue? {
+        server.dispatchRPC(method: "helper.hello", params: .object([
+            "vm_id": .string("demo/web"), "state": .string("running"),
+            "pid": .number(Double(pid)), "bundle": .string("/tmp/bundle"),
+        ])).result
+    }
+    #expect(hello(pid: predecessor.processIdentifier) == .object(["ok": .bool(true)]))
+    #expect(hello(pid: getpid()) == .object(["ok": .bool(false)]))
+    predecessor.terminate()
+    predecessor.waitUntilExit()
+    #expect(hello(pid: getpid()) == .object(["ok": .bool(true)]))
+}
+
+/// No edge listens in the temporary state directory, so every reconcile is rejected.
+@Test func rejectedEdgeStateIsNotKept() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try SupervisorServer(stateDirectory: root)
+    defer { server.stop() }
+    let port = server.dispatchRPC(method: "port.ensure", params: .object([
+        "project": .string("p"), "stack": .string("s"),
+        "ports": .array([.object([
+            "bind": .string("127.0.0.1"), "host_port": .number(8080),
+            "guest_ip": .string("10.0.0.10"), "guest_port": .number(80), "vm_id": .string("p/web"),
+        ])]),
+    ]))
+    let records = server.dispatchRPC(method: "dns.records.ensure", params: .object([
+        "project": .string("p"), "records": .array([.object(["name": .string("web")])]),
+    ]))
+    let oidc = server.dispatchRPC(method: "oidc.ensure", params: .object([
+        "project": .string("p"), "config": .string("issuer: x"),
+    ]))
+    #expect([port, records, oidc].allSatisfy { $0.error != nil })
+    #expect(try server.database.portForwards().isEmpty)
+    let project = try server.database.edgeProjects().first { $0.project == "p" }
+    #expect(project?.dnsRecords ?? .array([]) == .array([]))
+    #expect(project?.oidc == nil)
 }

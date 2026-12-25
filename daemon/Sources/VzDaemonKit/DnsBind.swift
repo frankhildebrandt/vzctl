@@ -182,27 +182,26 @@ public enum DnsBind {
     }
 
     public static func parseOperation(_ data: Data) throws -> Request {
-        let trimmed = data.trimmingASCIINewlines()
-        guard let operation = try? JSONDecoder().decode(Operation.self, from: trimmed) else {
+        guard let operation = try? JSONDecoder().decode(Operation.self, from: data) else {
             throw ValidationError.invalidJSON
         }
         switch operation.op {
         case "bind":
-            return .bind(try parseRequest(trimmed))
+            return .bind(try parseRequest(data))
         case opAliasEnsure, opAliasRemove:
-            guard let request = try? JSONDecoder().decode(AliasRequest.self, from: trimmed) else {
+            guard let request = try? JSONDecoder().decode(AliasRequest.self, from: data) else {
                 throw ValidationError.invalidJSON
             }
             try validate(request)
             return .alias(request)
         case opFirewallReconcile, opFirewallReconcileV2:
-            guard let request = try? JSONDecoder().decode(FirewallRequest.self, from: trimmed) else {
+            guard let request = try? JSONDecoder().decode(FirewallRequest.self, from: data) else {
                 throw ValidationError.invalidJSON
             }
             try validate(request)
             return .firewall(request)
         case opCleanup:
-            guard let request = try? JSONDecoder().decode(CleanupRequest.self, from: trimmed) else {
+            guard let request = try? JSONDecoder().decode(CleanupRequest.self, from: data) else {
                 throw ValidationError.invalidJSON
             }
             return .cleanup(request)
@@ -212,8 +211,7 @@ public enum DnsBind {
     }
 
     public static func parseRequest(_ data: Data) throws -> BindRequest {
-        let trimmed = data.trimmingASCIINewlines()
-        guard let request = try? JSONDecoder().decode(BindRequest.self, from: trimmed) else {
+        guard let request = try? JSONDecoder().decode(BindRequest.self, from: data) else {
             throw ValidationError.invalidJSON
         }
         try validate(request)
@@ -499,24 +497,5 @@ public enum UnixFDPassing {
             cursor = cursor.advanced(by: max(padded, MemoryLayout<cmsghdr>.stride))
         }
         return (payload, receivedFD)
-    }
-}
-
-private extension Data {
-    func trimmingASCIINewlines() -> Data {
-        var start = startIndex
-        var end = endIndex
-        while start < end, self[start] == 0x0A || self[start] == 0x0D || self[start] == 0x20 {
-            start += 1
-        }
-        while end > start {
-            let previous = index(before: end)
-            if self[previous] == 0x0A || self[previous] == 0x0D || self[previous] == 0x20 {
-                end = previous
-            } else {
-                break
-            }
-        }
-        return self[start..<end]
     }
 }

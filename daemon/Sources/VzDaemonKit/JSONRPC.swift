@@ -103,6 +103,11 @@ public enum JSONRPCFraming {
 }
 
 public extension JSONValue {
+    /// The number as an exact integer; nil for fractions and values outside `Int`.
+    var intValue: Int? {
+        if case let .number(value) = self { Int(exactly: value) } else { nil }
+    }
+
     static func fromAny(_ value: Any?) -> JSONValue {
         switch value {
         case nil, is NSNull:

@@ -210,9 +210,11 @@ func exportWorkspaceDesignPreviews() async throws {
                      width: 1100, height: 730, file: output.appending(path: "vms" + suffix))
     machines.selectVM("edge-dmz/host")
     try await Task.sleep(for: .milliseconds(300))
-    for (section, name) in [(VMSection.logs, "vm-live"), (.overview, "vm-overview")] {
+    #expect(machines.lines.count == 10)
+    for (section, name, width) in [(VMSection.logs, "vm-live", CGFloat(725)), (.logs, "vm-live-wide", 1100),
+                                   (.serial, "vm-serial", 1100), (.overview, "vm-overview", 1100)] {
         try await render(workspace(.projectVMs(project.id), model: machines, monitor: monitor, detail: detail(section)), appearance: theme,
-                         width: section == .logs ? 725 : 1100, height: 730, file: output.appending(path: name + suffix))
+                         width: width, height: 730, file: output.appending(path: name + suffix))
     }
     let idle = ProjectWindowModel(api: client)
     idle.start(loadVMs: false)

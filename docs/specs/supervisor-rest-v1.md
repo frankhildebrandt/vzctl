@@ -33,10 +33,9 @@ Sicherheit:
   - Requests mit `Origin`-Header werden mit `403 forbidden` abgelehnt
     (keine Browser-/CORS-Zugriffe).
 
-Die Tauri-UI spricht die REST-API aus dem Rust-Backend (`invoke` →
-`api_request`) direkt über den UDS bzw. – bei `VZCTL_API_LISTEN=tcp:…` – über
-TCP; es gibt keinen zusätzlichen Loopback-Proxy-Listener (WKWebView-`fetch`
-wird nicht verwendet).
+Die native App spricht die REST-API direkt über den UDS bzw. bei
+`VZCTL_API_LISTEN=tcp:…` über TCP. Einen zusätzlichen Proxy-Listener gibt es
+nicht.
 
 Robustheit / Limits:
 
@@ -166,6 +165,11 @@ SSE. stdout bleibt das JSON-Ergebnis.
 | `POST` | `/v1/stacks/{id}/sources/{name}/switch` | Body `{"ref":"refs/heads/topic"}` oder `{"ref":null}` für die Rückkehr → Snapshot |
 
 Stack-`id` ist ein stabiler Key (Default: Directory-Basename); Registry in SQLite.
+Ist der Basename schon für ein anderes Verzeichnis vergeben, hängt der Supervisor
+einen Hash des Pfads an, z. B. `shop-68835dd4640c`. Ein bereits bekanntes Verzeichnis behält seine ID. `vzctl stack
+init`, `up`, `apply` und `down` ohne `--purge` registrieren ihr Verzeichnis selbst
+über die RPC-Methode `stack.register`. Jede Änderung der Registry erscheint als
+Event `stack.registry.changed`.
 `DELETE /v1/stacks/{id}` entfernt auch die Source-Einstellungen des Stacks.
 
 #### Git-Sources
@@ -364,7 +368,7 @@ gestartet wurden, bekommen `builtFrom` erst beim nächsten Recreate.
 
 ### Projekt-Secret speichern
 
-Das einfache Tauri-`PUT` veröffentlicht den UTF-8-Body (`text/plain`) mit atomarem Rename als `projects/{project}/oidc/uplink-secret`. Die neue Datei hat ab dem Anlegen Modus `0600`. Secret-Inhalte werden ausschließlich im Request-Body übertragen.
+Das einfache `PUT` veröffentlicht den UTF-8-Body (`text/plain`) mit atomarem Rename als `projects/{project}/oidc/uplink-secret`. Die neue Datei hat ab dem Anlegen Modus `0600`. Secret-Inhalte werden ausschließlich im Request-Body übertragen.
 
 Der native Editor fragt vor dem ersten Schreibzugriff die Capability ab. Unter der CLI-Projektsperre vergleicht er die YAML mit dem beim Öffnen gelesenen Stand und bereitet die neue YAML vor. Er reserviert eine leere `0600`-Datei namens `.vzctl-oidc-{UUID}` im Secret-Verzeichnis von `spec.project`. Der `POST` öffnet diese Datei relativ zum Projektverzeichnis, prüft Eigentümer, Modus, Dateityp, Linkanzahl und leeren Inhalt und bestätigt die UUID nach dem Schreiben. Client und Supervisor benötigen dafür dasselbe State-Verzeichnis.
 
@@ -412,8 +416,9 @@ Aktive oder unlesbare Leases sperren diese UI-Aktionen; der Server prüft bei
 jeder Mutation erneut. Das Lesen löst weder Resume noch Abort aus.
 
 `observed_at` ist der Erhebungszeitpunkt. Karten-/Detailabfragen teilen einen
-maximal 15 Sekunden gültigen Snapshot; YAML-Änderungen und REST-Mutationen
-invalidieren ihn. Fehlgeschlagene Collections werden nicht gecacht. Das ersetzt
+maximal 15 Sekunden gültigen Snapshot; YAML-Änderungen, REST-Mutationen sowie
+VM-, Apply- und Storage-Events invalidieren ihn. Journal und Lease werden bei
+jeder Abfrage frisch gelesen. Fehlgeschlagene Collections werden nicht gecacht. Das ersetzt
 keine Events und ist keine Zusage einer verzögerungsfreien Zustandsanzeige.
 
 Debug-Quellen: `GET /v1/stacks/{id}/debug/sources` (optionaler Query `type`);

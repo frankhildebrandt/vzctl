@@ -49,6 +49,8 @@ final class SourceWatcher: @unchecked Sendable {
     }
 
     private let lock = NSLock()
+    /// Serializes read-modify-write of the persisted settings between REST and the cycle.
+    private let settingsLock = NSLock()
     private let backend: Backend
     private let event: Event
     private let interval: TimeInterval
@@ -156,10 +158,12 @@ final class SourceWatcher: @unchecked Sendable {
     }
 
     func updateSettings(stackID: String, _ change: (inout StackSourcesSettings) -> Void) -> StackSourcesSettings {
-        var settings = backend.settings(stackID)
-        change(&settings)
-        backend.saveSettings(settings, stackID)
-        return settings
+        settingsLock.withLock {
+            var settings = backend.settings(stackID)
+            change(&settings)
+            backend.saveSettings(settings, stackID)
+            return settings
+        }
     }
 
     /// Current view of a stack. A finished update job is recorded first, so

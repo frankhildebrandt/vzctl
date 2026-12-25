@@ -60,7 +60,9 @@ ensure_agent_user() {
   if in_root 'command -v useradd' >/dev/null 2>&1; then
     in_root 'useradd --system --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin vzctl-agent'
   elif in_root 'command -v adduser' >/dev/null 2>&1; then
-    in_root 'adduser -S -D -H -s /sbin/nologin vzctl-agent'
+    # BusyBox puts system users into nogroup unless the group is named.
+    in_root 'addgroup -S vzctl-agent' >/dev/null 2>&1 || true
+    in_root 'adduser -S -D -H -s /sbin/nologin -G vzctl-agent vzctl-agent'
   else
     fail "cannot create vzctl-agent user"
   fi

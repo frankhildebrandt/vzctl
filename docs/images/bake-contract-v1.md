@@ -48,7 +48,9 @@ Eine abweichende `VZCTL_AGENT_VERSION` wird beim Bau der CLI gesetzt.
 Laufzeit und Metadaten verwenden dieselbe eingebettete Version. `iwatch` kommt von GitHub Releases
 (`linux_arm64` von GitHub `releases/latest`, Override
 `VZCTL_IWATCH_VERSION` / lokal `VZCTL_IWATCH_BIN`) nach
-`/usr/local/bin/iwatch`. Fehlender Download/Checksum → Exit `12`.
+`/usr/local/bin/iwatch`. Geprüfte Releases liegen unter
+`$VZCTL_STATE_DIR/guest-utils/iwatch/{tag}/` und werden ohne Netz wiederverwendet.
+Fehlender Download/Checksum → Exit `12`.
 
 ## CLI-/JSON-Vertrag
 

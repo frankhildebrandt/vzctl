@@ -17,10 +17,10 @@ pub(super) fn parse(
     match operation.as_str() {
         "list" if !ps_top_level => parse_list(rest, Operation::List),
         "ps" if ps_top_level => parse_list(rest, Operation::HostPs),
-        "ps" if !ps_top_level => parse_guest_ps(rest),
-        "start" if !ps_top_level => parse_start(rest),
+        "ps" if !ps_top_level => parse_vm_id("ps", &rest, |id| Operation::GuestPs { id }),
+        "start" if !ps_top_level => parse_vm_id("start", &rest, |id| Operation::Start { id }),
         "stop" if !ps_top_level => parse_stop(rest),
-        "restart" if !ps_top_level => parse_restart(rest),
+        "restart" if !ps_top_level => parse_vm_id("restart", &rest, |id| Operation::Restart { id }),
         "delete" if !ps_top_level => parse_delete(rest),
         "inspect" if !ps_top_level => parse_vm_id("inspect", &rest, |id| Operation::Inspect { id }),
         "display" if !ps_top_level => parse_vm_id("display", &rest, |id| Operation::Display { id }),
@@ -31,11 +31,11 @@ pub(super) fn parse(
         "services" if !ps_top_level => parse_services(rest),
         "mount" if !ps_top_level => parse_mount(rest),
         "unmount" if !ps_top_level => parse_unmount(rest),
-        "mounts" if !ps_top_level => parse_mounts_list(rest),
+        "mounts" if !ps_top_level => parse_vm_id("mounts", &rest, |id| Operation::Mounts { id }),
         "modify" if !ps_top_level => parse_modify(rest),
         "probe" if !ps_top_level => parse_probe(rest),
-        "health" if !ps_top_level => parse_health(rest),
-        "stats" if !ps_top_level => parse_stats(rest),
+        "health" if !ps_top_level => parse_vm_id("health", &rest, |id| Operation::Health { id }),
+        "stats" if !ps_top_level => parse_vm_id("stats", &rest, |id| Operation::Stats { id }),
         "agent" if !ps_top_level => parse_agent(rest),
         other => Err(usage(if ps_top_level {
             format!("unknown ps option: {other}")
@@ -46,30 +46,8 @@ pub(super) fn parse(
 }
 
 pub(super) fn parse_list(args: Vec<String>, operation: Operation) -> Result<Options, Failure> {
-    let (format, flags) = parse_flags(&args, &[])?;
-    if !flags.is_empty() {
-        return Err(usage(format!(
-            "{} accepts only --format human|json",
-            match operation {
-                Operation::HostPs => "ps",
-                _ => "vm list",
-            }
-        )));
-    }
+    let (format, _) = parse_flags(&args, &[])?;
     Ok(Options { operation, format })
-}
-
-pub(super) fn parse_start(args: Vec<String>) -> Result<Options, Failure> {
-    let id = positional(&args, "vm start requires a VM id")?;
-    validate_vm_id(&id)?;
-    let (format, flags) = parse_flags(&args[1..], &[])?;
-    if !flags.is_empty() {
-        return Err(usage("vm start accepts only --format human|json"));
-    }
-    Ok(Options {
-        operation: Operation::Start { id },
-        format,
-    })
 }
 
 pub(super) fn parse_stop(args: Vec<String>) -> Result<Options, Failure> {
@@ -82,22 +60,8 @@ pub(super) fn parse_stop(args: Vec<String>) -> Result<Options, Failure> {
         Some("false" | "0" | "no") => false,
         Some(other) => return Err(usage(format!("--wait requires true|false (got {other})"))),
     };
-    // bare --wait without value is treated as presence via dedicated parse below
     Ok(Options {
         operation: Operation::Stop { id, wait },
-        format,
-    })
-}
-
-pub(super) fn parse_restart(args: Vec<String>) -> Result<Options, Failure> {
-    let id = positional(&args, "vm restart requires a VM id")?;
-    validate_vm_id(&id)?;
-    let (format, flags) = parse_flags(&args[1..], &[])?;
-    if !flags.is_empty() {
-        return Err(usage("vm restart accepts only --format human|json"));
-    }
-    Ok(Options {
-        operation: Operation::Restart { id },
         format,
     })
 }
@@ -114,19 +78,7 @@ pub(super) fn parse_delete(args: Vec<String>) -> Result<Options, Failure> {
                 force = true;
                 index += 1;
             }
-            "--format" => {
-                let value = args
-                    .get(index + 1)
-                    .ok_or_else(|| usage("--format requires human or json"))?;
-                format = match value.as_str() {
-                    "human" => Format::Human,
-                    "json" => Format::Json,
-                    other => {
-                        return Err(usage(format!("unsupported vm format: {other}")));
-                    }
-                };
-                index += 2;
-            }
+            "--format" => format = take_format(&args, &mut index)?,
             other if other.starts_with('-') => {
                 return Err(usage(format!("unknown vm delete option: {other}")));
             }
@@ -151,32 +103,6 @@ fn parse_vm_id(
     let (format, _) = parse_flags(&args[1..], &[])?;
     Ok(Options {
         operation: operation(id),
-        format,
-    })
-}
-
-pub(super) fn parse_health(args: Vec<String>) -> Result<Options, Failure> {
-    let id = positional(&args, "vm health requires a VM id")?;
-    validate_vm_id(&id)?;
-    let (format, flags) = parse_flags(&args[1..], &[])?;
-    if !flags.is_empty() {
-        return Err(usage("vm health accepts only --format human|json"));
-    }
-    Ok(Options {
-        operation: Operation::Health { id },
-        format,
-    })
-}
-
-pub(super) fn parse_stats(args: Vec<String>) -> Result<Options, Failure> {
-    let id = positional(&args, "vm stats requires a VM id")?;
-    validate_vm_id(&id)?;
-    let (format, flags) = parse_flags(&args[1..], &[])?;
-    if !flags.is_empty() {
-        return Err(usage("vm stats accepts only --format human|json"));
-    }
-    Ok(Options {
-        operation: Operation::Stats { id },
         format,
     })
 }
@@ -226,17 +152,7 @@ pub(super) fn parse_probe(args: Vec<String>) -> Result<Options, Failure> {
                 }
                 index += 2;
             }
-            "--format" => {
-                let value = args
-                    .get(index + 1)
-                    .ok_or_else(|| usage("--format requires human or json"))?;
-                format = match value.as_str() {
-                    "human" => Format::Human,
-                    "json" => Format::Json,
-                    other => return Err(usage(format!("unsupported vm format: {other}"))),
-                };
-                index += 2;
-            }
+            "--format" => format = take_format(&args, &mut index)?,
             other if other.starts_with('-') => {
                 return Err(usage(format!("unknown vm probe option: {other}")));
             }
@@ -301,19 +217,7 @@ pub(super) fn parse_modify(args: Vec<String>) -> Result<Options, Failure> {
                 );
                 index += 2;
             }
-            "--format" => {
-                let value = args
-                    .get(index + 1)
-                    .ok_or_else(|| usage("--format requires human or json"))?;
-                format = match value.as_str() {
-                    "human" => Format::Human,
-                    "json" => Format::Json,
-                    other => {
-                        return Err(usage(format!("unsupported vm format: {other}")));
-                    }
-                };
-                index += 2;
-            }
+            "--format" => format = take_format(&args, &mut index)?,
             other if other.starts_with('-') => {
                 return Err(usage(format!("unknown vm modify option: {other}")));
             }
@@ -353,19 +257,7 @@ pub(super) fn parse_agent(args: Vec<String>) -> Result<Options, Failure> {
                 all = true;
                 index += 1;
             }
-            "--format" => {
-                let value = args
-                    .get(index + 1)
-                    .ok_or_else(|| usage("--format requires human or json"))?;
-                format = match value.as_str() {
-                    "human" => Format::Human,
-                    "json" => Format::Json,
-                    other => {
-                        return Err(usage(format!("unsupported vm format: {other}")));
-                    }
-                };
-                index += 2;
-            }
+            "--format" => format = take_format(&args, &mut index)?,
             other if other.starts_with('-') => {
                 return Err(usage(format!("unknown vm agent option: {other}")));
             }
@@ -415,9 +307,7 @@ pub(super) fn parse_mount(args: Vec<String>) -> Result<Options, Failure> {
                 read_only = true;
                 index += 1;
             }
-            "--format" => {
-                format = parse_format_value(&require_value(&args, &mut index, "--format")?)?;
-            }
+            "--format" => format = take_format(&args, &mut index)?,
             other if other.starts_with('-') => {
                 return Err(usage(format!("unknown vm mount option: {other}")));
             }
@@ -455,9 +345,7 @@ pub(super) fn parse_unmount(args: Vec<String>) -> Result<Options, Failure> {
             "--tag" | "--name" => {
                 name = Some(require_value(&args, &mut index, "--tag")?);
             }
-            "--format" => {
-                format = parse_format_value(&require_value(&args, &mut index, "--format")?)?;
-            }
+            "--format" => format = take_format(&args, &mut index)?,
             other if other.starts_with('-') => {
                 return Err(usage(format!("unknown vm unmount option: {other}")));
             }
@@ -475,19 +363,6 @@ pub(super) fn parse_unmount(args: Vec<String>) -> Result<Options, Failure> {
     })
 }
 
-pub(super) fn parse_mounts_list(args: Vec<String>) -> Result<Options, Failure> {
-    let id = positional(&args, "vm mounts requires a VM id")?;
-    validate_vm_id(&id)?;
-    let (format, flags) = parse_flags(&args[1..], &[])?;
-    if !flags.is_empty() {
-        return Err(usage("vm mounts accepts only --format human|json"));
-    }
-    Ok(Options {
-        operation: Operation::Mounts { id },
-        format,
-    })
-}
-
 pub(super) fn require_value(
     args: &[String],
     index: &mut usize,
@@ -501,11 +376,20 @@ pub(super) fn require_value(
     Ok(value)
 }
 
-pub(super) fn parse_format_value(value: &str) -> Result<Format, Failure> {
+/// Reads the value of `--format` at `index` and moves past it.
+fn take_format(args: &[String], index: &mut usize) -> Result<Format, Failure> {
+    let value = args
+        .get(*index + 1)
+        .ok_or_else(|| usage("--format requires human or json"))?;
+    *index += 2;
+    parse_format_value(value)
+}
+
+fn parse_format_value(value: &str) -> Result<Format, Failure> {
     match value {
         "human" => Ok(Format::Human),
         "json" => Ok(Format::Json),
-        other => Err(usage(format!("unsupported format: {other}"))),
+        other => Err(usage(format!("unsupported vm format: {other}"))),
     }
 }
 
@@ -540,17 +424,7 @@ pub(super) fn parse_logs(args: Vec<String>) -> Result<Options, Failure> {
                     .map_err(|_| usage(format!("invalid --tail value: {value}")))?;
                 index += 2;
             }
-            "--format" => {
-                let value = args
-                    .get(index + 1)
-                    .ok_or_else(|| usage("--format requires human or json"))?;
-                format = match value.as_str() {
-                    "human" => Format::Human,
-                    "json" => Format::Json,
-                    other => return Err(usage(format!("unsupported vm format: {other}"))),
-                };
-                index += 2;
-            }
+            "--format" => format = take_format(&args, &mut index)?,
             "--source" => {
                 let value = args
                     .get(index + 1)
@@ -679,19 +553,6 @@ pub(super) fn parse_attach(args: Vec<String>) -> Result<Options, Failure> {
     })
 }
 
-pub(super) fn parse_guest_ps(args: Vec<String>) -> Result<Options, Failure> {
-    let id = positional(&args, "vm ps requires a VM id")?;
-    validate_vm_id(&id)?;
-    let (format, flags) = parse_flags(&args[1..], &[])?;
-    if !flags.is_empty() {
-        return Err(usage("vm ps accepts only --format human|json"));
-    }
-    Ok(Options {
-        operation: Operation::GuestPs { id },
-        format,
-    })
-}
-
 pub(super) fn parse_services(args: Vec<String>) -> Result<Options, Failure> {
     let id = positional(&args, "vm services requires a VM id")?;
     validate_vm_id(&id)?;
@@ -702,17 +563,7 @@ pub(super) fn parse_services(args: Vec<String>) -> Result<Options, Failure> {
     let mut index = 1;
     while index < args.len() {
         match args[index].as_str() {
-            "--format" => {
-                let value = args
-                    .get(index + 1)
-                    .ok_or_else(|| usage("--format requires human or json"))?;
-                format = match value.as_str() {
-                    "human" => Format::Human,
-                    "json" => Format::Json,
-                    other => return Err(usage(format!("unsupported vm format: {other}"))),
-                };
-                index += 2;
-            }
+            "--format" => format = take_format(&args, &mut index)?,
             "--type" => {
                 let value = args
                     .get(index + 1)
@@ -745,11 +596,7 @@ pub(super) fn parse_services(args: Vec<String>) -> Result<Options, Failure> {
                     .filter(|value| !value.starts_with('-'))
                     .ok_or_else(|| usage(format!("vm services {verb} requires a unit")))?
                     .clone();
-                action = match verb.as_str() {
-                    "start" => ServicesAction::Start(unit),
-                    "stop" => ServicesAction::Stop(unit),
-                    _ => ServicesAction::Restart(unit),
-                };
+                action = ServicesAction::Control { verb, unit };
                 index += 2;
             }
             other if other.starts_with('-') => {
@@ -801,17 +648,7 @@ pub(super) fn parse_exec(args: Vec<String>) -> Result<Options, Failure> {
                 tty = true;
                 index += 1;
             }
-            "--format" => {
-                let value = args
-                    .get(index + 1)
-                    .ok_or_else(|| usage("--format requires human or json"))?;
-                format = match value.as_str() {
-                    "human" => Format::Human,
-                    "json" => Format::Json,
-                    other => return Err(usage(format!("unsupported vm format: {other}"))),
-                };
-                index += 2;
-            }
+            "--format" => format = take_format(&args, &mut index)?,
             "--cwd" => {
                 cwd = Some(
                     args.get(index + 1)
@@ -868,7 +705,6 @@ pub(super) fn parse_exec(args: Vec<String>) -> Result<Options, Failure> {
             cwd,
             env,
             timeout_ms,
-            interactive,
             tty,
         },
         format,
@@ -886,10 +722,7 @@ pub(super) fn parse_transfer(args: Vec<String>) -> Result<Options, Failure> {
         .get(2)
         .ok_or_else(|| usage("vm transfer requires <src> <dst>"))?
         .clone();
-    let (format, flags) = parse_flags(&args[3..], &[])?;
-    if !flags.is_empty() {
-        return Err(usage("vm transfer accepts only --format human|json"));
-    }
+    let (format, _) = parse_flags(&args[3..], &[])?;
     let src = parse_transfer_path(&id, &src_raw)?;
     let dst = parse_transfer_path(&id, &dst_raw)?;
     match (&src, &dst) {
@@ -923,6 +756,7 @@ pub(super) fn parse_transfer_path(vm_id: &str, value: &str) -> Result<TransferPa
     Ok(TransferPath::Host(PathBuf::from(value)))
 }
 
+/// Parses `--format` and the given valued flags. A bare `--wait` means true.
 pub(super) fn parse_flags(
     args: &[String],
     valued: &[&str],
@@ -933,7 +767,6 @@ pub(super) fn parse_flags(
     while index < args.len() {
         let flag = &args[index];
         if flag == "--wait" && valued.contains(&"--wait") {
-            // Optional value: bare --wait means true.
             let next = args.get(index + 1).map(String::as_str);
             match next {
                 Some(value) if !value.starts_with('-') => {
@@ -956,11 +789,7 @@ pub(super) fn parse_flags(
             .ok_or_else(|| usage(format!("{flag} requires a value")))?
             .clone();
         if flag == "--format" {
-            format = match value.as_str() {
-                "human" => Format::Human,
-                "json" => Format::Json,
-                other => return Err(usage(format!("unsupported vm format: {other}"))),
-            };
+            format = parse_format_value(&value)?;
         } else if values.insert(flag.clone(), value).is_some() {
             return Err(usage(format!("duplicate option: {flag}")));
         }

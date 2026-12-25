@@ -414,10 +414,7 @@ func (s *server) serveConn(conn net.Conn) error {
 					inflightMu.Unlock()
 					continue
 				}
-				s.tracker().beginExec()
-				ttyStarted := time.Now()
 				err := runTTYSession(conn, writer, session)
-				s.tracker().endExec(ttyStarted, "")
 				cancelRequest()
 				inflightMu.Lock()
 				delete(inflight, req.ID)
@@ -773,8 +770,11 @@ func runExec(parent context.Context, req request) response {
 		exit, signal := processStatus(command.ProcessState)
 		return execFailureEncoded(req.ID, params.OutputEncoding, exit, signal, stdout, stderr, err.Error())
 	case <-ctx.Done():
-		_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
+		killProcessGroup(command.Process.Pid)
 		<-wait
+		// A killed shell counts as signalable until it is reaped and hides its
+		// remaining root children from the first call.
+		killProcessGroup(command.Process.Pid)
 		return errorResponse(req.ID, "timeout", "request cancelled or deadline exceeded", map[string]any{
 			"reason": "cancelled",
 		})
@@ -864,13 +864,12 @@ func prepareTTYExec(parent context.Context, req request) (response, *ttySession)
 const ttyDrainTimeout = 2 * time.Second
 
 func runTTYSession(conn net.Conn, writer *responseWriter, session *ttySession) error {
+	reaped := make(chan struct{})
 	defer func() {
 		_ = session.ptm.Close()
-		if session.command.Process != nil {
-			_ = syscall.Kill(-session.command.Process.Pid, syscall.SIGHUP)
-			_ = syscall.Kill(-session.command.Process.Pid, syscall.SIGKILL)
-			_, _ = session.command.Process.Wait()
-		}
+		_ = syscall.Kill(-session.command.Process.Pid, syscall.SIGHUP)
+		killProcessGroup(session.command.Process.Pid)
+		<-reaped
 	}()
 
 	done := make(chan struct{})
@@ -882,11 +881,6 @@ func runTTYSession(conn net.Conn, writer *responseWriter, session *ttySession) e
 			close(done)
 		})
 	}
-	waitErr := make(chan error, 1)
-	go func() {
-		waitErr <- session.command.Wait()
-	}()
-
 	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
@@ -907,7 +901,8 @@ func runTTYSession(conn net.Conn, writer *responseWriter, session *ttySession) e
 	}()
 
 	go func() {
-		err := <-waitErr
+		err := session.command.Wait()
+		close(reaped)
 		status := ttyExitStatus(err, session.command.ProcessState)
 		// Drain remaining PTY output before reporting exit so the tail of
 		// the session (e.g. a final prompt or error) is not lost.
@@ -1208,10 +1203,6 @@ func decodeRequest(payload []byte) (request, error) {
 	var req request
 	if err := decodeSingleJSON(payload, &req); err != nil {
 		return req, errors.New("payload must be exactly one JSON object")
-	}
-	if req.V != protocolVersion && req.V != 0 {
-		// A syntactically valid version is handled by the handshake/request path
-		// so the response can include supported_versions.
 	}
 	if req.ID == "" || len([]byte(req.ID)) > maxIDBytes {
 		return req, errors.New("id must contain 1 to 128 UTF-8 bytes")

@@ -9,9 +9,6 @@ use std::path::Path;
 pub(crate) struct RenderedIngress {
     pub(crate) caddyfile: String,
     pub(crate) hosts: Vec<String>,
-    /// Empty for declared ingress: guest DNS must use the listener's host-service
-    /// `.253`, regardless of the backend port. VM overrides would bypass Caddy TLS.
-    pub(crate) guest_dns: BTreeMap<String, BTreeMap<String, String>>,
     /// vmnet host-service `.253` addresses (+ loopback bind) for HostGatewayIngressProxy.
     /// PF admits only ingress ports there and blocks TCP to the gateway `.254`.
     pub(crate) gateways: Vec<String>,
@@ -78,7 +75,6 @@ pub(crate) fn render(
         return Ok(RenderedIngress {
             caddyfile: String::new(),
             hosts: Vec::new(),
-            guest_dns: BTreeMap::new(),
             gateways: Vec::new(),
             gateway_bindings: Vec::new(),
             http_port: 80,
@@ -92,9 +88,8 @@ pub(crate) fn render(
     // Caddy runs on the Mac: prefer vmnet IPs, docker-bridge only as last resort.
     let mut preferred_ips: BTreeMap<String, String> = BTreeMap::new();
     let mut docker_ips: BTreeMap<String, String> = BTreeMap::new();
-    let mut gateways = BTreeMap::new();
     // Host clients resolve *.svc → 127.0.0.1; proxy that loopback too.
-    gateways.insert(ingress.bind.clone(), ());
+    let mut gateways = BTreeSet::from([ingress.bind.clone()]);
     for item in attachments {
         let Some(vm) = item["vm_id"].as_str() else {
             continue;
@@ -137,7 +132,7 @@ pub(crate) fn render(
             .map_err(|error| format!("invalid live ingress CIDR {cidr:?}: {error}"))?;
         let canonical = parsed.trunc().to_string();
         let host_service = crate::network::host_service_address(parsed);
-        gateways.insert(host_service.to_string(), ());
+        gateways.insert(host_service.to_string());
         binding_sources
             .entry(canonical.clone())
             .or_default()
@@ -198,6 +193,7 @@ pub(crate) fn render(
         "{{\n\tadmin off\n\tauto_https off\n\thttp_port {caddy_http_port}\n\thttps_port {caddy_https_port}\n\tdefault_bind {bind}\n}}\n\n"
     );
     let mut hosts = Vec::new();
+    let mut aliases = BTreeSet::new();
 
     for route in &ingress.routes {
         // Defense in depth: validate never lets other hosts through, but the
@@ -225,11 +221,8 @@ pub(crate) fn render(
         let (cert, key, _) = crate::certs::leaf_paths(state_dir, &route.host);
         let mut site_hosts = vec![route.host.clone()];
         if ingress.host_aliases {
-            if let Some(short) = route.host.split('.').next() {
-                let alias = format!("{short}.localhost");
-                site_hosts.push(alias.clone());
-                // Also mint alias as SAN via ensure path; list for DNS host aliases only on host.
-            }
+            site_hosts
+                .extend(short_localhost(&route.host).filter(|alias| aliases.insert(alias.clone())));
         }
 
         if ingress.redirect_http {
@@ -253,8 +246,7 @@ pub(crate) fn render(
     Ok(RenderedIngress {
         caddyfile: blocks,
         hosts,
-        guest_dns: BTreeMap::new(),
-        gateways: gateways.into_keys().collect(),
+        gateways: gateways.into_iter().collect(),
         gateway_bindings: binding_sources
             .into_iter()
             .map(|(cidr, allowed_sources)| IngressGatewayBinding {
@@ -283,6 +275,8 @@ fn caddy_quoted(value: &str) -> String {
     out
 }
 
+/// `{first label}.localhost`. Hosts sharing that label share the alias; only the
+/// first route publishes it, because Caddy rejects a duplicate site address.
 pub(crate) fn short_localhost(host: &str) -> Option<String> {
     host.split('.').next().map(|s| format!("{s}.localhost"))
 }
@@ -364,7 +358,6 @@ spec:
                 },
             ]
         );
-        assert!(rendered.guest_dns.is_empty());
     }
 
     #[test]
@@ -422,7 +415,6 @@ spec:
                     &std::env::temp_dir(),
                 )
                 .unwrap();
-                assert!(rendered.guest_dns.is_empty(), "backend port {port}");
                 assert_eq!(
                     rendered.gateways.contains(&"10.80.0.253".into()),
                     !live_networks.is_empty()
@@ -454,7 +446,6 @@ spec:
         environment.spec.ingress.as_mut().unwrap().routes[0].to = "oidc:5556".into();
         let rendered =
             render(&environment, &networks, &attachments, &std::env::temp_dir()).unwrap();
-        assert!(rendered.guest_dns.is_empty());
         assert!(rendered.caddyfile.contains("reverse_proxy 127.0.0.1:5556"));
         // F60: Caddy admin API is disabled (vz-edge restarts the child instead).
         assert!(rendered.caddyfile.starts_with("{\n\tadmin off\n"));
@@ -462,6 +453,34 @@ spec:
         environment.spec.ingress.as_mut().unwrap().routes[0].host =
             "x.svc.demo.vz.test {\n\tadmin localhost:2019\n}\nhttp://evil".into();
         assert!(render(&environment, &networks, &attachments, &std::env::temp_dir()).is_err());
+    }
+
+    #[test]
+    fn hosts_sharing_a_label_publish_one_localhost_alias() {
+        let mut environment = crate::config::validate_source(include_str!(
+            "../tests/fixtures/validate/valid-kubernetes.yaml"
+        ))
+        .unwrap();
+        environment.spec.ingress = serde_json::from_value(json!({
+            "enabled": true,
+            "routes": [
+                {"host": "api.shop.svc.kube-lab.vz.test", "to": "kube-server:80"},
+                {"host": "api.blog.svc.kube-lab.vz.test", "to": "kube-server:81"},
+            ],
+        }))
+        .unwrap();
+        let attachments = [json!({
+            "vm_id": "kube-lab/kube-server", "network": "lan",
+            "ip": "10.90.0.10", "project": "kube-lab"
+        })];
+        let rendered = render(&environment, &[], &attachments, &std::env::temp_dir()).unwrap();
+        assert!(rendered.caddyfile.contains("api.blog.svc.kube-lab.vz.test"));
+        let https_sites = rendered
+            .caddyfile
+            .lines()
+            .filter(|line| line.contains("https://api.localhost"))
+            .count();
+        assert_eq!(https_sites, 1, "{}", rendered.caddyfile);
     }
 
     #[test]
@@ -525,7 +544,6 @@ spec:
             !rendered.caddyfile.contains("reverse_proxy 10.93.0.2:8080"),
             "docker-backend IP is not reachable from the Mac"
         );
-        assert!(rendered.guest_dns.is_empty());
         assert_eq!(rendered.gateways, ["10.92.0.253", "127.0.0.1"]);
     }
 }

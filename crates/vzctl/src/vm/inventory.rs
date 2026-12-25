@@ -268,7 +268,7 @@ pub(super) fn inspect_vm(id: &str, socket_path: &Path) -> Result<Value, Failure>
             "managed-by": manifest.get("managed-by").cloned().unwrap_or(Value::Null),
             "roles": manifest.get("roles").cloned().unwrap_or_else(|| json!([])),
             "resources": manifest.get("resources").cloned().unwrap_or_else(|| {
-                json!({ "cpus": 2, "memory_mib": 1024 })
+                json!({ "cpus": crate::DEFAULT_VM_CPUS, "memory_mib": crate::DEFAULT_VM_MEMORY_MIB })
             }),
             "updated_at": updated_at,
         },
@@ -539,7 +539,7 @@ pub(super) fn helper_is_running(vm_id: &str, socket_path: &Path) -> Result<bool,
     }
 }
 
-pub(super) fn read_manifest(bundle: &Path) -> Result<Value, Failure> {
+pub(crate) fn read_manifest(bundle: &Path) -> Result<Value, Failure> {
     let manifest = bundle.join("vm.json");
     if !manifest.is_file() {
         return Err(Failure::new(
