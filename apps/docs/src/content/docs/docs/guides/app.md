@@ -21,6 +21,8 @@ Echte Probleme stehen rot direkt unter dem Projektpfad.
 
 - **Projekt anlegen …** schreibt eine neue `hypernetwork.config.yaml` in einen Unterordner.
 - **Ordner öffnen …** registriert einen vorhandenen Stack.
+- Stacks aus CLI, REST-API und MCP erscheinen von selbst: `vzctl stack init`,
+  `up`, `apply` und `down` melden ihr Verzeichnis an.
 - Ein Klick auf die Zeile öffnet das Projekt.
 
 ## Betrieb

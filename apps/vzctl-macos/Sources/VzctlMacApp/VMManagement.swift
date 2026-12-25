@@ -100,6 +100,8 @@ struct VMManagement: View {
     private var present: Bool { inspection?.vm.present == true }
     private var stable: Bool { ["running", "stopped", "failed"].contains(inspection?.vm.state) }
     private var editable: Bool { contextReady && inspection != nil && (stable || !present) }
+    /// Without a project, finding the owner reads the config of every stack.
+    private var ownerInterval: Duration { .seconds(project == nil ? 60 : 5) }
     private var revisionKey: String {
         [section.rawValue, String(revision), inspection?.vm.state ?? ""].joined(separator: "/")
     }
@@ -146,23 +148,22 @@ struct VMManagement: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .disabled(busy)
         .toolbar { sectionActions }
-        .task(id: revision) {
-            contextReady = false; contextError = nil
+        .onChange(of: revision) { contextReady = false }
+        .polling(id: revision, every: ownerInterval) {
             do {
                 let owner = try await client.vmStack(id: id, in: project)
                 try Task.checkCancellation()
                 stack = owner
                 contextReady = true
+                contextError = nil
             } catch { if !Task.isCancelled { contextError = NativeMessage(error) } }
         }
-        .task(id: revisionKey) {
-            mounts = []; dataError = nil
+        .polling(id: revisionKey) {
             do {
-                if section == .mounts && present {
-                    let rows = try await client.mounts(id: id)
-                    try Task.checkCancellation()
-                    mounts = rows
-                }
+                let rows = section == .mounts && present ? try await client.mounts(id: id) : []
+                try Task.checkCancellation()
+                mounts = rows
+                dataError = nil
             } catch { if !Task.isCancelled { dataError = NativeMessage(error) } }
         }
         .sheet(item: $editor) { editing in

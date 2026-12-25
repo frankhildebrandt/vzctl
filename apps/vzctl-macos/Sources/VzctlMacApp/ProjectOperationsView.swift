@@ -154,7 +154,10 @@ struct ProjectOperationsView: View {
         }
     }
 
-    private var interrupted: Bool { model.status?.recovery?.journal != nil }
+    private var interrupted: Bool {
+        guard let recovery = model.status?.recovery else { return false }
+        return recovery.journal != nil && !recovery.isActive(at: Date())
+    }
 
     private var step: StackNextStep {
         .next(status: model.status, current: model.statusIsCurrent, busy: model.busy, plan: plan, resumable: model.allows(.resume))

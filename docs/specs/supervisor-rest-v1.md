@@ -165,6 +165,11 @@ SSE. stdout bleibt das JSON-Ergebnis.
 | `POST` | `/v1/stacks/{id}/sources/{name}/switch` | Body `{"ref":"refs/heads/topic"}` oder `{"ref":null}` für die Rückkehr → Snapshot |
 
 Stack-`id` ist ein stabiler Key (Default: Directory-Basename); Registry in SQLite.
+Ist der Basename schon für ein anderes Verzeichnis vergeben, hängt der Supervisor
+einen Hash des Pfads an, z. B. `shop-68835dd4640c`. Ein bereits bekanntes Verzeichnis behält seine ID. `vzctl stack
+init`, `up`, `apply` und `down` ohne `--purge` registrieren ihr Verzeichnis selbst
+über die RPC-Methode `stack.register`. Jede Änderung der Registry erscheint als
+Event `stack.registry.changed`.
 `DELETE /v1/stacks/{id}` entfernt auch die Source-Einstellungen des Stacks.
 
 #### Git-Sources
@@ -411,8 +416,9 @@ Aktive oder unlesbare Leases sperren diese UI-Aktionen; der Server prüft bei
 jeder Mutation erneut. Das Lesen löst weder Resume noch Abort aus.
 
 `observed_at` ist der Erhebungszeitpunkt. Karten-/Detailabfragen teilen einen
-maximal 15 Sekunden gültigen Snapshot; YAML-Änderungen und REST-Mutationen
-invalidieren ihn. Fehlgeschlagene Collections werden nicht gecacht. Das ersetzt
+maximal 15 Sekunden gültigen Snapshot; YAML-Änderungen, REST-Mutationen sowie
+VM-, Apply- und Storage-Events invalidieren ihn. Journal und Lease werden bei
+jeder Abfrage frisch gelesen. Fehlgeschlagene Collections werden nicht gecacht. Das ersetzt
 keine Events und ist keine Zusage einer verzögerungsfreien Zustandsanzeige.
 
 Debug-Quellen: `GET /v1/stacks/{id}/debug/sources` (optionaler Query `type`);

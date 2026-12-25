@@ -92,6 +92,22 @@ actor TopologyFixture: TopologyFiles {
         #expect(await files.writes.count == 2)
     }
 
+    @Test func followsTheFilesButKeepsADraft() async {
+        let model = await editor()
+        let edited = TopologyFixture.yaml.replacing("10.0.0.11", with: "10.0.0.12")
+        await files.replace(yaml: edited, layout: TopologyFixture.diagram)
+        await model.follow()
+        #expect(model.document?.yaml == edited && !model.hasChanges && !model.changedOutside)
+
+        #expect(model.change { try $0.renameVM("a", to: "web") })
+        let draft = model.document
+        await files.replace(yaml: TopologyFixture.yaml, layout: TopologyFixture.diagram)
+        await model.follow()
+        #expect(model.document == draft && model.changedOutside)
+        await model.reload()
+        #expect(model.document?.yaml == TopologyFixture.yaml && !model.changedOutside)
+    }
+
     @Test func unchangedLayoutIsNeitherWrittenNorCreated() async {
         await files.replace(yaml: TopologyFixture.yaml, layout: nil)
         let model = await editor()

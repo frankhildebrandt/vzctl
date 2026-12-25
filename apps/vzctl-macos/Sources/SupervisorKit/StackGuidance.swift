@@ -11,7 +11,8 @@ public enum StackNextStep: Equatable, Sendable {
     case loading
     case unavailable
     case working
-    case locked
+    /// Another client works on the stack; `step` is where its journal stands.
+    case locked(step: String?)
     case recover(resumable: Bool)
     case declare
     case start
@@ -27,7 +28,7 @@ public enum StackNextStep: Equatable, Sendable {
         if busy { return .working }
         guard let status else { return .loading }
         guard current else { return .unavailable }
-        if status.recovery?.lease?.blocks(at: now) == true { return .locked }
+        if let recovery = status.recovery, recovery.isActive(at: now) { return .locked(step: recovery.journal?.step) }
         if status.recovery?.journal != nil { return .recover(resumable: resumable) }
         if let place = status.unreachableStorage { return .connect(place) }
         if let plan {
@@ -69,6 +70,7 @@ extension ProjectOperations {
     public var tone: ProjectTone {
         if busy { return .working }
         guard let status, statusIsCurrent else { return .unknown }
+        if status.recovery?.isActive(at: Date()) == true { return .working }
         if status.recovery?.journal != nil || status.unreachableStorage != nil { return .attention }
         let degraded = ["critical", "degraded"].contains(status.health?.summary.health)
         switch status.inventory?.phase {

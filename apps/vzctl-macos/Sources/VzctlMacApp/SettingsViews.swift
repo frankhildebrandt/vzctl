@@ -81,9 +81,11 @@ struct UplinkEditor: View {
         return (snapshot?.uplink?.scopes ?? (isHost ? defaults : [])).joined(separator: ", ")
     }
 
-    private var showsSaved: Bool {
-        saved && draft == (snapshot?.uplink ?? Uplink()) && scopeInput == loadedScopes && secret.isEmpty
+    private var unchanged: Bool {
+        draft == (snapshot?.uplink ?? Uplink()) && scopeInput == loadedScopes && secret.isEmpty
     }
+
+    private var showsSaved: Bool { saved && unchanged }
 
     private func field(_ path: WritableKeyPath<Uplink, String?>) -> Binding<String> {
         Binding(get: { draft[keyPath: path] ?? "" }, set: { draft[keyPath: path] = $0.isEmpty ? nil : $0 })
@@ -154,6 +156,7 @@ struct UplinkEditor: View {
         }
         .disabled(busy)
         .task(id: scope) { await load() }
+        .polling(id: scope) { await follow() }
         .alert(l("Projekt-Overrides entfernen?", "Remove project overrides?"), isPresented: $confirmRemoval) {
             Button(l("Entfernen", "Remove"), role: .destructive) { Task { await save(remove: true) } }
             Button(l("Abbrechen", "Cancel"), role: .cancel) {}
@@ -205,6 +208,14 @@ struct UplinkEditor: View {
             let result = try await Task.detached { [scope] in try UplinkSettings.current.load(scope) }.value
             if !Task.isCancelled { populate(result) }
         } catch { if !Task.isCancelled { snapshot = nil; record(error) } }
+    }
+
+    /// Shows settings changed elsewhere, unless the form holds input of its own.
+    private func follow() async {
+        guard snapshot != nil, !busy, unchanged else { return }
+        let latest = await Task.detached { [scope] in try? UplinkSettings.current.load(scope) }.value
+        guard let latest, !busy, unchanged, !Task.isCancelled else { return }
+        populate(latest)
     }
 
     private func save(remove: Bool) async {

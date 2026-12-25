@@ -96,10 +96,18 @@ enum RestStackStore {
         }
     }
 
-    static func stackId(from path: String, explicit: String?) -> String {
-        if let explicit, !explicit.isEmpty { return explicit }
+    /// The directory name, or with a suffix of the path when another stack has it.
+    static func freeStackID(for path: String, taken: Set<String>) -> String {
         let name = URL(fileURLWithPath: path).lastPathComponent
-        return name.isEmpty ? UUID().uuidString.lowercased() : name
+        guard !name.isEmpty, name != "/" else { return UUID().uuidString.lowercased() }
+        return taken.contains(name) ? name + "-" + revision(Data(path.utf8)).prefix(12) : name
+    }
+
+    /// Resolves links and the stored case of `path`; a missing path stays as it is.
+    static func canonicalPath(_ path: String) -> String {
+        guard let resolved = realpath(path, nil) else { return path }
+        defer { free(resolved) }
+        return String(cString: resolved)
     }
 }
 

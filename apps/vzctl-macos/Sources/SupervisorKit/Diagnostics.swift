@@ -193,7 +193,7 @@ extension SupervisorClient {
 
 public enum DebugKind: String, CaseIterable, Sendable { case postgres, mysql, nats }
 
-public struct DebugSource: Decodable, Sendable {
+public struct DebugSource: Decodable, Equatable, Sendable {
     public let `default`, via: String
     public let entries: [String]
 }

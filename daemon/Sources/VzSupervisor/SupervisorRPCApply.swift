@@ -15,6 +15,18 @@ extension SupervisorServer {
             } catch {
                 return reconcileErrorResponse(error, request: request)
             }
+        case "stack.register":
+            do {
+                let params = try objectParams(request.params, context: "stack.register")
+                let path = try requiredReconcileString("path", from: params)
+                guard path.hasPrefix("/") else { throw ReconcileRPCError.invalid("path must be absolute") }
+                let name = optionalReconcileString("name", from: params) ?? URL(fileURLWithPath: path).lastPathComponent
+                let (record, added) = try database.registerStack(path: path, name: name)
+                if added { stackRegistryChanged(record.id, change: "registered") }
+                return JSONRPCResponse(result: record.json, id: request.id ?? .null)
+            } catch {
+                return reconcileErrorResponse(error, request: request)
+            }
         case "stack.inspect":
             do {
                 let params = try objectParams(request.params, context: "stack.inspect")

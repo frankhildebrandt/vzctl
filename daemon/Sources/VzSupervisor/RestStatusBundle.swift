@@ -141,6 +141,14 @@ enum RestStatusBundle {
         ])
     }
 
+    /// Replaces the journal and lease of a cached bundle with the current ones.
+    static func refreshApply(in bundle: inout [String: JSONValue], inspect: (String) throws -> StackStateRecord) {
+        guard case var .object(sections)? = bundle["sections"], case let .object(stack)? = sections["stack"],
+              case let .object(data)? = stack["data"], case let .string(stackID)? = data["stack_id"] else { return }
+        sections["apply"] = withoutActuallyEscaping(inspect) { applySection(stackID: stackID, inspect: $0) }
+        bundle["sections"] = .object(sections)
+    }
+
     /// Reuse the canonical apply state without publishing journal payload/resources.
     /// An unavailable identity or database read must not masquerade as no journal.
     static func applySection(stackID: String?, inspect: ((String) throws -> StackStateRecord)?) -> JSONValue {

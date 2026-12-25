@@ -253,6 +253,11 @@ private struct ProjectWindow: View {
         .navigationSubtitle(subtitle(model))
         .toolbar { toolbar(model) }
         .focusedSceneValue(\.workspaceActions, actions(model))
+        .onChange(of: model.projects) { _, projects in
+            // Another client removed the open project from the registry.
+            guard let open = model.selectedProject, !projects.contains(where: { $0.id == open.id }) else { return }
+            navigate(.dashboard, model: model, project: nil)
+        }
         .onChange(of: router.request, initial: true) {
             if let intent = router.take(for: windowID) { handle(intent, model: model) }
         }

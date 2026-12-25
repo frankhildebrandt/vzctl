@@ -59,13 +59,9 @@ struct ProjectDashboard: View {
         }
         .foregroundStyle(palette.ink)
         .background(palette.canvas)
-        .task(id: refreshID) {
-            while !Task.isCancelled {
-                let latest = await client.dashboardCounts()
-                guard !Task.isCancelled else { return }
-                counts = latest
-                do { try await Task.sleep(for: .seconds(15)) } catch { return }
-            }
+        .polling(id: refreshID) {
+            let latest = await client.dashboardCounts()
+            if !Task.isCancelled { counts = latest }
         }
         .sheet(item: $pending) { project in
             ConfirmationSheet(

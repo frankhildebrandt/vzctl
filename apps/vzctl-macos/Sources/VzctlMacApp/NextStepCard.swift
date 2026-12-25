@@ -48,10 +48,12 @@ struct NextStepCard: View {
                     title: l("Zustand nicht aktuell", "State is out of date"),
                     detail: l("Aktionen sind gesperrt, bis der Supervisor wieder antwortet.",
                               "Actions are unavailable until the supervisor responds again."), color: palette.warning)
-        case .locked:
-            Content(symbol: "lock", title: l("Ein anderer Vorgang arbeitet an diesem Stack", "Another operation is working on this stack"),
-                    detail: l("Sobald er fertig ist, sind Aktionen wieder möglich.", "Actions become available once it finishes."),
-                    color: palette.muted)
+        case .locked(let step):
+            Content(symbol: "arrow.triangle.2.circlepath",
+                    title: l("Ein anderer Vorgang arbeitet an diesem Stack", "Another operation is working on this stack"),
+                    detail: (step.map { l("Schritt: \($0). ", "Step: \($0). ") } ?? "")
+                        + l("Sobald er fertig ist, sind Aktionen wieder möglich.", "Actions become available once it finishes."),
+                    color: palette.accent)
         case .recover(let resumable):
             Content(symbol: "arrow.uturn.forward.circle",
                     title: l("Ein Vorgang wurde unterbrochen", "An operation was interrupted"),

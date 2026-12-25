@@ -32,7 +32,7 @@ struct DoctorView: View {
             }
         }
         .toolbar { pageActions }
-        .task { await refresh() }
+        .polling(every: .seconds(20)) { await refresh(quietly: report != nil) }
         .alert(l("Projekt-Resolver entfernen?", "Remove project resolver?"), isPresented: $confirmRemoval) {
             Button(l("Entfernen", "Remove"), role: .destructive) {
                 if let project { Task { await run(.resolver(install: false, projectFolder: URL(fileURLWithPath: project.path))) } }
@@ -117,13 +117,16 @@ struct DoctorView: View {
         session.record(operation, failure)
     }
 
-    private func refresh() async {
+    /// `quietly` keeps the shown report and its buttons until the next one arrives.
+    private func refresh(quietly: Bool = false) async {
         guard !busy else { return }
-        busy = true
-        issue = nil
-        defer { busy = false }
-        do { report = try await client.doctor() }
-        catch { report = nil; capture(.doctor, error) }
+        if !quietly { busy = true; issue = nil }
+        defer { if !quietly { busy = false } }
+        do {
+            let latest = try await client.doctor()
+            guard !Task.isCancelled, !quietly || !busy else { return }
+            report = latest
+        } catch where !quietly { report = nil; capture(.doctor, error) } catch {}
     }
 
     private func run(_ action: HostAction) async {

@@ -258,6 +258,11 @@ Schreiben wird die volle `hypernetwork/v1`-Validierung ausgeführt; bei Fehler
 bleibt die Datei unverändert. `stack init` ohne `--force` scheitert, wenn die
 Config bereits existiert.
 
+`stack init`, `up`, `apply` und `down` ohne `--purge` melden das Verzeichnis beim
+Supervisor an, damit der Stack in App, REST und MCP erscheint. Ist der Supervisor
+nicht erreichbar, läuft `stack init` ohne Fehler weiter. `plan`, `diff` und
+`status` registrieren nichts.
+
 Mutationen laden die Config, ändern sie in-memory und schreiben atomisch nur bei
 validem Ergebnis. Geschrieben wird nur die Differenz: unveränderte Abschnitte,
 Kommentare, Flow-Stil und unbekannte bzw. neuere Felder bleiben erhalten.

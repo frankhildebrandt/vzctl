@@ -65,7 +65,14 @@ extension SupervisorServer {
         }
     }
 
+    /// Tells clients that a stack joined or left the registry.
+    func stackRegistryChanged(_ stackID: String, change: String) {
+        emit(type: "stack.registry.changed", data: ["stackId": .string(stackID), "change": .string(change)])
+    }
+
+    /// Clients read the state again after an event, so it must not come from the cache.
     func emit(type: String, data: [String: JSONValue]) {
+        restRouter.statusCache.invalidate(after: type, data: data)
         let event = EventEnvelope(type: type, data: data)
         guard let encoded = try? JSONRPCFraming.encode(event) else { return }
         events.emit(event, encoded: encoded)

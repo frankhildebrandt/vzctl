@@ -77,12 +77,7 @@ struct DashboardProjectRow: View {
         .padding(.horizontal, 10).padding(.vertical, 8)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .task(id: refreshID) {
-            while !Task.isCancelled {
-                await operations.refreshStatus()
-                do { try await Task.sleep(for: .seconds(15)) } catch { return }
-            }
-        }
+        .polling(id: refreshID) { await operations.refreshStatus() }
     }
 
     @ViewBuilder private var date: some View {

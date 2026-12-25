@@ -10,6 +10,7 @@ public struct SupervisorChange: Decodable, Sendable {
         case applyFinished = "apply.finished"
         case defaultDockerStatus = "docker.default.status.changed"
         case storageStatus = "storage.status.changed"
+        case stackRegistry = "stack.registry.changed"
         case sourcesStatusChanged = "stack.sources.status_changed"
         case sourcesUpdateAvailable = "stack.sources.update_available"
         case sourcesUpdateFinished = "stack.sources.update_finished"
@@ -28,8 +29,8 @@ public struct SupervisorChange: Decodable, Sendable {
     public let data: Payload
     fileprivate let v: Int
 
-    var affectsVMInventory: Bool {
-        type == .vmState || type == .applyFinished || type == .applyFailed || type == .storageStatus
+    var affectsInventory: Bool {
+        [.vmState, .applyFinished, .applyFailed, .storageStatus, .stackRegistry].contains(type)
     }
 }
 
@@ -114,7 +115,7 @@ extension SupervisorClient {
             while !Task.isCancelled {
                 var retryInterval: Duration = .seconds(2)
                 do {
-                    try await client.subscribe(path: "/v1/events?filter=apply.*,vm.state,docker.default.*,stack.sources.*,storage.*", onSnapshot: {
+                    try await client.subscribe(path: "/v1/events?filter=apply.*,vm.state,docker.default.*,stack.sources.*,stack.registry.*,storage.*", onSnapshot: {
                         await self.connected()
                     }, onEvent: { event in
                         guard event.type == "message",

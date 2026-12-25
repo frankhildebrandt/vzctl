@@ -131,6 +131,20 @@ final class TopologyEditorModel {
         await read()
     }
 
+    /// The files changed on disk while this window holds a draft.
+    private(set) var changedOutside = false
+
+    /// Shows changes made by the CLI, an editor or another window. A draft is
+    /// never replaced; the user decides about it.
+    func follow() async {
+        guard canEdit, let saved, let yaml = try? await files.config() else { return }
+        let diagram: String?
+        do { diagram = try await files.diagram() } catch { return }
+        guard canEdit, self.saved == saved else { return }
+        guard yaml != saved.yaml || diagram != saved.diagram else { changedOutside = false; return }
+        if hasChanges || reviewing || deletion != nil || drop != nil { changedOutside = true } else { await read() }
+    }
+
     /// Discards the draft. Callers confirm first when `hasChanges`.
     func reload() async {
         guard !loading, !saving, !closed else { return }
@@ -152,6 +166,7 @@ final class TopologyEditorModel {
             error = nil
             notice = nil
             loadFailed = false
+            changedOutside = false
             refresh()
         } catch {
             guard !closed else { return }
