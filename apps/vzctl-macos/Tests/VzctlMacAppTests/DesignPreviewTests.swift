@@ -116,7 +116,10 @@ private struct RenderFailure: LocalizedError {
         WorkspaceSidebar(model: model, page: page, saving: false, monitor: monitor, navigate: { _, _ in })
             .navigationSplitViewColumnWidth(min: 185, ideal: 225, max: 300)
     } detail: {
-        detail.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        VStack(spacing: 0) {
+            VolumeBanner(monitor: monitor)
+            detail.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
     }
 }
 
@@ -225,6 +228,8 @@ func exportWorkspaceDesignPreviews() async throws {
     try await render(QuickOpenView(entries: entries, choose: { _ in }), appearance: theme, width: 560, height: 430,
                      file: output.appending(path: "quick-open" + suffix))
     try await render(ShortcutsWindow(), appearance: theme, width: 440, height: 700, file: output.appending(path: "shortcuts" + suffix))
+    try await render(Form { StorageSettingsSection(client: client) }.workspaceForm(), appearance: theme, width: 760, height: 640,
+                     file: output.appending(path: "storage" + suffix))
     let networks = NetworkResourcesView(project: nil, client: client, openTopology: { _ in })
     try await render(workspace(.networks, model: inventory, monitor: monitor, detail: networks), appearance: theme,
                      width: 1100, height: 730, file: output.appending(path: "networks" + suffix))

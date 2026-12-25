@@ -229,6 +229,7 @@ private struct ProjectWindow: View {
         } detail: {
             VStack(spacing: 0) {
                 ConnectionBanner(monitor: host.monitor)
+                VolumeBanner(monitor: host.monitor)
                 powerFailure
                 pageContent(model)
                     .onPreferenceChange(ContainerTerminalPreference.self) { containerTerminal = $0 }

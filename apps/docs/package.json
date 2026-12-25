@@ -19,6 +19,7 @@
     "npm": ">=9.6.5"
   },
   "overrides": {
+    "domutils": "4.1.2",
     "@expressive-code/core": {
       "postcss-nested": "7.0.2"
     },

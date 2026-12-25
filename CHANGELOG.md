@@ -7,6 +7,19 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 
 ## [Unreleased]
 
+### Externer Datenträger
+
+- VMs und Images können auf einem externen APFS-Volume liegen, als Standard für
+  den ganzen Mac oder je Stack: `vzctl storage status|default|move` und in der
+  App unter **Einstellungen → Speicherort der VMs**.
+- `vzctl storage default <volume> --migrate` zieht Images und alle VMs ohne
+  eigenen Speicherort um. Basis-Images und Linked Clones bleiben dabei geteilt.
+  Laufende VMs werden gestoppt und danach wieder gestartet.
+- Fehlt der Datenträger, zeigen App und CLI das mit seinem Namen an. `vm start`,
+  `up` und `apply` brechen vor jeder Änderung mit Exit `27` ab.
+- Wird der Datenträger im Betrieb getrennt, beendet der Supervisor die
+  betroffenen VMs und markiert sie als fehlgeschlagen.
+
 ### Router-VMs
 
 - Neu angelegte Router-VMs starten wieder: Die Bootstrap-Regel für `nft` hatte

@@ -58,6 +58,7 @@ oder `graphics: false` in der YAML-Datei.
 
 ```bash
 vzctl image list|pull|bake|seal
+vzctl storage status|default|move
 vzctl dns status|query|install-resolver|uninstall-resolver|install-bind-helper
 vzctl docker -- ps|inspect|start|stop|restart|run
 vzctl docker default ensure|start|stop|status|maintain|config

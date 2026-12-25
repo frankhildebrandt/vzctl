@@ -6,6 +6,10 @@ use crate::*;
 pub(crate) fn image_command(args: impl Iterator<Item = String>) -> ExitCode {
     let args: Vec<_> = args.collect();
     let json = json_requested(&args);
+    let _library = match open_library(args.first().is_none_or(|command| command == "list")) {
+        Ok(lock) => lock,
+        Err(failure) => return emit_command_failure(json, "image", failure.code, &failure.message),
+    };
     let mut args = args.into_iter();
     match args.next().as_deref() {
         Some("list") => image_list_command(args.collect()),
@@ -48,6 +52,18 @@ fn image_failure(format: OutputFormat, command: &str, failure: &Failure) -> Exit
         );
     }
     ExitCode::from(failure.code)
+}
+
+/// Checks that the image library is within reach and, unless `read_only`,
+/// keeps it from being moved while the returned lock is held. Without a library
+/// there is nothing to move, so a rejected command leaves no lock file behind.
+fn open_library(read_only: bool) -> Result<Option<fs::File>, Failure> {
+    let storage = crate::storage::Storage::open(&state_dir());
+    storage.require(&storage.library_location(), "use images")?;
+    if read_only || !images_dir().exists() {
+        return Ok(None);
+    }
+    storage.lock_shared().map(Some)
 }
 
 pub(crate) fn image_list_command(args: Vec<String>) -> ExitCode {
@@ -641,12 +657,13 @@ pub(crate) fn seal_image_in_dir(
             Some(target) => (target.path, target.fresh),
             None => (resolve_image_input(&options.input, images_dir)?, false),
         };
-    let source_path = fs::canonicalize(&source_path).map_err(|error| {
-        Failure::new(
-            EXIT_INVALID_INPUT,
-            format!("cannot resolve image {}: {error}", source_path.display()),
-        )
-    })?;
+    let source_path =
+        crate::storage::canonical_image_path(images_dir, &source_path).map_err(|error| {
+            Failure::new(
+                EXIT_INVALID_INPUT,
+                format!("cannot resolve image {}: {error}", source_path.display()),
+            )
+        })?;
     if !source_path.is_file() {
         return Err(Failure::new(
             EXIT_INVALID_INPUT,

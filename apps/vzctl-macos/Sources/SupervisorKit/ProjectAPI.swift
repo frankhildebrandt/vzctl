@@ -32,16 +32,20 @@ public struct ProjectVM: Decodable, Hashable, Identifiable, Sendable {
     public let name: String
     public let present: Bool
     public let graphics: Bool
+    /// Unknown for a declared VM without a bundle and for older supervisors.
+    public let storage: StoragePlace?
 
-    public init(id: String, state: String, name: String? = nil, present: Bool = true, graphics: Bool = false) {
+    public init(id: String, state: String, name: String? = nil, present: Bool = true, graphics: Bool = false,
+                storage: StoragePlace? = nil) {
         self.id = id
         self.state = state
         self.name = name ?? id.split(separator: "/").last.map(String.init) ?? id
         self.present = present
         self.graphics = graphics
+        self.storage = storage
     }
 
-    private enum CodingKeys: String, CodingKey { case id, vmID = "vm_id", state, name, present, graphics }
+    private enum CodingKeys: String, CodingKey { case id, vmID = "vm_id", state, name, present, graphics, storage }
     public init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         // The CLI envelope uses id. The supervisor's direct RPC fallback uses vm_id.
@@ -49,7 +53,8 @@ public struct ProjectVM: Decodable, Hashable, Identifiable, Sendable {
         let state = try fields.decodeIfPresent(String.self, forKey: .state) ?? "unknown"
         self.init(id: id, state: state, name: try fields.decodeIfPresent(String.self, forKey: .name),
                   present: try fields.decodeIfPresent(Bool.self, forKey: .present) ?? (state != "missing"),
-                  graphics: try fields.decodeIfPresent(Bool.self, forKey: .graphics) ?? false)
+                  graphics: try fields.decodeIfPresent(Bool.self, forKey: .graphics) ?? false,
+                  storage: try? fields.decode(StoragePlace.self, forKey: .storage))
     }
 }
 
@@ -279,7 +284,8 @@ extension SupervisorClient: ProjectAPI {
                                                 options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         let vm = response.vm
         guard vm.id == id else { throw SupervisorProtocolError.unexpectedResponse }
-        return VMInspection(vm: ProjectVM(id: vm.id, state: vm.state ?? "unknown", graphics: vm.graphics ?? false),
+        return VMInspection(vm: ProjectVM(id: vm.id, state: vm.state ?? "unknown", graphics: vm.graphics ?? false,
+                                          storage: vm.storage),
                             cpus: vm.resources?.cpus, memoryMiB: vm.resources?.memory_mib,
                             configuredGraphics: vm.resources?.graphics ?? false,
                             agentState: response.agent?.state, ips: response.networks?.compactMap(\.ip) ?? [],
@@ -365,6 +371,7 @@ private struct InspectEnvelope: Decodable {
         let state: String?
         let roles: [String]?
         let resources: Resources?
+        let storage: StoragePlace?
     }
     struct Agent: Decodable { let state: String?; let error: String?; let capabilities: Set<String>? }
     struct Logs: Decodable { let journald: [String]? }

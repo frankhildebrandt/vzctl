@@ -9,6 +9,8 @@ public final class HostMonitor {
     public private(set) var state: ProjectWindowState = .idle
     /// Per project: Git sources with an update; a pending update counts as one.
     public private(set) var sourceUpdates: [String: Int] = [:]
+    /// Volumes and places of VM disks; nil with a supervisor that has no such route.
+    public private(set) var storage: StorageStatus?
     public let client: SupervisorClient
     public let operations: ProjectOperationStore
     private let interval: Duration
@@ -60,6 +62,7 @@ public final class HostMonitor {
             state = SupervisorClient.isTransient(error) ? .offline(issue.reason) : .failed(issue.reason)
             return
         }
+        storage = try? await client.storageStatus()
         // A project page may have read the same status a moment ago.
         for project in projects {
             let operations = operations(for: project)

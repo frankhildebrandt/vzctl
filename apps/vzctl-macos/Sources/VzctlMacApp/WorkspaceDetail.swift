@@ -93,6 +93,10 @@ struct WorkspaceDetail: View {
 
     @ViewBuilder private var warnings: some View {
         if let inspection = model.inspection {
+            if let remedy = inspection.vm.storage?.remedy {
+                Label(remedy.text(l), systemImage: "externaldrive.badge.xmark")
+                    .foregroundStyle(palette.warning).textSelection(.enabled)
+            }
             if inspection.vm.state != "stopped", let agentError = inspection.agentError {
                 Label(agentError, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(palette.warning).textSelection(.enabled)
@@ -145,7 +149,9 @@ struct LoadStatus: View {
 }
 
 extension ProjectVM {
+    /// A disk out of reach matters more than the run state.
     func stateLabel(_ l: NativeLanguage) -> String {
+        if let problem = storage?.problem { return problem.text(l) }
         guard present else { return l("Noch nicht angelegt", "Not created") }
         switch state {
         case "running": return l("Läuft", "Running")

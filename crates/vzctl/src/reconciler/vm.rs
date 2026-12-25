@@ -5,12 +5,30 @@ pub(super) fn ensure_images(
     environment: &Environment,
     progress: &mut ProgressReporter,
 ) -> Result<(), Failure> {
+    if library_is_away() && all_vms_exist(environment) {
+        progress.log("image library is not connected; no VM needs it");
+        return Ok(());
+    }
     ensure_images_from_cache(
         environment,
         &crate::image_cli::images_dir(),
         progress,
         |args, progress| run_self(args, progress).map(|_| ()),
     )
+}
+
+/// True when the image library sits on a volume that cannot be used now.
+fn library_is_away() -> bool {
+    let storage = crate::storage::Storage::open(&crate::state_dir());
+    storage.access(&storage.library_location()) != crate::storage::Access::Available
+}
+
+fn all_vms_exist(environment: &Environment) -> bool {
+    let vms = crate::state_dir().join("vms");
+    environment.spec.vms.keys().all(|name| {
+        let bundle = vms.join(vm_runtime_id(environment, name));
+        bundle.join("vm.json").is_file()
+    })
 }
 
 /// Make every configured image usable: pull it, and bake/seal tagged images.
@@ -533,12 +551,9 @@ pub(super) fn remove_managed_vm(vm_id: &str) -> Result<(), Failure> {
             format!("refusing to purge unmanaged VM bundle {}", bundle.display()),
         ));
     }
-    fs::remove_dir_all(&bundle).map_err(|error| {
-        Failure::new(
-            EXIT_OPERATION,
-            format!("purge {}: {error}", bundle.display()),
-        )
-    })
+    crate::storage::Storage::open(&crate::state_dir())
+        .remove_bundle(&bundle, false)
+        .map(drop)
 }
 
 /// True when an existing bundle already reflects the desired root capacity,

@@ -83,6 +83,7 @@ pub(crate) fn doctor(options: DoctorOptions) -> ExitCode {
     checks.extend(check_daemon_binaries());
     checks.push(check_apfs(&images_dir));
     checks.push(check_disk_space(&images_dir, options.min_free_gib));
+    checks.push(storage::doctor_check(&state_dir));
     let (dns_port_check, dns_port_free) = check_dns_port(dns_port);
     let host_probe = dns::doctor_host_listener_check(dns_port, dns_port_free == Some(false));
     checks.push(settle_dns_port_check(

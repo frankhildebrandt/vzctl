@@ -100,7 +100,16 @@ extension SupervisorClient {
     private static func vmPath(_ id: String) -> String { "/v1/vms/" + segment(id) }
 
     public func lifecycle(_ action: VMAction, id: String) async throws {
-        _ = try await request(.post, path: Self.vmPath(id) + "/" + action.rawValue)
+        do {
+            _ = try await request(.post, path: Self.vmPath(id) + "/" + action.rawValue)
+        } catch {
+            throw await missingVolume(of: id) ?? error
+        }
+    }
+
+    /// Explains a refused action when the VM's disks are out of reach.
+    private func missingVolume(of id: String) async -> NativeMessage? {
+        try? await inspectVM(id).vm.storage?.remedy
     }
 
     public func openDisplay(id: String) async throws {

@@ -73,14 +73,14 @@ enum RestStatusBundle {
             case "missing": missing += 1
             default: other += 1
             }
-            items.append(
-                .object([
-                    "id": .string(resolvedId),
-                    "name": .string(shortId),
-                    "state": .string(state),
-                    "present": .bool(found != nil),
-                ])
-            )
+            var item: [String: JSONValue] = [
+                "id": .string(resolvedId),
+                "name": .string(shortId),
+                "state": .string(state),
+                "present": .bool(found != nil),
+            ]
+            item["storage"] = found?["storage"]
+            items.append(.object(item))
         }
 
         let desiredN = desired.count
