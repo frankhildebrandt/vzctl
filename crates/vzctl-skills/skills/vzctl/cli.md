@@ -24,7 +24,7 @@ vzctl stack init [DIR] --name <project> [--cidr CIDR] [--force]
 vzctl stack vm add <name> [--from image-key|alias] [--network net] [--ip addr] \
   [--disk SIZE] [--cpus N] [--memory SIZE] [--role router|docker] [--cloud-init path]
 vzctl stack vm remove <name>
-vzctl stack net add <name> --cidr CIDR [--mode shared|host] [--backend vmnet|docker] \
+vzctl stack net add <name> --cidr CIDR [--mode shared] [--backend vmnet|docker] \
   [--nat-egress|--no-nat-egress]
 vzctl stack net remove <name>
 vzctl stack volume add <name> <path>
@@ -58,7 +58,7 @@ vzctl adopt [-C path]                   # report-only stale helper locks
 | `validate` | schema + semantics, no supervisor |
 | `plan` / `diff` | desired vs actual, no mutate |
 | `up` | create missing, start stopped; no deletes |
-| `apply` | reconcile drift; breaking VM/net recreate needs confirm or `--force` |
+| `apply` | reconcile drift; breaking VM/net recreate needs confirm or `--force`; changed `from`/`cloudInit` delete and recreate the VM and its disk, changed `mounts` keep it |
 | `down` | graceful stop (reverse dependsOn) |
 | `down --purge` | SIGKILL helpers, delete managed resources |
 | `adopt` | report stale locks only |

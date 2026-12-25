@@ -26,6 +26,8 @@ pub(crate) struct ValidationIssue {
     pub(crate) kind: &'static str,
 }
 
+pub(crate) const UNSUPPORTED_HOST_MODE: &str = "network mode host is not supported and never had an effect; use mode shared, with natEgress: false (--no-nat-egress) for a host-only network";
+
 const ALLOWED_VM_ROLES: &[&str] = &["router", "docker"];
 
 pub(crate) fn validate_path(path: &Path) -> Result<Environment, Vec<ValidationIssue>> {
@@ -61,7 +63,7 @@ pub(crate) fn validate_source_with_base(
         )]
     })?;
 
-    let schema = json_schema();
+    let schema = schema::readable_schema();
     let compiled = jsonschema::validator_for(&schema).map_err(|error| {
         vec![ValidationIssue::new(
             "$",
@@ -100,6 +102,24 @@ pub(crate) fn validate_source_with_base(
     } else {
         Err(issues)
     }
+}
+
+/// Settings no run can put into effect. They do not make a config invalid, so
+/// an existing stack that has them can still be inspected, stopped and removed.
+pub(crate) fn unsupported_settings(environment: &Environment) -> Vec<ValidationIssue> {
+    environment
+        .spec
+        .networks
+        .iter()
+        .filter(|(_, network)| matches!(network.mode, NetworkMode::Host))
+        .map(|(name, _)| {
+            ValidationIssue::new(
+                format!("{}.mode", json_path_key("$.spec.networks", name)),
+                UNSUPPORTED_HOST_MODE,
+                "semantic",
+            )
+        })
+        .collect()
 }
 
 fn validate_references(

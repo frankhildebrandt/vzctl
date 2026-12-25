@@ -2,12 +2,14 @@
 mod adopt;
 mod ca_preflight;
 mod containers;
+mod creation;
 mod deadline;
 mod guest;
 mod inputs;
 mod io;
 mod journal;
 mod lease;
+mod mounts;
 mod network;
 mod plan;
 mod services;
@@ -18,11 +20,13 @@ pub(crate) use adopt::discover_vm_manifests;
 use adopt::*;
 use ca_preflight::*;
 use containers::*;
+use creation::*;
 use guest::*;
 use inputs::*;
 use io::*;
 use journal::*;
 use lease::*;
+use mounts::*;
 use network::*;
 use plan::*;
 use services::*;
@@ -119,6 +123,8 @@ struct PlanAction {
 struct Plan {
     actions: Vec<PlanAction>,
     desired: Vec<Resource>,
+    /// State recorded by the last successful run.
+    actual: Vec<Resource>,
 }
 
 pub(crate) fn command(
@@ -269,9 +275,19 @@ fn authorize_breaking(
     if force || !actions.iter().any(|action| action.breaking) || confirm(actions)? {
         return Ok(());
     }
+    let refused = actions
+        .iter()
+        .filter(|action| action.breaking)
+        .map(|action| {
+            format!(
+                "\n  {} {} {}: {}",
+                action.action, action.kind, action.name, action.reason
+            )
+        })
+        .collect::<String>();
     Err(Failure::new(
         EXIT_INVALID_INPUT,
-        "breaking changes require confirmation or --force",
+        format!("breaking changes require confirmation or --force:{refused}"),
     ))
 }
 
@@ -314,6 +330,7 @@ fn run(
     let state = rpc(socket_path, "stack.inspect", json!({"stack_id": stack_id}))?;
     let actual = actual_resources(&state)?;
     let (effective_mode, effective_purge) = effective_mode(options, &state)?;
+    require_supported(&environment, effective_mode)?;
 
     // Plan and apply use the same live ownership gate, before acquiring a lease
     // or creating any network. Force never authorizes touching a foreign owner.
@@ -332,6 +349,12 @@ fn run(
         return adopt_report(&stack_id, &desired, &actual, socket_path);
     }
 
+    let mut message = format!("{} completed", effective_mode.command());
+    if effective_mode == Mode::Up {
+        if let Some(unapplied) = unapplied_vm_changes(&desired, &actual) {
+            message = format!("{message}; {unapplied}");
+        }
+    }
     let plan = build_plan(effective_mode, desired, actual.clone());
     let vm_ids = if effective_mode != Mode::Down {
         let vm_ids = dependency_order(&environment.spec.vms)?
@@ -475,9 +498,9 @@ fn run(
             "resources": final_resources,
         }),
     )?;
-    progress.finished(true, format!("{} completed", effective_mode.command()));
+    progress.finished(true, &message);
     Ok(json!({
-        "message": format!("{} completed", effective_mode.command()),
+        "message": message,
         "stack_id": stack_id,
         "journal": {"id": journal_id, "status": "done"},
         "actions": plan.actions,
@@ -591,7 +614,10 @@ fn execute_step(
         "await_cloud_init" => await_cloud_init(environment, plan, socket_path, progress),
         "ensure_guest_utils" => ensure_guest_utils(environment, socket_path, progress),
         "ensure_docker_project_mount" => {
-            ensure_docker_project_mount(environment, &options.config, progress)
+            ensure_docker_project_mount(environment, &options.config, progress)?;
+            update_declared_mounts(environment, plan, &options.config, &mut |args| {
+                run_mount_command(args, progress)
+            })
         }
         "ensure_ca" => ensure_ca(environment),
         "ensure_oidc" => {
@@ -751,7 +777,10 @@ fn confirm_breaking(actions: &[PlanAction]) -> Result<bool, Failure> {
     }
     eprintln!("Breaking changes:");
     for action in actions.iter().filter(|action| action.breaking) {
-        eprintln!("  {} {} {}", action.action, action.kind, action.name);
+        eprintln!(
+            "  {} {} {}: {}",
+            action.action, action.kind, action.name, action.reason
+        );
     }
     eprint!("Continue? [y/N] ");
     std::io::stderr()

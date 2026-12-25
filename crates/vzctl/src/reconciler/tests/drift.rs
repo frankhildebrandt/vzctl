@@ -1,7 +1,7 @@
 //! What a run applies, withdraws and records when the config moved on.
 use super::*;
 
-fn action(action: &'static str, kind: &str, name: &str, breaking: bool) -> Plan {
+pub(super) fn action(action: &'static str, kind: &str, name: &str, breaking: bool) -> Plan {
     Plan {
         actions: vec![PlanAction {
             action,
@@ -11,10 +11,11 @@ fn action(action: &'static str, kind: &str, name: &str, breaking: bool) -> Plan 
             reason: "fixture".into(),
         }],
         desired: vec![],
+        actual: vec![],
     }
 }
 
-fn methods(requests: &[Value]) -> Vec<&str> {
+pub(super) fn methods(requests: &[Value]) -> Vec<&str> {
     requests
         .iter()
         .filter_map(|request| request["method"].as_str())
@@ -22,7 +23,7 @@ fn methods(requests: &[Value]) -> Vec<&str> {
 }
 
 /// Runs `work` with `VZCTL_STATE_DIR` pointing at a fresh directory.
-fn with_state_dir<T>(work: impl FnOnce(&Path) -> T) -> T {
+pub(super) fn with_state_dir<T>(work: impl FnOnce(&Path) -> T) -> T {
     let _env = crate::test_env::lock();
     let state = tempfile::tempdir().unwrap();
     let previous = std::env::var_os("VZCTL_STATE_DIR");
@@ -243,4 +244,27 @@ fn failed_oidc_env_write_fails_the_step() {
         failure.message
     );
     assert_eq!(calls[0]["params"]["cmd"][0], "sudo");
+}
+
+#[test]
+fn retired_host_mode_blocks_new_runs_but_not_down() {
+    let mut old = scoped_network_environment();
+    old.spec.networks.get_mut("lan").unwrap().mode = config::NetworkMode::Host;
+    for mode in [Mode::Plan, Mode::Diff, Mode::Up, Mode::Apply] {
+        let refused = require_supported(&old, mode).unwrap_err();
+        assert_eq!(refused.code, EXIT_INVALID_INPUT);
+        let message = refused.message;
+        assert!(message.contains("$.spec.networks.lan.mode"), "{message}");
+        assert!(message.contains("natEgress: false"), "{message}");
+    }
+    require_supported(&old, Mode::Down).unwrap();
+
+    let new = scoped_network_environment();
+    require_supported(&new, Mode::Apply).unwrap();
+    let plan = build_plan(
+        Mode::Apply,
+        desired_resources(&new).unwrap(),
+        desired_resources(&old).unwrap(),
+    );
+    assert!(plan.actions.is_empty(), "{:?}", plan.actions);
 }

@@ -43,13 +43,20 @@ fn cache_root(state_dir: &Path) -> Result<PathBuf, GuestUtilsError> {
     Ok(root)
 }
 
-/// Stage exactly the payload the installer will deploy. The temporary directory
-/// also cleans up interrupted builds or failed optional downloads.
+/// Verified iwatch releases, shared by rollout and bake.
+fn iwatch_cache(state_dir: &Path) -> PathBuf {
+    state_dir.join("guest-utils").join("iwatch")
+}
+
+/// Stage exactly the payload the installer will deploy, together with the
+/// iwatch release version it contains. The temporary directory also cleans up
+/// interrupted builds or failed optional downloads.
 fn stage_payload(
     parent: &Path,
+    state_dir: &Path,
     version: &str,
     with_iwatch: bool,
-) -> Result<TempDir, GuestUtilsError> {
+) -> Result<(TempDir, Option<String>), GuestUtilsError> {
     let staging = Builder::new()
         .prefix("vzctl-guest-utils-")
         .tempdir_in(parent)
@@ -74,19 +81,23 @@ fn stage_payload(
         format!("{{\"agent_version\":\"{version}\",\"protocol\":1,\"vsock_port\":21950}}\n")
             .as_bytes(),
     )?;
+    let mut iwatch_version = None;
     if with_iwatch {
         let download = tempfile::tempdir_in(staging.path()).map_err(|error| {
             GuestUtilsError::new(format!("create iwatch staging directory: {error}"))
         })?;
         let binary = download.path().join("iwatch");
-        match crate::iwatch_bin::stage_iwatch_binary(&binary) {
-            Ok(_) => fs::rename(binary, staging.path().join("iwatch"))
-                .map_err(|error| GuestUtilsError::new(format!("stage iwatch: {error}")))?,
+        match crate::iwatch_bin::stage_iwatch_binary(&iwatch_cache(state_dir), &binary) {
+            Ok(staged) => {
+                fs::rename(binary, staging.path().join("iwatch"))
+                    .map_err(|error| GuestUtilsError::new(format!("stage iwatch: {error}")))?;
+                iwatch_version = staged;
+            }
             Err(err) if crate::iwatch_bin::iwatch_fetch_required() => return Err(err),
             Err(err) => eprintln!("warning: guest-utils bundle without iwatch: {err}"),
         }
     }
-    Ok(staging)
+    Ok((staging, iwatch_version))
 }
 
 /// Exercise the same staging path used by apply before expensive source hooks.
@@ -95,6 +106,7 @@ pub fn preflight(state_dir: &Path) -> Result<(), GuestUtilsError> {
     let version = agent_version_string()?;
     stage_payload(
         &cache_root(state_dir)?,
+        state_dir,
         &version,
         crate::iwatch_bin::iwatch_fetch_required(),
     )?;
@@ -102,7 +114,8 @@ pub fn preflight(state_dir: &Path) -> Result<(), GuestUtilsError> {
 }
 
 pub fn build_agent_staging(version: &str) -> Result<TempDir, GuestUtilsError> {
-    stage_payload(&std::env::temp_dir(), version, true)
+    stage_payload(&std::env::temp_dir(), &crate::state_dir(), version, true)
+        .map(|(staging, _)| staging)
 }
 
 pub fn sha256_file(path: &Path) -> Result<String, GuestUtilsError> {
@@ -134,8 +147,13 @@ fn bundle_fingerprint(
 pub fn ensure_cached_bundle(state_dir: &Path) -> Result<GuestUtilsBundle, GuestUtilsError> {
     let version = agent_version_string()?;
     let root = cache_root(state_dir)?;
-    let staging = stage_payload(&root, &version, true)?;
-    cache_staged_bundle(&root, &version, &content_fingerprint(&version), staging)
+    let (staging, iwatch_version) = stage_payload(&root, state_dir, &version, true)?;
+    let content = content_fingerprint(&version, iwatch_version.as_deref());
+    let bundle = cache_staged_bundle(&root, &version, &content, staging)?;
+    Ok(GuestUtilsBundle {
+        iwatch_version,
+        ..bundle
+    })
 }
 
 pub(super) fn cache_staged_bundle(
@@ -170,6 +188,7 @@ pub(super) fn cache_staged_bundle(
         agent_version: agent_version.to_owned(),
         content_sha256: deploy_sha256.to_owned(),
         binary_sha256,
+        iwatch_version: None,
         cache_dir,
     })
 }

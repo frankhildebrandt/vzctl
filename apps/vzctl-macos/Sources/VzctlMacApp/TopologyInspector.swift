@@ -277,7 +277,9 @@ private struct NetworkDetails: View {
             if !network.isDocker {
                 Picker(l("Modus", "Mode"), selection: Binding(get: { network.mode }, set: { update(.init(mode: $0)) })) {
                     Text(l("Geteilt", "Shared")).tag("shared")
-                    Text("Host").tag("host")
+                    if network.mode == "host" {
+                        Text(l("Host (nicht unterstützt)", "Host (not supported)")).tag("host")
+                    }
                 }
                 Toggle(l("Internet über NAT", "Internet via NAT"), isOn: Binding(get: { network.natEgress }, set: { update(.init(natEgress: $0)) }))
                     .accessibilityIdentifier("topology.nat")

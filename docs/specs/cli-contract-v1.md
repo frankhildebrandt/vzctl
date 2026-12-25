@@ -153,7 +153,15 @@ Alle Commands verwenden zuerst denselben `hypernetwork/v1`-Validator wie
 Actual-State aus Supervisor-SQLite. `up` erzeugt fehlende Ressourcen und
 startet gestoppte VMs, löscht aber nichts. `apply` korrigiert Drift; VM- und
 Netz-Recreates sowie Deletes sind `breaking` und benötigen interaktive
-Bestätigung oder `--force`. `down` stoppt in umgekehrter `dependsOn`-Reihenfolge.
+Bestätigung oder `--force`. Ohne sie endet der Aufruf vor jeder Änderung mit
+Exit `3`; die Meldung nennt jede Action mit Namen und Grund. Ein geändertes
+`from` oder `cloudInit` (auch nur der Dateiinhalt) einer bestehenden VM ist
+`action=recreate`: Die VM wird samt Disk gelöscht und neu erzeugt. Geänderte
+`mounts` sind ein nicht-brechendes `update`; `apply` hängt sie in der laufenden VM
+um. `up` führt VM-Änderungen nicht aus und hängt sie mit Verweis auf `vzctl apply` an
+`summary.message` an; der Drift bleibt im Plan sichtbar.
+`down` stoppt in umgekehrter `dependsOn`-Reihenfolge und braucht auch bei
+geänderter Config keine Bestätigung.
 Rein additive deklarative Container sind ein nicht-brechendes VM-Update, wenn
 alle bestehenden Container, `composeFiles` und sämtliche übrigen VM-Felder
 unverändert bleiben. Erste Bindings für einen nachweislich neuen deklarativen
@@ -236,7 +244,7 @@ vzctl stack init [DIR] --name <project> [--cidr CIDR] [--force] [-C path] [--for
 vzctl stack vm add <name> [-C path] [--from image-key|pull-alias] [--network net] [--ip addr] [--disk SIZE]
   [--cpus N] [--memory size] [--graphics] [--role router|docker] [--cloud-init path] [--format human|json]
 vzctl stack vm remove <name> [-C path] [--format human|json]
-vzctl stack net add <name> --cidr CIDR [-C path] [--mode shared|host] [--backend vmnet|docker]
+vzctl stack net add <name> --cidr CIDR [-C path] [--mode shared] [--backend vmnet|docker]
   [--nat-egress|--no-nat-egress] [--format human|json]
 vzctl stack net remove <name> [-C path] [--format human|json]
 vzctl stack volume add <name> <path> [-C path] [--format human|json]

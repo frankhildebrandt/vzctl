@@ -548,15 +548,17 @@ fn parse_net_add(args: &[String]) -> Result<NetAddOptions, Failure> {
             }
             "--mode" => {
                 index += 1;
-                let raw = next_value(args, index, "--mode requires shared or host")?;
+                let raw = next_value(args, index, "--mode requires shared")?;
                 mode = match raw.as_str() {
                     "shared" => NetworkMode::Shared,
-                    "host" => NetworkMode::Host,
-                    _ => {
+                    "host" => {
                         return Err(Failure::new(
                             EXIT_INVALID_INPUT,
-                            "--mode must be shared or host",
+                            crate::config::UNSUPPORTED_HOST_MODE,
                         ));
+                    }
+                    _ => {
+                        return Err(Failure::new(EXIT_INVALID_INPUT, "--mode must be shared"));
                     }
                 };
                 index += 1;
@@ -1174,7 +1176,7 @@ fn vm_usage() -> &'static str {
 }
 
 fn net_usage() -> &'static str {
-    "usage: vzctl stack net add <name> --cidr CIDR [-C path] [--mode shared|host] [--backend vmnet|docker] [--nat-egress|--no-nat-egress] [--format human|json]\n       vzctl stack net remove <name> [-C path] [--format human|json]"
+    "usage: vzctl stack net add <name> --cidr CIDR [-C path] [--mode shared] [--backend vmnet|docker] [--nat-egress|--no-nat-egress] [--format human|json]\n       vzctl stack net remove <name> [-C path] [--format human|json]"
 }
 
 fn volume_usage() -> &'static str {

@@ -1,23 +1,37 @@
 use super::*;
 
 impl PlanAction {
+    /// A confirmed VM change; hardware changes may still keep the bundle.
     pub(super) fn replaces_vm(&self) -> bool {
-        self.kind == "vm" && self.action == "update" && self.breaking
+        self.changes_vm() && self.breaking
     }
+
+    /// Any change of an existing VM, including those that keep it.
+    pub(super) fn changes_vm(&self) -> bool {
+        self.kind == "vm" && matches!(self.action, "update" | "recreate")
+    }
+}
+
+/// Refuses settings no run can put into effect; `down` must work regardless.
+pub(super) fn require_supported(environment: &Environment, mode: Mode) -> Result<(), Failure> {
+    let issues = config::unsupported_settings(environment);
+    if issues.is_empty() || matches!(mode, Mode::Down | Mode::Adopt) {
+        return Ok(());
+    }
+    Err(invalid_config(&issues))
 }
 
 pub(super) fn load_config(path: &Path) -> Result<Environment, Failure> {
     let path = config::config_path(path);
-    config::validate_path(&path).map_err(|issues| {
-        Failure::new(
-            EXIT_INVALID_INPUT,
-            issues
-                .iter()
-                .map(|issue| format!("{}: {}", issue.path, issue.message))
-                .collect::<Vec<_>>()
-                .join("; "),
-        )
-    })
+    config::validate_path(&path).map_err(|issues| invalid_config(&issues))
+}
+
+fn invalid_config(issues: &[config::ValidationIssue]) -> Failure {
+    let issues = issues
+        .iter()
+        .map(|issue| format!("{}: {}", issue.path, issue.message))
+        .collect::<Vec<_>>();
+    Failure::new(EXIT_INVALID_INPUT, issues.join("; "))
 }
 
 pub(super) fn desired_resources(environment: &Environment) -> Result<Vec<Resource>, Failure> {
@@ -172,6 +186,8 @@ pub(super) fn build_plan(mode: Mode, desired: Vec<Resource>, actual: Vec<Resourc
         .iter()
         .map(|resource| ((resource.kind.clone(), resource.name.clone()), resource))
         .collect::<BTreeMap<_, _>>();
+    // `up` and `down` leave changed resources as they are.
+    let updates = !matches!(mode, Mode::Up | Mode::Down);
     let mut actions = Vec::new();
     for (key, wanted) in &desired_map {
         match actual_map.get(key) {
@@ -193,7 +209,20 @@ pub(super) fn build_plan(mode: Mode, desired: Vec<Resource>, actual: Vec<Resourc
             }
             Some(current) => {
                 let change = spec_change(current, wanted);
-                if change != SpecChange::Unchanged && mode != Mode::Up {
+                let replaced = if wanted.kind == "vm" {
+                    changed_creation_fields(current, wanted, &actual, &desired)
+                } else {
+                    Vec::new()
+                };
+                if !replaced.is_empty() && updates {
+                    actions.push(PlanAction {
+                        action: "recreate",
+                        kind: wanted.kind.clone(),
+                        name: wanted.name.clone(),
+                        breaking: true,
+                        reason: replacement_reason(&replaced),
+                    });
+                } else if change != SpecChange::Unchanged && updates {
                     actions.push(PlanAction {
                         action: if wanted.kind == "container_binding" {
                             "recreate"
@@ -202,17 +231,15 @@ pub(super) fn build_plan(mode: Mode, desired: Vec<Resource>, actual: Vec<Resourc
                         },
                         kind: wanted.kind.clone(),
                         name: wanted.name.clone(),
-                        breaking: change != SpecChange::Graphics
+                        breaking: !matches!(change, SpecChange::InPlace(_))
                             && matches!(
                                 wanted.kind.as_str(),
                                 "network" | "container_binding" | "vm"
                             ),
-                        reason: if change == SpecChange::Graphics {
-                            "graphics change takes effect on next VM start"
-                        } else {
-                            update_reason(&wanted.kind)
-                        }
-                        .to_string(),
+                        reason: match change {
+                            SpecChange::InPlace(reason) => reason,
+                            _ => update_reason(&wanted.kind).to_string(),
+                        },
                     });
                 } else if wanted.kind == "vm" && current.state == "stopped" && mode != Mode::Down {
                     actions.push(PlanAction {
@@ -226,7 +253,7 @@ pub(super) fn build_plan(mode: Mode, desired: Vec<Resource>, actual: Vec<Resourc
             }
         }
     }
-    if !matches!(mode, Mode::Up | Mode::Down) {
+    if updates {
         for (key, current) in &actual_map {
             if !desired_map.contains_key(key) {
                 actions.push(removal(current));
@@ -247,7 +274,11 @@ pub(super) fn build_plan(mode: Mode, desired: Vec<Resource>, actual: Vec<Resourc
     actions.sort_by(|left, right| {
         (&left.kind, &left.name, left.action).cmp(&(&right.kind, &right.name, right.action))
     });
-    Plan { actions, desired }
+    Plan {
+        actions,
+        desired,
+        actual,
+    }
 }
 
 /// Resources to record after a successful run. `up` and a plain `down` delete
@@ -272,7 +303,7 @@ pub(super) fn recorded_resources(
             .iter_mut()
             .find(|entry| entry.kind == current.kind && entry.name == current.name);
         match entry {
-            Some(entry) if mode == Mode::Down || !up_applies_changes(&entry.kind) => {
+            Some(entry) if mode == Mode::Down || !up_applies_changes(entry) => {
                 entry.labels = current.labels;
             }
             Some(_) => {}
@@ -282,15 +313,17 @@ pub(super) fn recorded_resources(
     recorded
 }
 
-/// `up` keeps changed VMs as they are and never withdraws a disabled edge section.
-fn up_applies_changes(kind: &str) -> bool {
-    !matches!(kind, "vm" | "ingress" | "oidc")
+/// `up` keeps changed VMs and their cloud-init as they are and never withdraws
+/// a disabled edge section.
+fn up_applies_changes(resource: &Resource) -> bool {
+    !matches!(resource.kind.as_str(), "vm" | "ingress" | "oidc") && !is_cloud_init_input(resource)
 }
 
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum SpecChange {
     Unchanged,
-    Graphics,
+    /// The VM and its disk stay; the text says when the change takes effect.
+    InPlace(String),
     Other,
 }
 
@@ -298,11 +331,24 @@ fn spec_change(current: &Resource, wanted: &Resource) -> SpecChange {
     let (current_spec, wanted_spec) = (current.labels.get("spec"), wanted.labels.get("spec"));
     if wanted.kind == "vm" {
         vm_core_change(current_spec, wanted_spec)
-    } else if current_spec == wanted_spec {
+    } else if current_spec == wanted_spec
+        || (wanted.kind == "network" && same_network(current, wanted))
+    {
         SpecChange::Unchanged
     } else {
         SpecChange::Other
     }
+}
+
+/// Whether two network specs differ at most in `mode`, which never reached the
+/// live network.
+fn same_network(current: &Resource, wanted: &Resource) -> bool {
+    let settings = |network: &Resource| {
+        let mut spec: Value = serde_json::from_str(network.labels.get("spec")?).ok()?;
+        spec.as_object_mut()?.remove("mode");
+        Some(spec)
+    };
+    settings(current).is_some_and(|current| Some(current) == settings(wanted))
 }
 
 fn update_reason(kind: &str) -> &'static str {

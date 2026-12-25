@@ -20,6 +20,17 @@ pub(crate) struct ResolvedMount {
 }
 
 impl ResolvedMount {
+    /// The mount as value of `vm create --mount`.
+    pub(crate) fn to_flag(&self) -> String {
+        format!(
+            "tag={},source={},target={}{}",
+            self.name,
+            self.source.display(),
+            self.target,
+            if self.read_only { ",ro" } else { "" }
+        )
+    }
+
     pub(crate) fn to_json(&self) -> Value {
         json!({
             "name": self.name,

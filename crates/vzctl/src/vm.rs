@@ -12,6 +12,7 @@ mod terminal;
 
 use args::*;
 use guest::*;
+pub(crate) use inventory::read_manifest;
 use inventory::*;
 use lifecycle::*;
 pub(crate) use lifecycle::{lock_bundle, start_vm, stop_vm};

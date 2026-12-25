@@ -1,7 +1,9 @@
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod creation;
 mod drift;
+mod mounts;
 
 fn network_rpc_requests(
     snapshot: Value,
@@ -58,6 +60,7 @@ fn no_plan() -> Plan {
     Plan {
         actions: vec![],
         desired: vec![],
+        actual: vec![],
     }
 }
 
@@ -149,6 +152,7 @@ fn apply_delete_and_forced_recreate_respect_bundle_mutation_lock() {
                 reason: "fixture".into(),
             }],
             desired: vec![],
+            actual: vec![],
         };
         let (result, calls) = network_rpc_requests(json!({}), |socket| {
             ensure_vms(

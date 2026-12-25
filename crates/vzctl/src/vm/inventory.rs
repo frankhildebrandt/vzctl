@@ -539,7 +539,7 @@ pub(super) fn helper_is_running(vm_id: &str, socket_path: &Path) -> Result<bool,
     }
 }
 
-pub(super) fn read_manifest(bundle: &Path) -> Result<Value, Failure> {
+pub(crate) fn read_manifest(bundle: &Path) -> Result<Value, Failure> {
     let manifest = bundle.join("vm.json");
     if !manifest.is_file() {
         return Err(Failure::new(

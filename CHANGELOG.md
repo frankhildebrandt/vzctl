@@ -91,6 +91,21 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 - `up` und `down` merken sich nur noch, was sie wirklich umgesetzt haben. Ein
   späteres `apply` sieht offene Änderungen wieder.
 - Schlägt das Schreiben von `oidc.env` im Gast fehl, meldet `apply` das.
+- Geändertes `from` und `cloudInit` (auch nur der Dateiinhalt) gilt bei
+  bestehenden VMs nicht mehr stillschweigend als erledigt. Der Plan nennt VM und
+  Feld. Nach Bestätigung oder mit `--force` wird die VM **samt Disk** gelöscht und
+  neu erzeugt. `up` lässt sie unverändert und weist darauf hin.
+- Geänderte `mounts` übernimmt `apply` in der laufenden VM. Platte und VM bleiben.
+- `down` braucht auch bei geänderter Config keine Bestätigung mehr.
+- `networks.*.mode: host` hatte nie eine Wirkung und wird jetzt mit Hinweis auf
+  `natEgress: false` abgelehnt. Bestehende Stacks lassen sich weiter ansehen,
+  bearbeiten und stoppen.
+- Kubernetes: Bricht `apply` vor dem Neustart von K3s ab, holt der nächste Lauf
+  ihn nach.
+- Ist GitHub nicht erreichbar, verteilt `apply` keine Guest-Utils ohne `iwatch`
+  mehr. Geprüfte Releases bleiben lokal gespeichert.
+- VM-Sperren werden sofort freigegeben; vereinzelte Fehler „cannot lock VM bundle“
+  entfallen.
 - Zwei Ingress-Hosts mit gleichem ersten Namensteil legen Caddy nicht mehr lahm.
 - `-C hypernetwork.config.yaml` ohne Verzeichnis findet referenzierte Dateien.
 - Git-Quellen überstehen abgebrochene Klone und folgen einer geänderten `url`.
