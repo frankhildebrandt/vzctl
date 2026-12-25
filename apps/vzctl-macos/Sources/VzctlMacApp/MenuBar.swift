@@ -130,7 +130,6 @@ struct MenuBarContent: View {
 struct ConnectionBanner: View {
     static let startCommand = "vzctl services start"
     let monitor: HostMonitor
-    let showDoctor: () -> Void
     @Environment(\.language) private var l
     @Environment(\.workspacePalette) private var palette
 

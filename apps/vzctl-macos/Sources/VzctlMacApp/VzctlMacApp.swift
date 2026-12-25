@@ -228,7 +228,7 @@ private struct ProjectWindow: View {
             .navigationSplitViewColumnWidth(min: 185, ideal: 225, max: 300)
         } detail: {
             VStack(spacing: 0) {
-                ConnectionBanner(monitor: host.monitor) { navigate(.doctor, model: model, project: model.selectedProject) }
+                ConnectionBanner(monitor: host.monitor)
                 powerFailure
                 pageContent(model)
                     .onPreferenceChange(ContainerTerminalPreference.self) { containerTerminal = $0 }
@@ -389,8 +389,6 @@ private struct ProjectWindow: View {
         let project: SupervisorProject?
         var vm: String?
         var plan: PlanRequest?
-
-        func samePlace(_ other: Self) -> Bool { page == other.page && project == other.project }
     }
 
     private struct StackRequest: Identifiable {
@@ -400,13 +398,13 @@ private struct ProjectWindow: View {
         let journalID: String?
     }
 
+    private enum Step { case visit, back, forward }
+
     /// Waits until the user discards the topology draft.
     private struct Navigation {
         let destination: Destination
         let step: Step
     }
-
-    private enum Step { case visit, back, forward }
 
     /// Choosing the current page again returns from a VM to its list.
     private func navigate(_ next: WorkspacePage, model: ProjectWindowModel, project: SupervisorProject? = nil,
