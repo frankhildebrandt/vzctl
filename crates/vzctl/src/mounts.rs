@@ -1,6 +1,6 @@
 //! virtiofs mount helpers shared by `vm create`, `vm mount`, and reconciler.
 
-use crate::config::{config_dir, valid_volume_name, VIRTIOFS_DEVICE_TAG};
+use crate::config::{config_dir, valid_volume_name, write_durable, VIRTIOFS_DEVICE_TAG};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -187,9 +187,7 @@ pub(crate) fn write_manifest_mounts(bundle: &Path, mounts: &[ResolvedMount]) -> 
     );
     let pretty = serde_json::to_string_pretty(&value)
         .map_err(|error| format!("cannot serialize mounts: {error}"))?;
-    fs::write(&path, format!("{pretty}\n"))
-        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
-    Ok(())
+    write_durable(&path, format!("{pretty}\n").as_bytes())
 }
 
 #[cfg(test)]
@@ -238,6 +236,18 @@ mod tests {
     fn resolve_project_dir_accepts_a_bare_file_name() {
         let resolved = resolve_project_dir(Path::new("missing.config.yaml")).unwrap();
         assert_eq!(resolved, fs::canonicalize(".").unwrap());
+    }
+
+    #[test]
+    fn mounts_replace_the_manifest_instead_of_truncating_it() {
+        let bundle = tempfile::tempdir().unwrap();
+        let manifest = bundle.path().join("vm.json");
+        fs::write(&manifest, "{}").unwrap();
+        let previous = bundle.path().join("previous.json");
+        fs::hard_link(&manifest, &previous).unwrap();
+        write_manifest_mounts(bundle.path(), &[]).unwrap();
+        assert_eq!(fs::read_to_string(previous).unwrap(), "{}");
+        assert!(read_manifest_mounts(bundle.path()).unwrap().is_empty());
     }
 
     #[test]
