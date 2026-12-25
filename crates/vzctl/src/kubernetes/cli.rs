@@ -8,11 +8,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-pub(crate) fn command(
-    args: impl Iterator<Item = String>,
-    _state: &Path,
-    socket: &Path,
-) -> ExitCode {
+pub(crate) fn command(args: impl Iterator<Item = String>, socket: &Path) -> ExitCode {
     let args: Vec<String> = args.collect();
     let json_output = args.windows(2).any(|pair| pair == ["--format", "json"]);
     let command = match args.first().map(String::as_str) {

@@ -172,12 +172,6 @@ pub(super) fn ensure_vms(
             environment.spec.project.clone(),
         ];
         if let Some(cpus) = vm.cpus {
-            if cpus == 0 {
-                return Err(Failure::new(
-                    EXIT_INVALID_INPUT,
-                    format!("VM {name} cpus must be greater than zero"),
-                ));
-            }
             owned.extend(["--cpus".to_string(), cpus.to_string()]);
         }
         if let Some(memory) = &vm.memory {

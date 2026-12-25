@@ -368,7 +368,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
             controllers::run(args, &supervisor_socket_path())
         }),
         Some("kubernetes") => help::with_help("kubernetes", args, |args| {
-            kubernetes::command(args, &state_dir(), &supervisor_socket_path())
+            kubernetes::command(args, &supervisor_socket_path())
         }),
         Some("diagnose") => help::with_help("diagnose", args, |args| {
             diagnose::command(args, &state_dir(), &supervisor_socket_path())

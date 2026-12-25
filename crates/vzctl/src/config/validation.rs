@@ -880,7 +880,7 @@ fn validate_vm_logs(vm_base: &str, logs: &VmLogsConfig, issues: &mut Vec<Validat
     let mut seen = BTreeSet::new();
     for (index, unit) in logs.journald.iter().enumerate() {
         let path = format!("{vm_base}.logs.journald[{index}]");
-        if !valid_systemd_unit(unit) {
+        if !is_valid_systemd_unit(unit) {
             issues.push(ValidationIssue::new(
                 path.clone(),
                 "journald unit must be 1-256 chars: alphanumeric start, then letters, digits, @._-\\, with a type suffix (e.g. .service)",
@@ -899,10 +899,6 @@ fn validate_vm_logs(vm_base: &str, logs: &VmLogsConfig, issues: &mut Vec<Validat
 
 /// Whether `unit` is a syntactically valid systemd unit name for journald config.
 pub(crate) fn is_valid_systemd_unit(unit: &str) -> bool {
-    valid_systemd_unit(unit)
-}
-
-fn valid_systemd_unit(unit: &str) -> bool {
     if unit.is_empty() || unit.len() > 256 || !unit.contains('.') {
         return false;
     }

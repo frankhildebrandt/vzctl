@@ -33,43 +33,7 @@ pub(crate) fn command(args: impl Iterator<Item = String>, socket_path: &Path) ->
             ExitCode::SUCCESS
         }
         Some("init") => init_command(&args[1..], requested_format),
-        Some("vm")
-            if args
-                .get(1)
-                .map(String::as_str)
-                .is_some_and(crate::help::is_help) =>
-        {
-            crate::help::print_topic("stack");
-            ExitCode::SUCCESS
-        }
-        Some("net")
-            if args
-                .get(1)
-                .map(String::as_str)
-                .is_some_and(crate::help::is_help) =>
-        {
-            crate::help::print_topic("stack");
-            ExitCode::SUCCESS
-        }
-        Some("volume")
-            if args
-                .get(1)
-                .map(String::as_str)
-                .is_some_and(crate::help::is_help) =>
-        {
-            crate::help::print_topic("stack");
-            ExitCode::SUCCESS
-        }
-        Some("mount")
-            if args
-                .get(1)
-                .map(String::as_str)
-                .is_some_and(crate::help::is_help) =>
-        {
-            crate::help::print_topic("stack");
-            ExitCode::SUCCESS
-        }
-        Some("container" | "compose")
+        Some("vm" | "net" | "volume" | "mount" | "container" | "compose")
             if args
                 .get(1)
                 .map(String::as_str)
@@ -1191,7 +1155,7 @@ fn emit_validation_failure(format: Format, command: &str, path: &Path, issues: &
 }
 
 fn emit_failure(format: Format, command: &str, failure: &Failure) {
-    crate::emit_command_failure(
+    let _ = crate::emit_command_failure(
         format == Format::Json,
         command,
         failure.code,

@@ -229,6 +229,8 @@ pub(super) fn ensure_attachments(
 ) -> Result<(), Failure> {
     let snapshot = rpc(socket_path, "net.list", json!({}))?;
     let desired = environment
+/// Converges the stack's attachments. Drift is detached first, so an IP move
+/// (auto-allocated create → desired static IP) cannot collide.
         .spec
         .vms
         .iter()
@@ -239,8 +241,6 @@ pub(super) fn ensure_attachments(
                 .map(move |network| (runtime_id.clone(), network.name.clone(), network.ip.clone()))
         })
         .collect::<BTreeSet<_>>();
-    // Up and apply both converge attachments. Detach stack-owned drift first so
-    // IP moves (auto-allocated create → desired static IP) cannot collide.
     if matches!(mode, Mode::Apply | Mode::Up) {
         for attachment in snapshot["attachments"].as_array().into_iter().flatten() {
             let current = (
@@ -280,11 +280,7 @@ pub(super) fn ensure_attachments(
                         && item["network"] == attachment.name
                         && item["ip"] == attachment.ip
                 });
-            // After detach above, re-check is stale — only skip when the original
-            // snapshot already had the exact desired triple (no-op). Otherwise attach.
             if !exists {
-                // If we detached this vm/network in the loop above, snapshot still
-                // lists the old row; treat same vm+network as needing attach.
                 let mut labels = serde_json::Map::new();
                 labels.insert("managed-by".into(), json!("vzctl"));
                 let is_docker_backend = environment

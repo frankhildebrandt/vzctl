@@ -47,12 +47,6 @@ pub(crate) fn normalize_project_name(raw: &str) -> Option<String> {
     if !first.is_ascii_alphanumeric() {
         return None;
     }
-    if !normalized
-        .chars()
-        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-'))
-    {
-        return None;
-    }
     Some(normalized)
 }
 

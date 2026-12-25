@@ -157,7 +157,7 @@ fn validate_container(
         }
     }
     for (index, volume) in container.volumes.iter().enumerate() {
-        if let Err(message) = validate_container_volume(volume, config_dir) {
+        if let Err(message) = validate_container_volume(volume) {
             issues.push(ValidationIssue::new(
                 format!("{base}.volumes[{index}]"),
                 message,
@@ -316,7 +316,7 @@ fn validate_container_publish(raw: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_container_volume(raw: &str, config_dir: Option<&Path>) -> Result<(), String> {
+fn validate_container_volume(raw: &str) -> Result<(), String> {
     let parts = raw.split(':').collect::<Vec<_>>();
     if parts.len() < 2 || parts.len() > 3 {
         return Err(format!(
@@ -339,13 +339,6 @@ fn validate_container_volume(raw: &str, config_dir: Option<&Path>) -> Result<(),
             "invalid volume mode {:?}; expected ro or rw",
             parts[2]
         ));
-    }
-    let host = parts[0];
-    if let Some(resolved) = resolve_volume_path(host, config_dir) {
-        // Parent may not exist yet; only reject empty host path after resolve.
-        if resolved.as_os_str().is_empty() {
-            return Err(format!("cannot resolve volume host path {host:?}"));
-        }
     }
     Ok(())
 }

@@ -462,7 +462,7 @@ fn add_members(envelope: &mut Value, members: &Value) {
 }
 
 fn emit_failure(format: Format, command: &str, failure: &Failure) {
-    crate::emit_command_failure(
+    let _ = crate::emit_command_failure(
         format == Format::Json,
         command,
         failure.code,

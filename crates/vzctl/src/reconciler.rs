@@ -268,7 +268,7 @@ fn run(
         return Ok(output);
     }
     if options.mode == Mode::Adopt {
-        return adopt_report(&stack_id, &environment, &desired, &actual, socket_path);
+        return adopt_report(&stack_id, &desired, &actual, socket_path);
     }
 
     let plan = build_plan(effective_mode, desired, actual);
@@ -552,7 +552,7 @@ fn execute_step(
         "await_cloud_init" => await_cloud_init(environment, plan, socket_path, progress),
         "ensure_guest_utils" => ensure_guest_utils(environment, socket_path, progress),
         "ensure_docker_project_mount" => {
-            ensure_docker_project_mount(environment, &options.config, socket_path, progress)
+            ensure_docker_project_mount(environment, &options.config, progress)
         }
         "ensure_ca" => ensure_ca(environment),
         "ensure_oidc" => ensure_oidc(environment, &options.config, socket_path),
