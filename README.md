@@ -45,6 +45,12 @@ sie zusätzlich nach `~/Library/Application Support/vzctl/bin/` für Ingress/OID
 `~/Library/Application Support/vzctl/libexec/qemu-img/` — Image-Pull braucht
 kein Homebrew-QEMU.
 
+`make install` signiert mit einem Zertifikat aus deinem Schlüsselbund, wenn es
+eines gibt (Developer ID, sonst Apple Development). So fragt macOS nicht nach
+jeder Installation neu, ob vzctl auf Wechselmedien zugreifen darf. Ein anderes
+Zertifikat wählst du mit `VZCTL_LOCAL_SIGNING_IDENTITY=<Name oder SHA-1>`, mit
+`VZCTL_LOCAL_SIGNING_IDENTITY=-` wird ad hoc signiert.
+
 Der lokale MCP-HTTP-Dienst ist bei Neuinstallationen aus. Schalte ihn in
 **Einstellungen → MCP** oder mit `vzctl services start mcp` ein.
 Für die [App-Diagnose und Logs](apps/docs/src/content/docs/docs/guides/mcp.md)
