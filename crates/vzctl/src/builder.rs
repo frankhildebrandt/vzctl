@@ -15,6 +15,7 @@ use runbook::{bootstrap_runbook, find_builder_result, BuilderResult, BUILDER_STA
 use serde_json::json;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -157,6 +158,8 @@ fn resize_raw(path: &Path, size: &str) -> Result<(), Failure> {
         .args(["resize", "-f", "raw"])
         .arg(path)
         .arg(size)
+        // "Image resized." would otherwise end up in our own JSON on stdout.
+        .stdout(Stdio::null())
         .status()
         .map_err(|error| {
             Failure::new(
@@ -536,9 +539,12 @@ fn create_cidata_iso(seed: &Path, destination: &Path) -> Result<(), Failure> {
     }
 }
 
+/// Writable private copy. Image objects are read-only and both clonefile and
+/// `fs::copy` carry that mode over, but the caller resizes or boots the copy.
 fn copy_or_clone(source: &Path, destination: &Path) -> Result<(), Failure> {
     crate::vm_create::clonefile_path(source, destination)
         .or_else(|_| fs::copy(source, destination).map(|_| ()))
+        .and_then(|()| fs::set_permissions(destination, fs::Permissions::from_mode(0o600)))
         .map_err(io_err)
 }
 
@@ -595,6 +601,23 @@ pub fn default_timeout() -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builder_copy_of_a_read_only_image_is_writable() {
+        let dir = std::env::temp_dir().join(format!("vzctl-builder-copy-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (source, copy) = (dir.join("object.raw"), dir.join("copy.raw"));
+        fs::write(&source, b"image").unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).unwrap();
+
+        copy_or_clone(&source, &copy).unwrap();
+
+        assert_eq!(fs::read(&copy).unwrap(), b"image");
+        File::options().write(true).open(&copy).unwrap();
+        let mode = fs::metadata(&source).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o444);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn filters_empty_and_result_marker_serial_lines() {
