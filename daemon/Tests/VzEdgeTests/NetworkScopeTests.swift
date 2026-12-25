@@ -162,7 +162,7 @@ import VzDaemonKit
     private func horizon(id: String, project: String) -> DNSHorizon {
         .guest(DNSGuestContext(
             network: id, project: project, stack: project,
-            gateway: "10.72.0.0", hostService: "10.72.0.1"
+            gateway: "10.72.0.254", hostService: "10.72.0.253"
         ))
     }
 }

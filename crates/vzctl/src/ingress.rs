@@ -4,17 +4,16 @@ use crate::config::{Environment, IngressUpstream};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::Ipv4Addr;
 use std::path::Path;
 
 pub(crate) struct RenderedIngress {
     pub(crate) caddyfile: String,
     pub(crate) hosts: Vec<String>,
     /// Empty for declared ingress: guest DNS must use the listener's host-service
-    /// `.1`, regardless of the backend port. VM overrides would bypass Caddy TLS.
+    /// `.253`, regardless of the backend port. VM overrides would bypass Caddy TLS.
     pub(crate) guest_dns: BTreeMap<String, BTreeMap<String, String>>,
-    /// vmnet host-service `.1` addresses (+ loopback bind) for HostGatewayIngressProxy.
-    /// Guest TCP to bridge `.0` is blackholed on macOS vmnet; `.1` is reachable.
+    /// vmnet host-service `.253` addresses (+ loopback bind) for HostGatewayIngressProxy.
+    /// PF admits only ingress ports there and blocks TCP to the gateway `.254`.
     pub(crate) gateways: Vec<String>,
     pub(crate) gateway_bindings: Vec<IngressGatewayBinding>,
     /// Public proxy listen ports (typically 80/443).
@@ -130,7 +129,7 @@ pub(crate) fn render(
             .parse::<ipnet::Ipv4Net>()
             .map_err(|error| format!("invalid live ingress CIDR {cidr:?}: {error}"))?;
         let canonical = parsed.trunc().to_string();
-        let host_service = Ipv4Addr::from(u32::from(parsed.network()) + 1);
+        let host_service = crate::network::host_service_address(parsed);
         gateways.insert(host_service.to_string(), ());
         binding_sources
             .entry(canonical.clone())
@@ -340,7 +339,10 @@ spec:
         let rendered =
             render(&environment, &networks, &attachments, &std::env::temp_dir()).unwrap();
 
-        assert_eq!(rendered.gateways, ["10.80.0.1", "10.90.0.1", "127.0.0.1"]);
+        assert_eq!(
+            rendered.gateways,
+            ["10.80.0.253", "10.90.0.253", "127.0.0.1"]
+        );
         assert_eq!(
             rendered.gateway_bindings,
             [
@@ -414,7 +416,7 @@ spec:
                 .unwrap();
                 assert!(rendered.guest_dns.is_empty(), "backend port {port}");
                 assert_eq!(
-                    rendered.gateways.contains(&"10.80.0.1".into()),
+                    rendered.gateways.contains(&"10.80.0.253".into()),
                     !live_networks.is_empty()
                 );
                 // A missing gateway must not fall back to the VM's public TLS
@@ -501,6 +503,6 @@ spec:
             "docker-backend IP is not reachable from the Mac"
         );
         assert!(rendered.guest_dns.is_empty());
-        assert_eq!(rendered.gateways, ["10.92.0.1", "127.0.0.1"]);
+        assert_eq!(rendered.gateways, ["10.92.0.253", "127.0.0.1"]);
     }
 }

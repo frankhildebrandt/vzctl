@@ -7,31 +7,31 @@ den Host-Listener sowie je aktivem vmnet einen Guest-Listener:
 | Listener | Default | Zweck |
 |---|---|---|
 | Host | `127.0.0.1:15353` | macOS `/etc/resolver` |
-| Guest | Bridge-`.0:53` | Standard-DNS der Guests |
+| Guest | Bridge-`.254:53` | Standard-DNS der Guests |
 
 Port 53 (UDP) und Ingress-Ports 80/443 (TCP) sind privilegiert. Der
 unprivilegierte `vz-edge`-LaunchAgent nutzt den Root-LaunchDaemon
 `vz-dns-bind` (SCM_RIGHTS):
 
-- **UDP** (`:53`): PF leitet Guest-Pakete auf Bridge-`.0` transparent zum
+- **UDP** (`:53`): PF leitet Guest-Pakete auf Bridge-`.254` transparent zum
   exklusiven `vz-edge`-Backend `:15054` um. Dadurch kann macOS
   `mDNSResponder` mit seinem Wildcard-Listener nicht den Host-Horizont liefern.
-- **TCP** (`:80`/`:443`): Helper legt bei Bedarf Host-Service-Alias `.1` auf dem
+- **TCP** (`:80`/`:443`): Helper legt bei Bedarf Host-Service-Alias `.253` auf dem
   Bridge an, bindet+listens und streamt akzeptierte Client-FDs über dieselbe
   UDS-Verbindung.   Ingress-`*.svc` ist Split-Horizon:
-  Host-Listener (`127.0.0.1:15353`) → `127.0.0.1` (Mac kann Bridge-`.1` nicht
-  dialen: `EHOSTDOWN`); Guest-Listener (`.0:53`) → Host-Service-`.1` für Routen,
+  Host-Listener (`127.0.0.1:15353`) → `127.0.0.1` (Mac kann Bridge-`.253` nicht
+  dialen: `EHOSTDOWN`); Guest-Listener (`.254:53`) → Host-Service-`.253` für Routen,
   die über Caddy auf `httpPort`/`httpsPort` am Bridge-Alias erreichbar sind.
   Ingress-Routen mit anderen Backend-Ports (z. B. `router:18080`) liefern in
   Gästen stattdessen die Attachment-IP der Ziel-VM je Netzwerk.
 
 `vz-edge` ordnet jedem Guest-Listener fest sein vmnet und Projekt zu. Eine
-Ingress-Query an `10.90.0.0:53` liefert deshalb ausschließlich `10.90.0.1`;
+Ingress-Query an `10.90.0.254:53` liefert deshalb ausschließlich `10.90.0.253`;
 ein Ingress-Name eines anderen Projekts liefert `NXDOMAIN`. Jedes aktive
-vmnet erhält den `.1`-Alias unabhängig von Attachments. Ein verwalteter
+vmnet erhält den `.253`-Alias unabhängig von Attachments. Ein verwalteter
 PF-Anchor erlaubt dort nur die konfigurierten Ingress-TCP-Ports und blockiert
 sonstige Host-Dienste sowie UDP/ICMP. Logische `backend: docker`-Netze besitzen
-keinen Alias; Container verwenden `.1` der primären vmnet-NIC ihrer Docker-VM.
+keinen Alias; Container verwenden `.253` der primären vmnet-NIC ihrer Docker-VM.
 
 Der Helper akzeptiert dafür idempotente, kanonische Netzwerkoperationen:
 
@@ -43,7 +43,7 @@ Der Helper akzeptiert dafür idempotente, kanonische Netzwerkoperationen:
 
 Aliases und PF-Token liegen geschützt unter `/var/run/vzctl/`; `/etc/pf.conf`
 bleibt unverändert. Der Helper ist für aktive vmnet-Netze erforderlich, weil
-`.1` ohne erfolgreich geladenen Schutz nicht veröffentlicht wird.
+`.253` ohne erfolgreich geladenen Schutz nicht veröffentlicht wird.
 
 ```sh
 sudo vzctl dns install-bind-helper
@@ -63,7 +63,7 @@ einem unprivilegierten `VZCTL_DNS_GUEST_PORT` sind Public- und Backend-Port
 standardmäßig identisch und es entsteht keine PF-Umleitung.
 
 Der produktive Guest-Pfad setzt Port 53 voraus (Guest-`nameserver` ist
-Bridge-`.0` ohne Port-Override). Netze mit `backend: docker` haben keine
+Bridge-`.254` ohne Port-Override). Netze mit `backend: docker` haben keine
 Host-Bridge-IP und bekommen weder Guest-DNS-Listener noch `*.svc`-Gateway-Records.
 
 ## Autoritative Zone
@@ -231,7 +231,7 @@ zugeordneten Quellnetzen passieren. mDNS bleibt jedoch gemäß RFC 6762
 link-lokal: vzctl routet oder reflektiert Multicast nicht zwischen vmnet,
 Docker-Bridges und dem Mac und veröffentlicht `.vz.test` nicht als `.local`.
 Die oben beschriebenen A-/Wildcard-/PTR-Namen laufen über Unicast-DNS auf
-`.0:53`; vorhandene `.local`-mDNS-Nutzung im selben Layer-2-Netz bleibt davon
+`.254:53`; vorhandene `.local`-mDNS-Nutzung im selben Layer-2-Netz bleibt davon
 unberührt.
 
 Der spätere Stack-Reconciler (#34) ruft bei `down --purge` denselben
@@ -253,7 +253,7 @@ curl http://web.dmz.edge-dmz.vz.test
 `/etc/resolver` ohne explizites `@server` umgehen.
 
 Der opt-in Multi-Net-/Docker-Smoke-Test erwartet den laufenden Referenz-Stack,
-prüft DNS-Horizonte, `.1`-Netzmasken, PF-Portabschirmung und Idempotenz:
+prüft DNS-Horizonte, `.253`-Netzmasken, PF-Portabschirmung und Idempotenz:
 
 ```sh
 make smoke-split-dns
@@ -334,17 +334,17 @@ ethernets:
       - 10.80.0.10/24
     routes:
       - to: default
-        via: 10.80.0.0
+        via: 10.80.0.254
         on-link: true
     nameservers:
       addresses:
-        - 10.80.0.0
+        - 10.80.0.254
       search:
         - edge-dmz.vz.test
 ```
 
-Damit ist Bridge-`.0` der einzige primäre Guest-Resolver; Host-Resolver werden
-nicht in den Seed kopiert. Ein Netz ohne `project` erhält weiterhin `.0` als
+Damit ist Bridge-`.254` der einzige primäre Guest-Resolver; Host-Resolver werden
+nicht in den Seed kopiert. Ein Netz ohne `project` erhält weiterhin `.254` als
 Nameserver, aber keine erfundene Search-Zone. Für interne Records und
 Search-Auflösung muss das Netz deshalb mit `vzctl net create --project
 <project>` angelegt werden. Das gilt auch, wenn dieses Netz anschließend als
@@ -354,7 +354,7 @@ Default-Netz ausgewählt wird.
 
 `daemon.health` enthält `dns_ok` und ein `dns`-Objekt mit Listenern,
 Record-/Zone-Zahl, TTL, Upstream und `last_error`. `ok=false` markiert einen
-degradierten Supervisor, etwa wenn `.0:53` nicht gebunden werden konnte
+degradierten Supervisor, etwa wenn `.254:53` nicht gebunden werden konnte
 (fehlender `dns install-bind-helper` oder Bridge noch nicht up).
 
 `vzctl doctor` prüft denselben Pfad als Check `dns.bind_helper` (Warn + Hint

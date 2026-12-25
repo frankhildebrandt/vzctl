@@ -15,7 +15,7 @@ G0 hat gezeigt:
 2. `kill -9` auf den Prozess, der Net+VM hält → **VM tot**, Bridge weg, **Subnet verbrannt** (`network_create` gleicher Range → `FAILURE 1001`); frische Range OK.
 3. `vmnet_stop_interface` allein reicht **nicht**, solange der `vmnet_network_ref` retained bleibt.
 4. Sauberes Prozessende / Ref-Release ermöglicht Recreate.
-5. DNS auf Host-Bridge-`.0` (UDP) braucht eine lebende Host-Bridge; ein eigener Edge-Prozess hält Listener unabhängig von der Control Plane.
+5. DNS auf Host-Bridge-`.254` (UDP) braucht eine lebende Host-Bridge; ein eigener Edge-Prozess hält Listener unabhängig von der Control Plane.
 
 Zielbild: Control Plane + **1 Helper/VM** + minimaler `vz-net` + `vz-edge`, damit VMs, Netze und Host-Dataplane Control-Plane-Crashes überleben.
 

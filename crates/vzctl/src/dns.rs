@@ -16,7 +16,7 @@ mod wire;
 use crate::exit::{EXIT_DNS_QUERY, EXIT_INVALID_INPUT, EXIT_RESOLVER, EXIT_SUPERVISOR, EXIT_USAGE};
 use crate::failure::Failure;
 use crate::supervisor_rpc::{self, ExitPolicy, Timeouts};
-use bind_helper::{install_bind_helper, uninstall_bind_helper};
+use bind_helper::{bind_helper_outdated, install_bind_helper, uninstall_bind_helper};
 use resolver::{install, uninstall};
 use wire::{build_query, execute_query, rcode_name, transaction_id, QueryResponse, QueryType};
 
@@ -1013,6 +1013,8 @@ pub(crate) fn doctor_bind_helper_check() -> DoctorBindHelperCheck {
     let socket_connectable = UnixStream::connect(&socket_path).is_ok();
     let launchd_loaded = launchctl_bind_helper_loaded();
 
+    let outdated = binary_present && bind_helper_outdated();
+
     let details = json!({
         "guest_port": guest_port,
         "requires_helper": guest_port > 0 && guest_port < 1024,
@@ -1021,6 +1023,7 @@ pub(crate) fn doctor_bind_helper_check() -> DoctorBindHelperCheck {
         "socket_connectable": socket_connectable,
         "binary": BIND_HELPER_LIBEXEC,
         "binary_present": binary_present,
+        "binary_outdated": outdated,
         "plist": BIND_HELPER_PLIST,
         "plist_present": plist_present,
         "marker": BIND_HELPER_MARKER,
@@ -1038,6 +1041,16 @@ pub(crate) fn doctor_bind_helper_check() -> DoctorBindHelperCheck {
             message: format!(
                 "guest DNS uses unprivileged port {guest_port}; bind-helper not required"
             ),
+            details,
+        };
+    }
+
+    if outdated {
+        return DoctorBindHelperCheck {
+            id: "dns.bind_helper",
+            ok: false,
+            message: "dns bind-helper is from another vzctl version; run: sudo vzctl dns install-bind-helper"
+                .into(),
             details,
         };
     }

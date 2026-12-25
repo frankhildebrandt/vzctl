@@ -27,19 +27,20 @@ Entscheidungen aus [Fable-Review](02-fable-review.md) und [GPT-SOL-Review](05-gp
 | 14 | macOS Baseline | **Fest: Mindestversion macOS 26**; Pre-26 unsupported |
 | 15 | Bridged | v0.1 **out of scope** |
 | 16 | IP-Precedence | **cloud-init static** Primär; kein wildes DHCP+static |
-| 17 | Router-IP | **`.2`** je Net (Host-Bridge/DNS = **`.0`**; geschützter Host-/Ingress-Alias = **`.1`**) |
+| 17 | Router-IP | **`.2`** je Net (Host-Bridge/DNS = **`.254`**; geschützter Host-/Ingress-Alias = **`.253`**) |
 | 18 | Isolation | `routes` + **`policies`** (Forward allow/deny) |
 | 19 | Ownership ADR | VZ=Helper; vmnet+DNS+Journal=Supervisor; Reconnect spezifiziert |
 | 20 | Apply | **Journal + Resume/Abort** — [ADR 0003](../adr/0003-apply-state.md) |
 | 21 | Guest-Agent | ~~**In sealed Base vorinstalliert** (nicht First-Boot-Install)~~ → abgelöst durch #30 |
 | 25 | Image Customize Backend | **Builder-VM** mit gepinnter Appliance auf macOS; lokales `virt-customize` wenn vorhanden (CI/Linux). Seal und Bake teilen das Backend, bleiben getrennte Contracts. |
 | 26 | Docker-Netz | **`backend: docker`** als first-class Hypernetwork (Bridge/bip = CIDR, Firewall via Router-Rolle) |
-| 27 | Ingress Split-Horizon | Host → `127.0.0.1`; Guest → nur lokale `.1`; fremdes Projekt `NXDOMAIN`; PF erlaubt auf `.1` nur Ingress. Docker nutzt Primary-vmnet der owning VM. |
-| 28 | Guest-DNS Port-Isolation | `.0:53` bleibt der Guest-Contract; PF leitet auf `.0:15054` um, damit `mDNSResponder` nicht den Host-Horizont ausliefert. |
+| 27 | Ingress Split-Horizon | Host → `127.0.0.1`; Guest → nur lokale `.253`; fremdes Projekt `NXDOMAIN`; PF erlaubt auf `.253` nur Ingress. Docker nutzt Primary-vmnet der owning VM. |
+| 28 | Guest-DNS Port-Isolation | `.254:53` bleibt der Guest-Contract; PF leitet auf `.254:15054` um, damit `mDNSResponder` nicht den Host-Horizont ausliefert. |
 | 29 | Stack-Maschinen-DNS | VM/Container: `{name}.{network}.{project}.vz.test` + Wildcard-A + IPv4-PTR; Kurzname nur im owning Netz; `svc` reserviert. macOS-PTR über gemeinsamen `in-addr.arpa`-Resolver; mDNS bleibt link-lokal. |
 | 30 | Guest-Agent-Auslieferung (Kurswechsel #244, 2026-12-05) | **First-Boot-Install über das NoCloud-Seed** für clone-safe Upstream-Images; Bake/Seal nur noch Fallback. Begründung: Bake kopiert nur Dateien und installiert keine Pakete; der Agent hängt für Token, CA, Helper und Sudoers schon heute an cloud-init. Offizielle Cloud-Images sind clone-safe. Ein CI-Bake mit Image-Registry entfällt damit. |
+| 31 | Mac-Adressen im Netz (2026-12-25) | Gateway/DNS **`.254`**, Ingress **`.253`** statt `.0`/`.1`. vmnet setzt die Bridge exakt auf die übergebene Subnetz-Adresse; G0 hatte `.0` fälschlich für vorgegeben gehalten. Bestehende Gäste stellt `ensure_guest_utils` um. |
 | 22 | MVP Label | v0.1 = **Alpha**; virtiofs + Docker-Polish → **v0.1.x** |
-| 23 | Guest-DNS-IP | Host-Bridge **`.0`** (UDP gemessen); Host-Listener parallel `127.0.0.1` |
+| 23 | Guest-DNS-IP | Host-Bridge **`.254`** (UDP gemessen); Host-Listener parallel `127.0.0.1` |
 | 24 | G0 Verdict | **Go**; ADR 0002+0003 accepted |
 
 ## Offen (Spike / ADR)

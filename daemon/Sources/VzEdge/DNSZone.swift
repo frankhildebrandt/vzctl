@@ -252,8 +252,8 @@ enum DNSZoneBuilder {
             }
 
             // Split horizon: Mac `/etc/resolver` → loopback (host cannot dial its
-            // own bridge `.1` alias: EHOSTDOWN). Guests → host-service `.1`
-            // (vmnet drops guest TCP to `.0`; never 127.0.0.1 — that would be the
+            // own bridge alias: EHOSTDOWN). Guests → host-service `.253`
+            // (PF admits only ingress ports there; never 127.0.0.1 — that would be the
             // guest's own loopback if mDNSResponder steals the query).
             hostRecords[name] = ["127.0.0.1"]
             if let project { ingressProjects[name] = project }

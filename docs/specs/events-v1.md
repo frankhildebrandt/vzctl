@@ -117,7 +117,7 @@ Wird nach Commit des Actual-State und Freigabe der Lease emittiert.
 ### `dns.reloaded`
 
 ```json
-{"reason":"net.attach","ok":true,"records":3,"zones":1,"listeners":["10.80.0.0:53","127.0.0.1:15353"],"ttl":15,"upstream":"system","error":null}
+{"reason":"net.attach","ok":true,"records":3,"zones":1,"listeners":["10.80.0.254:53","127.0.0.1:15353"],"ttl":15,"upstream":"system","error":null}
 ```
 
 `reason` benennt den Registry-Auslöser oder `startup`. `records` zählt

@@ -7,6 +7,16 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 
 ## [Unreleased]
 
+### Netzwerk
+
+- **Neue Adressen des Mac in jedem Netz:** Gateway und DNS liegen jetzt auf
+  `.254`, Ingress auf `.253` (bisher `.0` und `.1`). Nach dem Update den
+  Root-Helper erneuern (`sudo vzctl dns install-bind-helper`) und je Stack
+  `vzctl apply` ausführen; das stellt laufende bestehende Gäste um. VMs ohne
+  Stack: `vzctl vm agent upgrade`.
+- `.253` und `.254` sind für VMs reserviert; ein vmnet muss mindestens ein /29
+  sein. `vzctl doctor` meldet einen Root-Helper aus einer anderen Version.
+
 ### Externer Datenträger
 
 - VMs und Images können auf einem externen APFS-Volume liegen, als Standard für

@@ -61,11 +61,11 @@ import Testing
         backendHost: "127.0.0.1", backendPort: 18_080
     )
     let guest = HostGatewayIngressProxy.Binding(
-        gatewayIP: "10.90.0.1", port: 443,
+        gatewayIP: "10.90.0.253", port: 443,
         backendHost: "127.0.0.1", backendPort: 18_443
     )
     let unique = HostGatewayIngressProxy.uniqueBindings([http, https, duplicateHTTP, https, guest])
-    #expect(unique.map(\.key) == ["127.0.0.1:80", "127.0.0.1:443", "10.90.0.1:443"])
+    #expect(unique.map(\.key) == ["127.0.0.1:80", "127.0.0.1:443", "10.90.0.253:443"])
 }
 
 private func caddyIntent(

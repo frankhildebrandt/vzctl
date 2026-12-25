@@ -999,8 +999,8 @@ fn automatic_default_network_uses_only_hypervisor_dns_and_project_search() {
         network: "lan".to_string(),
         cidr: "10.70.0.0/24".to_string(),
         ip: "10.70.0.10".to_string(),
-        gateway: "10.70.0.0".to_string(),
-        dns: "10.70.0.0".to_string(),
+        gateway: "10.70.0.254".to_string(),
+        dns: "10.70.0.254".to_string(),
         project: Some("edge-dmz".to_string()),
         prefix: 24,
         automatic: true,
@@ -1023,11 +1023,11 @@ fn automatic_default_network_uses_only_hypervisor_dns_and_project_search() {
             "      - 10.70.0.10/24\n",
             "    routes:\n",
             "      - to: default\n",
-            "        via: 10.70.0.0\n",
+            "        via: 10.70.0.254\n",
             "        on-link: true\n",
             "    nameservers:\n",
             "      addresses:\n",
-            "        - 10.70.0.0\n",
+            "        - 10.70.0.254\n",
             "      search:\n",
             "        - edge-dmz.vz.test\n",
         )
@@ -1047,8 +1047,8 @@ fn network_without_project_does_not_invent_a_dns_search_zone() {
         network: "lan".to_string(),
         cidr: "10.70.0.0/24".to_string(),
         ip: "10.70.0.10".to_string(),
-        gateway: "10.70.0.0".to_string(),
-        dns: "10.70.0.0".to_string(),
+        gateway: "10.70.0.254".to_string(),
+        dns: "10.70.0.254".to_string(),
         project: None,
         prefix: 24,
         automatic: true,
@@ -1057,7 +1057,7 @@ fn network_without_project_does_not_invent_a_dns_search_zone() {
     };
 
     let config = render_cloud_init_network_config(&identity, std::slice::from_ref(&network));
-    assert!(config.contains("addresses:\n        - 10.70.0.0"));
+    assert!(config.contains("addresses:\n        - 10.70.0.254"));
     assert!(!config.contains("search:"));
     assert!(!config.contains("nameserver 127.0.0.1"));
 }
@@ -1214,8 +1214,8 @@ fn router_role_persists_manifest_and_cloud_init_forwarding() {
                 network: "lan".to_string(),
                 cidr: "10.70.0.0/24".to_string(),
                 ip: "10.70.0.10".to_string(),
-                gateway: "10.70.0.0".to_string(),
-                dns: "10.70.0.0".to_string(),
+                gateway: "10.70.0.254".to_string(),
+                dns: "10.70.0.254".to_string(),
                 project: Some("edge-dmz".to_string()),
                 prefix: 24,
                 automatic: false,
@@ -1277,12 +1277,12 @@ fn router_role_persists_manifest_and_cloud_init_forwarding() {
     assert!(user_data.contains("vzctl-agent.service"));
     let network_config = &backend.seeds()[0].1;
     assert!(network_config.contains("10.70.0.10/24"));
-    assert!(network_config.contains("via: 10.70.0.0"));
+    assert!(network_config.contains("via: 10.70.0.254"));
     assert!(network_config.contains("on-link: true"));
-    assert!(network_config.contains("addresses:\n        - 10.70.0.0"));
+    assert!(network_config.contains("addresses:\n        - 10.70.0.254"));
     assert!(network_config.contains("search:\n        - edge-dmz.vz.test"));
     assert!(network_config.contains("set-name: enp0s1"));
-    assert!(!network_config.contains("10.70.0.2"));
+    assert!(!network_config.contains("via: 10.70.0.2\n"));
     assert!(!network_config.contains("dhcp4: true"));
     fs::remove_dir_all(directory).unwrap();
 }
@@ -1470,8 +1470,8 @@ fn vm_create_json_matches_golden_contract() {
             network: "lan".to_string(),
             cidr: "10.70.0.0/24".to_string(),
             ip: "10.70.0.10".to_string(),
-            gateway: "10.70.0.0".to_string(),
-            dns: "10.70.0.0".to_string(),
+            gateway: "10.70.0.254".to_string(),
+            dns: "10.70.0.254".to_string(),
             project: Some("edge-dmz".to_string()),
             prefix: 24,
             automatic: true,

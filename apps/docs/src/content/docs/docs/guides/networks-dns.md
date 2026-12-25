@@ -11,8 +11,8 @@ IP-Konvention auf Custom-vmnet:
 
 | Adresse | Rolle |
 | --- | --- |
-| `.0` | Host-Gateway / Guest-DNS |
-| `.1` | geschützter Host-/Ingress-Alias |
+| `.254` | Host-Gateway / Guest-DNS |
+| `.253` | geschützter Host-/Ingress-Alias |
 | `.2` | Router-VM |
 | `.10+` | Guests |
 
@@ -39,7 +39,7 @@ Live-Refs hält `vz-net`. Helper bekommen Attachment-Handles serialisiert vom Co
 | Listener | Default | Zweck |
 | --- | --- | --- |
 | Host | `127.0.0.1:15353` | macOS via `/etc/resolver` |
-| Guest | Bridge `.0:53` | Nameserver in VMs |
+| Guest | Bridge `.254:53` | Nameserver in VMs |
 
 Port 53 und Ingress 80/443 brauchen den Root-LaunchDaemon `vz-dns-bind`
 (SCM_RIGHTS):

@@ -23,26 +23,26 @@ Embedded Caddy reverse proxy on Host loopback. Config comes from
   Mac cannot reach docker0.
 - Guests reach the same Caddy via Split-Horizon DNS + Host Gateway Proxy:
   - Host DNS (`127.0.0.1:15353`): Ingress hosts → `127.0.0.1`
-  - Guest DNS (bridge `.0:53`): Ingress hosts → genau die vmnet host-service
-    `.1` des Listener-Netzes
-    (not `.0` — guest TCP to `.0` is blackholed on macOS vmnet; docker-backend
+  - Guest DNS (bridge `.254:53`): Ingress hosts → genau die vmnet host-service
+    `.253` des Listener-Netzes
+    (not `.254` — PF blocks guest TCP to the gateway; docker-backend
     CIDRs are omitted)
     - Dies gilt unabhängig vom Backend-Port, auch für Docker-Published-Ports
       und Kubernetes-NodePorts. Caddy behält die numerische Backend-IP und den
       Backend-Port; der öffentliche DNS-Name wird nie als Upstream verwendet.
       Ohne aktives Gateway entsteht kein Guest-Override auf VM-IP oder Loopback.
-  - Supervisor `HostGatewayIngressProxy`: public `:80/:443` on vmnet `.1` **and**
+  - Supervisor `HostGatewayIngressProxy`: public `:80/:443` on vmnet `.253` **and**
     `ingress.bind` (default `127.0.0.1`) → Caddy on unprivileged loopback ports
     (`http_port+18000` / `https_port+18000`, e.g. `18080`/`18443`)
-  - Privileged TCP: `vz-dns-bind` aliases `.1` on the bridge if needed, listens,
-    and streams accepted client FDs to the supervisor. Guest-UDP `.0:53` wird im
-    PF-Anchor auf den exklusiven `vz-edge`-Port `.0:15054` umgeleitet, damit der
+  - Privileged TCP: `vz-dns-bind` aliases `.253` on the bridge if needed, listens,
+    and streams accepted client FDs to the supervisor. Guest-UDP `.254:53` wird im
+    PF-Anchor auf den exklusiven `vz-edge`-Port `.254:15054` umgeleitet, damit der
     macOS-Wildcard-DNS keine Host-Antwort übernehmen kann.
-  - Der Helper legt `.1` für jedes aktive vmnet an. Ein PF-Anchor
-    `com.apple/vzctl` erlaubt auf `.1` nur die konfigurierten Ingress-Ports;
+  - Der Helper legt `.253` für jedes aktive vmnet an. Ein PF-Anchor
+    `com.apple/vzctl` erlaubt auf `.253` nur die konfigurierten Ingress-Ports;
     andere Host-Dienste sowie UDP/ICMP bleiben gesperrt.
   - Projektfremde Ingress-Namen liefern am Guest-Listener `NXDOMAIN`.
-    `backend: docker` nutzt die `.1` der primären vmnet-NIC der owning Docker-VM.
+    `backend: docker` nutzt die `.253` der primären vmnet-NIC der owning Docker-VM.
   - `ingress.ensure` übergibt je vmnet `gateway_bindings` mit kanonischem CIDR
     und erlaubten Quell-CIDRs; Docker-CIDRs werden nur der Primary-NIC zugeordnet.
   - Caddy itself binds only `ingress.bind` on those unprivileged ports so the

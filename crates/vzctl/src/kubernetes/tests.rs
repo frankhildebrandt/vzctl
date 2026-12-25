@@ -391,9 +391,9 @@ fn resolver_selects_cluster_network_not_first_attachment_or_ingress() {
         super::resolver::upstream(&environment, &cluster)
             .unwrap()
             .as_deref(),
-        Some("10.90.0.0")
+        Some("10.90.0.254")
     );
-    for invalid in ["10.91.0.10", "127.0.0.1", "10.90.0.0"] {
+    for invalid in ["10.91.0.10", "127.0.0.1", "10.90.0.254"] {
         let mut bad = environment.clone();
         bad.spec.vms.get_mut(&cluster.server).unwrap().networks[1].ip = invalid.into();
         assert!(super::resolver::upstream(&bad, &cluster).is_err());
@@ -640,7 +640,7 @@ fn repeated_ensure_preserves_node_configuration_and_refuses_foreign_resources() 
                 .files
                 .get(&(vm.into(), super::resolver::PATH.into()))
                 .unwrap();
-            assert!(String::from_utf8_lossy(resolver).contains("nameserver 10.90.0.0"));
+            assert!(String::from_utf8_lossy(resolver).contains("nameserver 10.90.0.254"));
         }
         assert_eq!(state.applies, 13);
         assert_eq!(
