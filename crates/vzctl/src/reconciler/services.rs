@@ -187,13 +187,7 @@ pub(super) fn ensure_ingress_guarded(
     let host_entries: Vec<Value> = rendered
         .hosts
         .iter()
-        .map(|host| {
-            if let Some(networks) = rendered.guest_dns.get(host) {
-                json!({ "host": host, "guest": networks })
-            } else {
-                json!({ "host": host })
-            }
-        })
+        .map(|host| json!({ "host": host }))
         .collect();
     rpc_retrying(
         socket_path,
