@@ -214,7 +214,7 @@ struct UplinkEditor: View {
     private func follow() async {
         guard snapshot != nil, !busy, unchanged else { return }
         let latest = await Task.detached { [scope] in try? UplinkSettings.current.load(scope) }.value
-        guard let latest, !busy, unchanged, !Task.isCancelled else { return }
+        guard let latest, latest != snapshot, !busy, unchanged, !Task.isCancelled else { return }
         populate(latest)
     }
 

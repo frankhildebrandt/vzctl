@@ -104,7 +104,8 @@ struct MCPAccessSection: View {
     private func follow() async {
         guard status != nil, !busy,
               let latest = try? await (client.mcpStatus(), client.mcpTokens()), !busy, !Task.isCancelled else { return }
-        (status, tokens) = latest
+        if status != latest.0 { status = latest.0 }
+        if tokens != latest.1 { tokens = latest.1 }
     }
 
     private func setEnabled(_ enabled: Bool) async {
