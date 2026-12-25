@@ -295,8 +295,7 @@ fn removal(current: &Resource) -> PlanAction {
         action,
         kind: current.kind.clone(),
         name: current.name.clone(),
-        // Workload removal is routine like their recreation on change.
-        breaking: !retained && !is_workload(&current.kind),
+        breaking: !retained && !removal_is_routine(&current.kind),
         reason: reason.to_string(),
     }
 }
@@ -314,6 +313,12 @@ pub(super) fn dependency_order(vms: &BTreeMap<String, VmConfig>) -> Result<Vec<S
         }
         if !visiting.insert(name.to_string()) {
             return Err(Failure::new(EXIT_INVALID_INPUT, "VM dependency cycle"));
+/// Workloads are removed as routinely as they are recreated on change, and an
+/// `input` is only the fingerprint of a file the config no longer references.
+fn removal_is_routine(kind: &str) -> bool {
+    is_workload(kind) || kind == "input"
+}
+
         }
         for dependency in &vms[name].depends_on {
             visit(dependency, vms, visiting, visited, result)?;

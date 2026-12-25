@@ -101,7 +101,6 @@ fn image_base_path(image: &ImageConfig) -> Result<PathBuf, Failure> {
 
 pub(super) fn ensure_vms(
     environment: &Environment,
-    force: bool,
     plan: &Plan,
     config_path: &Path,
     socket_path: &Path,
@@ -129,13 +128,8 @@ pub(super) fn ensure_vms(
             .actions
             .iter()
             .find(|action| action.kind == "vm" && action.name == runtime_id);
-        if action.is_some_and(PlanAction::replaces_vm) {
-            if !force {
-                return Err(Failure::new(
-                    EXIT_INVALID_INPUT,
-                    "VM recreate requires --force",
-                ));
-            }
+        let changed = action.is_some_and(PlanAction::replaces_vm);
+        if changed {
             let _mutation = crate::vm::lock_bundle(&runtime_id)?;
             let bundle = crate::state_dir().join("vms").join(&runtime_id);
             // After a failed later step, stack resources stay stale and plan keeps
@@ -148,9 +142,10 @@ pub(super) fn ensure_vms(
         }
         let bundle = crate::state_dir().join("vms").join(&runtime_id);
         if bundle.join("vm.json").is_file() {
-            if crate::vm::sync_graphics(&runtime_id, vm.graphics)? {
+            let sizing = if changed { Some(vm_sizing(vm)?) } else { None };
+            if crate::vm::sync_resources(&runtime_id, sizing, vm.graphics)? {
                 progress.log(format!(
-                    "{runtime_id}: Grafikänderung wird beim nächsten VM-Start wirksam"
+                    "{runtime_id}: Ressourcenänderung wird beim nächsten VM-Start wirksam"
                 ));
             }
             progress.log(format!("vm {runtime_id} already exists"));
@@ -259,6 +254,15 @@ pub(super) fn ensure_vms(
         }
     }
     Ok(())
+}
+
+/// CPUs and memory (MiB) the config asks for, with the `vm create` defaults.
+fn vm_sizing(vm: &VmConfig) -> Result<(u32, u64), Failure> {
+    let memory_mib = match &vm.memory {
+        Some(memory) => memory_mib(memory)?,
+        None => crate::DEFAULT_VM_MEMORY_MIB,
+    };
+    Ok((vm.cpus.unwrap_or(crate::DEFAULT_VM_CPUS), memory_mib))
 }
 
 pub(super) fn start_helpers(

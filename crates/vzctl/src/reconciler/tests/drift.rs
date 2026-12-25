@@ -35,6 +35,129 @@ fn with_state_dir<T>(work: impl FnOnce(&Path) -> T) -> T {
     result
 }
 
+fn live_lan(cidr: &str) -> Value {
+    json!({
+        "networks": [{"id":"kube-lab/lan","name":"lan","project":"kube-lab",
+            "stack":"kube-lab:kube-lab","cidr":cidr,"mode":"shared","nat_egress":true,
+            "backend":"vmnet","labels":{"managed-by":"vzctl"}}],
+        "attachments": []
+    })
+}
+
+#[test]
+fn breaking_actions_need_force_or_a_yes() {
+    let breaking = action("update", "vm", "lab/web", true).actions;
+    assert!(authorize_breaking(false, &breaking, |_| Ok(true)).is_ok());
+    let refused = authorize_breaking(false, &breaking, |_| Ok(false)).unwrap_err();
+    assert_eq!(refused.code, EXIT_INVALID_INPUT);
+    let never = |_: &[PlanAction]| -> Result<bool, Failure> { panic!("must not ask") };
+    assert!(authorize_breaking(true, &breaking, never).is_ok());
+    let routine = action("create", "vm", "lab/web", false).actions;
+    assert!(authorize_breaking(false, &routine, never).is_ok());
+}
+
+#[test]
+fn confirmed_network_change_recreates_without_force() {
+    let environment = scoped_network_environment();
+    let run = |plan: &Plan| {
+        network_rpc_requests(live_lan("10.89.0.0/24"), |path| {
+            ensure_networks(&environment, false, plan, path)
+        })
+    };
+    let (result, calls) = run(&action("update", "network", "lan", true));
+    result.unwrap();
+    assert_eq!(methods(&calls), ["net.list", "net.delete", "net.create"]);
+
+    let (result, calls) = run(&no_plan());
+    assert!(result.unwrap_err().message.contains("--force"));
+    assert_eq!(methods(&calls), ["net.list"]);
+}
+
+#[test]
+fn host_mode_network_is_not_recreated_on_every_apply() {
+    let mut environment = scoped_network_environment();
+    environment.spec.networks.get_mut("lan").unwrap().mode = config::NetworkMode::Host;
+    let (result, calls) = network_rpc_requests(live_lan("10.90.0.0/24"), |path| {
+        ensure_networks(&environment, true, &no_plan(), path)
+    });
+    result.unwrap();
+    assert_eq!(methods(&calls), ["net.list"]);
+}
+
+#[test]
+fn confirmed_cpu_and_memory_change_updates_the_kept_bundle() {
+    let mut environment = scoped_network_environment();
+    environment.spec.vms.retain(|name, _| name == "kube-server");
+    let vm = environment.spec.vms.get_mut("kube-server").unwrap();
+    vm.cpus = Some(6);
+    vm.memory = None;
+    let manifest = with_state_dir(|state| {
+        let path = state.join("vms/kube-lab/kube-server/vm.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            json!({
+                "managed-by": "vzctl",
+                "disks": {"root": {"size_gib": 20}},
+                "roles": [],
+                "identity": {"nics": [{"address": "10.90.0.10"}]},
+                "resources": {"cpus": 2, "memory_mib": 2048},
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (result, calls) = network_rpc_requests(json!({}), |socket| {
+            let mut progress = ProgressReporter::new(ProgressMode::Off, None, &[]);
+            let plan = action("update", "vm", "kube-lab/kube-server", true);
+            ensure_vms(&environment, &plan, state, socket, &mut progress)
+        });
+        result.unwrap();
+        assert!(calls.is_empty(), "the VM must keep running: {calls:?}");
+        serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap()
+    });
+    assert_eq!(manifest["resources"]["cpus"], 6);
+    assert_eq!(
+        manifest["resources"]["memory_mib"],
+        crate::DEFAULT_VM_MEMORY_MIB
+    );
+}
+
+#[test]
+fn dropping_a_referenced_file_is_not_breaking() {
+    let gone = resource("input", "compose/app.yaml", "\"hash\"", "active");
+    let plan = build_plan(Mode::Apply, vec![], vec![gone]);
+    assert_eq!(plan.actions[0].action, "delete");
+    assert!(!plan.actions[0].breaking);
+}
+
+#[test]
+fn removing_the_last_policy_clears_the_router() {
+    let mut environment = scoped_network_environment();
+    let router = environment.spec.vms.get_mut("kube-server").unwrap();
+    router.roles = vec!["router".into()];
+    router.networks.push(router.networks[0].clone());
+    let removed = action("delete", "policy", "lan-to-dmz", true);
+    let (result, calls) = network_rpc_requests(json!({}), |socket| {
+        apply_routes(&environment, &removed, socket)
+    });
+    result.unwrap();
+    assert_eq!(methods(&calls), ["route.apply"]);
+    assert_eq!(calls[0]["params"]["policies"], json!([]));
+
+    let without_router = scoped_network_environment();
+    for (environment, plan) in [(&environment, &no_plan()), (&without_router, &removed)] {
+        let (result, calls) =
+            network_rpc_requests(json!({}), |socket| apply_routes(environment, plan, socket));
+        result.unwrap();
+        assert!(calls.is_empty());
+    }
+}
+
+#[test]
+fn route_apply_outlasts_the_router_helper() {
+    assert!(rpc_timeout_secs("route.apply", &json!({})) > 35);
+}
+
 #[test]
 fn disabled_edge_sections_are_withdrawn_once() {
     let environment = scoped_network_environment();

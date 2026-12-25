@@ -134,11 +134,21 @@ pub(crate) fn command(
             return ExitCode::from(failure.code);
         }
     };
-    if options.progress == ProgressMode::Ui && progress::ui_available() {
+    let wants_ui = options.progress == ProgressMode::Ui;
+    let asks_first =
+        wants_ui && progress::ui_available() && needs_confirmation(&options, socket_path);
+    if wants_ui && progress::ui_available() && !asks_first {
         return run_with_ui(&options, socket_path);
     }
-    let progress_mode = if options.progress == ProgressMode::Ui {
-        eprintln!("progress dashboard requires an interactive terminal; using plain output");
+    let progress_mode = if wants_ui {
+        eprintln!(
+            "{}; using plain output",
+            if asks_first {
+                "breaking changes need confirmation"
+            } else {
+                "progress dashboard requires an interactive terminal"
+            }
+        );
         ProgressMode::Plain
     } else {
         options.progress
@@ -204,6 +214,66 @@ fn run_with_ui(options: &Options, socket_path: &Path) -> ExitCode {
     }
 }
 
+/// Whether `run` will ask before breaking changes. The dashboard owns the
+/// keyboard, so the question only works in plain output. Errors are left for
+/// `run` to report.
+fn needs_confirmation(options: &Options, socket_path: &Path) -> bool {
+    if options.force || options.abort {
+        return false;
+    }
+    let plan = || -> Result<Plan, Failure> {
+        let environment = load_config(&options.config)?;
+        let desired = desired_with_inputs(&environment, options)?;
+        let state = rpc(
+            socket_path,
+            "stack.inspect",
+            json!({"stack_id": stack_id(&environment)}),
+        )?;
+        let (mode, _) = effective_mode(options, &state)?;
+        Ok(build_plan(mode, desired, actual_resources(&state)?))
+    };
+    plan().is_ok_and(|plan| plan.actions.iter().any(|action| action.breaking))
+}
+
+/// Desired resources including the fingerprints of referenced files.
+fn desired_with_inputs(
+    environment: &Environment,
+    options: &Options,
+) -> Result<Vec<Resource>, Failure> {
+    let mut desired = desired_resources(environment)?;
+    append_input_resources(
+        environment,
+        &options.config,
+        &crate::state_dir(),
+        &mut desired,
+    )?;
+    Ok(desired)
+}
+
+/// Mode and purge flag to execute; a resume continues those of the journal.
+fn effective_mode(options: &Options, state: &Value) -> Result<(Mode, bool), Failure> {
+    if options.resume {
+        journal_context(state)
+    } else {
+        Ok((options.mode, options.purge))
+    }
+}
+
+/// Lets breaking actions pass only with `--force` or an explicit confirmation.
+fn authorize_breaking(
+    force: bool,
+    actions: &[PlanAction],
+    confirm: impl FnOnce(&[PlanAction]) -> Result<bool, Failure>,
+) -> Result<(), Failure> {
+    if force || !actions.iter().any(|action| action.breaking) || confirm(actions)? {
+        return Ok(());
+    }
+    Err(Failure::new(
+        EXIT_INVALID_INPUT,
+        "breaking changes require confirmation or --force",
+    ))
+}
+
 fn run(
     options: &Options,
     socket_path: &Path,
@@ -237,22 +307,12 @@ fn run(
         }));
     }
 
-    let mut desired = desired_resources(&environment)?;
-    append_input_resources(
-        &environment,
-        &options.config,
-        &crate::state_dir(),
-        &mut desired,
-    )?;
+    let desired = desired_with_inputs(&environment, options)?;
     let desired_digest = desired_hash(&environment, &desired)?;
 
     let state = rpc(socket_path, "stack.inspect", json!({"stack_id": stack_id}))?;
     let actual = actual_resources(&state)?;
-    let (effective_mode, effective_purge) = if options.resume {
-        journal_context(&state)?
-    } else {
-        (options.mode, options.purge)
-    };
+    let (effective_mode, effective_purge) = effective_mode(options, &state)?;
 
     // Plan and apply use the same live ownership gate, before acquiring a lease
     // or creating any network. Force never authorizes touching a foreign owner.
@@ -311,19 +371,13 @@ fn run(
         &holder,
         Duration::from_secs(30),
     )?;
-    if plan.actions.iter().any(|action| action.breaking)
-        && !options.force
-        && !confirm_breaking(&plan.actions)?
-    {
+    if let Err(failure) = authorize_breaking(options.force, &plan.actions, confirm_breaking) {
         let _ = rpc(
             socket_path,
             "stack.abort",
             json!({"stack_id": stack_id, "holder": holder}),
         );
-        return Err(Failure::new(
-            EXIT_INVALID_INPUT,
-            "breaking changes require confirmation or --force",
-        ));
+        return Err(failure);
     }
     let steps = steps_for(effective_mode);
     let resume_step = options.resume.then(|| journal["step"].as_str()).flatten();
@@ -406,13 +460,7 @@ fn run(
     // Files are read again by subprocesses during apply. Refuse to commit an old
     // snapshot if a user edited the config or a referenced input in the meantime.
     let current_environment = load_config(&options.config)?;
-    let mut current_desired = desired_resources(&current_environment)?;
-    append_input_resources(
-        &current_environment,
-        &options.config,
-        &crate::state_dir(),
-        &mut current_desired,
-    )?;
+    let current_desired = desired_with_inputs(&current_environment, options)?;
     if desired_hash(&current_environment, &current_desired)? != desired_digest {
         return Err(Failure::new(EXIT_INCOMPLETE_JOURNAL,
             "configuration or referenced inputs changed during apply; abort the journal and apply again"));
@@ -525,17 +573,10 @@ fn execute_step(
     progress: &mut ProgressReporter,
 ) -> Result<(), Failure> {
     match step {
-        "ensure_nets" => ensure_networks(environment, options.force, socket_path),
+        "ensure_nets" => ensure_networks(environment, options.force, plan, socket_path),
         "ensure_dns" => ensure_dns(environment, &options.config, socket_path, progress),
         "ensure_images" => ensure_images(environment, progress),
-        "ensure_vms" => ensure_vms(
-            environment,
-            options.force,
-            plan,
-            &options.config,
-            socket_path,
-            progress,
-        ),
+        "ensure_vms" => ensure_vms(environment, plan, &options.config, socket_path, progress),
         "attach_nets" => {
             ensure_attachments(environment, options.mode, socket_path)?;
             prune_networks(environment, options.mode, plan, socket_path)
@@ -587,7 +628,7 @@ fn execute_step(
         )
         .map_err(|error| Failure::new(EXIT_OPERATION, format!("Kubernetes reconcile: {error}"))),
         "ensure_ports" => ensure_ports(environment, socket_path),
-        "apply_routes_policies" => apply_routes(environment, socket_path),
+        "apply_routes_policies" => apply_routes(environment, plan, socket_path),
         "disable_service_controllers" => rpc(
             socket_path,
             "controller.unregister",

@@ -18,7 +18,7 @@ pub(crate) use lifecycle::{lock_bundle, start_vm, stop_vm};
 use logs::*;
 use mounts::*;
 use output::*;
-pub(crate) use resources::{modify_vm, sync_graphics};
+pub(crate) use resources::{modify_vm, sync_resources};
 use rpc::*;
 use terminal::*;
 
