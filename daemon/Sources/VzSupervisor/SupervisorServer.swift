@@ -66,6 +66,7 @@ final class SupervisorServer: @unchecked Sendable {
     private(set) var controllerReconciler: ControllerReconciler!
     private(set) var defaultDocker: DefaultDockerController!
     private(set) var sourceWatcher: SourceWatcher!
+    private var storageMonitor: StorageMonitor!
     var lastIngressWatchdogReconcile = Date.distantPast
     private let restJobs: RestJobRunner
     private let restRouter: RestRouter
@@ -105,6 +106,12 @@ final class SupervisorServer: @unchecked Sendable {
             backend: .live(database: database, jobs: restJobs, stateDirectory: stateDirectory)
         ) { [weak self] type, data in self?.emit(type: type, data: data) }
         restRouter.sourceWatcher = sourceWatcher
+        storageMonitor = StorageMonitor(
+            worker: StorageMonitor.cliWorker(stateDirectory: stateDirectory),
+            isRunning: { [weak self] in self?.isActive(vmID: $0) ?? false },
+            event: { [weak self] type, data in self?.emit(type: type, data: data) },
+            disksLost: { [weak self] in self?.endVMs(withLostDisks: $0) }
+        )
     }
 
     func run() throws {
@@ -172,6 +179,7 @@ final class SupervisorServer: @unchecked Sendable {
             controllerReconciler.start()
             defaultDocker.start()
             sourceWatcher.start()
+            storageMonitor.start()
 
             try server.serve()
         } catch is CancellationError {
@@ -202,6 +210,7 @@ final class SupervisorServer: @unchecked Sendable {
         controllerReconciler.stop()
         defaultDocker.stop()
         sourceWatcher.stop()
+        storageMonitor.stop()
         resilience?.stop()
         systemd?.stop()
         rpc?.stop()
