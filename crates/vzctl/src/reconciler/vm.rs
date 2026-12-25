@@ -169,6 +169,7 @@ pub(super) fn ensure_vms(
         }
         let bundle = crate::state_dir().join("vms").join(&runtime_id);
         if bundle.join("vm.json").is_file() {
+            reuse_kept_bundle(&runtime_id, &bundle, vm)?;
             if crate::vm::sync_graphics(&runtime_id, vm.graphics)? {
                 progress.log(format!(
                     "{runtime_id}: Grafikänderung wird beim nächsten VM-Start wirksam"

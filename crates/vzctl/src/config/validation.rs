@@ -3,10 +3,12 @@
 //! validated [`Environment`].
 use super::*;
 
+mod cluster;
 mod containers;
 mod edge;
 mod sources;
 
+use cluster::{validate_cluster, volumes_elsewhere};
 use containers::validate_vm_containers;
 use edge::{valid_probe_url, validate_certs_ingress_oidc, validate_observability};
 use ipnet::Ipv4Net;
@@ -137,7 +139,8 @@ fn validate_references(
         &mut issues,
     );
     validate_dns_keys("$.spec.vms", environment.spec.vms.keys(), &mut issues);
-    validate_volume_keys(&environment.spec.volumes, config_dir, &mut issues);
+    validate_volume_keys(environment, config_dir, &mut issues);
+    validate_cluster(environment, &mut issues);
 
     for (name, network) in &environment.spec.networks {
         let base = json_path_key("$.spec.networks", name);
@@ -1060,12 +1063,13 @@ pub(crate) fn valid_volume_name(name: &str) -> bool {
 }
 
 fn validate_volume_keys(
-    volumes: &BTreeMap<String, String>,
+    environment: &Environment,
     config_dir: Option<&Path>,
     issues: &mut Vec<ValidationIssue>,
 ) {
     let policy = crate::host_paths::HostPathPolicy::from_env();
-    for (name, path) in volumes {
+    let elsewhere = volumes_elsewhere(environment);
+    for (name, path) in &environment.spec.volumes {
         let base = json_path_key("$.spec.volumes", name);
         if !valid_volume_name(name) {
             issues.push(ValidationIssue::new(
@@ -1082,6 +1086,9 @@ fn validate_volume_keys(
                 "volume path must not be empty",
                 "semantic",
             ));
+            continue;
+        }
+        if elsewhere.contains(name) {
             continue;
         }
         if config_dir.is_none() && !Path::new(path).is_absolute() {

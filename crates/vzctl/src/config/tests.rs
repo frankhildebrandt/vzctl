@@ -1246,6 +1246,7 @@ fn next_free_ip_skips_used_addresses() {
             graphics: false,
             roles: Vec::new(),
             cloud_init: None,
+            host: None,
         },
     )
     .unwrap();

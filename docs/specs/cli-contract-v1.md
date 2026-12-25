@@ -151,7 +151,8 @@ vzctl adopt [-C <directory|config>] [--format human|json]
 Alle Commands verwenden zuerst denselben `hypernetwork/v1`-Validator wie
 `vzctl validate`. `plan` und `diff` lesen nur Desired YAML und den bekannten
 Actual-State aus Supervisor-SQLite. `up` erzeugt fehlende Ressourcen und
-startet gestoppte VMs, löscht aber nichts. `apply` korrigiert Drift; VM- und
+startet gestoppte VMs, löscht aber nichts. Wechselt der `host` einer VM, stoppt
+`up` wie `apply` sie auf dem alten Mac (`retain`, `breaking`) und behält ihre Platte. `apply` korrigiert Drift; VM- und
 Netz-Recreates sowie Deletes sind `breaking` und benötigen interaktive
 Bestätigung oder `--force`. `down` stoppt in umgekehrter `dependsOn`-Reihenfolge.
 Rein additive deklarative Container sind ein nicht-brechendes VM-Update, wenn
@@ -174,7 +175,9 @@ Reclaim/`doctor --fix-locks` bleiben späteren Slices vorbehalten.
 Exitcodes für `adopt`: `0`, `2`, `3`, `10`.
 
 Das JSON-Envelope enthält `stack_id`, optional `journal` und `actions[]` mit
-`action`, `kind`, `name`, `breaking` und `reason`. Ein unveränderter Plan bzw.
+`action`, `kind`, `name`, `breaking` und `reason`. Bei Stacks
+mit `spec.hosts` nennt `cluster` den Namen dieses Macs (`host`), die VMs auf
+anderen Macs (`remote_vms`: VM → Mac) und `warnings`. Ein unveränderter Plan bzw.
 ein wiederholtes erfolgreiches `apply` liefert `actions=[]`, Exit `0`.
 Bei `plan`/`diff` ist `journal` das unvollständige Journal (`id`, `generation`,
 `step`, `status`, `error`, `mode`, `updated_at`, `resumable`) oder `null`.
@@ -234,7 +237,7 @@ Secrets bereinigt ausgegeben.
 ```bash
 vzctl stack init [DIR] --name <project> [--cidr CIDR] [--force] [-C path] [--format human|json]
 vzctl stack vm add <name> [-C path] [--from image-key|pull-alias] [--network net] [--ip addr] [--disk SIZE]
-  [--cpus N] [--memory size] [--graphics] [--role router|docker] [--cloud-init path] [--format human|json]
+  [--cpus N] [--memory size] [--graphics] [--role router|docker] [--cloud-init path] [--host mac] [--format human|json]
 vzctl stack vm remove <name> [-C path] [--format human|json]
 vzctl stack net add <name> --cidr CIDR [-C path] [--mode shared|host] [--backend vmnet|docker]
   [--nat-egress|--no-nat-egress] [--format human|json]
@@ -558,6 +561,20 @@ Kanonische Commands sind `storage.status`, `storage.default` und
 `storage.move`. `<volume>` ist Name, Mountpoint oder UUID eines APFS-Volumes.
 Payload, Dateilayout und Umzug: [`storage-v1.md`](storage-v1.md). Exitcodes:
 `0`, `2`, `3`, `10`, `24`, `27`.
+
+### `vzctl cluster init|status`
+
+```bash
+vzctl cluster init --name <name> [--force] [--format human|json]
+vzctl cluster status [--format human|json]
+```
+
+Gibt diesem Mac den Namen, unter dem ihn Stacks in `spec.hosts` nennen
+([Mehrere Macs](hypernetwork-v1.md#mehrere-macs-optional)). Der Name liegt in
+`$VZCTL_STATE_DIR/cluster.json`. Umbenennen braucht `--force`, weil Stacks die
+VMs des alten Namens danach als fremd ansehen. Kanonische Commands sind
+`cluster.init` und `cluster.status` mit `summary.name` (`null` ohne Namen).
+Exitcodes: `0`, `2`, `3`, `24`.
 
 ### `vzctl vm display <id> [--format human|json]`
 

@@ -41,17 +41,17 @@ pub(crate) use schema::{
     json_schema, CloneMode, ConfigApiVersion, ConfigKind, DataSourcesConfig, DnsConfig, DnsForward,
     Environment, ImageConfig, ImageRole, IngressRoute, IngressUpstream, Metadata,
     NatsDataSourceTypeConfig, NetworkBackend, NetworkConfig, NetworkMode, NetworkResilienceConfig,
-    ObservabilityConfig, ObservabilityProbe, OidcMode, OidcSimpleUser, OidcUplink, OidcUplinkType,
-    PortForward, ProbeExpect, Protocol, ResilienceConfig, Spec, SqlDataSourceTypeConfig, VmConfig,
-    VmLogsConfig, VmMount, VmNetwork, VIRTIOFS_DEVICE_TAG,
+    NetworkSpan, ObservabilityConfig, ObservabilityProbe, OidcMode, OidcSimpleUser, OidcUplink,
+    OidcUplinkType, PortForward, ProbeExpect, Protocol, ResilienceConfig, Spec,
+    SqlDataSourceTypeConfig, VmConfig, VmLogsConfig, VmMount, VmNetwork, VIRTIOFS_DEVICE_TAG,
 };
 pub(crate) use sources::{SourceConfig, SourceHooks, AUTO_BRANCH};
 #[cfg(test)]
 pub(crate) use validation::validate_source;
 pub(crate) use validation::{
     checked_volume_path, collect_port_forwards, is_valid_systemd_unit,
-    journald_units_for_runtime_vm, split_runtime_vm_id, valid_volume_name, validate_ingress_host,
-    validate_path, validate_source_with_base, ValidationIssue,
+    journald_units_for_runtime_vm, parse_port_forward, split_runtime_vm_id, valid_volume_name,
+    validate_ingress_host, validate_path, validate_source_with_base, ValidationIssue,
 };
 
 #[cfg(test)]

@@ -146,6 +146,7 @@ fn apply(env: &mut Environment, id: &str, edit: Edit) -> Result<(), Vec<Validati
                 ip: None,
                 roles,
                 cloud_init: None,
+                host: None,
             },
         ),
         Edit::Resources {

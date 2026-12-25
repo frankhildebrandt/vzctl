@@ -44,6 +44,15 @@ pub(crate) struct Spec {
     ))]
     pub(crate) domain: String,
     pub(crate) dns: DnsConfig,
+    /// Macs sharing this stack, by their `vzctl cluster init` name. Every VM
+    /// then names its Mac in `host`. The order is part of the contract (it
+    /// numbers the Macs in `span: cluster` networks): append only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        length(max = 7),
+        inner(regex(pattern = r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"))
+    )]
+    pub(crate) hosts: Vec<String>,
     /// Host network/sleep recovery policy. Persisted by apply in the supervisor.
     #[serde(default)]
     pub(crate) resilience: ResilienceConfig,
@@ -457,6 +466,24 @@ pub(crate) struct NetworkConfig {
     /// Docker+Router VM (`docker0` bip = `.2`); no vmnet handle.
     #[serde(default, rename = "backend")]
     pub(crate) backend: NetworkBackend,
+    /// `local` (default): this network exists per Mac. `cluster`: one network
+    /// across all Macs in `spec.hosts`.
+    #[serde(default, skip_serializing_if = "NetworkSpan::is_local")]
+    pub(crate) span: NetworkSpan,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum NetworkSpan {
+    #[default]
+    Local,
+    Cluster,
+}
+
+impl NetworkSpan {
+    pub(crate) fn is_local(&self) -> bool {
+        *self == Self::Local
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -535,6 +562,9 @@ pub(crate) struct VmLogsConfig {
 #[schemars(transform = vm_disk_alias_schema)]
 pub(crate) struct VmConfig {
     pub(crate) from: String,
+    /// Mac that runs this VM; required with `spec.hosts`, one of its names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) host: Option<String>,
     #[serde(default = "default_clone")]
     pub(crate) clone: CloneMode,
     #[serde(alias = "dataDisk")]
