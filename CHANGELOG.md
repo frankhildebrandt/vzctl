@@ -42,6 +42,12 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 - `vzctl doctor` und `vm create` prüfen das Dateisystem des richtigen Volumes,
   nicht mehr immer das des Startvolumes.
 
+### Images
+
+- Das erste `vzctl image bake` auf einem Mac ohne Builder-Appliance läuft wieder
+  durch: Die Arbeitskopie eines schreibgeschützten Images ist jetzt beschreibbar,
+  und `qemu-img` schreibt nicht mehr in die JSON-Ausgabe.
+
 ### Router-VMs
 
 - Neu angelegte Router-VMs starten wieder: Die Bootstrap-Regel für `nft` hatte
