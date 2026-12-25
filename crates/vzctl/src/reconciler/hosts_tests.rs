@@ -114,11 +114,23 @@ fn vm_actions(plan: &Plan) -> Vec<(&'static str, &str, bool)> {
 }
 
 /// The apply steps that touch VMs and their disks, in their real order. Both
-/// VMs start out attached to `lan`.
+/// VMs start out running and attached to `lan`.
 fn converge_vms(
     environment: &Environment,
     plan: &Plan,
     config: &Path,
+) -> (Result<(), Failure>, Vec<String>) {
+    converge_vms_with(
+        options(Mode::Apply, config.to_path_buf()),
+        environment,
+        plan,
+    )
+}
+
+fn converge_vms_with(
+    options: Options,
+    environment: &Environment,
+    plan: &Plan,
 ) -> (Result<(), Failure>, Vec<String>) {
     let attachment = |vm: &str, network: &str, ip: &str| {
         json!({
@@ -126,17 +138,16 @@ fn converge_vms(
             "project": "shop", "stack": "shop:shop",
         })
     };
-    let snapshot = json!({ "networks": [], "attachments": [
+    let snapshot = json!({ "running": ["shop/web", "shop/db"], "networks": [{ "name": "lan", "project": "shop", "stack": "shop:shop", "cidr": "10.90.0.0/24", "mode": "shared" }, { "name": "containers", "project": "shop", "stack": "shop:shop", "cidr": "10.95.0.0/24", "mode": "shared", "nat_egress": false, "backend": "docker" }], "attachments": [
         attachment("shop/web", "lan", "10.90.0.10"),
         attachment("shop/db", "lan", "10.90.0.20"),
         attachment("shop/db", "containers", "10.95.0.2"),
     ]});
-    let options = options(Mode::Apply, config.to_path_buf());
     let (result, calls) = tests::network_rpc_requests(snapshot, |socket| {
         let mut progress = ProgressReporter::new(ProgressMode::Off, None, &[]);
         APPLY_STEPS
             .iter()
-            .filter(|step| matches!(**step, "attach_nets" | "ensure_vms"))
+            .filter(|step| matches!(**step, "ensure_nets" | "attach_nets" | "ensure_vms"))
             .try_for_each(|step| {
                 execute_step(step, &options, environment, plan, socket, &mut progress)
             })
@@ -168,8 +179,9 @@ fn a_vm_that_moves_away_is_stopped_and_keeps_its_disk() {
         result.unwrap();
         // Stopped first: a running VM cannot be detached.
         assert_eq!(
-            calls[..5],
+            calls[..6],
             [
+                "net.list null",
                 "vm.stop shop/db",
                 "vm.list null",
                 "net.list null",
@@ -298,4 +310,69 @@ fn a_mac_outside_the_stack_changes_nothing_but_can_take_it_down() {
     // ... but one that still runs here is, although the config moved it.
     let down = mac.desired(&moved("db"), Mode::Down, &running).unwrap();
     assert_eq!(down.environment.spec.vms.len(), 2);
+}
+
+/// Position of the first such call; panics if it never happened.
+fn first(calls: &[String], call: &str) -> usize {
+    let position = calls.iter().position(|candidate| candidate == call);
+    position.unwrap_or_else(|| panic!("no {call:?} in {calls:?}"))
+}
+
+#[test]
+fn a_running_vm_is_stopped_before_its_network_changes() {
+    let mac = Mac::named("macbook");
+    let before = mac.desired(STACK, Mode::Apply, &[]).unwrap().resources;
+    let without_web = STACK
+        .lines()
+        .filter(|line| !line.starts_with("    web:"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let new_address = STACK.replace("ip: 10.90.0.10", "ip: 10.90.0.11");
+    let recreated_network = STACK.replace(
+        "mode: shared, span: cluster",
+        "mode: shared, natEgress: false, span: cluster",
+    );
+    for (source, stopped, untouched) in [
+        (&without_web, vec!["shop/web"], vec!["shop/db"]),
+        (&new_address, vec!["shop/web"], vec!["shop/db"]),
+        (&recreated_network, vec!["shop/web", "shop/db"], vec![]),
+    ] {
+        let web = mac.bundle("web", 4, "10.90.0.10");
+        let db = mac.bundle("db", 8, "10.90.0.20");
+        // Roles as in the config, so that only the change under test counts.
+        let manifest = fs::read_to_string(web.join("vm.json")).unwrap();
+        let manifest = manifest.replace(r#"["docker","router"]"#, "[]");
+        fs::write(web.join("vm.json"), manifest).unwrap();
+        let after = mac.desired(source, Mode::Apply, &before).unwrap();
+        let plan = build_plan(Mode::Apply, after.resources, before.clone());
+        let (_, calls) = converge_vms(&after.environment, &plan, mac.state.path());
+        for vm in stopped {
+            let stop = first(&calls, &format!("vm.stop {vm}"));
+            assert!(stop < first(&calls, &format!("net.detach {vm}")));
+        }
+        for vm in untouched {
+            assert!(calls.iter().all(|call| !call.ends_with(vm)), "{calls:?}");
+        }
+        assert_eq!(fs::read(db.join("root.raw")).unwrap(), b"precious");
+    }
+}
+
+#[test]
+fn a_running_vm_is_not_stopped_without_consent() {
+    let mac = Mac::named("macbook");
+    let before = mac.desired(STACK, Mode::Apply, &[]).unwrap().resources;
+    let source = STACK.replace("ip: 10.90.0.10", "ip: 10.90.0.11");
+    // Replacing needs --force; `up` does not plan replacements at all.
+    for mode in [Mode::Apply, Mode::Up] {
+        let after = mac.desired(&source, mode, &before).unwrap();
+        let plan = build_plan(mode, after.resources, before.clone());
+        let mut options = options(mode, mac.state.path().to_path_buf());
+        options.force = false;
+        let (result, calls) = converge_vms_with(options, &after.environment, &plan);
+        assert!(result.is_err());
+        assert!(
+            calls.iter().all(|call| !call.starts_with("vm.stop")),
+            "{calls:?}"
+        );
+    }
 }

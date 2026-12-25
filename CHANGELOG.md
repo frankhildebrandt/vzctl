@@ -24,6 +24,10 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
   und OIDC-Rücksprungadressen enthalten jetzt den Port.
 - **Port-Forwards übertragen wieder die richtigen Daten.** In installierten Builds
   schickte `vz-edge` nach dem ersten Byte eigenen Speicherinhalt an beide Seiten.
+- `vzctl apply` stoppt laufende VMs jetzt, bevor es ihr Netz ändert. Bisher brach
+  es mit „must be stopped before changing network attachments“ ab, wenn eine
+  laufende VM aus der Config entfernt wurde, eine neue IP bekam oder ihr Netz neu
+  angelegt werden musste.
 
 ### Mehrere Macs (Vorstufe)
 

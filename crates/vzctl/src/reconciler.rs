@@ -530,7 +530,7 @@ fn execute_step(
     progress: &mut ProgressReporter,
 ) -> Result<(), Failure> {
     match step {
-        "ensure_nets" => ensure_networks(environment, options.force, socket_path),
+        "ensure_nets" => ensure_networks(environment, options.force, socket_path, progress),
         "ensure_dns" => ensure_dns(environment, &options.config, socket_path, progress),
         "ensure_images" => ensure_images(environment, progress),
         "ensure_vms" => ensure_vms(
@@ -543,8 +543,9 @@ fn execute_step(
         ),
         "attach_nets" => {
             // Only a stopped VM can be detached.
+            require_force_to_replace(plan, options.force)?;
             retain_moved_vms(plan, socket_path, progress)?;
-            ensure_attachments(environment, options.mode, socket_path)?;
+            ensure_attachments(environment, options.mode, plan, socket_path, progress)?;
             prune_networks(environment, options.mode, plan, socket_path)
         }
         "start_helpers" => start_helpers(environment, socket_path, progress),

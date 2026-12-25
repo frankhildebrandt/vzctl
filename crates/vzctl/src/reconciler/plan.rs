@@ -4,6 +4,10 @@ impl PlanAction {
     pub(super) fn replaces_vm(&self) -> bool {
         self.kind == "vm" && self.action == "update" && self.breaking
     }
+
+    pub(super) fn deletes_vm(&self) -> bool {
+        self.kind == "vm" && self.action == "delete"
+    }
 }
 
 pub(super) fn load_config(path: &Path) -> Result<Environment, Failure> {

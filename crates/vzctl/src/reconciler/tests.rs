@@ -1,6 +1,8 @@
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// A supervisor that answers with `snapshot`. VMs listed in its `running` are
+/// up until stopped and, like in the real one, refuse network changes.
 pub(super) fn network_rpc_requests(
     snapshot: Value,
     work: impl FnOnce(&Path) -> Result<(), Failure>,
@@ -19,17 +21,28 @@ pub(super) fn network_rpc_requests(
     let listener = UnixListener::bind(&path).unwrap();
     let server = thread::spawn(move || {
         let mut requests = Vec::new();
+        let mut running = snapshot["running"].as_array().cloned().unwrap_or_default();
         loop {
             let (mut stream, _) = listener.accept().unwrap();
             let mut line = String::new();
             BufReader::new(&stream).read_line(&mut line).unwrap();
             let request: Value = serde_json::from_str(&line).unwrap();
-            let result = if request["method"] == "net.list" {
-                snapshot.clone()
-            } else {
-                json!({})
+            let vm_id = &request["params"]["vm_id"];
+            let response = match request["method"].as_str().unwrap() {
+                "net.list" => json!({ "result": snapshot }),
+                "vm.list" => {
+                    let record = |vm_id| json!({ "vm_id": vm_id, "state": "running" });
+                    json!({ "result": running.iter().map(record).collect::<Vec<_>>() })
+                }
+                "net.attach" | "net.detach" if running.contains(vm_id) => {
+                    json!({ "error": { "code": -32000, "message": "VM must be stopped" } })
+                }
+                method => {
+                    running.retain(|running| method != "vm.stop" || running != vm_id);
+                    json!({ "result": {} })
+                }
             };
-            writeln!(stream, "{}", json!({"result":result})).unwrap();
+            writeln!(stream, "{response}").unwrap();
             if request["method"] == "test.done" {
                 break;
             }
@@ -42,6 +55,11 @@ pub(super) fn network_rpc_requests(
     let requests = server.join().unwrap();
     fs::remove_file(path).unwrap();
     (result, requests)
+}
+
+fn force_networks(environment: &Environment, socket: &Path) -> Result<(), Failure> {
+    let mut progress = ProgressReporter::new(ProgressMode::Off, None, &[]);
+    ensure_networks(environment, true, socket, &mut progress)
 }
 
 fn scoped_network_environment() -> Environment {
@@ -299,7 +317,7 @@ fn forced_network_reconcile_never_mutates_another_project_with_same_name() {
                 "cidr":"10.92.0.0/24","mode":"shared","nat_egress":true,"backend":"vmnet"}],
             "attachments":[{"vm_id":"iq-store/docker","network":"lan","project":"iq-store","ip":"10.92.0.2"}]
         }),
-        |path| ensure_networks(&environment, true, path),
+        |path| force_networks(&environment, path),
     );
     result.unwrap();
     let methods: Vec<_> = requests
@@ -317,7 +335,7 @@ fn network_overlap_gate_rejects_foreign_cidr_before_any_forced_mutation() {
         json!({
             "networks":[{"name":"lan","project":"other","cidr":"10.90.0.0/24"}]
         }),
-        |path| ensure_networks(&environment, true, path),
+        |path| force_networks(&environment, path),
     );
     assert!(result.unwrap_err().message.contains("overlaps"));
     assert_eq!(requests.len(), 1);
@@ -336,10 +354,15 @@ fn network_down_and_forced_recreate_only_address_scoped_owner() {
             {"vm_id":"kube-lab/kube-server","network":"lan","network_id":"kube-lab/lan",
              "project":"kube-lab","stack":"kube-lab:kube-lab","ip":"10.89.0.10"}]
     });
-    let (result, requests) = network_rpc_requests(snapshot.clone(), |path| {
-        ensure_networks(&environment, true, path)
-    });
+    let (result, requests) =
+        network_rpc_requests(snapshot.clone(), |path| force_networks(&environment, path));
     result.unwrap();
+    // Looks whether the VM runs, then changes only this project.
+    assert_eq!(requests[1]["method"], "vm.list");
+    let requests: Vec<_> = requests
+        .iter()
+        .filter(|r| r["method"] != "vm.list")
+        .collect();
     assert_eq!(requests[1]["method"], "net.detach");
     assert_eq!(requests[1]["params"]["vm_id"], "kube-lab/kube-server");
     assert_eq!(requests[2]["method"], "net.delete");
@@ -385,7 +408,7 @@ fn force_recreate_rejects_every_foreign_attachment_before_first_mutation() {
                  "project":"kube-lab","stack":stack,"ip":"10.89.0.11"}]
         });
         let (result, requests) =
-            network_rpc_requests(snapshot, |path| ensure_networks(&environment, true, path));
+            network_rpc_requests(snapshot, |path| force_networks(&environment, path));
         assert!(result
             .unwrap_err()
             .message
