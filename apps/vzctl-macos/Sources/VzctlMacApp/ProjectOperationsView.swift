@@ -24,6 +24,9 @@ struct ProjectOperationsView: View {
                 if let operation = model.operation {
                     ProjectJobView(operation: operation.label(l), model: model)
                 }
+                if let cancelError = model.cancelError {
+                    warning(l("Der Auftrag konnte nicht abgebrochen werden.", "The job could not be cancelled.") + " " + cancelError.text(l))
+                }
                 if reading != nil, plan == nil, planError == nil {
                     ProgressView(l("Plan wird gelesen …", "Reading plan…")).controlSize(.small)
                 }
