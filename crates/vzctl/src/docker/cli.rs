@@ -188,13 +188,9 @@ fn parse_structured_op(verb: &str, args: &[String]) -> Result<DockerOp, String> 
     match verb {
         "ps" => {
             let mut all = false;
-            let mut iter = args.iter();
-            while let Some(arg) = iter.next() {
+            for arg in args {
                 match arg.as_str() {
                     "-a" | "--all" => all = true,
-                    "--format" => {
-                        let _ = iter.next();
-                    }
                     other => return Err(format!("unknown docker ps option: {other}")),
                 }
             }
@@ -202,12 +198,8 @@ fn parse_structured_op(verb: &str, args: &[String]) -> Result<DockerOp, String> 
         }
         "inspect" => {
             let mut id = None;
-            let mut iter = args.iter();
-            while let Some(arg) = iter.next() {
+            for arg in args {
                 match arg.as_str() {
-                    "--format" => {
-                        let _ = iter.next();
-                    }
                     other if other.starts_with('-') => {
                         return Err(format!("unknown docker inspect option: {other}"));
                     }
@@ -220,12 +212,8 @@ fn parse_structured_op(verb: &str, args: &[String]) -> Result<DockerOp, String> 
         }
         "start" | "stop" | "restart" => {
             let mut id = None;
-            let mut iter = args.iter();
-            while let Some(arg) = iter.next() {
+            for arg in args {
                 match arg.as_str() {
-                    "--format" => {
-                        let _ = iter.next();
-                    }
                     other if other.starts_with('-') => {
                         return Err(format!("unknown docker {verb} option: {other}"));
                     }
@@ -252,9 +240,6 @@ fn parse_structured_op(verb: &str, args: &[String]) -> Result<DockerOp, String> 
                     "--" => {
                         cmd.extend(iter.cloned());
                         break;
-                    }
-                    "--format" => {
-                        let _ = iter.next();
                     }
                     "--image" => {
                         let value = iter
@@ -407,7 +392,15 @@ pub(crate) fn command(args: impl Iterator<Item = String>, state_dir: &Path) -> E
                 }
             }
         }
-        op => run_structured_op(&op, &project, &context, &ssh_command, parsed.format),
+        op => run_structured_op(&op, &project, &context, &ssh_command, parsed.format)
+            .unwrap_or_else(|error| {
+                docker_failure(
+                    parsed.format,
+                    command_name.unwrap_or("docker"),
+                    EXIT_OPERATION,
+                    error,
+                )
+            }),
     }
 }
 
@@ -482,13 +475,25 @@ pub(super) fn docker_failure(
     ExitCode::from(code)
 }
 
+/// First object of the array `docker inspect` prints.
+fn inspected_object(stdout: &str) -> Result<JsonValue, String> {
+    let parsed = serde_json::from_str(stdout.trim())
+        .map_err(|error| format!("docker inspect decode failed: {error}"))?;
+    Ok(match parsed {
+        JsonValue::Array(mut items) if !items.is_empty() => items.remove(0),
+        other => other,
+    })
+}
+
+/// Runs a structured verb. An `Err` never reached docker or could not be
+/// decoded; the caller reports it in the requested format.
 fn run_structured_op(
     op: &DockerOp,
     project: &str,
     context: &str,
     ssh_command: &str,
     format: OutputFormat,
-) -> ExitCode {
+) -> Result<ExitCode, String> {
     match op {
         DockerOp::Passthrough(_) => unreachable!("passthrough handled by caller"),
         DockerOp::Ps { all } => {
@@ -498,25 +503,16 @@ fn run_structured_op(
             }
             args.push("--format".into());
             args.push("{{json .}}".into());
-            let (code, stdout, stderr) = match docker_output(context, ssh_command, &args) {
-                Ok(v) => v,
-                Err(error) => {
-                    return docker_failure(
-                        format,
-                        structured_command(op).unwrap_or("docker"),
-                        EXIT_OPERATION,
-                        error,
-                    );
-                }
-            };
+            let (code, stdout, stderr) = docker_output(context, ssh_command, &args)?;
             if code != 0 {
                 let summary = json!({
                     "message": stderr.trim(),
                     "project": project,
                 });
-                return print_envelope_or_human(format, "docker.ps", code, summary, || {
+                let exit = print_envelope_or_human(format, "docker.ps", code, summary, || {
                     eprint!("{stderr}");
                 });
+                return Ok(exit);
             }
             let containers = ps::enrich(ps::rows(&stdout), context, ssh_command);
             let summary = json!({
@@ -524,57 +520,40 @@ fn run_structured_op(
                 "project": project,
                 "containers": containers,
             });
-            print_envelope_or_human(format, "docker.ps", 0, summary, || {
+            let exit = print_envelope_or_human(format, "docker.ps", 0, summary, || {
                 if containers.is_empty() {
                     println!("no containers");
                     return;
                 }
                 print_ps_table(&containers);
-            })
+            });
+            Ok(exit)
         }
         DockerOp::Inspect { id } => {
             let args = vec!["inspect".to_string(), id.clone()];
-            let (code, stdout, stderr) = match docker_output(context, ssh_command, &args) {
-                Ok(v) => v,
-                Err(error) => {
-                    return docker_failure(
-                        format,
-                        structured_command(op).unwrap_or("docker"),
-                        EXIT_OPERATION,
-                        error,
-                    );
-                }
-            };
+            let (code, stdout, stderr) = docker_output(context, ssh_command, &args)?;
             if code != 0 {
                 let summary = json!({
                     "message": stderr.trim(),
                     "project": project,
                     "id": id,
                 });
-                return print_envelope_or_human(format, "docker.inspect", code, summary, || {
+                let exit = print_envelope_or_human(format, "docker.inspect", code, summary, || {
                     eprint!("{stderr}");
                 });
+                return Ok(exit);
             }
-            let parsed: JsonValue = match serde_json::from_str(stdout.trim()) {
-                Ok(v) => v,
-                Err(error) => {
-                    eprintln!("docker inspect decode failed: {error}");
-                    return ExitCode::from(EXIT_OPERATION);
-                }
-            };
-            let inspect = match parsed {
-                JsonValue::Array(mut items) if !items.is_empty() => items.remove(0),
-                other => other,
-            };
+            let inspect = inspected_object(&stdout)?;
             let summary = json!({
                 "message": format!("inspected {id}"),
                 "project": project,
                 "id": id,
                 "inspect": inspect,
             });
-            print_envelope_or_human(format, "docker.inspect", 0, summary, || {
+            let exit = print_envelope_or_human(format, "docker.inspect", 0, summary, || {
                 println!("{stdout}");
-            })
+            });
+            Ok(exit)
         }
         DockerOp::Start { id } | DockerOp::Stop { id } | DockerOp::Restart { id } => {
             let action = match op {
@@ -585,17 +564,7 @@ fn run_structured_op(
             };
             let command_name = format!("docker.{action}");
             let args = vec![action.to_string(), id.clone()];
-            let (code, stdout, stderr) = match docker_output(context, ssh_command, &args) {
-                Ok(v) => v,
-                Err(error) => {
-                    return docker_failure(
-                        format,
-                        structured_command(op).unwrap_or("docker"),
-                        EXIT_OPERATION,
-                        error,
-                    );
-                }
-            };
+            let (code, stdout, stderr) = docker_output(context, ssh_command, &args)?;
             let message = if code == 0 {
                 format!("{action}ed {id}")
             } else {
@@ -607,13 +576,14 @@ fn run_structured_op(
                 "id": id,
                 "stdout": stdout.trim(),
             });
-            print_envelope_or_human(format, &command_name, code, summary, || {
+            let exit = print_envelope_or_human(format, &command_name, code, summary, || {
                 if code == 0 {
                     println!("{}", stdout.trim());
                 } else {
                     eprint!("{stderr}");
                 }
-            })
+            });
+            Ok(exit)
         }
         DockerOp::Run {
             image,
@@ -637,17 +607,7 @@ fn run_structured_op(
             }
             args.push(image.clone());
             args.extend(cmd.iter().cloned());
-            let (code, stdout, stderr) = match docker_output(context, ssh_command, &args) {
-                Ok(v) => v,
-                Err(error) => {
-                    return docker_failure(
-                        format,
-                        structured_command(op).unwrap_or("docker"),
-                        EXIT_OPERATION,
-                        error,
-                    );
-                }
-            };
+            let (code, stdout, stderr) = docker_output(context, ssh_command, &args)?;
             let container_id = stdout.trim().to_string();
             let summary = if code == 0 {
                 json!({
@@ -663,13 +623,14 @@ fn run_structured_op(
                     "image": image,
                 })
             };
-            print_envelope_or_human(format, "docker.run", code, summary, || {
+            let exit = print_envelope_or_human(format, "docker.run", code, summary, || {
                 if code == 0 {
                     println!("{container_id}");
                 } else {
                     eprint!("{stderr}");
                 }
-            })
+            });
+            Ok(exit)
         }
     }
 }
