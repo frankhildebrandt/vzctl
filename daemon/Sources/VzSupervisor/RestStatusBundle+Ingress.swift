@@ -3,7 +3,8 @@ import VzDaemonKit
 
 extension RestStatusBundle {
     /// Reads the ingress section line by line: the supervisor has no YAML parser, and
-    /// `vzctl stack status` does not carry the configured routes.
+    /// `vzctl stack status` does not carry the configured routes. `requires` is the
+    /// only list inside a route.
     static func ingressFromConfig(_ yaml: String, project: String?) -> JSONValue {
         var inIngress = false
         var ingressIndent = 0
@@ -66,7 +67,6 @@ extension RestStatusBundle {
                     continue
                 } else if var map = current {
                     if isItem {
-                        // `requires` is the only list inside a route.
                         guard case let .array(values)? = map["requires"] else { continue }
                         map["requires"] = .array(values + [.string(yamlScalar(String(content.dropFirst(2))))])
                     } else {

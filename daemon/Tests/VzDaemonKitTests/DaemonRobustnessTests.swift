@@ -146,6 +146,21 @@ struct UDSJSONRPCServerTests {
         server.stop() // idempotent
     }
 
+    @Test func idleConnectionsDoNotExhaustTheHandlers() throws {
+        let path = shortSocketPath("idle")
+        let server = try echoServer(path)
+        defer { server.stop() }
+        let ping = try JSONRPCFraming.encode(JSONRPCRequest(method: "a", id: .number(1)))
+        var connections: [Int32] = []
+        defer { connections.forEach { Darwin.close($0) } }
+        for _ in 0..<150 {
+            let connection = try connectUnix(path)
+            connections.append(connection)
+            #expect(SocketIO.writeAll(ping, to: connection))
+            _ = try #require(readLine(connection), "connection \(connections.count) got no answer")
+        }
+    }
+
     @Test func lineReaderSplitsAcrossChunksAndSkipsEmptyLines() throws {
         var reader = LineReader(maxLineBytes: 16)
         reader.append(Data("ab".utf8))

@@ -11,6 +11,8 @@ struct SystemDNSRecord: Equatable, Sendable {
 }
 
 enum SystemDNSResolver {
+    /// Asks the system resolver. The query is released on its callback queue, the
+    /// only place where dnssd allows it while an answer may still arrive.
     static func resolve(
         request: Data,
         question: DNSQuestion,
@@ -73,7 +75,6 @@ enum SystemDNSResolver {
             return nil
         }
         let records = box.wait(timeout: timeout)
-        // dnssd only allows the release on the queue that runs the callback.
         queue.sync { DNSServiceRefDeallocate(service) }
         guard let records else { return nil }
         return response(request: request, question: question, records: records)
