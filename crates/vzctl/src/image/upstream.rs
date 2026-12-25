@@ -3,6 +3,7 @@
 
 use super::catalog::catalog_entry;
 use super::store::{read_alias_manifest, safe_object_path};
+use crate::storage::canonical_image_path;
 use serde_json::Value;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -31,7 +32,7 @@ pub fn pulled_base_for_object(
     path: &Path,
 ) -> Result<Option<UpstreamBase>, String> {
     let aliases = images_dir.join("aliases");
-    let Ok(objects) = fs::canonicalize(images_dir.join("objects")) else {
+    let Ok(objects) = canonical_image_path(images_dir, &images_dir.join("objects")) else {
         return Ok(None);
     };
     if !path.starts_with(objects) || !aliases.is_dir() {
@@ -81,7 +82,7 @@ fn base_from_manifest(images_dir: &Path, manifest: &Value) -> Result<UpstreamBas
             path.display()
         ));
     }
-    let path = fs::canonicalize(&path)
+    let path = canonical_image_path(images_dir, &path)
         .map_err(|error| format!("cannot resolve {}: {error}", path.display()))?;
     Ok(UpstreamBase {
         clone_safe: catalog_entry(&alias).is_some_and(|entry| entry.clone_safe),

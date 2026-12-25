@@ -15,6 +15,7 @@ public enum StackNextStep: Equatable, Sendable {
     case recover(resumable: Bool)
     case declare
     case start
+    case connect(StoragePlace)
     case startMissing(running: Int, total: Int)
     case inspect
     case apply(changes: Int, breaking: Bool)
@@ -28,6 +29,7 @@ public enum StackNextStep: Equatable, Sendable {
         guard current else { return .unavailable }
         if status.recovery?.lease?.blocks(at: now) == true { return .locked }
         if status.recovery?.journal != nil { return .recover(resumable: resumable) }
+        if let place = status.unreachableStorage { return .connect(place) }
         if let plan {
             return plan.actions.isEmpty ? .upToDate
                 : .apply(changes: plan.actions.count, breaking: plan.actions.contains(where: \.breaking))
@@ -51,8 +53,13 @@ extension StackStatus {
         (inventory?.items ?? []).map { vm in
             guard !vm.id.contains("/"), let namespace = inventory?.project, !namespace.isEmpty else { return vm }
             return ProjectVM(id: namespace + "/" + vm.id, state: vm.state, name: vm.name,
-                             present: vm.present, graphics: vm.graphics)
+                             present: vm.present, graphics: vm.graphics, storage: vm.storage)
         }
+    }
+
+    /// The first place out of reach that a VM of the stack needs.
+    public var unreachableStorage: StoragePlace? {
+        (inventory?.items ?? []).compactMap(\.storage).first { $0.problem != nil }
     }
 
     public var runningVMCount: Int { (inventory?.items ?? []).count { $0.present && $0.state == "running" } }
@@ -62,7 +69,7 @@ extension ProjectOperations {
     public var tone: ProjectTone {
         if busy { return .working }
         guard let status, statusIsCurrent else { return .unknown }
-        if status.recovery?.journal != nil { return .attention }
+        if status.recovery?.journal != nil || status.unreachableStorage != nil { return .attention }
         let degraded = ["critical", "degraded"].contains(status.health?.summary.health)
         switch status.inventory?.phase {
         case "running": return degraded ? .attention : .running

@@ -229,6 +229,7 @@ private struct ProjectWindow: View {
         } detail: {
             VStack(spacing: 0) {
                 ConnectionBanner(monitor: host.monitor) { navigate(.doctor, model: model, project: model.selectedProject) }
+                VolumeBanner(monitor: host.monitor)
                 powerFailure
                 pageContent(model)
                     .onPreferenceChange(ContainerTerminalPreference.self) { containerTerminal = $0 }

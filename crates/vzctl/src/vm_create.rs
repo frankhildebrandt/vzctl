@@ -11,6 +11,7 @@ use crate::cloud_init::{
 };
 use crate::doctor::{command_text, filesystem_type};
 use crate::image_cli::{images_dir, requested_output_format};
+use crate::storage::Storage;
 use crate::*;
 
 pub(crate) fn vm_command(mut args: impl Iterator<Item = String>) -> ExitCode {
@@ -86,6 +87,9 @@ pub(crate) fn vm_create_command(args: Vec<String>) -> ExitCode {
 /// Locks the bundle, attaches the VM to its networks and writes the bundle;
 /// the network attachment is rolled back when the bundle cannot be created.
 pub(crate) fn create_vm(mut options: VmCreateOptions) -> Result<VmCreateResult, Failure> {
+    let storage = Storage::open(&state_dir());
+    storage.require_for_create(&options.id)?;
+    let _no_move = storage.lock_shared()?;
     let _mutation = crate::vm::lock_bundle(&options.id)?;
     let socket_path = supervisor_socket_path();
     let selection = network::ensure_vm_network(
@@ -531,15 +535,17 @@ pub(crate) fn create_vm_bundle_in_dirs(
         }
     })?;
 
+    let storage = Storage::open(vms_directory.parent().unwrap_or(vms_directory));
     let result = prepare_vm_disks(
         options,
         backend,
         source,
         VmBundlePaths::new(bundle_path),
         size_bytes,
+        &storage,
     );
     if result.is_err() {
-        let _ = fs::remove_dir_all(vms_directory.join(&options.id));
+        let _ = storage.remove_bundle(&vms_directory.join(&options.id), true);
     }
     result
 }
@@ -615,6 +621,7 @@ pub(crate) fn prepare_vm_disks(
     source: BaseImage,
     paths: VmBundlePaths,
     size_bytes: u64,
+    storage: &Storage,
 ) -> Result<VmCreateResult, Failure> {
     let VmBundlePaths {
         bundle: bundle_path,
@@ -622,8 +629,9 @@ pub(crate) fn prepare_vm_disks(
         cidata: cidata_path,
         agent_token: agent_token_path,
     } = paths;
+    let slot = storage.disk_slot(&options.id, source.path(), &root_disk_path)?;
     let filesystem = backend
-        .filesystem_type(&bundle_path)
+        .filesystem_type(slot.file.parent().unwrap_or(&bundle_path))
         .unwrap_or_else(|| "unknown".to_string());
     if !filesystem.eq_ignore_ascii_case("apfs") {
         return Err(Failure::new(
@@ -635,14 +643,14 @@ pub(crate) fn prepare_vm_disks(
         ));
     }
     backend
-        .clone_linked(source.path(), &root_disk_path)
+        .clone_linked(&slot.base, &slot.file)
         .map_err(|error| {
             Failure::new(
                 EXIT_VM_DISK,
                 format!(
                     "clonefile failed for shared base {} -> {}: {error}",
-                    source.path().display(),
-                    root_disk_path.display()
+                    slot.base.display(),
+                    slot.file.display()
                 ),
             )
         })?;

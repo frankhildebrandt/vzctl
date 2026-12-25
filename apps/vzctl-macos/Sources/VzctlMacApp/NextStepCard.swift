@@ -67,6 +67,9 @@ struct NextStepCard: View {
             Content(symbol: "play.circle", title: l("Der Stack ist gestoppt", "The stack is stopped"),
                     detail: l("Up startet die VMs und legt Fehlendes an. Daten bleiben erhalten.",
                               "Up starts the VMs and creates whatever is missing. Data is kept."), color: palette.accent)
+        case .connect(let place):
+            Content(symbol: "externaldrive.badge.xmark", title: place.problem?.text(l) ?? "",
+                    detail: place.remedy?.text(l) ?? "", color: palette.warning)
         case .startMissing(let running, let total):
             Content(symbol: "circle.lefthalf.filled", title: l("\(running) von \(total) VMs laufen", "\(running) of \(total) VMs are running"),
                     detail: l("Up startet die übrigen VMs.", "Up starts the remaining VMs."), color: palette.warning)
@@ -102,7 +105,7 @@ struct NextStepCard: View {
             case .review: Button(l("Plan ansehen", "View plan"), action: readPlan)
             case .inspect: if let navigate { Button(l("Doctor öffnen", "Open Doctor")) { navigate(.doctor) } }
             case .declare: if let navigate { Button(l("Topologie öffnen", "Open topology")) { navigate(.topology) } }
-            case .unavailable, .locked, .upToDate, .loading, .working: EmptyView()
+            case .connect, .unavailable, .locked, .upToDate, .loading, .working: EmptyView()
             }
         }
     }

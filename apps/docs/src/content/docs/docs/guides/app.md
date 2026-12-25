@@ -114,6 +114,18 @@ unbekannte Felder bleiben erhalten. Laufende VMs ändern sich erst mit Plan/Appl
 **Netze** zeigt das Default-Netz und alle Projektnetze mit CIDR und Backend.
 Neue Netze entstehen in der Topologie eines Projekts.
 
+## Externer Datenträger
+
+Unter **Einstellungen → Speicherort der VMs** wählst du, wo VMs und Images
+liegen: auf diesem Mac oder auf einem externen APFS-Volume. Stacks können einen
+eigenen Speicherort bekommen. Ein Umzug fragt vorher nach, stoppt laufende VMs
+und startet sie danach wieder.
+
+Fehlt der Datenträger, zeigt die App oben auf jeder Seite eine Warnung mit
+seinem Namen und den betroffenen VMs. In der VM-Liste steht dann **Datenträger
+„…“ fehlt**. Mehr dazu unter
+[Externer Datenträger](/vzctl/docs/guides/storage/).
+
 ## Default-Docker
 
 **Host → Default-Docker** zeigt die [Default-Docker-VM](/vzctl/docs/guides/docker/#default-docker-vm):
