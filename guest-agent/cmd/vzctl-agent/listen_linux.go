@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"syscall"
@@ -30,7 +31,7 @@ type vsockAddr struct {
 }
 
 func (a vsockAddr) Network() string { return "vsock" }
-func (a vsockAddr) String() string  { return "any:" + itoa(a.port) }
+func (a vsockAddr) String() string  { return fmt.Sprintf("any:%d", a.port) }
 
 type vsockListener struct {
 	file *os.File
@@ -144,18 +145,4 @@ func listenVsock(port uint32) (net.Listener, error) {
 		return nil, err
 	}
 	return &vsockListener{file: file, raw: raw, addr: vsockAddr{port: port}}, nil
-}
-
-func itoa(value uint32) string {
-	if value == 0 {
-		return "0"
-	}
-	var buffer [10]byte
-	index := len(buffer)
-	for value > 0 {
-		index--
-		buffer[index] = byte('0' + value%10)
-		value /= 10
-	}
-	return string(buffer[index:])
 }
