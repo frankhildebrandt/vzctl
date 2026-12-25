@@ -37,17 +37,23 @@ pub(super) fn ensure_oidc_guarded(
             vm_names.push(name.clone());
         }
     }
+    let https_port = environment
+        .spec
+        .ingress
+        .as_ref()
+        .map_or(443, |ingress| ingress.https_port);
+    let authority = |host: &str| crate::ingress::https_authority(host, https_port);
     let mut route_hosts = Vec::new();
     if let Some(ingress) = &environment.spec.ingress {
         for route in &ingress.routes {
-            route_hosts.push((route.host.clone(), route.requires.clone()));
+            route_hosts.push((authority(&route.host), route.requires.clone()));
         }
     }
     guard()?;
     let clients = crate::oidc::auto_clients(
         &state_dir,
         &environment.spec.project,
-        &environment.spec.domain,
+        &authority(&environment.spec.domain),
         &vm_names,
         &route_hosts,
         &environment.spec.service_claims,

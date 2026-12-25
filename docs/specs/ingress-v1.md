@@ -16,8 +16,11 @@ Embedded Caddy reverse proxy on Host loopback. Config comes from
 - **One Caddy process** serves every project that still uses those public ports.
   `vz-edge` merges site blocks into one Caddyfile (`caddy-shared`) so SNI on
   `:443` can distinguish `*.svc.{project}.vz.test`. Separate `caddy-{project}`
-  children exist only when `httpPort`/`httpsPort` are unprivileged (`≥ 1024`)
-  and therefore skip the `+18000` loopback mapping.
+  children exist only when projects use different `httpPort`/`httpsPort` values.
+- Caddy never listens on the public port itself: `vz-edge` does, and forwards to
+  the loopback port `public + 18000` (`public - 18000` above 47535).
+- With `redirectHttp`, a non-default `httpsPort` is part of the redirect target.
+  `spec.oidc.issuer` needs the same port, e.g. `https://auth.svc.{domain}:8443`.
 - Caddy `reverse_proxy` upstreams use a **vmnet** attachment IP. Docker-bridge
   IPs (`backend: docker`) are skipped unless the VM has no vmnet address — the
   Mac cannot reach docker0.

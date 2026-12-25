@@ -19,6 +19,9 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 - `sudo vzctl dns install-bind-helper` ersetzt einen laufenden Helper wieder
   zuverlässig (bisher möglich: „Bootstrap failed: 5“). Ein zweiter Aufruf lädt
   einen fehlenden Dienst neu.
+- Ingress läuft auch auf Ports ab 1024 (`httpPort`/`httpsPort`). Bisher belegten
+  Caddy und `vz-edge` denselben Port, und `vzctl apply` brach ab. Weiterleitungen
+  und OIDC-Rücksprungadressen enthalten jetzt den Port.
 
 ### Externer Datenträger
 
