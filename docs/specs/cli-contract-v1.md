@@ -114,6 +114,7 @@ Resolver oder APFS-Empfehlungen bleiben WARN/Exit `0`, soweit
 | `24` | Reconciler- oder VM-Lifecycle-Operation fehlgeschlagen | `up`, `apply`, `down`, `vm start|stop|delete` |
 | `25` | Host-Service-Lifecycle fehlgeschlagen | `services start|stop|restart` (Helper-Timeout, vz-net bootout, Socket nicht ready) |
 | `26` | Debug-Datenquelle oder Voraussetzung fehlgeschlagen | `debug doctor|postgres|mysql|nats` |
+| `27` | Externer Datenträger fehlt oder ist unbrauchbar, oder Umzug fehlgeschlagen | `storage default|move`, `vm create|start|delete`, `up`, `apply` |
 
 Exitcodes werden innerhalb von v1 nicht wiederverwendet. Ein Command darf nur
 Codes aus dieser Tabelle oder aus seiner commandspezifischen Erweiterung
@@ -299,7 +300,8 @@ gegen Peer-FQDNs (`{vm}.{net}.{project}.vz.test:22`) und deklarative
 `spec.observability.probes`. JSON-Envelope `apiVersion: vzctl.dev/v1` mit
 `warnings[]` (stabile Codes: `DNS_GUEST_PROBE_FAIL`, `DNS_HOST_PROBE_FAIL`,
 `AGENT_DEGRADED`, `AGENT_EXEC_TIMEOUT`, `VM_NOT_RUNNING`, `AGENT_NOT_READY`,
-`ROUTE_STATUS_AMBIGUOUS`, `INGRESS_UNREACHABLE`, `MOUNT_MISSING`) und
+`ROUTE_STATUS_AMBIGUOUS`, `INGRESS_UNREACHABLE`, `MOUNT_MISSING`,
+`VOLUME_UNAVAILABLE`) und
 `summary.health` `ok`|`degraded`|`critical`. Exit `0`/`1`/`2`. Ziel < 10s.
 
 Ein sauber gestoppter Helper (einschließlich nach normalem Stop aus `vm.list`
@@ -516,7 +518,8 @@ mit dem Supervisor-RPC `vm.list` (Runtime-State/PID) und `net.list`
 (Attachments → `ips[]` / `networks[{name,ip}]`). Fehlen Attachments, greift der
 Fallback auf `vm.json` `identity.nics[].address` (außer `dhcp`). Ohne
 erreichbaren Supervisor bleiben Disk-Bundles sichtbar (`state=stopped`) und das
-Envelope liefert `status=warn`, Exit `0`.
+Envelope liefert `status=warn`, Exit `0`. `storage` nennt je VM den Speicherort
+und ob er erreichbar ist ([`storage-v1.md`](storage-v1.md)).
 
 `vm.start` prüft das Bundle-Manifest und ruft `vm.start` mit `vm_id` und
 `bundle` auf. Der Supervisor wartet vor dem Spawn bis zu fünf Sekunden auf
@@ -542,6 +545,19 @@ Usage liefert `2`, ungültige IDs oder fehlende/unmanaged Bundles `3`
 (ohne `--force` bei fehlendem Bundle),
 Socket-/Protokollfehler bei start/stop `10`, Bundle-Purge-Fehler `16`,
 Detach-Konflikte `17` und Timeout/Lifecycle-Fehler `24`.
+
+### `vzctl storage status|default|move`
+
+```bash
+vzctl storage status [--format human|json]
+vzctl storage default <volume|internal> [--migrate] [--format human|json]
+vzctl storage move <stack> --to <volume|internal|default> [--format human|json]
+```
+
+Kanonische Commands sind `storage.status`, `storage.default` und
+`storage.move`. `<volume>` ist Name, Mountpoint oder UUID eines APFS-Volumes.
+Payload, Dateilayout und Umzug: [`storage-v1.md`](storage-v1.md). Exitcodes:
+`0`, `2`, `3`, `10`, `24`, `27`.
 
 ### `vzctl vm display <id> [--format human|json]`
 
