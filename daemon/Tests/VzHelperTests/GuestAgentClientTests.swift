@@ -270,6 +270,31 @@ func execBridgeReleasesIdleGuestOnDetachAndDeliversExitAfterStdinEOF(detach: Boo
     #expect(finished.wait(timeout: .now() + 2) == .success)
 }
 
+@Test func guestServiceBridgeReleasesQuietGuestWhenTheOpenerLeaves() throws {
+    let opener = try SocketPair()
+    let agent = try SocketPair()
+    let guest = GuestAgentClient(fileDescriptor: agent.client, ownsFileDescriptor: false)
+    let finished = DispatchSemaphore(value: 0)
+    Thread.detachNewThread {
+        HelperGuestServiceBridge.forward(guest: guest, to: opener.server)
+        finished.signal()
+    }
+    defer { Darwin.shutdown(agent.server, SHUT_RDWR) }
+    try writeAll(try GuestAgentMux.encode(type: .stdout, payload: Data("line".utf8)), to: agent.server)
+    #expect(try readExactly(4, from: opener.client) == Data("line".utf8))
+    Darwin.shutdown(opener.client, SHUT_RDWR)
+    #expect(finished.wait(timeout: .now() + 5) == .success)
+}
+
+@Test func sessionSocketIsRetiredWhenNobodyConnects() throws {
+    let state = URL(fileURLWithPath: "/tmp/vzs-\(UUID().uuidString.prefix(8))", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: state) }
+    let socket = try HelperSessionSocket(prefix: "s", vmID: "demo/web", stateDirectory: state)
+    #expect(FileManager.default.fileExists(atPath: socket.path))
+    #expect(socket.acceptOnce(timeoutMilliseconds: 10) == nil)
+    #expect(!FileManager.default.fileExists(atPath: socket.path))
+}
+
 /// Runs `handler` on a dedicated thread that is parked in `read` before the client starts.
 /// Avoids DispatchQueue.global starvation under parallel Swift Testing on CI.
 private func withMockServer(

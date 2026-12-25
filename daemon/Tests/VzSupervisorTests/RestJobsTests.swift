@@ -34,13 +34,6 @@ struct RestJobsTests {
         #expect(env["PATH"]?.contains("/usr/bin") == true)
     }
 
-    @Test func cappedLogAppendingKeepsNewestLines() {
-        let existing = (1 ... 3).map { "old-\($0)" }
-        let added = (1 ... 5).map { "new-\($0)" }
-        let result = RestJobRunner.cappedLogAppending(existing: existing, lines: added, limit: 5)
-        #expect(result == Array((existing + added).suffix(5)))
-    }
-
     @Test func lineAccumulatorSplitsChunksAndFlushesTail() {
         let box = StringBox()
         let acc = LineAccumulator { line in

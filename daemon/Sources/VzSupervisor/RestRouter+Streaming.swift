@@ -8,16 +8,11 @@ extension RestRouter {
 
     func streamEvents(request: RestHTTPRequest, client: Int32) {
         guard let server else {
-            let response = (try? RestHTTPResponse.error(500, code: .internalError, message: "no server"))
-                ?? RestHTTPResponse.text(500, "no server")
-            _ = SocketIO.writeAll(RestHTTP.encodeResponse(response), to: client)
+            sendError(500, .internalError, "no server", to: client)
             return
         }
-        let filterExpr = request.query["filter"]
-        guard let filter = try? EventFilter(filterExpr) else {
-            let response = (try? RestHTTPResponse.error(400, code: .badRequest, message: "invalid filter"))
-                ?? RestHTTPResponse.text(400, "invalid filter")
-            _ = SocketIO.writeAll(RestHTTP.encodeResponse(response), to: client)
+        guard let filter = try? EventFilter(request.query["filter"]) else {
+            sendError(400, .badRequest, "invalid filter", to: client)
             return
         }
 
@@ -32,11 +27,8 @@ extension RestRouter {
         let handlerId = server.events.add(
             filter: filter,
             onDrop: { Darwin.shutdown(client, SHUT_RDWR) },
-            deliver: { envelope, _ in
-                guard let encoded = try? JSONEncoder().encode(envelope),
-                      let line = String(data: encoded, encoding: .utf8)
-                else { return true }
-                let frame = Data("data: \(line)\n\n".utf8)
+            deliver: { _, encodedLine in
+                let frame = Data("data: ".utf8) + encodedLine + Data("\n".utf8)
                 return writeLock.withLock { SocketIO.writeAll(frame, to: client) }
             }
         )
@@ -82,25 +74,24 @@ extension RestRouter {
     }
 
     func streamJobLog(jobId: String, client: Int32) {
+        guard jobs.get(jobId) != nil else {
+            sendError(404, .notFound, "job not found", to: client)
+            return
+        }
         guard SocketIO.writeAll(Self.ssePreamble, to: client) else { return }
         SocketIO.setSendTimeout(client, seconds: 5)
 
-        var sent = 0
+        var cursor = 0
         var lastWrite = Date()
-        while true {
-            let lines = jobs.logLines(jobId)
-            if sent < lines.count {
-                for line in lines[sent...] {
-                    let frame = Data("data: \(line)\n\n".utf8)
-                    guard SocketIO.writeAll(frame, to: client) else { return }
-                }
-                sent = lines.count
+        while let tail = jobs.logTail(jobId, from: cursor) {
+            cursor = tail.next
+            if !tail.lines.isEmpty {
+                let frames = tail.lines.map { "data: \($0)\n\n" }.joined()
+                guard SocketIO.writeAll(Data(frames.utf8), to: client) else { return }
                 lastWrite = Date()
             }
-            if let job = jobs.get(jobId),
-               job.status == .succeeded || job.status == .failed
-            {
-                let done = Data("event: done\ndata: \(job.status.rawValue)\n\n".utf8)
+            if tail.status == .succeeded || tail.status == .failed {
+                let done = Data("event: done\ndata: \(tail.status.rawValue)\n\n".utf8)
                 _ = SocketIO.writeAll(done, to: client)
                 return
             }
@@ -111,6 +102,13 @@ extension RestRouter {
             if SocketIO.peerClosed(client) { return }
             Thread.sleep(forTimeInterval: 0.25)
         }
+    }
+
+    /// Answers a request that cannot be taken over as a stream.
+    private func sendError(_ status: Int, _ code: RestErrorCode, _ message: String, to client: Int32) {
+        let response = (try? RestHTTPResponse.error(status, code: code, message: message))
+            ?? RestHTTPResponse.text(status, message)
+        _ = SocketIO.writeAll(RestHTTP.encodeResponse(response), to: client)
     }
 
     func proxyGuestService(
@@ -176,21 +174,11 @@ extension RestRouter {
         do {
             result = try rpcResult("vm.agent.services.stream", params: params)
         } catch {
-            let response = (try? RestHTTPResponse.error(
-                502,
-                code: .internalError,
-                message: String(describing: error)
-            )) ?? RestHTTPResponse.text(502, String(describing: error))
-            _ = SocketIO.writeAll(RestHTTP.encodeResponse(response), to: client)
+            sendError(502, .internalError, String(describing: error), to: client)
             return
         }
         guard case let .object(obj) = result, case let .string(socket)? = obj["socket"] else {
-            let response = (try? RestHTTPResponse.error(
-                502,
-                code: .internalError,
-                message: "guest service stream missing socket"
-            )) ?? RestHTTPResponse.text(502, "guest service stream missing socket")
-            _ = SocketIO.writeAll(RestHTTP.encodeResponse(response), to: client)
+            sendError(502, .internalError, "guest service stream missing socket", to: client)
             return
         }
         var contentType = "text/event-stream"
@@ -208,7 +196,7 @@ extension RestRouter {
             """.utf8
         )
         guard SocketIO.writeAll(preamble, to: client) else { return }
-        copyUnixSocket(path: socket, to: client)
+        Self.copyUnixSocket(path: socket, to: client)
     }
 
     /// Re-encodes the decoded route for the guest; reserved characters inside a
@@ -227,20 +215,29 @@ extension RestRouter {
         return path + "?" + pairs.joined(separator: "&")
     }
 
-    func copyUnixSocket(path: String, to client: Int32) {
-        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return }
-        defer { Darwin.close(fd) }
-        guard let connected = SocketIO.withUnixAddress(path: path, {
-            Darwin.connect(fd, $0, $1)
-        }) else { return }
-        guard connected == 0 else { return }
+    /// Copies the helper's one-shot stream until either side hangs up. A quiet
+    /// stream must notice the client leaving, otherwise every closed log view
+    /// would keep a thread, both sockets and the guest follower alive.
+    static func copyUnixSocket(path: String, to client: Int32) {
+        let source = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard source >= 0 else { return }
+        defer { Darwin.close(source) }
+        guard SocketIO.withUnixAddress(path: path, { Darwin.connect(source, $0, $1) }) == 0 else { return }
+        var descriptors = [
+            pollfd(fd: source, events: Int16(POLLIN), revents: 0),
+            pollfd(fd: client, events: Int16(POLLIN), revents: 0),
+        ]
         var buffer = [UInt8](repeating: 0, count: 32_768)
         while true {
-            let count = Darwin.read(fd, &buffer, buffer.count)
-            if count <= 0 { return }
-            let chunk = Data(buffer[0..<count])
-            guard SocketIO.writeAll(chunk, to: client) else { return }
+            if Darwin.poll(&descriptors, 2, -1) < 0 {
+                if errno == EINTR { continue }
+                return
+            }
+            if descriptors[1].revents != 0, Darwin.read(client, &buffer, buffer.count) <= 0 { return }
+            if descriptors[0].revents != 0 {
+                let count = Darwin.read(source, &buffer, buffer.count)
+                guard count > 0, SocketIO.writeAll(Data(buffer[0..<count]), to: client) else { return }
+            }
         }
     }
 }
