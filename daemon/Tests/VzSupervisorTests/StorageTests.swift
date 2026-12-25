@@ -39,10 +39,31 @@ struct StorageTests {
         try withDirectory { root in
             let (disks, file) = try linkedBundle(in: root)
             #expect(disks.externalFiles.map(\.lastPathComponent) == ["db.raw"])
-            let error = #expect(throws: RestRouteError.self) { try disks.requireConnected(vmID: "shop/db") }
+            let error = #expect(throws: RestRouteError.self) { try disks.requireUsable(vmID: "shop/db") }
             #expect(error?.message == "volume \"Work\" is not connected; connect it to use shop/db")
             try Data().write(to: file)
-            try disks.requireConnected(vmID: "shop/db")
+            try disks.requireUsable(vmID: "shop/db")
+        }
+    }
+
+    /// A FIFO holds `open` back until a writer comes, like macOS until the answer.
+    @Test func aVolumeThatWaitsForPermissionAsksForIt() throws {
+        try withDirectory { root in
+            let (disks, file) = try linkedBundle(in: root)
+            #expect(mkfifo(file.path, 0o600) == 0)
+            let error = #expect(throws: RestRouteError.self) {
+                try disks.requireUsable(vmID: "shop/db", answerTimeout: 0.05)
+            }
+            #expect(error?.message.contains("volume \"Work\" does not answer; allow access") == true)
+            let writer = open(file.path, O_WRONLY)
+            #expect(writer >= 0)
+            close(writer)
+
+            try FileManager.default.removeItem(at: file)
+            try Data().write(to: file)
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+            let refused = #expect(throws: RestRouteError.self) { try disks.requireUsable(vmID: "shop/db") }
+            #expect(refused?.message.contains("is blocked by macOS") == true)
         }
     }
 
@@ -67,9 +88,11 @@ struct StorageTests {
         private var states = ["available"]
         private var recorded: [JSONValue] = []
         private var gone: [[String: String]] = []
+        private var asked: [String] = []
 
         var events: [JSONValue] { lock.withLock { recorded } }
         var lost: [[String: String]] { lock.withLock { gone } }
+        var askedFor: [String] { lock.withLock { asked } }
         func set(_ states: String...) { lock.withLock { self.states = states } }
 
         func status() -> JSONValue {
@@ -86,11 +109,20 @@ struct StorageTests {
             ])
         }
 
+        /// The user allows access to the volume the monitor asked for.
+        private func answer(for volume: String) {
+            lock.withLock {
+                asked.append(volume)
+                states = ["available"]
+            }
+        }
+
         func monitor(watching directory: URL) -> StorageMonitor {
             StorageMonitor(directory: directory.path, settle: 0.05, worker: { self.status() },
                            isRunning: { $0 == "shop/db" },
                            event: { _, data in self.lock.withLock { self.recorded.append(.object(data)) } },
-                           disksLost: { lost in self.lock.withLock { self.gone.append(lost) } })
+                           disksLost: { lost in self.lock.withLock { self.gone.append(lost) } },
+                           awaitAnswer: { self.answer(for: $0) })
         }
     }
 
@@ -126,6 +158,19 @@ struct StorageTests {
             monitor.start()
             // The second look sees the volume again and publishes the change.
             awaitCondition { fake.events.count == 1 }
+            #expect(fake.lost.isEmpty)
+            monitor.stop()
+        }
+    }
+
+    @Test func anAnsweredDialogIsPublishedWithoutAMount() throws {
+        try withDirectory { root in
+            let fake = Fake()
+            fake.set("waiting")
+            let monitor = fake.monitor(watching: root)
+            monitor.start()
+            awaitCondition { fake.events.count == 1 }
+            #expect(fake.askedFor == ["AB-CD"])
             #expect(fake.lost.isEmpty)
             monitor.stop()
         }
