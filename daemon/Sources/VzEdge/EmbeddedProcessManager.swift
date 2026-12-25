@@ -34,7 +34,7 @@ final class EmbeddedProcessManager: @unchecked Sendable {
             guard ["caddy", "dex", "oidc-simple"].contains(kind) else {
                 throw EmbeddedProcessError.invalid("unsupported edge service kind \(kind)")
             }
-            let expected = kind == "caddy" ? "caddy-\(project)" : "\(kind)-\(project)"
+            let expected = "\(kind)-\(project)"
             guard name == expected else {
                 throw EmbeddedProcessError.invalid("service name must be \(expected)")
             }

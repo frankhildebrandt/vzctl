@@ -205,12 +205,12 @@ enum DNSWireCodec {
         return UInt16(data[offset]) << 8 | UInt16(data[offset + 1])
     }
 
-    private static func appendUInt16(_ value: UInt16, to data: inout Data) {
+    static func appendUInt16(_ value: UInt16, to data: inout Data) {
         data.append(UInt8((value >> 8) & 0xFF))
         data.append(UInt8(value & 0xFF))
     }
 
-    private static func appendUInt32(_ value: UInt32, to data: inout Data) {
+    static func appendUInt32(_ value: UInt32, to data: inout Data) {
         data.append(UInt8((value >> 24) & 0xFF))
         data.append(UInt8((value >> 16) & 0xFF))
         data.append(UInt8((value >> 8) & 0xFF))

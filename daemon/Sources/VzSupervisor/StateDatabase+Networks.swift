@@ -143,12 +143,10 @@ extension StateDatabase {
     }
 
     /// Deletes every attachment row for a VM (orphan / force-purge cleanup).
-    @discardableResult
-    func deleteAttachments(vmID: String) throws -> Int {
+    func deleteAttachments(vmID: String) throws {
         try withStatement("DELETE FROM network_attachments WHERE vm_id = ?;") { statement in
             try bind(vmID, at: 1, to: statement)
             try stepDone(statement)
-            return Int(sqlite3_changes(handle))
         }
     }
 

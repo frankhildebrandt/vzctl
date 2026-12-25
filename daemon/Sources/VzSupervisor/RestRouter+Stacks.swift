@@ -138,22 +138,12 @@ extension RestRouter {
             base.append("doctor")
             return try workerJSON(base + common)
         }
-        if rest == ["postgres", "query"], method == "POST" {
+        if rest == ["postgres", "query"] || rest == ["mysql", "query"], method == "POST" {
             let obj = try bodyObject(request)
             guard case let .string(sql)? = obj["sql"], !sql.isEmpty else {
                 throw RestRouteError(400, .badRequest, "sql required")
             }
-            base += ["postgres", "query"]
-            appendDebugQueryFlags(&base, obj: obj, request: request)
-            base += common + ["--", sql]
-            return try workerJSON(base)
-        }
-        if rest == ["mysql", "query"], method == "POST" {
-            let obj = try bodyObject(request)
-            guard case let .string(sql)? = obj["sql"], !sql.isEmpty else {
-                throw RestRouteError(400, .badRequest, "sql required")
-            }
-            base += ["mysql", "query"]
+            base += rest
             appendDebugQueryFlags(&base, obj: obj, request: request)
             base += common + ["--", sql]
             return try workerJSON(base)

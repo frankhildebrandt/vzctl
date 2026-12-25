@@ -74,11 +74,6 @@ final class DNSServer: @unchecked Sendable {
         }
     }
 
-    /// Legacy host-only ingress list; guests resolve via bridge `.1` for every host.
-    func setHostServices(_ names: [String]) {
-        setIngressHostServices(hosts: names)
-    }
-
     func setRuntimeRecords(_ records: [DNSRuntimeRecord]) {
         lock.withLock { runtimeRecords = records }
     }
@@ -447,7 +442,7 @@ final class DNSServer: @unchecked Sendable {
         request: Data,
         horizon: DNSHorizon
     ) {
-        let responseData = makeResponse(for: request, horizon: horizon)
+        let responseData = response(for: request, horizon: horizon)
         guard !responseData.isEmpty else { return }
         send(responseData, to: peer, on: descriptor)
     }
@@ -484,10 +479,6 @@ final class DNSServer: @unchecked Sendable {
         guard fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0 else {
             throw DNSError.system("fcntl O_NONBLOCK", errno)
         }
-    }
-
-    func makeResponse(for request: Data, horizon: DNSHorizon = .host) -> Data {
-        response(for: request, horizon: horizon)
     }
 
     /// A DNS query: full header present and the QR bit (response flag) clear.

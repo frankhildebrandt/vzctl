@@ -457,8 +457,7 @@ final class NetworkRegistry: @unchecked Sendable {
             let names = try database.attachments()
                 .filter { $0.vmID == vmID }
                 .map(\.networkID)
-            let removed = try database.deleteAttachments(vmID: vmID)
-            _ = removed
+            try database.deleteAttachments(vmID: vmID)
             return names.sorted()
         }
     }

@@ -71,9 +71,7 @@ extension RestRouter {
                 throw RestRouteError(400, .badRequest, "image \(action) requires body.tag")
             }
             arguments += ["--tag", tag]
-            if action == "rebake" {
-                // rebake always forces bake+seal
-            } else if case let .bool(force)? = body["force"], force {
+            if action != "rebake", case let .bool(force)? = body["force"], force {
                 arguments.append("--force")
             }
         }
