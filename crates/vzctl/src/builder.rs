@@ -9,6 +9,7 @@ use crate::failure::Failure;
 use serde_json::{json, Value};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -167,6 +168,8 @@ fn resize_raw(path: &Path, size: &str) -> Result<(), Failure> {
         .args(["resize", "-f", "raw"])
         .arg(path)
         .arg(size)
+        // "Image resized." would otherwise end up in our own JSON on stdout.
+        .stdout(Stdio::null())
         .status()
         .map_err(|error| {
             Failure::new(
@@ -1046,14 +1049,17 @@ fn create_cidata_iso(seed: &Path, destination: &Path) -> Result<(), Failure> {
     }
 }
 
+/// Writable private copy. Image objects are read-only and both clonefile and
+/// `fs::copy` carry that mode over, but the caller resizes or boots the copy.
 fn copy_or_clone(source: &Path, destination: &Path) -> Result<(), Failure> {
     #[cfg(target_os = "macos")]
-    {
-        if crate::vm_create::clonefile_path(source, destination).is_ok() {
-            return Ok(());
-        }
+    let cloned = crate::vm_create::clonefile_path(source, destination).is_ok();
+    #[cfg(not(target_os = "macos"))]
+    let cloned = false;
+    if !cloned {
+        fs::copy(source, destination).map_err(io_err)?;
     }
-    fs::copy(source, destination).map(|_| ()).map_err(io_err)
+    fs::set_permissions(destination, fs::Permissions::from_mode(0o600)).map_err(io_err)
 }
 
 fn link_or_copy(source: &Path, destination: &Path) -> Result<(), Failure> {
@@ -1131,6 +1137,23 @@ pub fn default_timeout() -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builder_copy_of_a_read_only_image_is_writable() {
+        let dir = std::env::temp_dir().join(format!("vzctl-builder-copy-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (source, copy) = (dir.join("object.raw"), dir.join("copy.raw"));
+        fs::write(&source, b"image").unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).unwrap();
+
+        copy_or_clone(&source, &copy).unwrap();
+
+        assert_eq!(fs::read(&copy).unwrap(), b"image");
+        File::options().write(true).open(&copy).unwrap();
+        let mode = fs::metadata(&source).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o444);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn parses_builder_result_json() {
