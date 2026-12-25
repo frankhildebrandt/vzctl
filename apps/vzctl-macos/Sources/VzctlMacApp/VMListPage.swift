@@ -124,10 +124,12 @@ struct VMStatePill: View {
 
     var body: some View {
         WorkspaceStatusPill(title: vm.stateLabel(l), symbol: vm.stateSymbol(), color: color)
+            .help(vm.storage?.remedy?.text(l) ?? "")
     }
 
     private var color: Color {
-        switch vm.present ? vm.state : "absent" {
+        if vm.storage?.problem != nil { return palette.warning }
+        return switch vm.present ? vm.state : "absent" {
         case "running": palette.positive
         case "failed": palette.danger
         case "starting", "stopping": palette.accent

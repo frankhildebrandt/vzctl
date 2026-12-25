@@ -77,6 +77,9 @@ public struct StackStatus: Decodable, Sendable {
                 if code == "DNS_HOST_PROBE_FAIL", message == "host DNS listener is not healthy" {
                     return l("Host-DNS-Prüfung fehlgeschlagen", "Host DNS check failed")
                 }
+                if code == "VOLUME_UNAVAILABLE" {
+                    return l("Ein Datenträger mit VMs ist nicht erreichbar. Schließe ihn an.", message)
+                }
                 return message
             }
         }

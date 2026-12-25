@@ -177,7 +177,8 @@ extension ProjectVM {
     }
 
     func stateSymbol() -> String {
-        switch present ? state : "absent" {
+        if storage?.problem != nil { return "externaldrive.badge.xmark" }
+        return switch present ? state : "absent" {
         case "running": "play.circle.fill"
         case "stopped": "pause.circle"
         case "failed": "exclamationmark.triangle.fill"
