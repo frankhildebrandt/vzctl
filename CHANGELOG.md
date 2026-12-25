@@ -24,6 +24,23 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 - Alpine: Der Installer legt die Gruppe `vzctl-agent` an, der Dienst das
   Verzeichnis `/run/vzctl`.
 
+### Stacks und `apply`
+
+- Eine bestätigte Rückfrage wirkt jetzt wie `--force`. Bisher brach `apply` nach
+  dem Ja trotzdem ab. Steht eine Rückfrage an, nutzt `apply` die einfache Ausgabe
+  statt des Dashboards.
+- Geänderte `cpus` und `memory` landen in der bestehenden VM, ohne die Platte zu
+  ersetzen. Sie gelten ab dem nächsten Start.
+- Entfernte Policies und Routen verschwinden auch auf dem Router. Abgeschaltetes
+  Ingress oder OIDC wird zurückgezogen.
+- `up` und `down` merken sich nur noch, was sie wirklich umgesetzt haben. Ein
+  späteres `apply` sieht offene Änderungen wieder.
+- Schlägt das Schreiben von `oidc.env` im Gast fehl, meldet `apply` das.
+- Zwei Ingress-Hosts mit gleichem ersten Namensteil legen Caddy nicht mehr lahm.
+- `-C hypernetwork.config.yaml` ohne Verzeichnis findet referenzierte Dateien.
+- Git-Quellen überstehen abgebrochene Klone und folgen einer geänderten `url`.
+- `vm.json` wird atomar ersetzt und bleibt bei einem Absturz lesbar.
+
 ### Default-Docker
 
 - Die automatische Wartung stoppt `default/docker` nicht mehr, während der
@@ -54,8 +71,7 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 ### Native macOS-App
 
 - Auf macOS 26 wird die SwiftUI-App zum Standard. Sie öffnet die vorhandenen
-  Projektdateien und verwaltet dieselben VMs über den Supervisor. Das Übergangsrelease
-  enthält die native App (`-native.pkg`) und den Tauri-Rückfall (`-tauri-compat.pkg`).
+  Projektdateien und verwaltet dieselben VMs über den Supervisor.
 - Bedienung überarbeitet: vollständige Menüs mit Tastaturkürzeln, Schnellzugriff (⌘K),
   Symbol in der Menüleiste, Verlauf mit Zurück und Vorwärts, Kontextmenüs. Der Betrieb nennt
   den nächsten Schritt und kann Aufträge abbrechen. VMs werden direkt auf ihrer Seite verwaltet.
@@ -67,7 +83,7 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
   zeigt Netze als Spuren, dazu eine Zugriffsmatrix und eine Liste. Vor dem Speichern zeigt sie
   die Änderungen an `hypernetwork.config.yaml`.
 - Wer den Verlauf, die Sprache und das Farbschema aus Alpha 3 oder Alpha 4
-  mitnehmen möchte, installiert zuerst das Tauri-Kompatibilitätspaket und
+  mitnehmen möchte, installiert zuerst das `-tauri-compat.pkg` aus `v0.3.0-alpha5` und
   exportiert dort das Profil. Danach lässt es sich in der nativen App
   importieren. [Anleitung für den Umstieg](apps/docs/src/content/docs/docs/guides/install.md#umstieg-von-der-tauri-app)
 - Die Tauri-App (`apps/vzctl-ui`) wird nicht mehr gebaut, getestet oder paketiert;
