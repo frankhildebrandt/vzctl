@@ -556,17 +556,17 @@ fn run_structured_op(
             Ok(exit)
         }
         DockerOp::Start { id } | DockerOp::Stop { id } | DockerOp::Restart { id } => {
-            let action = match op {
-                DockerOp::Start { .. } => "start",
-                DockerOp::Stop { .. } => "stop",
-                DockerOp::Restart { .. } => "restart",
+            let (action, done) = match op {
+                DockerOp::Start { .. } => ("start", "started"),
+                DockerOp::Stop { .. } => ("stop", "stopped"),
+                DockerOp::Restart { .. } => ("restart", "restarted"),
                 _ => unreachable!(),
             };
             let command_name = format!("docker.{action}");
             let args = vec![action.to_string(), id.clone()];
             let (code, stdout, stderr) = docker_output(context, ssh_command, &args)?;
             let message = if code == 0 {
-                format!("{action}ed {id}")
+                format!("{done} {id}")
             } else {
                 stderr.trim().to_string()
             };
