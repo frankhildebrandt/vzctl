@@ -24,7 +24,7 @@ public enum UplinkScope: Hashable, Sendable {
     case host, stack(URL)
 }
 
-public struct UplinkSnapshot: Sendable {
+public struct UplinkSnapshot: Equatable, Sendable {
     public let uplink: Uplink?
     public let secretPresent: Bool
     fileprivate let source: String

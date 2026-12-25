@@ -38,18 +38,22 @@ extension StateDatabase {
         }
     }
 
-    func getStackByPath(_ path: String) throws -> StackRegistryRecord? {
-        try withStatement(
-            "SELECT id, path, name, opened_at FROM stacks WHERE path = ? LIMIT 1;"
-        ) { statement in
-            try bind(path, at: 1, to: statement)
-            guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
-            return StackRegistryRecord(
-                id: text(statement, 0),
-                path: text(statement, 1),
-                name: text(statement, 2),
-                openedAt: text(statement, 3)
+    /// Registers the stack directory `path` unless a client did so before.
+    /// Returns whether the entry is new.
+    @discardableResult
+    func registerStack(path: String, name: String) throws -> (record: StackRegistryRecord, added: Bool) {
+        let path = RestStackStore.canonicalPath(path)
+        return try withTransaction {
+            let known = try listStacks()
+            if let existing = known.first(where: { RestStackStore.canonicalPath($0.path) == path }) {
+                return (existing, false)
+            }
+            let record = StackRegistryRecord(
+                id: RestStackStore.freeStackID(for: path, taken: Set(known.map(\.id))),
+                path: path, name: name, openedAt: ISO8601DateFormatter().string(from: Date())
             )
+            try upsertStack(record)
+            return (record, true)
         }
     }
 

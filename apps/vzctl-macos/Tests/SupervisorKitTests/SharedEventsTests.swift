@@ -3,7 +3,7 @@ import Synchronization
 import Testing
 @testable import SupervisorKit
 
-private let events = "/v1/events?filter=apply.*,vm.state,docker.default.*,stack.sources.*,storage.*"
+private let events = "/v1/events?filter=apply.*,vm.state,docker.default.*,stack.sources.*,stack.registry.*,storage.*"
 private let project = SupervisorProject(id: "registry-id", path: "/fixture/lab", name: "Example")
 private let statusPath = "/v1/stacks/registry-id/status"
 private let jobPath = "/v1/jobs/accepted"
@@ -119,6 +119,34 @@ private extension WireFixture {
     #expect((first.requests + server.requests).filter { $0.method != "GET" }.map(\.path) == ["/v1/stacks/registry-id/apply"])
 }
 
+@MainActor @Test func aStackRegisteredByTheCLIAppearsOnTheDashboard() async throws {
+    let rows = Mutex("")
+    let server = try WireFixture { request, _ in
+        switch request.path {
+        case events: .events(idle: true)
+        case "/v1/stacks": .http(200, #"{"stacks":[\#(rows.withLock { $0 })]}"#)
+        default: .http(404, "{}")
+        }
+    }
+    defer { server.close() }
+    let dashboard = ProjectWindowModel(api: try server.client(), pollInterval: noPoll, retryInterval: noPoll)
+    dashboard.start(loadVMs: false)
+    defer { dashboard.close() }
+    let host = HostMonitor(client: try server.client(), operations: ProjectOperationStore(), interval: noPoll)
+    let sidebar = Task { await host.watch() }
+    defer { sidebar.cancel() }
+    try await waitFor("empty registry") {
+        dashboard.inventoryState == .ready && host.state == .ready && server.activeStreams(at: events) == 1
+    }
+    #expect(dashboard.projects.isEmpty && host.projects.isEmpty)
+
+    rows.withLock { $0 = #"{"id":"infra","name":"shop","path":"/fixture/infra"}"# }
+    server.send(frame("stack.registry.changed", #"{"stackId":"infra","change":"registered"}"#), to: events)
+    try await waitFor("the new stack in window and sidebar") {
+        dashboard.projects.map(\.name) == ["shop"] && host.projects.map(\.id) == ["infra"]
+    }
+}
+
 @MainActor @Test func switchingProjectDuringReconnectDiscardsTheOldInventory() async throws {
     let a = SupervisorProject(id: "first", path: "/fixture/a", name: "same")
     let b = SupervisorProject(id: "second", path: "/fixture/b", name: "same")
@@ -158,7 +186,7 @@ private extension WireFixture {
     try await waitFor("new window reload completed") { server.count("/v1/stacks/second/status") >= 2 && window.inventoryState == .ready }
     #expect(window.selectedProject == b && window.vms == [ProjectVM(id: "b/vm", state: "stopped")])
     #expect(server.count(events) == 1 && server.activeStreams(at: events) == 1)
-    window.selectProject(nil, loadVMs: false)
+    window.close()
     other.cancel()
     try await waitFor("all interested pages gone") { server.activeStreams(at: events) == 0 }
     #expect((first.requests + server.requests).allSatisfy { $0.method == "GET" })

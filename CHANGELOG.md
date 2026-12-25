@@ -50,6 +50,18 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
   durch: Die Arbeitskopie eines schreibgeschützten Images ist jetzt beschreibbar,
   und `qemu-img` schreibt nicht mehr in die JSON-Ausgabe.
 
+### App zeigt den Live-Stand
+
+- Stacks, die über CLI, REST-API oder MCP angelegt oder gesteuert werden,
+  erscheinen ohne Zutun in der App. `vzctl stack init`, `up`, `apply` und `down`
+  melden ihr Verzeichnis beim Supervisor an.
+- Alle Seiten folgen Änderungen von außen: Dashboard, VMs, Images, Container,
+  Topologie, Diagnose, Debug und Einstellungen. Ungespeicherte Eingaben bleiben
+  dabei erhalten.
+- Ein `apply` aus dem Terminal erscheint als laufender Vorgang und nicht mehr als
+  abgebrochen.
+- Zwei Stacks in gleichnamigen Ordnern überschreiben sich nicht mehr.
+
 ### Router-VMs
 
 - Neu angelegte Router-VMs starten wieder: Die Bootstrap-Regel für `nft` hatte

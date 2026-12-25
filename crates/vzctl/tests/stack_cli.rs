@@ -1,9 +1,43 @@
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixListener;
 use std::process::Command;
 
+/// Runs without a supervisor, so test stacks never reach a real registry.
 fn vzctl() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_vzctl"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_vzctl"));
+    command.env("VZCTL_STATE_DIR", "/nonexistent/vzctl-stack-cli");
+    command
+}
+
+#[test]
+fn stack_init_announces_the_directory_to_the_supervisor() {
+    let state = tempfile::tempdir_in("/private/tmp").unwrap();
+    let listener = UnixListener::bind(state.path().join("vz.sock")).unwrap();
+    let supervisor = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        writeln!(
+            stream,
+            "{}",
+            json!({"jsonrpc": "2.0", "result": {}, "id": 1})
+        )
+        .unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()
+    });
+    let stack = state.path().join("infra");
+    let output = vzctl()
+        .env("VZCTL_STATE_DIR", state.path())
+        .args(["stack", "init", "--name", "lab"])
+        .arg(&stack)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let request = supervisor.join().unwrap();
+    assert_eq!(request["method"], "stack.register");
+    assert_eq!(request["params"], json!({"path": stack, "name": "lab"}));
 }
 
 #[test]

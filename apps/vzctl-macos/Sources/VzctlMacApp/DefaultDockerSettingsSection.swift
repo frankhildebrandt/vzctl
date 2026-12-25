@@ -26,6 +26,7 @@ struct DefaultDockerSettingsSection: View {
         }
         .disabled(busy)
         .task { await load() }
+        .polling(every: .seconds(10)) { await follow() }
     }
 
     @ViewBuilder private func fields(_ draft: Binding<DefaultDockerSettings>) -> some View {
@@ -75,6 +76,15 @@ struct DefaultDockerSettingsSection: View {
             draft = settings
             error = nil
         } catch { if !Task.isCancelled { self.error = NativeMessage(error) } }
+    }
+
+    /// Shows settings changed elsewhere, unless the form holds input of its own.
+    private func follow() async {
+        guard loaded != nil, !busy, draft == loaded,
+              let latest = try? await client.defaultDockerSettings(),
+              !busy, draft == loaded, !Task.isCancelled, latest != loaded else { return }
+        loaded = latest
+        draft = latest
     }
 
     private func save() async {

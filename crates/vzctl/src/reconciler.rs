@@ -349,6 +349,9 @@ fn run(
         Vec::new()
     };
 
+    if !effective_purge {
+        crate::stack::registry::announce(&options.config, &environment, socket_path);
+    }
     let holder = holder();
     let mode = if options.resume {
         "resume"

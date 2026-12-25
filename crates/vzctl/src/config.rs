@@ -18,7 +18,7 @@ pub(crate) use writer::{
     ConfigLock,
 };
 
-const CONFIG_FILE: &str = "hypernetwork.config.yaml";
+pub(crate) const CONFIG_FILE: &str = "hypernetwork.config.yaml";
 
 pub(crate) fn config_path(path: &Path) -> PathBuf {
     if path.is_dir() {

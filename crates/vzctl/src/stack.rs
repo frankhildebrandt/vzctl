@@ -1,3 +1,4 @@
+pub(crate) mod registry;
 mod sources;
 mod vm_config;
 mod workloads;
@@ -32,7 +33,7 @@ pub(crate) fn command(args: impl Iterator<Item = String>, socket_path: &Path) ->
             crate::help::print_topic("stack");
             ExitCode::SUCCESS
         }
-        Some("init") => init_command(&args[1..], requested_format),
+        Some("init") => init_command(&args[1..], requested_format, socket_path),
         Some("vm" | "net" | "volume" | "mount" | "container" | "compose")
             if args
                 .get(1)
@@ -70,7 +71,7 @@ pub(crate) fn command(args: impl Iterator<Item = String>, socket_path: &Path) ->
     }
 }
 
-fn init_command(args: &[String], requested_format: Format) -> ExitCode {
+fn init_command(args: &[String], requested_format: Format, socket_path: &Path) -> ExitCode {
     let options = match parse_init(args) {
         Ok(options) => options,
         Err(failure) => {
@@ -110,6 +111,7 @@ fn init_command(args: &[String], requested_format: Format) -> ExitCode {
     };
     match write_environment_atomic(&config_file, &environment) {
         Ok(validated) => {
+            registry::announce(&config_file, &validated, socket_path);
             emit_success(
                 format,
                 "stack.init",

@@ -116,10 +116,11 @@ public final class ImageResourceModel {
         self.pollInterval = pollInterval
     }
 
-    public func reload() async {
+    /// `quietly` keeps the page usable while it only looks for changes by others.
+    public func reload(quietly: Bool = false) async {
         inventoryGeneration += 1
         let generation = inventoryGeneration
-        loading = true
+        loading = !quietly || inventory == nil
         defer { if generation == inventoryGeneration { loading = false } }
         do {
             let latest = try await client.get("/v1/images", as: ImageInventory.self)

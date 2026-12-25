@@ -101,7 +101,7 @@ public final class ProjectOperations {
     }
 
     private func permits(_ action: StackOperation, recovery: StackStatus.Recovery?) -> Bool {
-        guard recovery?.lease?.blocks(at: Date()) != true else { return false }
+        guard recovery?.isActive(at: Date()) != true else { return false }
         switch action {
         case .resume:
             return recovery?.journal != nil && recovery?.journal?.id != changedConfigJournalID
