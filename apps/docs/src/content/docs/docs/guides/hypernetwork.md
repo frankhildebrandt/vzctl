@@ -23,7 +23,13 @@ metadata:
 spec:
   project: demo
   domain: demo.vz.test
-  dns: {}
+  dns:
+    enabled: true
+    hostResolver: true
+    hostListen: 127.0.0.1:15353
+    forward:
+      enabled: true
+      upstream: system
   images:
     ubuntu:
       from: ubuntu-latest
@@ -34,7 +40,7 @@ spec:
       cidr: 10.90.0.0/24
       mode: shared
   routes: []
-  policies: {}
+  policies: []
   vms:
     web:
       from: ubuntu

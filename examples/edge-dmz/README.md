@@ -1,13 +1,15 @@
 # edge-dmz
 
-Referenz-Environment für einen isolierten DMZ-Stack mit zwei Netzen:
+Referenz-Environment für einen isolierten DMZ-Stack mit den vmnet-Netzen `dmz`
+und `lan` und der Docker-Bridge `containers`:
 
 - `router` hängt mit der reservierten Router-Adresse `.2` an `dmz` und `lan`;
-- `web` und `docker` sind APFS Linked Clones im DMZ-Netz;
+- `web` liegt im DMZ-Netz, `docker` und `host` liegen im LAN; alle VMs sind APFS
+  Linked Clones;
 - vzctl-DNS bedient Guests über die Bridge-Adresse `.0` und den Host über
   `127.0.0.1:15353`;
 - Forwarding ist standardmäßig gesperrt. Die Policy erlaubt aus der DMZ nur
-  TCP/5432 ins LAN sowie ICMP innerhalb der DMZ.
+  TCP/5432 ins LAN sowie TCP/80 innerhalb der DMZ.
 
 Die Cloud-Init-Dateien enthalten keine Zugangsdaten. VM-Identität,
 SSH-Host-Keys, Agent-Token, statische Adressen und DNS werden pro Clone von
@@ -63,7 +65,7 @@ vzctl docker --project edge-dmz ps          # Spalte SOURCE: stack | compose:doc
 vzctl stack compose remove docker services/compose.yaml -C examples/edge-dmz
 ```
 
-## v0.2 Ingress / OIDC
+## Ingress / OIDC
 
 Das Beispiel aktiviert Local CA, Caddy Ingress und `oidc-simple` (Dev-Picker):
 
