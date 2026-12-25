@@ -1,5 +1,7 @@
 use crate::config::DataSourcesConfig;
 use crate::debug::sources::{configured_types, LoadedStack};
+use crate::exit::{EXIT_DEBUG, EXIT_SUPERVISOR};
+use crate::failure::Failure;
 use crate::vm::ExecOutcome;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -62,15 +64,22 @@ pub(crate) fn doctor_checks(stack: &LoadedStack, socket_path: &Path) -> (bool, V
     (ok, checks)
 }
 
+/// Runs a client in the via VM. Everything but an unreachable supervisor is a
+/// data source failure.
 pub(crate) fn exec_with_timing(
     vm_id: &str,
     cmd: &[String],
     env: &std::collections::BTreeMap<String, String>,
     timeout_ms: u64,
     socket_path: &Path,
-) -> Result<(ExecOutcome, u64), String> {
+) -> Result<(ExecOutcome, u64), Failure> {
     let started = Instant::now();
-    let outcome = crate::vm::exec_in_vm(vm_id, cmd, None, env, timeout_ms, socket_path)?;
+    let outcome = crate::vm::guest_exec(vm_id, cmd, None, env, timeout_ms, socket_path).map_err(
+        |failure| match failure.code {
+            EXIT_SUPERVISOR => failure,
+            _ => Failure::new(EXIT_DEBUG, failure.message),
+        },
+    )?;
     Ok((outcome, started.elapsed().as_millis() as u64))
 }
 

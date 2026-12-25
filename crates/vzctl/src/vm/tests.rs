@@ -642,7 +642,6 @@ fn exec_parses_interactive_tty_flags() {
             cwd: None,
             env: BTreeMap::new(),
             timeout_ms: 30_000,
-            interactive: true,
             tty: true,
         }
     );
@@ -828,7 +827,7 @@ fn logs_reads_serial_tail() {
     fs::create_dir_all(&logs).unwrap();
     write_bundle(&state, "web", &[]);
     let path = logs.join(format!("{}.serial.log", state_file_component("web")));
-    fs::write(&path, "line1\npassword=secret\nline3\nline4\n").unwrap();
+    fs::write(&path, b"line1\npassword=secret\nline3 \xff\nline4\n").unwrap();
 
     std::env::set_var("VZCTL_STATE_DIR", &state);
     std::env::set_var("VZCTL_LOGS_DIR", &logs);
@@ -854,7 +853,10 @@ fn logs_reads_serial_tail() {
 
     assert_eq!(envelope["command"], "vm.logs");
     assert_eq!(envelope["status"], "ok");
-    assert_eq!(envelope["lines"], json!(["[redacted]", "line3", "line4"]));
+    assert_eq!(
+        envelope["lines"],
+        json!(["[redacted]", "line3 \u{fffd}", "line4"])
+    );
     assert_eq!(envelope["summary"]["redacted"], 1);
     assert_eq!(envelope["log"]["path"], path.display().to_string());
 }
@@ -958,4 +960,110 @@ fn mux_frames_written_on_nonblocking_socket_arrive_intact() {
         frames.next_frame().unwrap(),
         Some((MUX_STDIN_EOF, Vec::new()))
     );
+}
+
+/// Runs `args` against a supervisor that answers one connection per reply, in
+/// order, and asserts the requested methods.
+fn run_with_supervisor(args: &[&str], replies: Vec<(&str, Value)>) -> Result<Value, Failure> {
+    let state = tempfile::tempdir().unwrap();
+    let socket = state.path().join("vz.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let options = parse(args.iter().map(|arg| arg.to_string()), false).unwrap();
+    thread::scope(|scope| {
+        let server = scope.spawn(move || {
+            for (method, reply) in replies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(request["method"], method);
+                let mut response = reply;
+                response["id"] = request["id"].clone();
+                writeln!(stream, "{response}").unwrap();
+            }
+        });
+        let result = execute(&options, &socket);
+        server.join().unwrap();
+        result
+    })
+}
+
+fn agent_error(message: &str) -> Value {
+    json!({ "error": { "code": -32000, "message": message } })
+}
+
+#[test]
+fn exec_reports_agent_failures_as_guest_errors() {
+    let failure = run_with_supervisor(
+        &["exec", "web", "--", "true"],
+        vec![("vm.exec", agent_error("guest agent connection lost"))],
+    )
+    .unwrap_err();
+    assert_eq!(failure.code, EXIT_GUEST);
+
+    let options = parse(["exec", "web", "true"].map(String::from).into_iter(), false).unwrap();
+    let failure = execute(&options, Path::new("/tmp/vzctl-missing.sock")).unwrap_err();
+    assert_eq!(failure.code, EXIT_SUPERVISOR);
+}
+
+#[test]
+fn failed_unit_control_is_reported_and_not_repeated_via_exec() {
+    let failure = run_with_supervisor(
+        &["services", "web", "restart", "app.service"],
+        vec![
+            (
+                "vm.agent.systemd.status",
+                json!({ "result": { "available": true, "version": "257" } }),
+            ),
+            (
+                "vm.agent.systemd.control",
+                agent_error("app.service: start limit hit"),
+            ),
+        ],
+    )
+    .unwrap_err();
+    assert_eq!(failure.code, EXIT_GUEST);
+    assert!(failure.message.contains("start limit hit"));
+}
+
+#[test]
+fn unit_control_uses_systemctl_when_the_agent_lacks_systemd_support() {
+    let envelope = run_with_supervisor(
+        &["services", "web", "stop", "app.service"],
+        vec![
+            ("vm.agent.systemd.status", agent_error("unknown method")),
+            (
+                "vm.exec",
+                json!({ "result": { "exit": 0, "stdout": "", "stderr": "", "truncated": false } }),
+            ),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        envelope["services"]["cmd"],
+        json!(["systemctl", "stop", "app.service"])
+    );
+    assert_eq!(envelope["systemd"]["available"], true);
+}
+
+#[test]
+fn guest_logs_fail_on_error_status_and_invalid_body() {
+    let read = |status: u16, body: &str| {
+        let body = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, body);
+        run_with_supervisor(
+            &["logs", "web", "--source", "app", "--format", "json"],
+            vec![(
+                "vm.agent.services.http",
+                json!({ "result": { "status": status, "body_b64": body } }),
+            )],
+        )
+    };
+    assert_eq!(
+        read(200, r#"{"lines":["ok"]}"#).unwrap()["lines"],
+        json!(["ok"])
+    );
+    let failure = read(502, "upstream down").unwrap_err();
+    assert_eq!(failure.code, EXIT_GUEST);
+    assert!(failure.message.contains("HTTP 502): upstream down"));
+    assert_eq!(read(200, "<html>").unwrap_err().code, EXIT_GUEST);
 }

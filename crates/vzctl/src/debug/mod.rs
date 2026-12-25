@@ -18,7 +18,7 @@ use self::sources::{
 use self::sql::{
     build_mysql_argv, build_psql_argv, parse_tsv, validate_read_only_sql, with_row_limit,
 };
-use crate::exit::{EXIT_DEBUG, EXIT_INVALID_INPUT, EXIT_SUPERVISOR, EXIT_USAGE};
+use crate::exit::{EXIT_DEBUG, EXIT_INVALID_INPUT, EXIT_USAGE};
 use crate::failure::Failure;
 
 const API_VERSION: &str = "vzctl.dev/v1";
@@ -303,9 +303,9 @@ fn sql_query(
     let (outcome, duration_ms) =
         match exec_with_timing(&resolved.via.vm_id, &argv, &env, timeout_ms, socket_path) {
             Ok(value) => value,
-            Err(message) => {
-                emit_failure(format, command, &Failure::new(EXIT_SUPERVISOR, message));
-                return ExitCode::from(EXIT_SUPERVISOR);
+            Err(failure) => {
+                emit_failure(format, command, &failure);
+                return ExitCode::from(failure.code);
             }
         };
     if outcome.exit != 0 {
@@ -482,9 +482,9 @@ fn run_nats(
     let (outcome, duration_ms) =
         match exec_with_timing(vm_id, &plan.cmd, &plan.env, 120_000, socket_path) {
             Ok(value) => value,
-            Err(message) => {
-                emit_failure(format, command, &Failure::new(EXIT_SUPERVISOR, message));
-                return ExitCode::from(EXIT_SUPERVISOR);
+            Err(failure) => {
+                emit_failure(format, command, &failure);
+                return ExitCode::from(failure.code);
             }
         };
     let source = source_json(SourceType::Nats, &resolved.name, &resolved.via);

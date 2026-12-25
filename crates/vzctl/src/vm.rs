@@ -105,7 +105,6 @@ enum Operation {
         cwd: Option<String>,
         env: BTreeMap<String, String>,
         timeout_ms: u64,
-        interactive: bool,
         tty: bool,
     },
     Transfer {
@@ -188,9 +187,7 @@ enum TransferPath {
 enum ServicesAction {
     List,
     Status(String),
-    Start(String),
-    Stop(String),
-    Restart(String),
+    Control { verb: String, unit: String },
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -255,11 +252,6 @@ impl Options {
             Operation::Delete { .. } => "vm.delete",
             Operation::Inspect { .. } => "vm.inspect",
             Operation::Display { .. } => "vm.display",
-            Operation::Exec {
-                interactive: true,
-                tty: true,
-                ..
-            } => "vm.exec",
             Operation::Exec { .. } => "vm.exec",
             Operation::Transfer { .. } => "vm.transfer",
             Operation::Attach { .. } => "vm.attach",
@@ -293,7 +285,6 @@ fn execute(options: &Options, socket_path: &Path) -> Result<Value, Failure> {
             cwd,
             env,
             timeout_ms: _,
-            interactive: true,
             tty: true,
         } => exec_tty_vm(id, cmd, cwd.as_deref(), env, socket_path),
         Operation::Exec {
@@ -302,17 +293,12 @@ fn execute(options: &Options, socket_path: &Path) -> Result<Value, Failure> {
             cwd,
             env,
             timeout_ms,
-            interactive: false,
             tty: false,
         } => {
             exec_vm(id, cmd, cwd.as_deref(), env, *timeout_ms, socket_path).inspect_err(|failure| {
                 maybe_hint_agent_timeout(id, socket_path, failure);
             })
         }
-        Operation::Exec { .. } => Err(Failure::new(
-            EXIT_INVALID_INPUT,
-            "vm exec interactive tty requires both -i/--interactive and -t/--tty (use -it)",
-        )),
         Operation::Transfer { id, src, dst } => transfer_vm(id, src, dst, socket_path),
         Operation::Attach { id } => attach_vm(id),
         Operation::Services {
@@ -391,6 +377,7 @@ pub(crate) struct ExecOutcome {
     pub truncated: bool,
 }
 
+/// Like [`guest_exec`], for callers that only need the error text.
 pub(crate) fn exec_in_vm(
     id: &str,
     cmd: &[String],
@@ -399,6 +386,19 @@ pub(crate) fn exec_in_vm(
     timeout_ms: u64,
     socket_path: &Path,
 ) -> Result<ExecOutcome, String> {
+    guest_exec(id, cmd, cwd, env, timeout_ms, socket_path).map_err(|failure| failure.message)
+}
+
+/// Runs a one-shot command through the guest agent. The failure code tells an
+/// unreachable supervisor (10) from a failed agent operation (18).
+pub(crate) fn guest_exec(
+    id: &str,
+    cmd: &[String],
+    cwd: Option<&str>,
+    env: &BTreeMap<String, String>,
+    timeout_ms: u64,
+    socket_path: &Path,
+) -> Result<ExecOutcome, Failure> {
     let mut params = json!({
         "vm_id": id,
         "cmd": cmd,
@@ -410,7 +410,7 @@ pub(crate) fn exec_in_vm(
     if !env.is_empty() {
         params["env"] = json!(env);
     }
-    let result = rpc(socket_path, "vm.exec", params).map_err(|failure| failure.message)?;
+    let result = rpc(socket_path, "vm.exec", params)?;
     Ok(ExecOutcome {
         exit: result["exit"].as_u64().unwrap_or(1) as u8,
         truncated: result["truncated"].as_bool().unwrap_or(false),
