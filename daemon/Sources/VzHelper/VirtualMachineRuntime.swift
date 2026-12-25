@@ -25,10 +25,7 @@ final class VirtualMachineRuntime: NSObject, VZVirtualMachineDelegate, @unchecke
     private var serialInputWriter: FileHandle?
     private var serialOutputRead: FileHandle?
     private var serialLogWriter: FileHandle?
-    private var consoleListener: Int32 = -1
-    private var consoleOwnsSocket = false
-    private var consoleSocketPath: String?
-    private var consoleClients: [Int32] = []
+    private var consoleServer: SerialConsoleServer?
     /// Keep process-local vmnet refs alive for the VM lifetime (ADR 0002 helper side).
     private let vmnetNetworks: [vmnet_network_ref]
 
@@ -211,8 +208,7 @@ final class VirtualMachineRuntime: NSObject, VZVirtualMachineDelegate, @unchecke
     }
 
     func writeToGuest(_ data: Data) {
-        guard !data.isEmpty else { return }
-        serialInputWriter?.write(data)
+        try? serialInputWriter?.write(contentsOf: data)
     }
 
     func startConsoleServer(stateDirectory: URL, vmID: String) throws {
@@ -226,58 +222,16 @@ final class VirtualMachineRuntime: NSObject, VZVirtualMachineDelegate, @unchecke
             .appendingPathComponent("\(StateFileName.socketComponent(vmID)).console.sock")
             .path
         stopConsoleServer()
-        if FileManager.default.fileExists(atPath: path) {
-            guard Darwin.unlink(path) == 0 else {
-                throw HelperError.system("unlink stale console socket", errno)
-            }
-        }
-        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw HelperError.system("console socket", errno) }
-        guard let bound = SocketIO.withUnixAddress(path: path, {
-            Darwin.bind(fd, $0, $1)
-        }) else {
-            Darwin.close(fd)
-            throw HelperError.invalid("console socket path is too long")
-        }
-        guard bound == 0 else {
-            let code = errno
-            Darwin.close(fd)
-            throw HelperError.system("bind console socket", code)
-        }
-        guard chmod(path, 0o600) == 0, Darwin.listen(fd, 4) == 0 else {
-            let code = errno
-            Darwin.close(fd)
-            Darwin.unlink(path)
-            throw HelperError.system("listen console socket", code)
-        }
-        consoleLock.withLock {
-            consoleListener = fd
-            consoleOwnsSocket = true
-            consoleSocketPath = path
-        }
-        DispatchQueue.global().async { [weak self] in self?.consoleAcceptLoop(fd) }
+        let server = try SerialConsoleServer(path: path) { [weak self] in self?.writeToGuest($0) }
+        consoleLock.withLock { consoleServer = server }
     }
 
     func stopConsoleServer() {
-        let state = consoleLock.withLock { () -> (Int32, Bool, String?, [Int32]) in
-            let state = (consoleListener, consoleOwnsSocket, consoleSocketPath, consoleClients)
-            consoleListener = -1
-            consoleOwnsSocket = false
-            consoleSocketPath = nil
-            consoleClients = []
-            return state
+        let server = consoleLock.withLock { () -> SerialConsoleServer? in
+            defer { consoleServer = nil }
+            return consoleServer
         }
-        if state.0 >= 0 {
-            Darwin.shutdown(state.0, SHUT_RDWR)
-            Darwin.close(state.0)
-        }
-        for client in state.3 {
-            Darwin.shutdown(client, SHUT_RDWR)
-            Darwin.close(client)
-        }
-        if state.1, let path = state.2 {
-            Darwin.unlink(path)
-        }
+        server?.stop()
     }
 
     func guestDidStop(_ virtualMachine: VZVirtualMachine) {
@@ -301,57 +255,10 @@ final class VirtualMachineRuntime: NSObject, VZVirtualMachineDelegate, @unchecke
         }
     }
 
+    /// A failing log write (full disk) must not end the VM, so it only costs the log lines.
     private func fanOutSerialOutput(_ data: Data) {
-        guard !data.isEmpty else { return }
-        serialLogWriter?.write(data)
-        let failed = consoleLock.withLock { () -> [Int32] in
-            var failed: [Int32] = []
-            for fd in consoleClients {
-                if !SocketIO.writeAll(data, to: fd) {
-                    failed.append(fd)
-                }
-            }
-            if !failed.isEmpty {
-                consoleClients.removeAll { failed.contains($0) }
-            }
-            return failed
-        }
-        for fd in failed {
-            Darwin.shutdown(fd, SHUT_RDWR)
-        }
-    }
-
-    private func consoleAcceptLoop(_ fd: Int32) {
-        while consoleLock.withLock({ consoleListener == fd }) {
-            let client = Darwin.accept(fd, nil, nil)
-            if client < 0 {
-                if errno == EINTR { continue }
-                return
-            }
-            guard SocketIO.peerUID(client) == geteuid() else {
-                Darwin.close(client)
-                continue
-            }
-            consoleLock.withLock { consoleClients.append(client) }
-            DispatchQueue.global().async { [weak self] in
-                self?.consoleClientLoop(client)
-            }
-        }
-    }
-
-    private func consoleClientLoop(_ fd: Int32) {
-        var buffer = [UInt8](repeating: 0, count: 4_096)
-        while true {
-            let count = buffer.withUnsafeMutableBufferPointer { raw in
-                Darwin.read(fd, raw.baseAddress, raw.count)
-            }
-            if count <= 0 { break }
-            writeToGuest(Data(buffer[0..<count]))
-        }
-        consoleLock.withLock {
-            consoleClients.removeAll { $0 == fd }
-        }
-        Darwin.close(fd)
+        try? serialLogWriter?.write(contentsOf: data)
+        consoleLock.withLock { consoleServer }?.broadcast(data)
     }
 
     static func configureGraphics(_ configuration: VZVirtualMachineConfiguration, enabled: Bool) {
