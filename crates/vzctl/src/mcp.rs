@@ -53,10 +53,9 @@ pub(crate) fn command(args: impl Iterator<Item = String>) -> ExitCode {
     }
 }
 
-/// Parses everything after `mcp`, ignoring the shared `--format` pair.
+/// Parses everything after `mcp`; the `--format` pair may stand anywhere.
 fn parse(args: &[String]) -> Result<Action, Failure> {
-    let words = strip_format(args);
-    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let words = strip_format(args)?;
     match words.as_slice() {
         ["status"] => Ok(Action::Status),
         ["token", "list"] => Ok(Action::List),
@@ -91,17 +90,18 @@ fn parse_create(args: &[&str]) -> Result<Action, Failure> {
     Ok(Action::Create { name, scope })
 }
 
-fn strip_format(args: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut iter = args.iter();
+/// Removes `--format human|json`, which `command` evaluates separately.
+fn strip_format(args: &[String]) -> Result<Vec<&str>, Failure> {
+    let mut words = Vec::new();
+    let mut iter = args.iter().map(String::as_str);
     while let Some(arg) = iter.next() {
-        if arg == "--format" {
-            iter.next();
-        } else {
-            out.push(arg.clone());
+        if arg != "--format" {
+            words.push(arg);
+        } else if !matches!(iter.next(), Some("human" | "json")) {
+            return Err(Failure::new(EXIT_USAGE, "--format requires human or json"));
         }
     }
-    out
+    Ok(words)
 }
 
 /// Structured result: summary message plus top-level payload fields.
@@ -265,6 +265,13 @@ mod tests {
             parse(&args(&["--format", "json", "token", "revoke", "t_1"])).unwrap(),
             Action::Revoke { id: "t_1".into() }
         );
+    }
+
+    #[test]
+    fn rejects_missing_and_unknown_formats() {
+        for words in [&["status", "--format"][..], &["status", "--format", "yaml"]] {
+            assert_eq!(parse(&args(words)).unwrap_err().code, EXIT_USAGE);
+        }
     }
 
     #[test]

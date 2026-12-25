@@ -1,6 +1,6 @@
 use super::*;
 use crate::cloud_init::{
-    append_ca_inject_files, append_ca_trust_update_command, base64url_unpadded, cloud_init_fqdn,
+    append_ca_inject_files, append_ca_trust_update_command, cloud_init_fqdn,
     render_cloud_init_network_config, summarize_cloud_init,
 };
 use crate::doctor::{
@@ -941,8 +941,6 @@ fn identity_helpers_produce_cloud_init_safe_values() {
     assert_eq!(cloud_init_fqdn("..."), "vm");
     assert_eq!(vm_id_basename("edge-dmz/web"), "web");
     assert_eq!(vm_id_basename("web"), "web");
-    assert_eq!(base64url_unpadded(&[0xfb, 0xff, 0xef]), "-__v");
-    assert_eq!(base64url_unpadded(&[0xff]), "_w");
 }
 
 #[test]
@@ -1830,4 +1828,17 @@ impl ImageSealBackend for RecordingSealBackend {
         self.calls.borrow_mut().push("clone-safe");
         Ok(())
     }
+}
+
+#[test]
+fn empty_state_dir_variable_counts_as_unset() {
+    let _guard = crate::test_env::lock();
+    let previous = std::env::var_os("VZCTL_STATE_DIR");
+    std::env::set_var("VZCTL_STATE_DIR", "");
+    let resolved = state_dir();
+    match previous {
+        Some(value) => std::env::set_var("VZCTL_STATE_DIR", value),
+        None => std::env::remove_var("VZCTL_STATE_DIR"),
+    }
+    assert!(resolved.ends_with("Library/Application Support/vzctl"));
 }

@@ -490,8 +490,10 @@ fn version_json(version: &str, commit: &str, source_root: &str) -> Value {
     })
 }
 
+/// Runtime state directory. An empty `VZCTL_STATE_DIR` counts as unset, as in
+/// the MCP server; it would otherwise resolve to the working directory.
 fn state_dir() -> PathBuf {
-    if let Some(directory) = std::env::var_os("VZCTL_STATE_DIR") {
+    if let Some(directory) = std::env::var_os("VZCTL_STATE_DIR").filter(|dir| !dir.is_empty()) {
         return PathBuf::from(directory);
     }
     let home = std::env::var_os("HOME").unwrap_or_default();
