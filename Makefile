@@ -112,6 +112,7 @@ install-qemu-img: ## Vendored qemu-img nach Application Support/vzctl/libexec/ k
 	@echo "installed: $(QEMU_IMG_LIBEXEC)/qemu-img"
 
 install: RELEASE_FEATURES :=
+install: export VZCTL_LOCAL_SIGNING_IDENTITY ?= auto
 install: release package-ui ## CLI, Daemons und native App installieren/aktualisieren
 	PREFIX="$(PREFIX)" BINDIR="$(BINDIR)" \
 		LAUNCH_AGENTS_DIR="$(LAUNCH_AGENTS_DIR)" LOG_DIR="$(LOG_DIR)" \
