@@ -22,6 +22,8 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 - Ingress läuft auch auf Ports ab 1024 (`httpPort`/`httpsPort`). Bisher belegten
   Caddy und `vz-edge` denselben Port, und `vzctl apply` brach ab. Weiterleitungen
   und OIDC-Rücksprungadressen enthalten jetzt den Port.
+- **Port-Forwards übertragen wieder die richtigen Daten.** In installierten Builds
+  schickte `vz-edge` nach dem ersten Byte eigenen Speicherinhalt an beide Seiten.
 
 ### Externer Datenträger
 
