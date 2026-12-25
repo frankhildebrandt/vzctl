@@ -480,3 +480,25 @@ struct RestJobShutdownTests {
         #expect(throws: RestRouteError.self) { _ = try runner.start(kind: "apply", arguments: []) }
     }
 }
+
+@Test func restartedHelperReplacesOnlyADeadPredecessor() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try SupervisorServer(stateDirectory: root)
+    defer { server.stop() }
+    let predecessor = Process()
+    predecessor.executableURL = URL(fileURLWithPath: "/bin/sleep")
+    predecessor.arguments = ["30"]
+    try predecessor.run()
+    func hello(pid: Int32) -> JSONValue? {
+        server.dispatchRPC(method: "helper.hello", params: .object([
+            "vm_id": .string("demo/web"), "state": .string("running"),
+            "pid": .number(Double(pid)), "bundle": .string("/tmp/bundle"),
+        ])).result
+    }
+    #expect(hello(pid: predecessor.processIdentifier) == .object(["ok": .bool(true)]))
+    #expect(hello(pid: getpid()) == .object(["ok": .bool(false)]))
+    predecessor.terminate()
+    predecessor.waitUntilExit()
+    #expect(hello(pid: getpid()) == .object(["ok": .bool(true)]))
+}

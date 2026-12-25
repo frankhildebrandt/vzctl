@@ -373,8 +373,12 @@ extension SupervisorServer {
         let guestWarning = values["ingress_guest_warning"].map { $0 != .null } ?? false
         guard loopbackBroken || guestWarning else { return }
         let now = Date()
-        guard now.timeIntervalSince(lastIngressWatchdogReconcile) >= 60 else { return }
-        lastIngressWatchdogReconcile = now
+        let due = stateLock.withLock { () -> Bool in
+            guard now.timeIntervalSince(lastIngressWatchdogReconcile) >= 60 else { return false }
+            lastIngressWatchdogReconcile = now
+            return true
+        }
+        guard due else { return }
         reconcileEdge(reason: "ingress.watchdog")
     }
 

@@ -264,7 +264,7 @@ extension SupervisorServer {
                     return false
                 }
                 if let current = helpers[record.vmID],
-                   current.pid != record.pid {
+                   current.pid != record.pid, current.identity?.isAlive == true {
                     return false
                 }
                 if helpers[record.vmID] == nil, record.state == "running" {
