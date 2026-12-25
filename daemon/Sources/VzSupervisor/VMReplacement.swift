@@ -129,7 +129,7 @@ extension SupervisorServer {
         let bundle = try replacementBundle(vmID: vmID, instanceID: instanceID)
 
         let disks = BundleDisks(bundle: bundle, stateDirectory: stateDirectory)
-        try disks.requireConnected(vmID: vmID)
+        try disks.requireUsable(vmID: vmID)
         let externalFiles = disks.externalFiles
 
         // No signals. If cleanup fails, the confirmed bundle is still available for retry.

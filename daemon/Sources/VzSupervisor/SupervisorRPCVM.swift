@@ -36,7 +36,7 @@ extension SupervisorServer {
                 }, timeout: helperStartupTimeout)
                 try checkStartBundle(bundle, vmID: vmID)
                 try BundleDisks(bundle: URL(fileURLWithPath: bundle), stateDirectory: stateDirectory)
-                    .requireConnected(vmID: vmID)
+                    .requireUsable(vmID: vmID)
                 let helperURL = URL(fileURLWithPath: CommandLine.arguments[0])
                     .deletingLastPathComponent()
                     .appendingPathComponent("vz-helper")

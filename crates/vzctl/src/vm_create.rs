@@ -9,9 +9,9 @@ use crate::cloud_init::{
     emit_vm_create_failure, ensure_root_disk_min_bytes, new_vm_identity, prepare_cloud_init_seed,
     CloudInitSeed,
 };
-use crate::doctor::{command_text, filesystem_type};
+use crate::doctor::command_text;
 use crate::image_cli::{images_dir, requested_output_format};
-use crate::storage::Storage;
+use crate::storage::{filesystem_type, Storage};
 use crate::*;
 
 pub(crate) fn vm_command(mut args: impl Iterator<Item = String>) -> ExitCode {

@@ -18,11 +18,26 @@ struct BundleDisks {
             .map { URL(fileURLWithPath: $0) }
     }
 
-    /// Fails with the volume's name while a disk of the VM is out of reach.
-    func requireConnected(vmID: String) throws {
-        guard let missing = externalFiles.first(where: { !FileManager.default.fileExists(atPath: $0.path) }) else { return }
-        throw RestRouteError(409, .failedPrecondition,
-                             "volume \"\(volumeName(of: missing))\" is not connected; connect it to use \(vmID)")
+    /// Fails with the volume's name while a disk of the VM is out of reach or
+    /// macOS does not let the supervisor, and so its helpers, use it.
+    func requireUsable(vmID: String, answerTimeout: TimeInterval = 5) throws {
+        for file in externalFiles {
+            guard let problem = problem(with: file, vmID: vmID, answerTimeout: answerTimeout) else { continue }
+            throw RestRouteError(409, .failedPrecondition, "volume \"\(volumeName(of: file))\" \(problem)")
+        }
+    }
+
+    private func problem(with file: URL, vmID: String, answerTimeout: TimeInterval) -> String? {
+        guard FileManager.default.fileExists(atPath: file.path) else {
+            return "is not connected; connect it to use \(vmID)"
+        }
+        return switch VolumeAccess.ask(for: file.path, timeout: answerTimeout) {
+        case .granted: nil
+        case .denied:
+            "is blocked by macOS; allow vz-supervisor in System Settings > Privacy & Security > Files and Folders to use \(vmID)"
+        case .waiting:
+            "does not answer; allow access for vz-supervisor in the macOS dialog, then start \(vmID) again"
+        }
     }
 
     /// `volumes/<uuid>` points at `/Volumes/<name>/vzctl/<uuid>`.

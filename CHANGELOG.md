@@ -29,6 +29,12 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
   `up` und `apply` brechen vor jeder Änderung mit Exit `27` ab.
 - Wird der Datenträger im Betrieb getrennt, beendet der Supervisor die
   betroffenen VMs und markiert sie als fehlgeschlagen.
+- Wartet macOS auf die Freigabe für Wechselmedien, sagen App und CLI das nach
+  fünf Sekunden, statt beim Start der VM zu hängen.
+- `make install` signiert mit einem Zertifikat aus dem Schlüsselbund, wenn es
+  eines gibt. Die Freigabe für Wechselmedien überlebt so weitere Installationen.
+- `vzctl doctor` und `vm create` prüfen das Dateisystem des richtigen Volumes,
+  nicht mehr immer das des Startvolumes.
 
 ### Router-VMs
 

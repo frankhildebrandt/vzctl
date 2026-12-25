@@ -41,5 +41,11 @@ Stoppe die VMs, bevor du die Platte auswirfst. Trennst du sie im Betrieb,
 beendet vzctl die betroffenen VMs sofort. Nicht gespeicherte Daten gehen dabei
 verloren.
 
+## Zugriff erlauben
+
+macOS fragt beim ersten Mal, ob `vz-supervisor` auf Wechselmedien zugreifen
+darf. Bis du antwortest, zeigt vzctl **Zugriff bestätigen** und startet die VMs
+auf dieser Platte nicht. Erlaube den Zugriff und starte erneut.
+
 Meldet vzctl **Kein Zugriff**, erlaube in den Systemeinstellungen unter
 **Datenschutz & Sicherheit → Dateien und Ordner** den Zugriff auf Wechselmedien.

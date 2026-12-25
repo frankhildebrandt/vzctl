@@ -119,8 +119,12 @@ elif tool == "codesign":
             sys.stdout.buffer.write(plistlib.dumps({key: True for key in keys}))
     elif "--verify" in args:
         pass
+    elif args[args.index("--sign")+1] in os.environ.get("UNUSABLE_IDENTITIES", "").split():
+        sys.exit(1)
     else:
         record()
+elif tool == "security":
+    print(os.environ.get("KEYCHAIN_IDENTITIES", "     0 valid identities found"))
 elif tool == "hdiutil":
     if args[0] == "attach":
         assert all(flag in args for flag in ("-readonly", "-nobrowse", "-noautoopen"))
@@ -178,14 +182,14 @@ class PackagingTests(unittest.TestCase):
         self.tools.mkdir()
         (self.root / "home with spaces").mkdir()
         for name in ["stat", "dscl", "id", "sudo", "chown", "sleep", "pgrep", "helper-stop",
-                     "launchctl", "ditto", "otool", "pkgbuild", "hdiutil", "codesign",
+                     "launchctl", "ditto", "otool", "pkgbuild", "hdiutil", "codesign", "security",
                      "pkgutil", "syspolicy_check", "spctl"]:
             self.executable(self.tools / name, f"#!{sys.executable}\n{FAKE_TOOL}")
         self.install_env = dict(os.environ, CARGO_TARGET_DIR="target")
         for key in ("MAKEFLAGS", "MAKEOVERRIDES", "MFLAGS"):
             self.install_env.pop(key, None)
         self.env = dict(self.install_env, PACKAGE_TEST_ROOT=str(self.root),
-                        APPLE_SIGNING_IDENTITY="", APPLE_INSTALLER_SIGNING_IDENTITY="",
+                        VZCTL_LOCAL_SIGNING_IDENTITY="", APPLE_SIGNING_IDENTITY="", APPLE_INSTALLER_SIGNING_IDENTITY="",
                         PATH=f"{self.tools}:{os.environ['PATH']}", RELEASE_TAG="dev")
         for path in ["scripts/package-macos.sh", "scripts/package-metadata.py", "scripts/sparkle_update.py",
                      "packaging/macos/preinstall", "packaging/macos/postinstall",
@@ -835,6 +839,32 @@ exec /bin/mv "$@"
         result = self.package()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("third-party-licenses", result.stderr)
+
+    def test_local_signing_keeps_one_certificate_and_falls_back_to_adhoc(self):
+        developer_id, older, newer = "D" * 40, "A" * 40, "B" * 40
+        development = [f'  1) {newer} "Apple Development: X (1)"', f'  2) {older} "Apple Development: Y (2)"',
+                       f'  3) {"0" * 40} "Apple Distribution: X (T)"']
+
+        def identities(**env):
+            """Identities that signed vz-supervisor and whether release options were used."""
+            (self.root / "calls").unlink(missing_ok=True)
+            result = subprocess.run(["bash", str(self.project / "scripts/sign-macos.sh"), "binaries"],
+                                    env=dict(self.env, **env), text=True, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            calls = [call for call in self.calls() if call[-1].endswith("/vz-supervisor")]
+            return [(call[call.index("--sign") + 1], "runtime" in call) for call in calls]
+
+        auto = dict(VZCTL_LOCAL_SIGNING_IDENTITY="auto")
+        keychain = "\n".join(development)
+        self.assertEqual(identities(**auto), [("-", False)])
+        self.assertEqual(identities(**auto, KEYCHAIN_IDENTITIES=keychain), [(older, False)])
+        self.assertEqual(identities(**auto, KEYCHAIN_IDENTITIES=keychain, UNUSABLE_IDENTITIES=older), [("-", False)])
+        both = f'{keychain}\n  4) {developer_id} "Developer ID Application: X (T)"'
+        self.assertEqual(identities(**auto, KEYCHAIN_IDENTITIES=both), [(developer_id, False)])
+        self.assertEqual(identities(VZCTL_LOCAL_SIGNING_IDENTITY="-", KEYCHAIN_IDENTITIES=both), [("-", False)])
+        self.assertEqual(identities(KEYCHAIN_IDENTITIES=both), [("-", False)])
+        self.assertEqual(identities(**auto, KEYCHAIN_IDENTITIES=both, APPLE_SIGNING_IDENTITY="Release"),
+                         [("Release", True)])
 
     def test_sign_verify_enforces_virtualization_only_entitlements(self):
         def verify(entitlements):

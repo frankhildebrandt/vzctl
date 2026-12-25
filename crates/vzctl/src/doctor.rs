@@ -366,7 +366,7 @@ pub(crate) fn has_virtualization_entitlement(output: &str) -> bool {
 
 pub(crate) fn check_apfs(path: &Path) -> Check {
     let probe_path = existing_ancestor(path);
-    let Some(filesystem) = filesystem_type(&probe_path) else {
+    let Some(filesystem) = crate::storage::filesystem_type(&probe_path) else {
         return Check::new(
             "storage.apfs",
             CheckStatus::Warn,
@@ -397,35 +397,6 @@ pub(crate) fn check_apfs(path: &Path) -> Check {
             json!({ "path": path, "probe_path": probe_path, "filesystem": filesystem, "clonefile_capable": false }),
         )
     }
-}
-
-pub(crate) fn filesystem_type(path: &Path) -> Option<String> {
-    let output = Command::new("stat")
-        .args(["-f", "%T"])
-        .arg(path)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let stat_value = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if !stat_value.starts_with('/') {
-        return (!stat_value.is_empty()).then_some(stat_value);
-    }
-
-    let mounts = Command::new("mount").output().ok()?;
-    if !mounts.status.success() {
-        return None;
-    }
-    filesystem_for_mount_point(&String::from_utf8_lossy(&mounts.stdout), &stat_value)
-}
-
-pub(crate) fn filesystem_for_mount_point(mounts: &str, mount_point: &str) -> Option<String> {
-    let marker = format!(" on {mount_point} (");
-    mounts.lines().find_map(|line| {
-        let options = line.split_once(&marker)?.1;
-        Some(options.split(',').next()?.trim().to_string())
-    })
 }
 
 pub(crate) fn existing_ancestor(path: &Path) -> PathBuf {
