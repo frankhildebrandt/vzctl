@@ -116,9 +116,9 @@ struct EventsOptions {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-struct ImageSealOptions {
+struct ImageTagOptions {
     input: String,
-    tag: Option<String>,
+    tag: String,
     format: OutputFormat,
     force: bool,
 }

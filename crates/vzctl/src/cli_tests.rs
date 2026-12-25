@@ -181,7 +181,7 @@ fn image_pull_options_accept_alias_and_json_in_any_order() {
             alias: "ubuntu-latest".to_string(),
             format: OutputFormat::Json,
             verification: image::PullVerification {
-                signature: image::SignatureMode::from_env(),
+                signature: image::SignatureMode::Auto,
                 expect_digest: None,
             },
         }
@@ -255,9 +255,9 @@ fn image_seal_options_accept_path_and_json_in_any_order() {
         .map(str::to_string);
     assert_eq!(
         parse_image_seal_options(args).unwrap(),
-        ImageSealOptions {
+        ImageTagOptions {
             input: "base.raw".to_string(),
-            tag: Some("v1".to_string()),
+            tag: "v1".to_string(),
             format: OutputFormat::Json,
             force: false,
         }
@@ -314,9 +314,9 @@ fn seal_writes_marker_locks_image_and_is_idempotent() {
     fs::create_dir_all(&images_directory).unwrap();
     let image = directory.join("base.raw");
     fs::write(&image, b"fake image").unwrap();
-    let options = ImageSealOptions {
+    let options = ImageTagOptions {
         input: image.to_string_lossy().to_string(),
-        tag: Some("v1".to_string()),
+        tag: "v1".to_string(),
         format: OutputFormat::Json,
         force: false,
     };
@@ -360,9 +360,9 @@ fn seal_alias(
     backend: &RecordingSealBackend,
 ) -> ImageSealResult {
     seal_image_in_dir(
-        &ImageSealOptions {
+        &ImageTagOptions {
             input: alias.to_string(),
-            tag: Some("v1".to_string()),
+            tag: "v1".to_string(),
             format: OutputFormat::Json,
             force: false,
         },
@@ -433,6 +433,52 @@ fn seal_replaces_a_stale_marker_of_an_overwritten_tag() {
     );
     assert!(crate::image::tagged_seal_ready(&images_directory, "lab-os", "v1").unwrap());
     unlock_and_remove(&resealed.source_path, directory);
+}
+
+#[test]
+fn seal_replaces_the_old_product_after_a_new_bake() {
+    let directory = test_directory("image-reseal-after-bake");
+    let images_directory = canonical_images_directory(&directory);
+    prepare_pulled_test_alias(&images_directory, "lab-os");
+    seal_alias(
+        &images_directory,
+        "lab-os",
+        &RecordingSealBackend::new("raw"),
+    );
+    let target =
+        image::prepare_alias_for_bake(&images_directory, "lab-os", "v1", "9.9.9", false).unwrap();
+    fs::write(&target.work, b"baked with new agent").unwrap();
+    fs::rename(&target.work, &target.destination).unwrap();
+    image::mark_aliases_baked(&images_directory, &target.destination, "v1", "9.9.9").unwrap();
+
+    let resealed = seal_alias(
+        &images_directory,
+        "lab-os",
+        &RecordingSealBackend::new("raw"),
+    );
+    assert!(!resealed.already_sealed);
+    assert_eq!(
+        fs::read(&resealed.source_path).unwrap(),
+        b"baked with new agent"
+    );
+    assert!(image::tagged_seal_ready(&images_directory, "lab-os", "v1").unwrap());
+    unlock_and_remove(&resealed.source_path, directory);
+}
+
+#[test]
+fn seal_accepts_a_path_outside_the_image_store() {
+    let directory = test_directory("image-seal-outside");
+    let images_directory = canonical_images_directory(&directory);
+    prepare_pulled_test_alias(&images_directory, "lab-os");
+    let image = directory.join("base.raw");
+    fs::write(&image, b"own image").unwrap();
+    let sealed = seal_alias(
+        &images_directory,
+        image.to_str().unwrap(),
+        &RecordingSealBackend::new("raw"),
+    );
+    assert!(!sealed.already_sealed);
+    unlock_and_remove(&sealed.source_path, directory);
 }
 
 /// Seal paths are canonical; temp dirs on macOS live behind /var → /private/var.
@@ -1347,9 +1393,9 @@ fn two_native_apfs_clonefiles_diverge_without_changing_shared_base() {
     };
     fs::write(&image, &original).unwrap();
     seal_image_in_dir(
-        &ImageSealOptions {
+        &ImageTagOptions {
             input: image.to_string_lossy().to_string(),
-            tag: Some("v1".to_string()),
+            tag: "v1".to_string(),
             format: OutputFormat::Json,
             force: false,
         },
@@ -1581,9 +1627,9 @@ fn prepare_sealed_test_image(directory: &Path, images_directory: &Path) -> PathB
     let image = directory.join("base.raw");
     fs::write(&image, b"sealed base blocks").unwrap();
     seal_image_in_dir(
-        &ImageSealOptions {
+        &ImageTagOptions {
             input: image.to_string_lossy().to_string(),
-            tag: Some("v1".to_string()),
+            tag: "v1".to_string(),
             format: OutputFormat::Json,
             force: false,
         },

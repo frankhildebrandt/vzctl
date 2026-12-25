@@ -26,6 +26,8 @@ pub fn pulled_base(images_dir: &Path, alias: &str) -> Result<Option<UpstreamBase
 }
 
 /// Pulled base whose object file is `path`; `None` for any other file.
+///
+/// Broken manifests of other aliases must not block this one.
 pub fn pulled_base_for_object(
     images_dir: &Path,
     path: &Path,
@@ -46,7 +48,7 @@ pub fn pulled_base_for_object(
         .collect::<Vec<_>>();
     names.sort();
     for alias in names {
-        if let Some(base) = pulled_base(images_dir, &alias)? {
+        if let Ok(Some(base)) = pulled_base(images_dir, &alias) {
             if base.path == path {
                 return Ok(Some(base));
             }
@@ -152,6 +154,9 @@ mod tests {
     fn maps_object_paths_back_to_their_alias() {
         let images = store("object");
         let object = pull(&images, "debian-13", &"c".repeat(64));
+        let base = pulled_base_for_object(&images, &object).unwrap().unwrap();
+        assert_eq!(base.alias, "debian-13");
+        fs::write(images.join("aliases/arch-latest.json"), "{broken").unwrap();
         let base = pulled_base_for_object(&images, &object).unwrap().unwrap();
         assert_eq!(base.alias, "debian-13");
         let elsewhere = images.join("sealed.raw");

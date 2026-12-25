@@ -1,13 +1,11 @@
 //! Checksum-file signature verification (gpg) for `image pull`.
 use super::*;
-use crate::exit::EXIT_IMAGE_CHECKSUM;
+use crate::exit::{EXIT_IMAGE_CHECKSUM, EXIT_INVALID_INPUT};
 use crate::failure::Failure;
 use catalog::HashAlgorithm;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// How strictly `image pull` checks the OpenPGP signature of upstream
 /// checksum files (F68). `auto` verifies whenever `gpg` is installed and a
@@ -31,11 +29,19 @@ impl SignatureMode {
     }
 
     /// `VZCTL_IMAGE_SIGNATURE=auto|require|off` (default auto).
-    pub fn from_env() -> Self {
-        std::env::var("VZCTL_IMAGE_SIGNATURE")
-            .ok()
-            .and_then(|value| Self::parse(value.trim()))
-            .unwrap_or_default()
+    ///
+    /// Unknown values fail instead of silently weakening `require`.
+    pub fn from_env() -> Result<Self, Failure> {
+        let value = std::env::var("VZCTL_IMAGE_SIGNATURE").unwrap_or_default();
+        match value.trim() {
+            "" => Ok(Self::default()),
+            value => Self::parse(value).ok_or_else(|| {
+                Failure::new(
+                    EXIT_INVALID_INPUT,
+                    format!("VZCTL_IMAGE_SIGNATURE must be auto, require or off, not {value:?}"),
+                )
+            }),
+        }
     }
 }
 
@@ -119,14 +125,19 @@ fn find_gpg() -> Option<PathBuf> {
     candidates.into_iter().find(|path| path.is_file())
 }
 
-/// Parse `gpg --status-fd` output: `Ok(Some(fpr))` for a good signature by a
-/// pinned key, `Err` for a bad signature or an unpinned signer.
+/// Parse `gpg --status-fd` output: the primary fingerprint for a good signature
+/// by a pinned key, `Err` for a bad signature or a revoked or unpinned signer.
 pub(super) fn evaluate_gpg_status(status: &str, pinned: &[&str]) -> Result<String, String> {
-    if status
-        .lines()
-        .any(|line| line.starts_with("[GNUPG:] BADSIG") || line.starts_with("[GNUPG:] ERRSIG"))
-    {
+    let reports = |keyword: &str| {
+        status
+            .lines()
+            .any(|line| line.split_whitespace().nth(1) == Some(keyword))
+    };
+    if reports("BADSIG") || reports("ERRSIG") {
         return Err("checksum signature is BAD".into());
+    }
+    if reports("REVKEYSIG") {
+        return Err("checksum signing key is revoked".into());
     }
     let valid = status
         .lines()
@@ -146,7 +157,7 @@ pub(super) fn evaluate_gpg_status(status: &str, pinned: &[&str]) -> Result<Strin
 }
 
 /// Verify the checksum text against its detached signature with a throwaway
-/// GNUPGHOME. Returns a status string recorded in the pull manifest.
+/// GNUPGHOME. Returns the `checksum_trust` text of the pull result.
 pub(super) fn verify_checksum_signature(
     fetcher: &dyn Fetcher,
     checksum_url: &str,
@@ -191,47 +202,41 @@ pub(super) fn verify_checksum_signature(
             }
         }
     }
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let home = work_root.join(format!("gpg-{}-{nonce}", std::process::id()));
-    fs::create_dir_all(&home).map_err(state_error)?;
-    fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).map_err(state_error)?;
-    let result = (|| {
-        let data = home.join("checksums");
-        let sig = home.join("checksums.asc");
-        let key = home.join("key.asc");
-        fs::write(&data, checksum_text).map_err(state_error)?;
-        fs::write(&sig, &signature).map_err(state_error)?;
-        fs::write(&key, &key_material).map_err(state_error)?;
-        let import = Command::new(&gpg)
-            .arg("--homedir")
-            .arg(&home)
-            .args(["--batch", "--quiet", "--import"])
-            .arg(&key)
-            .output()
-            .map_err(|error| Failure::new(EXIT_IMAGE_CHECKSUM, format!("gpg import: {error}")))?;
-        if !import.status.success() {
-            return unverified("cannot import pinned signing key".into());
-        }
-        let verify = Command::new(&gpg)
-            .arg("--homedir")
-            .arg(&home)
-            .args(["--batch", "--status-fd", "1", "--verify"])
-            .arg(&sig)
-            .arg(&data)
-            .output()
-            .map_err(|error| Failure::new(EXIT_IMAGE_CHECKSUM, format!("gpg verify: {error}")))?;
-        match evaluate_gpg_status(&String::from_utf8_lossy(&verify.stdout), spec.fingerprints) {
-            Ok(fpr) => Ok(format!("verified: {fpr}")),
-            // A cryptographically bad or foreign signature always fails.
-            Err(message) => Err(Failure::new(
-                EXIT_IMAGE_CHECKSUM,
-                format!("checksum signature verification failed for {checksum_url}: {message}"),
-            )),
-        }
-    })();
-    let _ = fs::remove_dir_all(&home);
-    result
+    let gnupg_home = tempfile::Builder::new()
+        .prefix("gpg-")
+        .tempdir_in(work_root)
+        .map_err(state_error)?;
+    let home = gnupg_home.path();
+    let data = home.join("checksums");
+    let sig = home.join("checksums.asc");
+    let key = home.join("key.asc");
+    fs::write(&data, checksum_text).map_err(state_error)?;
+    fs::write(&sig, &signature).map_err(state_error)?;
+    fs::write(&key, &key_material).map_err(state_error)?;
+    let import = Command::new(&gpg)
+        .arg("--homedir")
+        .arg(home)
+        .args(["--batch", "--quiet", "--import"])
+        .arg(&key)
+        .output()
+        .map_err(|error| Failure::new(EXIT_IMAGE_CHECKSUM, format!("gpg import: {error}")))?;
+    if !import.status.success() {
+        return unverified("cannot import pinned signing key".into());
+    }
+    let verify = Command::new(&gpg)
+        .arg("--homedir")
+        .arg(home)
+        .args(["--batch", "--status-fd", "1", "--verify"])
+        .arg(&sig)
+        .arg(&data)
+        .output()
+        .map_err(|error| Failure::new(EXIT_IMAGE_CHECKSUM, format!("gpg verify: {error}")))?;
+    match evaluate_gpg_status(&String::from_utf8_lossy(&verify.stdout), spec.fingerprints) {
+        Ok(fpr) => Ok(format!("verified: {fpr}")),
+        // A cryptographically bad or foreign signature always fails.
+        Err(message) => Err(Failure::new(
+            EXIT_IMAGE_CHECKSUM,
+            format!("checksum signature verification failed for {checksum_url}: {message}"),
+        )),
+    }
 }

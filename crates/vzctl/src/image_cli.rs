@@ -32,19 +32,31 @@ pub(crate) fn image_command(args: impl Iterator<Item = String>) -> ExitCode {
     }
 }
 
+/// Prints a failed image command without the `error` object of newer commands.
+fn image_failure(format: OutputFormat, command: &str, failure: &Failure) -> ExitCode {
+    eprintln!("{}", failure.message);
+    if format == OutputFormat::Json {
+        println!(
+            "{}",
+            json!({
+                "apiVersion": CLI_API_VERSION,
+                "command": command,
+                "status": "fail",
+                "exit_code": failure.code,
+                "summary": { "message": failure.message },
+            })
+        );
+    }
+    ExitCode::from(failure.code)
+}
+
 pub(crate) fn image_list_command(args: Vec<String>) -> ExitCode {
     let requested_format = requested_output_format(&args);
     let format = match parse_format_options(args.into_iter(), "image list") {
         Ok(format) => format,
         Err(message) => {
-            emit_image_list_failure(
-                requested_format,
-                &Failure {
-                    code: EXIT_USAGE,
-                    message,
-                },
-            );
-            return ExitCode::from(EXIT_USAGE);
+            let failure = Failure::new(EXIT_USAGE, message);
+            return image_failure(requested_format, "image.list", &failure);
         }
     };
     match image::list(&images_dir()) {
@@ -55,10 +67,7 @@ pub(crate) fn image_list_command(args: Vec<String>) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Err(failure) => {
-            emit_image_list_failure(format, &failure);
-            ExitCode::from(failure.code)
-        }
+        Err(failure) => image_failure(format, "image.list", &failure),
     }
 }
 
@@ -155,32 +164,11 @@ pub(crate) fn image_list_json(result: &image::ListResult) -> Value {
     })
 }
 
-pub(crate) fn emit_image_list_failure(format: OutputFormat, failure: &Failure) {
-    eprintln!("{}", failure.message);
-    if format == OutputFormat::Json {
-        println!(
-            "{}",
-            json!({
-                "apiVersion": CLI_API_VERSION,
-                "command": "image.list",
-                "status": "fail",
-                "exit_code": failure.code,
-                "summary": {
-                    "message": failure.message,
-                },
-            })
-        );
-    }
-}
-
 pub(crate) fn image_pull_command(args: Vec<String>) -> ExitCode {
     let requested_format = requested_output_format(&args);
     let options = match parse_image_pull_options(args.into_iter()) {
         Ok(options) => options,
-        Err(failure) => {
-            emit_image_pull_failure(requested_format, &failure);
-            return ExitCode::from(failure.code);
-        }
+        Err(failure) => return image_failure(requested_format, "image.pull", &failure),
     };
     match image::pull_verified(&options.alias, &images_dir(), &options.verification) {
         Ok(result) => {
@@ -190,90 +178,69 @@ pub(crate) fn image_pull_command(args: Vec<String>) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Err(failure) => {
-            emit_image_pull_failure(options.format, &failure);
-            ExitCode::from(failure.code)
-        }
+        Err(failure) => image_failure(options.format, "image.pull", &failure),
     }
 }
 
 pub(crate) fn parse_image_pull_options(
-    args: impl Iterator<Item = String>,
+    mut args: impl Iterator<Item = String>,
 ) -> Result<ImagePullOptions, Failure> {
+    let usage = |message: String| Failure::new(EXIT_USAGE, message);
     let mut alias = None;
     let mut format = OutputFormat::Human;
-    let mut verification = image::PullVerification {
-        signature: image::SignatureMode::from_env(),
-        expect_digest: None,
-    };
-    let mut args = args.peekable();
+    let mut signature = None;
+    let mut expect_digest = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--signature" => {
                 let value = args.next().unwrap_or_default();
-                verification.signature =
-                    image::SignatureMode::parse(&value).ok_or_else(|| Failure {
-                        code: EXIT_USAGE,
-                        message: "--signature requires auto, require or off".to_string(),
-                    })?;
+                signature = Some(image::SignatureMode::parse(&value).ok_or_else(|| {
+                    usage("--signature requires auto, require or off".to_string())
+                })?);
             }
             "--expect-digest" => {
                 let value = args.next().unwrap_or_default();
-                verification.expect_digest = Some(
-                    image::PullVerification::parse_expect_digest(&value).map_err(|message| {
-                        Failure {
-                            code: EXIT_USAGE,
-                            message,
-                        }
-                    })?,
-                );
+                expect_digest =
+                    Some(image::PullVerification::parse_expect_digest(&value).map_err(usage)?);
             }
-            "--format" => {
-                let value = args.next().ok_or_else(|| Failure {
-                    code: EXIT_USAGE,
-                    message: "--format requires human or json".to_string(),
-                })?;
-                format = match value.as_str() {
-                    "human" => OutputFormat::Human,
-                    "json" => OutputFormat::Json,
-                    _ => {
-                        return Err(Failure {
-                            code: EXIT_USAGE,
-                            message: format!("unsupported image pull format: {value}"),
-                        })
-                    }
-                };
-            }
+            "--format" => format = parse_format_value(args.next(), "image pull")?,
             "-h" | "--help" => {
-                return Err(Failure {
-                    code: EXIT_USAGE,
-                    message: "usage: vzctl image pull <alias> [--signature auto|require|off] [--expect-digest sha256:<hex>|sha512:<hex>] [--format human|json]".to_string(),
-                })
+                return Err(usage("usage: vzctl image pull <alias> [--signature auto|require|off] [--expect-digest sha256:<hex>|sha512:<hex>] [--format human|json]".to_string()))
             }
             _ if arg.starts_with('-') => {
-                return Err(Failure {
-                    code: EXIT_USAGE,
-                    message: format!("unknown image pull option: {arg}"),
-                })
+                return Err(usage(format!("unknown image pull option: {arg}")))
             }
             _ if alias.is_none() => alias = Some(arg),
-            _ => {
-                return Err(Failure {
-                    code: EXIT_USAGE,
-                    message: format!("unexpected image pull argument: {arg}"),
-                })
-            }
+            _ => return Err(usage(format!("unexpected image pull argument: {arg}"))),
         }
     }
-    let alias = alias.ok_or_else(|| Failure {
-        code: EXIT_USAGE,
-        message: "usage: vzctl image pull <alias> [--format human|json]".to_string(),
+    let alias = alias.ok_or_else(|| {
+        usage("usage: vzctl image pull <alias> [--format human|json]".to_string())
     })?;
+    let signature = match signature {
+        Some(mode) => mode,
+        None => image::SignatureMode::from_env()?,
+    };
     Ok(ImagePullOptions {
         alias,
         format,
-        verification,
+        verification: image::PullVerification {
+            signature,
+            expect_digest,
+        },
     })
+}
+
+fn parse_format_value(value: Option<String>, command: &str) -> Result<OutputFormat, Failure> {
+    match value.as_deref() {
+        Some("human") => Ok(OutputFormat::Human),
+        Some("json") => Ok(OutputFormat::Json),
+        Some(value) => Err(Failure::new(
+            EXIT_USAGE,
+            format!("unsupported {command} format: {value}"),
+        )),
+        None => Err(Failure::new(EXIT_USAGE, "--format requires human or json")),
+    }
 }
 
 pub(crate) fn print_image_pull_human(result: &image::PullResult) {
@@ -328,32 +295,11 @@ pub(crate) fn image_pull_json(result: &image::PullResult) -> Value {
     })
 }
 
-pub(crate) fn emit_image_pull_failure(format: OutputFormat, failure: &Failure) {
-    eprintln!("{}", failure.message);
-    if format == OutputFormat::Json {
-        println!(
-            "{}",
-            json!({
-                "apiVersion": CLI_API_VERSION,
-                "command": "image.pull",
-                "status": "fail",
-                "exit_code": failure.code,
-                "summary": {
-                    "message": failure.message,
-                },
-            })
-        );
-    }
-}
-
 pub(crate) fn image_bake_command(args: Vec<String>) -> ExitCode {
     let requested_format = requested_output_format(&args);
     let options = match parse_image_bake_options(args.into_iter()) {
         Ok(options) => options,
-        Err(failure) => {
-            emit_bake_failure(requested_format, &failure);
-            return ExitCode::from(failure.code);
-        }
+        Err(failure) => return image_failure(requested_format, "image.bake", &failure),
     };
     match bake_image(&options) {
         Ok(result) => {
@@ -375,342 +321,210 @@ pub(crate) fn image_bake_command(args: Vec<String>) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Err(failure) => {
-            emit_bake_failure(options.format, &failure);
-            ExitCode::from(failure.code)
-        }
+        Err(failure) => image_failure(options.format, "image.bake", &failure),
     }
 }
 
 pub(crate) fn image_rebake_command(args: Vec<String>) -> ExitCode {
     let requested_format = requested_output_format(&args);
+    let fail = |format, failure: &Failure| {
+        emit_command_failure(
+            format == OutputFormat::Json,
+            "image.rebake",
+            failure.code,
+            &failure.message,
+        )
+    };
     let options = match parse_image_rebake_options(args.into_iter()) {
         Ok(options) => options,
-        Err(failure) => {
-            emit_rebake_failure(requested_format, &failure);
-            return ExitCode::from(failure.code);
+        Err(failure) => return fail(requested_format, &failure),
+    };
+    let rebaked = bake_image(&options).and_then(|bake| Ok((bake, seal_image(&options)?)));
+    let (bake, seal) = match rebaked {
+        Ok(results) => results,
+        Err(failure) => return fail(options.format, &failure),
+    };
+    match options.format {
+        OutputFormat::Human => {
+            println!(
+                "Image {} rebaked and sealed @{}",
+                options.input, options.tag
+            );
+            println!("  agent: {}", bake.agent_version);
+            println!("  path: {}", seal.source_path.display());
         }
-    };
-    let bake = ImageBakeOptions {
-        alias: options.alias.clone(),
-        tag: options.tag.clone(),
-        format: options.format,
-        force: true,
-    };
-    let bake_result = match bake_image(&bake) {
-        Ok(result) => result,
-        Err(failure) => {
-            emit_rebake_failure(options.format, &failure);
-            return ExitCode::from(failure.code);
-        }
-    };
-    let seal = ImageSealOptions {
-        input: options.alias.clone(),
-        tag: Some(options.tag.clone()),
-        format: options.format,
-        force: true,
-    };
-    let images = images_dir();
-    let progress = (io::stderr().is_terminal() && options.format == OutputFormat::Human)
-        || image::progress_env_enabled();
-    let backend_kind = match builder::select_backend_kind() {
-        Ok(kind) => kind,
-        Err(failure) => {
-            emit_rebake_failure(options.format, &failure);
-            return ExitCode::from(failure.code);
-        }
-    };
-    let seal_result = match backend_kind {
-        builder::ImageBackendKind::Local => seal_image(&seal, &LibguestfsBackend),
-        builder::ImageBackendKind::Builder => seal_image(
-            &seal,
-            &BuilderVmBackend {
-                images_dir: images,
-                progress,
-            },
+        OutputFormat::Json => println!(
+            "{}",
+            json!({
+                "apiVersion": CLI_API_VERSION,
+                "command": "image.rebake",
+                "status": "ok",
+                "exit_code": 0,
+                "summary": {
+                    "message": "image rebaked and sealed",
+                    "change": "rebaked",
+                },
+                "image": {
+                    "alias": options.input,
+                    "tag": options.tag,
+                    "path": seal.source_path,
+                    "agent_version": bake.agent_version,
+                    "sealed": true,
+                },
+            })
         ),
-    };
-    match seal_result {
-        Ok(result) => {
-            match options.format {
-                OutputFormat::Human => {
-                    println!(
-                        "Image {} rebaked and sealed @{}",
-                        options.alias, options.tag
-                    );
-                    println!("  agent: {}", bake_result.agent_version);
-                    println!("  path: {}", result.source_path.display());
-                }
-                OutputFormat::Json => println!(
-                    "{}",
-                    json!({
-                        "apiVersion": CLI_API_VERSION,
-                        "command": "image.rebake",
-                        "status": "ok",
-                        "exit_code": 0,
-                        "summary": {
-                            "message": "image rebaked and sealed",
-                            "change": "rebaked",
-                        },
-                        "image": {
-                            "alias": options.alias,
-                            "tag": options.tag,
-                            "path": result.source_path,
-                            "agent_version": bake_result.agent_version,
-                            "sealed": true,
-                        },
-                    })
-                ),
-            }
-            ExitCode::SUCCESS
-        }
-        Err(failure) => {
-            emit_rebake_failure(options.format, &failure);
-            ExitCode::from(failure.code)
-        }
     }
-}
-
-fn emit_rebake_failure(format: OutputFormat, failure: &Failure) {
-    emit_command_failure(
-        format == OutputFormat::Json,
-        "image.rebake",
-        failure.code,
-        &failure.message,
-    );
-}
-
-pub(crate) fn parse_image_rebake_options(
-    args: impl Iterator<Item = String>,
-) -> Result<ImageRebakeOptions, Failure> {
-    let mut alias = None;
-    let mut tag = None;
-    let mut format = OutputFormat::Human;
-    let mut args = args.peekable();
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--tag" => {
-                let value = args.next().ok_or_else(|| Failure {
-                    code: EXIT_USAGE,
-                    message: "--tag requires a value".to_string(),
-                })?;
-                if !image::valid_image_tag(&value) {
-                    return Err(Failure {
-                        code: EXIT_USAGE,
-                        message: format!(
-                            "invalid image tag {value}; expected 1-64 [A-Za-z0-9][A-Za-z0-9._-]*"
-                        ),
-                    });
-                }
-                tag = Some(value);
-            }
-            "--format" => {
-                let value = args.next().ok_or_else(|| Failure {
-                    code: EXIT_USAGE,
-                    message: "--format requires human or json".to_string(),
-                })?;
-                format = match value.as_str() {
-                    "human" => OutputFormat::Human,
-                    "json" => OutputFormat::Json,
-                    _ => {
-                        return Err(Failure {
-                            code: EXIT_USAGE,
-                            message: format!("unsupported image rebake format: {value}"),
-                        })
-                    }
-                };
-            }
-            "-h" | "--help" => {
-                return Err(Failure {
-                    code: EXIT_USAGE,
-                    message: "usage: vzctl image rebake <alias> --tag <tag> [--format human|json]"
-                        .to_string(),
-                })
-            }
-            _ if arg.starts_with('-') => {
-                return Err(Failure {
-                    code: EXIT_USAGE,
-                    message: format!("unknown image rebake option: {arg}"),
-                })
-            }
-            _ if alias.is_none() => alias = Some(arg),
-            _ => {
-                return Err(Failure {
-                    code: EXIT_USAGE,
-                    message: format!("unexpected image rebake argument: {arg}"),
-                })
-            }
-        }
-    }
-    let alias = alias.ok_or_else(|| Failure {
-        code: EXIT_USAGE,
-        message: "usage: vzctl image rebake <alias> --tag <tag> [--format human|json]".to_string(),
-    })?;
-    let tag = tag.ok_or_else(|| Failure {
-        code: EXIT_USAGE,
-        message: "image rebake requires --tag <tag>".to_string(),
-    })?;
-    Ok(ImageRebakeOptions { alias, tag, format })
-}
-
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) struct ImageBakeOptions {
-    pub(crate) alias: String,
-    pub(crate) tag: String,
-    pub(crate) format: OutputFormat,
-    pub(crate) force: bool,
-}
-
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) struct ImageRebakeOptions {
-    pub(crate) alias: String,
-    pub(crate) tag: String,
-    pub(crate) format: OutputFormat,
+    ExitCode::SUCCESS
 }
 
 pub(crate) fn parse_image_bake_options(
     args: impl Iterator<Item = String>,
-) -> Result<ImageBakeOptions, Failure> {
-    let mut alias = None;
+) -> Result<ImageTagOptions, Failure> {
+    parse_image_tag_options(
+        args,
+        "image bake",
+        "usage: vzctl image bake <alias> --tag <tag> [--force] [--format human|json]",
+    )
+}
+
+pub(crate) fn parse_image_seal_options(
+    args: impl Iterator<Item = String>,
+) -> Result<ImageTagOptions, Failure> {
+    parse_image_tag_options(
+        args,
+        "image seal",
+        "usage: vzctl image seal <name|path> --tag <tag> [--force] [--format human|json]",
+    )
+}
+
+/// A rebake always replaces both products, so `--force` is implied, not accepted.
+pub(crate) fn parse_image_rebake_options(
+    args: impl Iterator<Item = String>,
+) -> Result<ImageTagOptions, Failure> {
+    let usage = "usage: vzctl image rebake <alias> --tag <tag> [--format human|json]";
+    let mut options = parse_image_tag_options(args, "image rebake", usage)?;
+    options.force = true;
+    Ok(options)
+}
+
+/// Parses `<input> --tag <tag> [--force] [--format …]`; `--force` needs to be in `usage`.
+fn parse_image_tag_options(
+    mut args: impl Iterator<Item = String>,
+    command: &str,
+    usage: &str,
+) -> Result<ImageTagOptions, Failure> {
+    let failure = |message: String| Failure::new(EXIT_USAGE, message);
+    let mut input = None;
     let mut tag = None;
     let mut format = OutputFormat::Human;
     let mut force = false;
-    let mut args = args.peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--tag" => {
-                let value = args.next().ok_or_else(|| Failure {
-                    code: EXIT_USAGE,
-                    message: "--tag requires a value".to_string(),
-                })?;
+                let value = args
+                    .next()
+                    .ok_or_else(|| failure("--tag requires a value".to_string()))?;
                 if !image::valid_image_tag(&value) {
-                    return Err(Failure {
-                        code: EXIT_USAGE,
-                        message: format!(
-                            "invalid image tag {value}; expected 1-64 [A-Za-z0-9][A-Za-z0-9._-]*"
-                        ),
-                    });
+                    return Err(failure(format!(
+                        "invalid image tag {value}; expected 1-64 [A-Za-z0-9][A-Za-z0-9._-]*"
+                    )));
                 }
                 tag = Some(value);
             }
-            "--force" => force = true,
-            "--format" => {
-                let value = args.next().ok_or_else(|| Failure {
-                    code: EXIT_USAGE,
-                    message: "--format requires human or json".to_string(),
-                })?;
-                format = match value.as_str() {
-                    "human" => OutputFormat::Human,
-                    "json" => OutputFormat::Json,
-                    _ => {
-                        return Err(Failure {
-                            code: EXIT_USAGE,
-                            message: format!("unsupported image bake format: {value}"),
-                        })
-                    }
-                };
-            }
-            "-h" | "--help" => return Err(Failure {
-                code: EXIT_USAGE,
-                message:
-                    "usage: vzctl image bake <alias> --tag <tag> [--force] [--format human|json]"
-                        .to_string(),
-            }),
+            "--force" if usage.contains("--force") => force = true,
+            "--format" => format = parse_format_value(args.next(), command)?,
+            "-h" | "--help" => return Err(failure(usage.to_string())),
             _ if arg.starts_with('-') => {
-                return Err(Failure {
-                    code: EXIT_USAGE,
-                    message: format!("unknown image bake option: {arg}"),
-                })
+                return Err(failure(format!("unknown {command} option: {arg}")))
             }
-            _ if alias.is_none() => alias = Some(arg),
-            _ => {
-                return Err(Failure {
-                    code: EXIT_USAGE,
-                    message: format!("unexpected image bake argument: {arg}"),
-                })
-            }
+            _ if input.is_none() => input = Some(arg),
+            _ => return Err(failure(format!("unexpected {command} argument: {arg}"))),
         }
     }
-    let alias = alias.ok_or_else(|| Failure {
-        code: EXIT_USAGE,
-        message: "usage: vzctl image bake <alias> --tag <tag> [--force] [--format human|json]"
-            .to_string(),
-    })?;
-    let tag = tag.ok_or_else(|| Failure {
-        code: EXIT_USAGE,
-        message: "image bake requires --tag <tag>".to_string(),
-    })?;
-    Ok(ImageBakeOptions {
-        alias,
-        tag,
+    Ok(ImageTagOptions {
+        input: input.ok_or_else(|| failure(usage.to_string()))?,
+        tag: tag.ok_or_else(|| failure(format!("{command} requires --tag <tag>")))?,
         format,
         force,
     })
 }
 
-pub(crate) fn bake_image(options: &ImageBakeOptions) -> Result<image::BakeResult, Failure> {
+/// True when phase lines belong on stderr.
+fn show_progress(format: OutputFormat) -> bool {
+    (io::stderr().is_terminal() && format == OutputFormat::Human) || image::progress_env_enabled()
+}
+
+pub(crate) fn bake_image(options: &ImageTagOptions) -> Result<image::BakeResult, Failure> {
     let images = images_dir();
     let agent_version = guest_utils::agent_version_string()
         .map_err(|error| Failure::new(EXIT_UNAVAILABLE, error.message))?;
     if !options.force {
         if let Some(existing) =
-            image::already_baked(&images, &options.alias, &options.tag, &agent_version)
+            image::already_baked(&images, &options.input, &options.tag, &agent_version)
                 .map_err(|error| Failure::new(EXIT_IMAGE_STATE, error))?
         {
             return Ok(existing);
         }
     }
 
-    let (target, manifest, _manifest_path) = image::prepare_alias_for_bake(
+    let target = image::prepare_alias_for_bake(
         &images,
-        &options.alias,
+        &options.input,
         &options.tag,
         &agent_version,
         options.force,
     )
     .map_err(|error| Failure::new(EXIT_INVALID_INPUT, error))?;
-    let canonical = manifest["canonical_alias"]
-        .as_str()
-        .unwrap_or(&options.alias)
-        .to_string();
+    install_agent(
+        &images,
+        &target.work,
+        &agent_version,
+        show_progress(options.format),
+    )
+    .inspect_err(|_| {
+        let _ = fs::remove_file(&target.work);
+    })?;
+    fs::rename(&target.work, &target.destination)
+        .map_err(|error| Failure::new(EXIT_IMAGE_STATE, format!("cannot publish bake: {error}")))?;
+    image::mark_aliases_baked(&images, &target.destination, &options.tag, &agent_version)
+        .map_err(|error| Failure::new(EXIT_IMAGE_STATE, error))?;
+    Ok(image::BakeResult {
+        requested_alias: options.input.clone(),
+        canonical_alias: target.canonical_alias,
+        tag: options.tag.clone(),
+        image_path: target.destination,
+        agent_version,
+        unchanged: false,
+    })
+}
 
-    let staging = guest_utils::build_agent_staging(&agent_version)
+/// Installs the guest agent into the raw image `target` with the selected backend.
+fn install_agent(
+    images: &Path,
+    target: &Path,
+    agent_version: &str,
+    progress: bool,
+) -> Result<(), Failure> {
+    let staging = guest_utils::build_agent_staging(agent_version)
         .map_err(|error| Failure::new(EXIT_UNAVAILABLE, error.message))?;
-    let progress = (io::stderr().is_terminal() && options.format == OutputFormat::Human)
-        || image::progress_env_enabled();
-    let backend_kind = builder::select_backend_kind()?;
-
-    match backend_kind {
-        builder::ImageBackendKind::Local => {
-            bake_with_virt_customize(&target, staging.path())?;
-        }
+    match builder::select_backend_kind()? {
+        builder::ImageBackendKind::Local => bake_with_virt_customize(target, staging.path()),
         builder::ImageBackendKind::Builder => {
             if progress {
                 eprintln!("Baking via builder VM…");
             }
-            let appliance = builder::ensure_builder_image(&images, progress)?;
-            let runbook = builder::bake_runbook("staging");
+            let appliance = builder::ensure_builder_image(images, progress)?;
             builder::run_builder_vm(builder::BuilderRunOptions {
                 appliance: &appliance,
-                target_raw: &target,
-                runbook: &runbook,
+                target_raw: target,
+                runbook: &builder::bake_runbook("staging"),
                 staging_dir: Some(staging.path()),
                 timeout: builder::default_timeout(),
                 progress,
-            })?;
+            })
+            .map(|_| ())
         }
     }
-
-    image::mark_aliases_baked(&images, &target, &options.tag, &agent_version)
-        .map_err(|error| Failure::new(EXIT_IMAGE_STATE, error))?;
-    Ok(image::BakeResult {
-        requested_alias: options.alias.clone(),
-        canonical_alias: canonical,
-        tag: options.tag.clone(),
-        image_path: target,
-        agent_version,
-        unchanged: false,
-    })
 }
 
 /// Bake the agent into `target` with local virt-customize.
@@ -771,53 +585,13 @@ pub(crate) fn image_bake_json(result: &image::BakeResult) -> Value {
     })
 }
 
-pub(crate) fn emit_bake_failure(format: OutputFormat, failure: &Failure) {
-    eprintln!("{}", failure.message);
-    if format == OutputFormat::Json {
-        println!(
-            "{}",
-            json!({
-                "apiVersion": CLI_API_VERSION,
-                "command": "image.bake",
-                "status": "fail",
-                "exit_code": failure.code,
-                "summary": { "message": failure.message },
-            })
-        );
-    }
-}
-
 pub(crate) fn image_seal_command(args: Vec<String>) -> ExitCode {
     let requested_format = requested_output_format(&args);
     let options = match parse_image_seal_options(args.into_iter()) {
         Ok(options) => options,
-        Err(failure) => {
-            emit_seal_failure(requested_format, &failure);
-            return ExitCode::from(failure.code);
-        }
+        Err(failure) => return image_failure(requested_format, "image.seal", &failure),
     };
-
-    let images = images_dir();
-    let progress = (io::stderr().is_terminal() && options.format == OutputFormat::Human)
-        || image::progress_env_enabled();
-    let backend_kind = match builder::select_backend_kind() {
-        Ok(kind) => kind,
-        Err(failure) => {
-            emit_seal_failure(options.format, &failure);
-            return ExitCode::from(failure.code);
-        }
-    };
-    let result = match backend_kind {
-        builder::ImageBackendKind::Local => seal_image(&options, &LibguestfsBackend),
-        builder::ImageBackendKind::Builder => seal_image(
-            &options,
-            &BuilderVmBackend {
-                images_dir: images,
-                progress,
-            },
-        ),
-    };
-    match result {
+    match seal_image(&options) {
         Ok(result) => {
             match options.format {
                 OutputFormat::Human => print_image_seal_human(&result),
@@ -825,126 +599,48 @@ pub(crate) fn image_seal_command(args: Vec<String>) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Err(failure) => {
-            emit_seal_failure(options.format, &failure);
-            ExitCode::from(failure.code)
-        }
+        Err(failure) => image_failure(options.format, "image.seal", &failure),
     }
 }
 
 pub(crate) fn requested_output_format(args: &[String]) -> OutputFormat {
-    args.windows(2)
-        .find(|pair| pair[0] == "--format" && pair[1] == "json")
-        .map(|_| OutputFormat::Json)
-        .unwrap_or(OutputFormat::Human)
+    if json_requested(args) {
+        OutputFormat::Json
+    } else {
+        OutputFormat::Human
+    }
 }
 
-pub(crate) fn parse_image_seal_options(
-    args: impl Iterator<Item = String>,
-) -> Result<ImageSealOptions, Failure> {
-    let mut input = None;
-    let mut tag = None;
-    let mut format = OutputFormat::Human;
-    let mut force = false;
-    let mut args = args.peekable();
-
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--tag" => {
-                let value = args
-                    .next()
-                    .ok_or_else(|| Failure::new(EXIT_USAGE, "--tag requires a value"))?;
-                if !image::valid_image_tag(&value) {
-                    return Err(Failure::new(
-                        EXIT_USAGE,
-                        format!(
-                            "invalid image tag {value}; expected 1-64 [A-Za-z0-9][A-Za-z0-9._-]*"
-                        ),
-                    ));
-                }
-                tag = Some(value);
-            }
-            "--force" => force = true,
-            "--format" => {
-                let value = args
-                    .next()
-                    .ok_or_else(|| Failure::new(EXIT_USAGE, "--format requires human or json"))?;
-                format = match value.as_str() {
-                    "human" => OutputFormat::Human,
-                    "json" => OutputFormat::Json,
-                    _ => {
-                        return Err(Failure::new(
-                            EXIT_USAGE,
-                            format!("unsupported image seal format: {value}"),
-                        ))
-                    }
-                };
-            }
-            "-h" | "--help" => return Err(Failure::new(
-                EXIT_USAGE,
-                "usage: vzctl image seal <name|path> --tag <tag> [--force] [--format human|json]",
-            )),
-            _ if arg.starts_with('-') => {
-                return Err(Failure::new(
-                    EXIT_USAGE,
-                    format!("unknown image seal option: {arg}"),
-                ))
-            }
-            _ if input.is_none() => input = Some(arg),
-            _ => {
-                return Err(Failure::new(
-                    EXIT_USAGE,
-                    format!("unexpected image seal argument: {arg}"),
-                ))
-            }
+/// Seals with the selected backend in the configured image store.
+fn seal_image(options: &ImageTagOptions) -> Result<ImageSealResult, Failure> {
+    let images_dir = images_dir();
+    match builder::select_backend_kind()? {
+        builder::ImageBackendKind::Local => {
+            seal_image_in_dir(options, &LibguestfsBackend, &images_dir)
+        }
+        builder::ImageBackendKind::Builder => {
+            let backend = BuilderVmBackend {
+                images_dir: images_dir.clone(),
+                progress: show_progress(options.format),
+            };
+            seal_image_in_dir(options, &backend, &images_dir)
         }
     }
-
-    let input = input.ok_or_else(|| {
-        Failure::new(
-            EXIT_USAGE,
-            "usage: vzctl image seal <name|path> --tag <tag> [--force] [--format human|json]",
-        )
-    })?;
-    let tag = tag.ok_or_else(|| Failure::new(EXIT_USAGE, "image seal requires --tag <tag>"))?;
-    Ok(ImageSealOptions {
-        input,
-        tag: Some(tag),
-        format,
-        force,
-    })
-}
-
-pub(crate) fn seal_image(
-    options: &ImageSealOptions,
-    backend: &dyn ImageSealBackend,
-) -> Result<ImageSealResult, Failure> {
-    let images_dir = images_dir();
-    seal_image_in_dir(options, backend, &images_dir)
 }
 
 pub(crate) fn seal_image_in_dir(
-    options: &ImageSealOptions,
+    options: &ImageTagOptions,
     backend: &dyn ImageSealBackend,
     images_dir: &Path,
 ) -> Result<ImageSealResult, Failure> {
-    let tag = options.tag.clone().ok_or_else(|| {
-        Failure::new(
-            EXIT_USAGE,
-            "image seal requires --tag <tag> for alias inputs",
-        )
-    })?;
+    let tag = options.tag.as_str();
 
     let (source_path, fresh) =
-        match image::prepare_alias_for_seal(images_dir, &options.input, &tag, options.force)
+        match image::prepare_alias_for_seal(images_dir, &options.input, tag, options.force)
             .map_err(|error| Failure::new(EXIT_IMAGE_STATE, error))?
         {
             Some(target) => (target.path, target.fresh),
-            None => {
-                // Direct path input: tag still required for marker/manifest bookkeeping
-                // when the path is under the images store; otherwise treat as raw path seal.
-                (resolve_image_input(&options.input, images_dir)?, false)
-            }
+            None => (resolve_image_input(&options.input, images_dir)?, false),
         };
     let source_path = fs::canonicalize(&source_path).map_err(|error| {
         Failure::new(
@@ -971,37 +667,22 @@ pub(crate) fn seal_image_in_dir(
     if marker_path.exists() && !options.force {
         let mut result = read_existing_seal(&marker_path, &source_path, name)?;
         result.already_sealed = true;
-        if image::tagged_seal_ready(images_dir, &options.input, &tag)
+        if image::tagged_seal_ready(images_dir, &options.input, tag)
             .map_err(|error| Failure::new(EXIT_IMAGE_STATE, error))?
         {
             return Ok(result);
         }
-        // Repair incomplete tag metadata. Prefer the recorded digest; only hash
-        // when this is a known alias that still lacks a tag entry.
-        let recorded = image::existing_tag_sealed_digest(images_dir, &options.input, &tag)
+        // Repair incomplete tag metadata; only hash when no digest is recorded.
+        let recorded = image::existing_tag_sealed_digest(images_dir, &options.input, tag)
             .map_err(|error| Failure::new(EXIT_IMAGE_STATE, error))?;
-        if let Some(digest) = recorded {
-            image::mark_aliases_sealed(
-                images_dir,
-                &result.source_path,
-                &result.marker_path,
-                &tag,
-                Some(&digest),
-            )
-            .map_err(|error| Failure::new(EXIT_IMAGE_STATE, error))?;
-        } else if image::resolve_alias_pulled(images_dir, &options.input)
-            .map_err(|error| Failure::new(EXIT_IMAGE_STATE, error))?
-            .is_some()
-        {
-            image::mark_aliases_sealed(
-                images_dir,
-                &result.source_path,
-                &result.marker_path,
-                &tag,
-                None,
-            )
-            .map_err(|error| Failure::new(EXIT_IMAGE_STATE, error))?;
-        }
+        image::mark_aliases_sealed(
+            images_dir,
+            &result.source_path,
+            &result.marker_path,
+            tag,
+            recorded.as_deref(),
+        )
+        .map_err(|error| Failure::new(EXIT_IMAGE_STATE, error))?;
         return Ok(result);
     }
 
@@ -1027,7 +708,7 @@ pub(crate) fn seal_image_in_dir(
         images_dir,
         &result.source_path,
         &result.marker_path,
-        &tag,
+        tag,
         None,
     )
     .map_err(|error| Failure::new(EXIT_IMAGE_STATE, error))?;
@@ -1067,7 +748,7 @@ pub(crate) fn resolve_image_input(input: &str, images_dir: &Path) -> Result<Path
         ));
     }
 
-    match image::resolve_alias(images_dir, input) {
+    match image::resolve_alias_pulled(images_dir, input) {
         Ok(Some(path)) => return Ok(path),
         Ok(None) => {}
         Err(error) => return Err(Failure::new(EXIT_IMAGE_STATE, error)),
@@ -1362,24 +1043,6 @@ pub(crate) fn image_seal_json(result: &ImageSealResult) -> Value {
     })
 }
 
-pub(crate) fn emit_seal_failure(format: OutputFormat, failure: &Failure) {
-    eprintln!("{}", failure.message);
-    if format == OutputFormat::Json {
-        println!(
-            "{}",
-            json!({
-                "apiVersion": CLI_API_VERSION,
-                "command": "image.seal",
-                "status": "fail",
-                "exit_code": failure.code,
-                "summary": {
-                    "message": failure.message,
-                },
-            })
-        );
-    }
-}
-
 impl ImageSealBackend for LibguestfsBackend {
     fn inspect_format(&self, path: &Path) -> Result<String, Failure> {
         inspect_image_format(path)
@@ -1418,7 +1081,7 @@ impl ImageSealBackend for LibguestfsBackend {
 
 impl ImageSealBackend for BuilderVmBackend {
     fn inspect_format(&self, path: &Path) -> Result<String, Failure> {
-        if builder::qemu_img_available() {
+        if hostbin::resolve("qemu-img").is_ok() {
             return inspect_image_format(path);
         }
         // Raw-only heuristic when qemu-img is missing: reject qcow magic.
@@ -1466,14 +1129,13 @@ impl ImageSealBackend for BuilderVmBackend {
             eprintln!("Resolving builder appliance…");
         }
         let appliance = builder::ensure_builder_image(&self.images_dir, self.progress)?;
-        let runbook = builder::seal_runbook();
         if self.progress {
             eprintln!("Sealing via builder VM (one boot)…");
         }
         builder::run_builder_vm(builder::BuilderRunOptions {
             appliance: &appliance,
             target_raw: path,
-            runbook: &runbook,
+            runbook: &builder::seal_runbook(),
             staging_dir: None,
             timeout: builder::default_timeout(),
             progress: self.progress,
