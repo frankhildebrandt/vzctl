@@ -1,6 +1,8 @@
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod drift;
+
 fn network_rpc_requests(
     snapshot: Value,
     work: impl FnOnce(&Path) -> Result<(), Failure>,
@@ -50,6 +52,13 @@ fn scoped_network_environment() -> Environment {
             .join("tests/fixtures/validate/valid-kubernetes.yaml"),
     )
     .unwrap()
+}
+
+fn no_plan() -> Plan {
+    Plan {
+        actions: vec![],
+        desired: vec![],
+    }
 }
 
 #[test]

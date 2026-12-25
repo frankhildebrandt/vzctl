@@ -555,14 +555,20 @@ fn execute_step(
             ensure_docker_project_mount(environment, &options.config, progress)
         }
         "ensure_ca" => ensure_ca(environment),
-        "ensure_oidc" => ensure_oidc(environment, &options.config, socket_path),
+        "ensure_oidc" => {
+            withdraw_disabled_edge(environment, plan, "oidc", socket_path)?;
+            ensure_oidc(environment, &options.config, socket_path)
+        }
         "ensure_ingress"
             if !environment.spec.service_claims.is_empty()
                 || !environment.spec.kubernetes.clusters.is_empty() =>
         {
-            Ok(())
+            withdraw_disabled_edge(environment, plan, "ingress", socket_path)
         }
-        "ensure_ingress" => ensure_ingress(environment, socket_path),
+        "ensure_ingress" => {
+            withdraw_disabled_edge(environment, plan, "ingress", socket_path)?;
+            ensure_ingress(environment, socket_path)
+        }
         "ensure_ca_rollout" => ensure_ca_rollout(environment, socket_path),
         "ensure_oidc_inject" => ensure_oidc_inject(environment, socket_path),
         "ensure_docker_context" => ensure_docker_context(environment),
