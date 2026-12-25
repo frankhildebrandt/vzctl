@@ -111,7 +111,9 @@ struct VMManagement: View {
             if let contextError {
                 HStack { problem(contextError.text(l)); Button(l("Erneut laden", "Reload")) { revision += 1 } }
             }
-            if let dataError { problem(dataError.text(l)) }
+            if let dataError {
+                HStack { problem(dataError.text(l)); Button(l("Erneut laden", "Reload")) { revision += 1 } }
+            }
             switch section {
             case .logs: EmptyView()
             case .overview: ScrollView { overview.frame(maxWidth: .infinity, alignment: .leading) }
