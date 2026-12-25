@@ -1465,9 +1465,10 @@ mod tests {
     }
 
     #[test]
-    fn caddy_listen_port_maps_privileged_https() {
+    fn caddy_listen_port_never_equals_the_public_port() {
         assert_eq!(crate::ingress::caddy_listen_port(443), 18_443);
-        assert_eq!(crate::ingress::caddy_listen_port(8443), 8443);
+        assert_eq!(crate::ingress::caddy_listen_port(8443), 26_443);
+        assert_eq!(crate::ingress::caddy_listen_port(60_000), 42_000);
     }
 
     #[test]
