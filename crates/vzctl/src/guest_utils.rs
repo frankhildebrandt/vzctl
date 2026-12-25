@@ -55,6 +55,8 @@ pub struct GuestUtilsBundle {
     pub agent_version: String,
     pub content_sha256: String,
     pub binary_sha256: String,
+    /// Staged iwatch release; `None` without iwatch or for a supplied binary.
+    pub iwatch_version: Option<String>,
     pub cache_dir: PathBuf,
 }
 
@@ -145,10 +147,13 @@ pub fn guest_deploy_files() -> Vec<GuestFile> {
     ]
 }
 
-pub fn content_fingerprint(agent_version: &str) -> String {
+/// Fingerprint of everything a rollout deploys besides the binaries' bytes.
+/// `iwatch_version` is the staged release, not a fresh lookup: an outage must
+/// not look like new content.
+pub fn content_fingerprint(agent_version: &str, iwatch_version: Option<&str>) -> String {
     let mut hasher = Sha256::new();
     hasher.update(agent_version.as_bytes());
-    if let Ok(iwatch_version) = crate::iwatch_bin::iwatch_version_string() {
+    if let Some(iwatch_version) = iwatch_version {
         hasher.update(iwatch_version.as_bytes());
     }
     for file in guest_deploy_files() {
@@ -242,7 +247,7 @@ where
     let manifest = json!({
         "bundle_id": bundle.bundle_id,
         "agent_version": bundle.agent_version,
-        "iwatch_version": crate::iwatch_bin::iwatch_version_string().ok(),
+        "iwatch_version": bundle.iwatch_version,
         "content_sha256": bundle.content_sha256,
         "binary_sha256": bundle.binary_sha256,
         "updated_at": time::OffsetDateTime::now_utc()
@@ -770,6 +775,7 @@ mod tests {
             agent_version: "0.1.3".to_string(),
             content_sha256: "abc".to_string(),
             binary_sha256: "def".to_string(),
+            iwatch_version: None,
             cache_dir: PathBuf::from("/tmp"),
         };
         let mut calls = Vec::new();
@@ -860,6 +866,7 @@ mod tests {
             agent_version: "0.1.4".into(),
             content_sha256: "abc".into(),
             binary_sha256: "def".into(),
+            iwatch_version: None,
             cache_dir: dir.clone(),
         };
         let mut cat_argv = Vec::new();
@@ -911,28 +918,82 @@ mod tests {
         }
     }
 
-    #[test]
-    fn content_fingerprint_is_stable() {
-        let _guard = crate::test_env::lock();
-        std::env::set_var("VZCTL_IWATCH_VERSION", "v0.0.0");
-        std::env::remove_var("VZCTL_IWATCH_BIN");
-        let first = content_fingerprint("0.1.3");
-        let second = content_fingerprint("0.1.3");
-        let other = content_fingerprint("0.1.4");
-        std::env::remove_var("VZCTL_IWATCH_VERSION");
-        assert_eq!(first, second);
-        assert_ne!(first, other);
+    /// Puts a `curl` first in `PATH` that serves one iwatch release from
+    /// `dir` until `dir/offline` exists.
+    fn fake_github(dir: &std::path::Path) -> std::ffi::OsString {
+        use std::os::unix::fs::PermissionsExt;
+        let script = format!(
+            r#"#!/bin/sh
+test ! -e {0}/offline || exit 7
+out=
+while test $# -gt 1; do
+  test "$1" != -o || out=$2
+  shift
+done
+case "$1" in
+  */releases/latest) echo '{{"tag_name":"v1.0.0"}}' ;;
+  *) cp "{0}/${{1##*/}}" "$out" ;;
+esac
+"#,
+            dir.display()
+        );
+        fs::write(dir.join("curl"), script).unwrap();
+        fs::set_permissions(dir.join("curl"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(dir.join("iwatch"), b"released iwatch").unwrap();
+        let archive = dir.join("iwatch_1.0.0_linux_arm64.tar.gz");
+        let packed = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(dir)
+            .arg("iwatch")
+            .status();
+        assert!(packed.unwrap().success());
+        let sha = sha256_file(&archive).unwrap();
+        let entry = format!("{sha}  iwatch_1.0.0_linux_arm64.tar.gz\n");
+        fs::write(dir.join("checksums.txt"), entry).unwrap();
+        let previous = std::env::var_os("PATH").unwrap();
+        let paths = std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&previous));
+        std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
+        previous
     }
 
     #[test]
-    fn content_fingerprint_changes_with_iwatch_pin() {
-        let _guard = crate::test_env::lock();
+    fn github_outage_causes_no_rollout_but_first_download_does() {
+        let _env = crate::test_env::lock();
         std::env::remove_var("VZCTL_IWATCH_BIN");
-        std::env::set_var("VZCTL_IWATCH_VERSION", "v1.0.0");
-        let first = content_fingerprint("0.1.7");
-        std::env::set_var("VZCTL_IWATCH_VERSION", "v1.0.1");
-        let second = content_fingerprint("0.1.7");
         std::env::remove_var("VZCTL_IWATCH_VERSION");
-        assert_ne!(first, second);
+        let github = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let path = fake_github(github.path());
+        let offline = github.path().join("offline");
+        let bundle = || ensure_cached_bundle(state.path());
+        fs::write(&offline, "").unwrap();
+        let never_downloaded = bundle();
+        fs::remove_file(&offline).unwrap();
+        let online = bundle();
+        fs::write(&offline, "").unwrap();
+        let outage = bundle();
+        fs::remove_file(&offline).unwrap();
+        let recovered = bundle();
+        std::env::set_var("PATH", path);
+
+        let online = online.unwrap().bundle_id;
+        assert_ne!(never_downloaded.unwrap().bundle_id, online);
+        assert_eq!(outage.unwrap().bundle_id, online);
+        assert_eq!(recovered.unwrap().bundle_id, online);
+    }
+
+    #[test]
+    fn content_fingerprint_follows_agent_and_iwatch_version() {
+        let first = content_fingerprint("0.1.3", Some("v1.0.0"));
+        assert_eq!(first, content_fingerprint("0.1.3", Some("v1.0.0")));
+        for (agent, iwatch) in [
+            ("0.1.4", Some("v1.0.0")),
+            ("0.1.3", Some("v1.0.1")),
+            ("0.1.3", None),
+        ] {
+            assert_ne!(first, content_fingerprint(agent, iwatch));
+        }
     }
 }

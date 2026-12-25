@@ -617,6 +617,13 @@ checksums and archive mismatches fail before extraction. Without an explicit
 iwatch override, rollout warns and skips unavailable iwatch while preserving
 an existing guest binary; an explicitly requested version remains an error.
 
+Each verified release (archive and `checksums.txt`) is kept under
+`$VZCTL_STATE_DIR/guest-utils/iwatch/{tag}/` and used instead of a new download.
+Every use checks the archive against its `checksums.txt` again; a damaged entry
+is downloaded anew. While `releases/latest` or its download is unreachable, the
+release staged last is reused with a warning, so an outage changes neither the
+bundle ID nor the guests.
+
 Rollout is triggered by `vzctl apply` (`ensure_guest_utils`, after agents are
 ready) and manually via `vzctl vm agent upgrade`. The host caches the bundle
 under `$VZCTL_STATE_DIR/guest-utils/{bundle_id}/` where `bundle_id` is

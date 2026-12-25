@@ -4,20 +4,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod cache;
+
+use cache::ReleaseCache;
+
+/// Downloads `url` with an `Accept` header into a file.
+type Fetch<'a> = dyn FnMut(&str, &str, &Path) -> Result<(), GuestUtilsError> + 'a;
+
+const CHECKSUMS: &str = "checksums.txt";
 const IWATCH_REPO: &str = "frankhildebrandt/iwatch";
 /// Release lookups run on every apply and must not hang on a dead connection.
 const CURL_LOOKUP: [&str; 5] = ["-fsSL", "--connect-timeout", "10", "--max-time", "30"];
 pub const IWATCH_GUEST_PATH: &str = "/usr/local/bin/iwatch";
-
-/// Release tag to bundle: `VZCTL_IWATCH_VERSION` pin, otherwise GitHub `latest`.
-pub fn iwatch_version_string() -> Result<String, GuestUtilsError> {
-    if let Some(version) = configured_iwatch_version() {
-        if !version.eq_ignore_ascii_case("latest") {
-            return Ok(version);
-        }
-    }
-    fetch_latest_iwatch_tag()
-}
 
 /// True when the host must supply or resolve an iwatch binary (env pin).
 pub fn iwatch_fetch_required() -> bool {
@@ -150,59 +148,36 @@ pub fn parse_checksums(text: &str, archive: &str) -> Result<String, GuestUtilsEr
     )))
 }
 
-/// Place a linux/arm64 `iwatch` binary at `dest`, returning its SHA256 hex.
-pub fn stage_iwatch_binary(dest: &Path) -> Result<String, GuestUtilsError> {
+/// Place a linux/arm64 `iwatch` binary at `dest`: `VZCTL_IWATCH_BIN`, the
+/// `VZCTL_IWATCH_VERSION` pin or the latest release. Releases are kept in
+/// `cache`. Returns the release version, `None` for a supplied binary.
+pub fn stage_iwatch_binary(cache: &Path, dest: &Path) -> Result<Option<String>, GuestUtilsError> {
     if let Some(path) = configured_iwatch_bin() {
         if path.is_file() {
             fs::copy(&path, dest)
                 .map_err(|error| GuestUtilsError::new(format!("copy VZCTL_IWATCH_BIN: {error}")))?;
             set_executable(dest)?;
-            return sha256_file(dest);
+            return Ok(None);
         }
         return Err(GuestUtilsError::new(format!(
             "VZCTL_IWATCH_BIN is not a file: {}",
             path.display()
         )));
     }
-
-    stage_release(&iwatch_version_string()?, dest, &mut download_file)
-}
-
-fn stage_release(
-    version: &str,
-    dest: &Path,
-    fetch: &mut impl FnMut(&str, &str, &Path) -> Result<(), GuestUtilsError>,
-) -> Result<String, GuestUtilsError> {
-    let archive_name = iwatch_archive_name(version);
-    let work = dest.parent().unwrap_or(dest).join("iwatch-download");
-    fs::create_dir_all(&work)
-        .map_err(|error| GuestUtilsError::new(format!("iwatch work dir: {error}")))?;
-    let checksums_path = work.join("checksums.txt");
-    let archive_path = work.join(&archive_name);
-    download_release_asset(version, "checksums.txt", &checksums_path, fetch)?;
-    let checksums = fs::read_to_string(&checksums_path)
-        .map_err(|error| GuestUtilsError::new(format!("read checksums.txt: {error}")))?;
-    let expected = parse_checksums(&checksums, &archive_name)?;
-    download_release_asset(version, &archive_name, &archive_path, fetch)?;
-    let actual = sha256_file(&archive_path)?;
-    if actual != expected {
-        return Err(GuestUtilsError::new(format!(
-            "iwatch archive sha256 mismatch: expected {expected} got {actual}"
-        )));
+    let cache = ReleaseCache::new(cache);
+    match configured_iwatch_version() {
+        Some(pin) if !pin.eq_ignore_ascii_case("latest") => {
+            cache.stage(&pin, dest, &mut download_file)?;
+            Ok(Some(pin))
+        }
+        _ => cache
+            .stage_latest(fetch_latest_iwatch_tag, dest, &mut download_file)
+            .map(Some),
     }
-    extract_iwatch(&archive_path, &work, dest)?;
-    set_executable(dest)?;
-    let sha = sha256_file(dest)?;
-    let _ = fs::remove_dir_all(&work);
-    Ok(sha)
 }
 
-fn download_release_asset(
-    version: &str,
-    name: &str,
-    dest: &Path,
-    fetch: &mut impl FnMut(&str, &str, &Path) -> Result<(), GuestUtilsError>,
-) -> Result<(), GuestUtilsError> {
+/// Release tag of `version`, safe to use in URLs and file names.
+fn release_tag_of(version: &str) -> Result<String, GuestUtilsError> {
     let tag = if version.starts_with('v') {
         version.to_string()
     } else {
@@ -215,8 +190,18 @@ fn download_release_asset(
     {
         return Err(GuestUtilsError::new("invalid iwatch release tag"));
     }
+    Ok(tag)
+}
+
+fn download_release_asset(
+    version: &str,
+    name: &str,
+    dest: &Path,
+    fetch: &mut Fetch<'_>,
+) -> Result<(), GuestUtilsError> {
+    let tag = release_tag_of(version)?;
     let (archive_url, checksums_url) = iwatch_download_urls(&tag);
-    let browser = if name == "checksums.txt" {
+    let browser = if name == CHECKSUMS {
         checksums_url
     } else if name == iwatch_archive_name(&tag) {
         archive_url
@@ -385,15 +370,6 @@ mod tests {
         for body in [r#"{"tag_name":"a/b"}"#, r#"{"name":"v1"}"#, "<html>"] {
             assert!(release_tag(body.as_bytes()).is_err(), "{body}");
         }
-    }
-
-    #[test]
-    fn version_string_uses_env_pin() {
-        let _env = crate::test_env::lock();
-        std::env::set_var("VZCTL_IWATCH_VERSION", "v9.9.9");
-        let version = iwatch_version_string().unwrap();
-        std::env::remove_var("VZCTL_IWATCH_VERSION");
-        assert_eq!(version, "v9.9.9");
     }
 
     #[test]
@@ -568,9 +544,11 @@ dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd  iwatch_1.2.3_d
         let dir = test_dir("failclosed");
         let dest = dir.join("iwatch");
         fs::write(&dest, b"existing binary").unwrap();
+        let cache_dir = dir.join("cache");
+        let cache = ReleaseCache::new(&cache_dir);
         for body in ["", "not-a-sha  iwatch_0.3.0_linux_arm64.tar.gz", "{}"] {
             let mut calls = 0;
-            let result = stage_release("v0.3.0", &dest, &mut |url, _, path| {
+            let result = cache.stage("v0.3.0", &dest, &mut |url, _, path| {
                 calls += 1;
                 assert!(url.ends_with("/checksums.txt"));
                 fs::write(path, body).unwrap();
@@ -581,11 +559,12 @@ dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd  iwatch_1.2.3_d
             assert_eq!(fs::read(&dest).unwrap(), b"existing binary");
         }
         let mut calls = 0;
-        assert!(stage_release("v0.3.0", &dest, &mut |_, _, _| {
-            calls += 1;
-            Err(GuestUtilsError::new("HTTP unavailable"))
-        })
-        .is_err());
+        assert!(cache
+            .stage("v0.3.0", &dest, &mut |_, _, _| {
+                calls += 1;
+                Err(GuestUtilsError::new("HTTP unavailable"))
+            })
+            .is_err());
         assert_eq!(calls, 2);
         assert_eq!(fs::read(&dest).unwrap(), b"existing binary");
         fs::remove_dir_all(dir).unwrap();
@@ -612,7 +591,9 @@ dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd  iwatch_1.2.3_d
         for valid in [false, true] {
             let dest = dir.join("iwatch");
             fs::write(&dest, b"existing binary").unwrap();
-            let result = stage_release("v0.3.0", &dest, &mut |url, accept, path| {
+            let cache_dir = dir.join("cache");
+            let cache = ReleaseCache::new(&cache_dir);
+            let result = cache.stage("v0.3.0", &dest, &mut |url, accept, path| {
                 if url.starts_with("https://github.com/") {
                     return Err(GuestUtilsError::new("404"));
                 }
@@ -653,10 +634,10 @@ dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd  iwatch_1.2.3_d
         fs::write(&src, b"iwatch-bin").unwrap();
         let _env = crate::test_env::lock();
         std::env::set_var("VZCTL_IWATCH_BIN", &src);
-        let sha = stage_iwatch_binary(&dest).unwrap();
+        let version = stage_iwatch_binary(&dir.join("cache"), &dest).unwrap();
         std::env::remove_var("VZCTL_IWATCH_BIN");
         assert_eq!(fs::read(&dest).unwrap(), b"iwatch-bin");
-        assert_eq!(sha.len(), 64);
+        assert_eq!(version, None);
         let _ = fs::remove_dir_all(&dir);
     }
 }
