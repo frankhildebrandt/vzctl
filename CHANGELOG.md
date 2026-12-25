@@ -207,9 +207,8 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
   mitnehmen möchte, installiert zuerst das `-tauri-compat.pkg` aus `v0.3.0-alpha5` und
   exportiert dort das Profil. Danach lässt es sich in der nativen App
   importieren. [Anleitung für den Umstieg](apps/docs/src/content/docs/docs/guides/install.md#umstieg-von-der-tauri-app)
-- Die Tauri-App (`apps/vzctl-ui`) wird nicht mehr gebaut, getestet oder paketiert;
-  `-tauri-compat`-Pakete und die `make ui-*`-Targets entfallen. Der Code bleibt
-  nur als Protokoll-Referenz im Repo.
+- Die Tauri-App ist entfernt (`apps/vzctl-ui`), ebenso die `-tauri-compat`-Pakete
+  und die `make ui-*`-Targets. Ihre Quellen liegen im Tag `v0.3.0-alpha5`.
 
 ### Security
 

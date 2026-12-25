@@ -5,14 +5,6 @@
 !examples/edge-dmz/.vzctl/
 !examples/edge-dmz/.vzctl/diagram.json
 
-# Tauri UI local/build artifacts (sources, lockfiles, icons stay tracked)
-apps/vzctl-ui/node_modules/
-apps/vzctl-ui/dist/
-apps/vzctl-ui/src-tauri/target/
-apps/vzctl-ui/src-tauri/gen/
-apps/vzctl-ui/test-results/
-apps/vzctl-ui/playwright-report/
-
 # Embedded Caddy/Dex binaries from `make vendor` (keep README only)
 daemon/Vendor/**
 !daemon/Vendor/README.md
