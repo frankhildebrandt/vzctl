@@ -10,7 +10,7 @@ struct ErrorHistoryView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            PageHeader(title: l("Fehler dieser Sitzung", "Session errors"), symbol: "exclamationmark.triangle", detail: summary)
+            PageHeader(title: l("Sitzungsfehler", "Session errors"), symbol: "exclamationmark.triangle", detail: summary)
             if session.entries.isEmpty {
                 ContentUnavailableView(l("Keine Fehler", "No errors"), systemImage: "checkmark.circle")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

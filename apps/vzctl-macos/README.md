@@ -22,7 +22,7 @@ Im Auswahlfeld **Element** des Inspektors oder mit den Pfeiltasten in der Karte 
 
 | Bereich | Kürzel |
 | --- | --- |
-| Navigation | **⌘0** Dashboard, **⌘1**–**⌘7** Seiten des Projekts, **⌃1**–**⌃9** Projekt wechseln, **⌥⌘1**–**⌥⌘5** VMs, Netze, Images, Doctor, Fehler, **⌘[** und **⌘]** zurück und vorwärts |
+| Navigation | **⌘0** Dashboard, **⌘1**–**⌘8** Seiten des Projekts, **⌃1**–**⌃9** Projekt wechseln, **⌥⌘1**–**⌥⌘5** VMs, Netze, Images, Doctor, Fehler, **⌘[** und **⌘]** zurück und vorwärts |
 | Projekt | **⇧⌘P** Plan, **⇧⌘D** Diff, **⌥⌘↑** Up, **⌥⌘↩** Apply, **⌥⌘↓** Down, **⇧⌘E** Konfiguration bearbeiten, **⇧⌘N** anlegen, **⌘O** öffnen |
 | VM | **⌃⌘U** starten, **⌃⌘X** stoppen, **⌃⌘R** neu starten, **⌘T** Shell, **⇧⌘T** Konsole, **⌘L** Live-Logs, **⇧⌘C** IP kopieren |
 
@@ -76,7 +76,7 @@ swiftc -warnings-as-errors scripts/native-app-lab/owned-app.swift scripts/native
 
 **Doctor** zeigt die Host-Prüfungen und passende Aktionen für CA, Bind-Helper und vz-edge. Mit ausgewähltem Projekt lassen sich dessen Resolver installieren und entfernen. Die App ruft ausschließlich die dafür vorgesehenen REST-Routen auf. Der Supervisor übernimmt den macOS-Admin-Dialog und setzt beim Bind-Helper die Benutzer-ID. Ein Abbruch beendet den Aufruf.
 
-**Projekt-Debug** verwendet die konfigurierten PostgreSQL-, MySQL- und NATS-Quellen des gewählten Stacks. **Fehler dieser Sitzung** sammelt bis zu 100 Einträge fensterübergreifend im Arbeitsspeicher. **Diagnose kopieren** exportiert Zeitpunkt, Aktion, Fehlerkategorie und verfügbare HTTP-/CLI-Codes. Für eine erfolgreiche Abfrage enthält der Export die Aktion und gegebenenfalls die Zeilenzahl. Datenbankzeilen und NATS-Inhalte sind in der Ergebnisansicht einsehbar.
+**Projekt-Debug** verwendet die konfigurierten PostgreSQL-, MySQL- und NATS-Quellen des gewählten Stacks. **Sitzungsfehler** sammelt bis zu 100 Einträge fensterübergreifend im Arbeitsspeicher. **Diagnose kopieren** exportiert Zeitpunkt, Aktion, Fehlerkategorie und verfügbare HTTP-/CLI-Codes. Für eine erfolgreiche Abfrage enthält der Export die Aktion und gegebenenfalls die Zeilenzahl. Datenbankzeilen und NATS-Inhalte sind in der Ergebnisansicht einsehbar.
 
 Unter **Einstellungen → MCP** schaltest du den lokalen HTTP-Dienst dauerhaft ein oder aus. Für `stack_debug`, Job-, VM- und Dienstlogs reicht ein Token mit `read`. Mit **Fehler dieser Sitzung lokal freigeben** machst du die bereinigten Berichte zusätzlich für `app_session_errors` und lokale Prozesse deines Benutzers lesbar. Diese zweite Freigabe endet beim Ausschalten oder Beenden der App. Der HTTP-Schalter steuert weder die Sitzungsfreigabe noch stdio.
 

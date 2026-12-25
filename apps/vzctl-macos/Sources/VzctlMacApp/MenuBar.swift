@@ -187,6 +187,7 @@ struct ShellSettings: View {
     @AppStorage(ShellPreference.notifications) private var notifications = false
     @Environment(\.language) private var l
     @State private var loginItem = SMAppService.mainApp.status == .enabled
+    @State private var loginError: String?
     @State private var denied = false
 
     var body: some View {
@@ -201,6 +202,9 @@ struct ShellSettings: View {
             .accessibilityIdentifier("settings.notifications")
             Toggle(l("Beim Anmelden öffnen", "Open at login"), isOn: Binding(get: { loginItem }, set: { setLoginItem($0) }))
                 .accessibilityIdentifier("settings.login-item")
+            if let loginError {
+                Label(loginError, systemImage: "exclamationmark.triangle").textSelection(.enabled)
+            }
         }
     }
 
@@ -214,7 +218,10 @@ struct ShellSettings: View {
     }
 
     private func setLoginItem(_ enabled: Bool) {
-        if enabled { try? SMAppService.mainApp.register() } else { try? SMAppService.mainApp.unregister() }
+        do {
+            if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            loginError = nil
+        } catch { loginError = error.localizedDescription }
         loginItem = SMAppService.mainApp.status == .enabled
     }
 }

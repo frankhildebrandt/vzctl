@@ -70,7 +70,8 @@ extension SupervisorClient {
     }
 
     /// The registry key and display name can both differ from spec.project.
-    /// A namespaced manual VM may also live alongside declared VMs.
+    /// A namespaced manual VM may also live alongside declared VMs. An unreadable
+    /// project, e.g. a deleted folder, only matters when no other one matches.
     public func vmStack(id: String, in selected: SupervisorProject?) async throws -> VMStack? {
         guard let slash = id.firstIndex(of: "/") else { return nil }
         let namespace = String(id[..<slash])
@@ -80,8 +81,11 @@ extension SupervisorClient {
             return stack
         }
         var result: VMStack?
+        var unreadable: SupervisorAPIError?
         for entry in try await listProjects() {
-            let stack = try await vmConfiguration(entry)
+            let stack: VMStack
+            do { stack = try await vmConfiguration(entry) }
+            catch let error as SupervisorAPIError { unreadable = error; continue }
             if stack.config.project == namespace {
                 guard result == nil else {
                     throw NativeMessage("Mehrere Projekte verwenden diesen VM-Namensraum. Bitte das Projekt öffnen.", "Multiple projects use this VM namespace. Open the project first.")
@@ -89,6 +93,7 @@ extension SupervisorClient {
                 result = stack
             }
         }
+        if result == nil, let unreadable { throw unreadable }
         return result
     }
 

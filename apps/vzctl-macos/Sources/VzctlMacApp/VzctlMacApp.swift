@@ -282,7 +282,7 @@ private struct ProjectWindow: View {
         case .networks: l("Netze", "Networks")
         case .doctor: "Doctor"
         case .settings: l("Einstellungen", "Settings")
-        case .errors: l("Fehler dieser Sitzung", "Session errors")
+        case .errors: l("Sitzungsfehler", "Session errors")
         case .debug: l("Projekt-Debug", "Project debug")
         case .topology: l("Topologie", "Topology")
         case .uplink: "OIDC"
@@ -625,7 +625,7 @@ private struct OfflineWorkspace: View {
         NavigationSplitView {
             List {
                 Button("Doctor") { page = .doctor }.accessibilityIdentifier("nav.doctor")
-                Button(l("Fehler dieser Sitzung", "Session errors")) { page = .errors }.accessibilityIdentifier("nav.errors")
+                Button(l("Sitzungsfehler", "Session errors")) { page = .errors }.accessibilityIdentifier("nav.errors")
                 Button(l("Einstellungen", "Settings")) { page = .settings }.accessibilityIdentifier("nav.settings")
             }
         } detail: {

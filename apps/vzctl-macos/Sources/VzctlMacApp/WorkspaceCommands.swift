@@ -81,7 +81,7 @@ struct WorkspaceCommands: Commands {
         CommandMenu(l("Diagnose", "Diagnostics")) {
             Button("Doctor") { actions?.navigate(.doctor) }
                 .keyboardShortcut("4", modifiers: [.command, .option]).disabled(actions == nil)
-            Button(l("Fehler dieser Sitzung", "Session errors")) { actions?.navigate(.errors) }
+            Button(l("Sitzungsfehler", "Session errors")) { actions?.navigate(.errors) }
                 .keyboardShortcut("5", modifiers: [.command, .option]).disabled(actions == nil)
         }
         CommandGroup(replacing: .help) {

@@ -114,7 +114,7 @@ enum QuickOpenIndex {
             ("default-docker", "Default-Docker", WorkspaceSymbol.container, .defaultDocker, project),
             ("recent", l("Zuletzt geöffnet", "Recent projects"), "clock", .recent, nil),
             ("doctor", "Doctor", "stethoscope", .doctor, project),
-            ("errors", l("Fehler dieser Sitzung", "Session errors"), "exclamationmark.triangle", .errors, project),
+            ("errors", l("Sitzungsfehler", "Session errors"), "exclamationmark.triangle", .errors, project),
             ("settings", l("Einstellungen", "Settings"), "gearshape", .settings, project)]
         for (id, title, symbol, page, owner) in host {
             entries.append(QuickEntry(id: "page." + id, group: .pages, title: title, symbol: symbol) { send(.show(page, owner)) })
