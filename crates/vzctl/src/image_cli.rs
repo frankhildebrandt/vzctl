@@ -517,12 +517,11 @@ fn install_agent(
             builder::run_builder_vm(builder::BuilderRunOptions {
                 appliance: &appliance,
                 target_raw: target,
-                runbook: &builder::bake_runbook("staging"),
+                runbook: &builder::bake_runbook(),
                 staging_dir: Some(staging.path()),
                 timeout: builder::default_timeout(),
                 progress,
             })
-            .map(|_| ())
         }
     }
 }
@@ -1140,7 +1139,6 @@ impl ImageSealBackend for BuilderVmBackend {
             timeout: builder::default_timeout(),
             progress: self.progress,
         })
-        .map(|_| ())
     }
 }
 

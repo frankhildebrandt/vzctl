@@ -4,20 +4,24 @@
 //! (root disk), attaches the target raw image as data disk, runs a cloud-init
 //! runbook, and parses `VZCTL_BUILDER_RESULT` from the helper serial log.
 
-use crate::exit::EXIT_UNAVAILABLE;
+mod runbook;
+
+use crate::exit::{EXIT_IMAGE_CUSTOMIZE, EXIT_UNAVAILABLE};
 use crate::failure::Failure;
-use serde_json::{json, Value};
+use crate::{Check, CheckStatus};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+pub(crate) use runbook::{bake_runbook, seal_runbook, Runbook};
+use runbook::{bootstrap_runbook, find_builder_result, BuilderResult, BUILDER_STAGING_DIR};
+use serde_json::json;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-#[allow(dead_code)]
-pub const BUILDER_ALIAS: &str = "vzctl-builder";
-pub const BUILDER_RESULT_PREFIX: &str = "VZCTL_BUILDER_RESULT ";
 const DEFAULT_TIMEOUT_SECS: u64 = 900;
+const BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(1_800);
 const BUILDER_RELEASE_TAG: &str = "builder-v1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -26,77 +30,46 @@ pub enum ImageBackendKind {
     Builder,
 }
 
-impl ImageBackendKind {
-    pub fn from_env() -> Option<Self> {
-        match std::env::var("VZCTL_IMAGE_BACKEND")
-            .ok()
-            .as_deref()
-            .map(str::trim)
-        {
-            Some("local") => Some(Self::Local),
-            Some("builder") => Some(Self::Builder),
-            _ => None,
-        }
-    }
-}
-
-pub fn virt_customize_available() -> bool {
-    Command::new("virt-customize")
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
-}
-
-pub fn qemu_img_available() -> bool {
-    let Ok(path) = crate::hostbin::resolve("qemu-img") else {
-        return false;
+/// True when local `virt-customize` and `qemu-img` both run.
+fn local_backend_available() -> bool {
+    let runs = |program: &Path| {
+        Command::new(program)
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
     };
-    Command::new(path)
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+    runs(Path::new("virt-customize"))
+        && crate::hostbin::resolve("qemu-img").is_ok_and(|path| runs(&path))
 }
 
+/// Picks the backend from `VZCTL_IMAGE_BACKEND`, else local tools before the builder.
 pub fn select_backend_kind() -> Result<ImageBackendKind, Failure> {
-    if let Some(kind) = ImageBackendKind::from_env() {
-        return match kind {
-            ImageBackendKind::Local if !virt_customize_available() || !qemu_img_available() => {
-                Err(Failure::new(
-                    12,
-                    "VZCTL_IMAGE_BACKEND=local requires virt-customize and qemu-img",
-                ))
-            }
-            other => Ok(other),
-        };
+    let requested = std::env::var("VZCTL_IMAGE_BACKEND").unwrap_or_default();
+    match requested.trim() {
+        "builder" => Ok(ImageBackendKind::Builder),
+        _ if local_backend_available() => Ok(ImageBackendKind::Local),
+        "local" => Err(Failure::new(
+            EXIT_UNAVAILABLE,
+            "VZCTL_IMAGE_BACKEND=local requires virt-customize and qemu-img",
+        )),
+        _ => Ok(ImageBackendKind::Builder),
     }
-    if virt_customize_available() && qemu_img_available() {
-        return Ok(ImageBackendKind::Local);
-    }
-    Ok(ImageBackendKind::Builder)
 }
 
-pub fn builder_cache_dir(images_dir: &Path) -> PathBuf {
-    images_dir.join("builder")
+fn builder_image_path(images_dir: &Path) -> PathBuf {
+    images_dir.join("builder/vzctl-builder.raw")
 }
 
-pub fn builder_image_path(images_dir: &Path) -> PathBuf {
-    builder_cache_dir(images_dir).join("vzctl-builder.raw")
-}
-
-pub fn resolve_builder_image(images_dir: &Path) -> Result<PathBuf, Failure> {
+fn resolve_builder_image(images_dir: &Path) -> Result<PathBuf, Failure> {
     if let Some(path) = std::env::var_os("VZCTL_BUILDER_IMAGE") {
         let path = PathBuf::from(path);
         if path.is_file() {
             return Ok(path);
         }
         return Err(Failure::new(
-            12,
+            EXIT_UNAVAILABLE,
             format!("VZCTL_BUILDER_IMAGE is not a file: {}", path.display()),
         ));
     }
@@ -106,7 +79,7 @@ pub fn resolve_builder_image(images_dir: &Path) -> Result<PathBuf, Failure> {
         return Ok(cached);
     }
     Err(Failure::new(
-        12,
+        EXIT_UNAVAILABLE,
         format!(
             "builder appliance missing at {} (and virt-customize unavailable). \
              Build with scripts/build-builder-appliance.sh on ARM64 Linux, then \
@@ -151,13 +124,30 @@ fn provision_builder_image(images_dir: &Path, progress: bool) -> Result<PathBuf,
     if progress {
         eprintln!("Installing libguestfs in builder VM…");
     }
-    run_builder_bootstrap(&tmp, progress)?;
-    let _ = fs::remove_file(&dest);
-    fs::rename(&tmp, &dest).map_err(io_err)?;
+    let runbook = bootstrap_runbook();
+    boot_builder(&BuilderBoot {
+        work: builder_work_dir()?.path(),
+        root_disk: &tmp,
+        data_disk: None,
+        staging_dir: None,
+        runbook: &runbook,
+        timeout: BOOTSTRAP_TIMEOUT,
+        progress,
+    })?;
+    publish_appliance(&tmp, &dest)?;
     if progress {
         eprintln!("Builder appliance ready.");
     }
     Ok(dest)
+}
+
+/// Replaces the cached appliance and drops the digest that described the old one.
+fn publish_appliance(provisioned: &Path, destination: &Path) -> Result<(), Failure> {
+    match fs::remove_file(destination.with_extension("sha256")) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(io_err(error)),
+        _ => {}
+    }
+    fs::rename(provisioned, destination).map_err(io_err)
 }
 
 fn resize_raw(path: &Path, size: &str) -> Result<(), Failure> {
@@ -178,7 +168,7 @@ fn resize_raw(path: &Path, size: &str) -> Result<(), Failure> {
         Ok(())
     } else {
         Err(Failure::new(
-            12,
+            EXIT_UNAVAILABLE,
             "qemu-img resize failed for builder appliance",
         ))
     }
@@ -192,7 +182,7 @@ fn verify_cached_sha256(path: &Path) -> Result<(), Failure> {
     let expected = fs::read_to_string(&digest_path)
         .map_err(|error| {
             Failure::new(
-                12,
+                EXIT_UNAVAILABLE,
                 format!("cannot read {}: {error}", digest_path.display()),
             )
         })?
@@ -203,10 +193,10 @@ fn verify_cached_sha256(path: &Path) -> Result<(), Failure> {
     if expected.len() != 64 || !expected.chars().all(|c| c.is_ascii_hexdigit()) {
         return Ok(());
     }
-    let actual = sha256_file(path)?;
+    let actual = crate::image::sha256_file(path)?;
     if actual != expected {
         return Err(Failure::new(
-            12,
+            EXIT_UNAVAILABLE,
             format!(
                 "builder appliance checksum mismatch for {}: expected {expected}, got {actual}",
                 path.display()
@@ -216,532 +206,175 @@ fn verify_cached_sha256(path: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
-fn sha256_file(path: &Path) -> Result<String, Failure> {
-    use sha2::{Digest, Sha256};
-    let mut file = File::open(path).map_err(|error| {
-        Failure::new(
-            EXIT_UNAVAILABLE,
-            format!("cannot open {}: {error}", path.display()),
-        )
-    })?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 1024 * 64];
-    loop {
-        let read = file.read(&mut buffer).map_err(|error| {
-            Failure::new(
-                EXIT_UNAVAILABLE,
-                format!("cannot read {}: {error}", path.display()),
-            )
-        })?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(hex::encode(hasher.finalize()))
-}
-
-/// Hex encode without adding a hex crate — small helper.
-mod hex {
-    pub fn encode(bytes: impl AsRef<[u8]>) -> String {
-        bytes
-            .as_ref()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct BuilderResult {
-    pub ok: bool,
-    pub exit: u8,
-    pub phase: Option<String>,
-    pub message: Option<String>,
-    #[allow(dead_code)]
-    pub op: Option<String>,
-}
-
-pub fn parse_builder_result_line(line: &str) -> Option<BuilderResult> {
-    // Serial logs may prepend a getty login prompt on the same line.
-    let trimmed = line.trim();
-    let payload = match trimmed.strip_prefix(BUILDER_RESULT_PREFIX) {
-        Some(payload) => payload,
-        None => {
-            let idx = trimmed.find(BUILDER_RESULT_PREFIX)?;
-            &trimmed[idx + BUILDER_RESULT_PREFIX.len()..]
-        }
-    };
-    let value: Value = serde_json::from_str(payload.trim()).ok()?;
-    Some(BuilderResult {
-        ok: value.get("ok").and_then(Value::as_bool).unwrap_or(false),
-        exit: value
-            .get("exit")
-            .and_then(Value::as_u64)
-            .unwrap_or(13)
-            .min(255) as u8,
-        phase: value
-            .get("phase")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        message: value
-            .get("message")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        op: value.get("op").and_then(Value::as_str).map(str::to_string),
-    })
-}
-
-pub fn find_builder_result(serial_log: &Path) -> Option<BuilderResult> {
-    let file = File::open(serial_log).ok()?;
-    let mut last = None;
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
-        if let Some(result) = parse_builder_result_line(&line) {
-            last = Some(result);
-        }
-    }
-    last
-}
-
-/// Builder-VM directory that receives the agent staging via write_files.
-const BUILDER_STAGING_DIR: &str = "/var/lib/vzctl-builder/staging";
-
-pub struct SealRunbook {
-    pub op: &'static str,
-    pub commands: Vec<String>,
-}
-
-pub fn seal_runbook() -> SealRunbook {
-    let mut body = String::from("set -e; ");
-    body.push_str(&mount_target_script());
-    body.push_str("; ");
-    for check in crate::IMAGE_PRESERVATION_CHECKS {
-        let msg = format!("preservation failed: {check}");
-        body.push_str(&format!(
-            "chroot /mnt/target /bin/sh -c {check:?} || {{ printf '\\nVZCTL_BUILDER_RESULT {{\"ok\":false,\"phase\":\"precheck\",\"exit\":14,\"message\":{msg:?}}}\\n' > /dev/hvc0; sync; poweroff; exit 1; }}; "
-        ));
-    }
-    for cleanup in crate::IMAGE_CLEANUP_COMMANDS {
-        let msg = format!("cleanup failed: {cleanup}");
-        body.push_str(&format!(
-            "chroot /mnt/target /bin/sh -c {cleanup:?} || {{ printf '\\nVZCTL_BUILDER_RESULT {{\"ok\":false,\"phase\":\"customize\",\"exit\":13,\"message\":{msg:?}}}\\n' > /dev/hvc0; sync; poweroff; exit 1; }}; "
-        ));
-    }
-    for check in crate::IMAGE_PRESERVATION_CHECKS {
-        let msg = format!("preservation failed: {check}");
-        body.push_str(&format!(
-            "chroot /mnt/target /bin/sh -c {check:?} || {{ printf '\\nVZCTL_BUILDER_RESULT {{\"ok\":false,\"phase\":\"postcheck\",\"exit\":14,\"message\":{msg:?}}}\\n' > /dev/hvc0; sync; poweroff; exit 1; }}; "
-        ));
-    }
-    for check in crate::IMAGE_CLONE_SAFE_CHECKS {
-        body.push_str(&format!(
-            "chroot /mnt/target /bin/sh -c {check:?} || {{ printf '\\nVZCTL_BUILDER_RESULT {{\"ok\":false,\"phase\":\"clone-safe\",\"exit\":14,\"message\":\"clone-safe failed\"}}\\n' > /dev/hvc0; sync; poweroff; exit 1; }}; "
-        ));
-    }
-    body.push_str(&unmount_target_script());
-    body.push_str("; ");
-    body.push_str(
-        "printf '\\nVZCTL_BUILDER_RESULT {\"ok\":true,\"phase\":\"done\",\"exit\":0,\"op\":\"seal\"}\\n' > /dev/hvc0; sync; poweroff",
-    );
-
-    // Single runcmd so a failed step cannot be followed by a spurious ok marker.
-    SealRunbook {
-        op: "seal",
-        commands: vec![format!(
-            "( {body} ) || {{ printf '\\nVZCTL_BUILDER_RESULT {{\"ok\":false,\"phase\":\"seal\",\"exit\":13,\"message\":\"seal failed\"}}\\n' > /dev/hvc0; sync; poweroff; exit 1; }}"
-        )],
-    }
-}
-
-/// Builder runbook that installs the staged agent into the mounted target root.
-///
-/// Staging files land on cidata via cloud-init write_files; the shared
-/// `install-agent` script copies them into `/mnt/target` (offline, via chroot).
-/// Nested virt-customize/qemu is avoided because Apple Virtualization does not
-/// support nested KVM reliably.
-pub fn bake_runbook(staging_mount_hint: &str) -> SealRunbook {
-    let _ = staging_mount_hint;
-    let bake = format!(
-        "set -e; lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,MOUNTPOINTS >/dev/hvc0 || true; \
-test -f {staging}/vzctl-agent; \
-test -f {staging}/install-agent; \
-{mount}; \
-sh {staging}/install-agent --src {staging} --root /mnt/target --force >/dev/hvc0 2>&1; \
-{unmount}; \
-printf '\\nVZCTL_BUILDER_RESULT {{\"ok\":true,\"phase\":\"done\",\"exit\":0,\"op\":\"bake\"}}\\n' > /dev/hvc0; \
-sync; \
-poweroff",
-        staging = BUILDER_STAGING_DIR,
-        mount = mount_target_script(),
-        unmount = unmount_target_script(),
-    );
-
-    SealRunbook {
-        op: "bake",
-        commands: vec![format!(
-            "( {bake} ) || {{ printf '\\nVZCTL_BUILDER_RESULT {{\"ok\":false,\"phase\":\"bake\",\"exit\":13,\"message\":\"bake failed\"}}\\n' > /dev/hvc0; sync; poweroff; exit 1; }}"
-        )],
-    }
-}
-
-pub fn bootstrap_runbook() -> SealRunbook {
-    let body = [
-        "set -e",
-        "growpart /dev/vda 1 >/dev/hvc0 2>&1 || growpart /dev/sda 1 >/dev/hvc0 2>&1 || true",
-        "resize2fs /dev/vda1 >/dev/hvc0 2>&1 || resize2fs /dev/sda1 >/dev/hvc0 2>&1 || true",
-        "export DEBIAN_FRONTEND=noninteractive",
-        "apt-get update -qq",
-        "apt-get install -y -qq libguestfs-tools qemu-utils",
-        "command -v virt-customize >/dev/hvc0",
-        "command -v qemu-img >/dev/hvc0",
-        "printf 'vzctl-builder 1\\n' > /etc/vzctl-builder-release",
-        "cloud-init clean --logs --machine-id || true",
-        "truncate -s 0 /etc/machine-id",
-        "rm -f /var/lib/dbus/machine-id /etc/ssh/ssh_host_* /var/lib/systemd/random-seed",
-        "printf '\\nVZCTL_BUILDER_RESULT {\"ok\":true,\"phase\":\"done\",\"exit\":0,\"op\":\"bootstrap\"}\\n' > /dev/hvc0",
-        "sync",
-        "poweroff",
-    ]
-    .join("; ");
-    SealRunbook {
-        op: "bootstrap",
-        commands: vec![format!(
-            "( {body} ) || {{ printf '\\nVZCTL_BUILDER_RESULT {{\"ok\":false,\"phase\":\"bootstrap\",\"exit\":13,\"message\":\"builder bootstrap failed\"}}\\n' > /dev/hvc0; sync; poweroff; exit 1; }}"
-        )],
-    }
-}
-
-fn resolve_target_root_script() -> &'static str {
-    // Target image is always attached as the data disk (/dev/vdb). Never use
-    // findfs across all disks — the builder appliance may share common labels
-    // (or alpine's first partition is a tiny EFI FAT, not the root).
-    // Keep this a single shell line (no \ continuations): mount scripts are
-    // flattened into one cloud-init runcmd.
-    // Alpine cloud images label the root as "/" ; Ubuntu uses cloudimg-rootfs.
-    r#"ROOT=""; for part in /dev/vdb[0-9]* /dev/vdbp[0-9]*; do [ -b "$part" ] || continue; label=$(blkid -o value -s LABEL "$part" 2>/dev/null || true); case "$label" in cloudimg-rootfs|ROOT|rootfs|/) ROOT=$part; break ;; esac; done; if [ -z "$ROOT" ]; then ROOT=$(lsblk -nrbo NAME,SIZE,FSTYPE,TYPE -p /dev/vdb 2>/dev/null | awk '$4=="part" && $3!="" && $3!="vfat" {print $2" "$1}' | sort -n | tail -1 | awk '{print $2}'); fi; if [ -z "$ROOT" ]; then ROOT=$(lsblk -nrpo NAME,FSTYPE,TYPE /dev/vdb 2>/dev/null | awk '$3=="part" && $2!="" && $2!="vfat" {print $1}' | tail -1); fi; if [ -z "$ROOT" ] || [ ! -b "$ROOT" ]; then printf '\nVZCTL_BUILDER_RESULT {"ok":false,"phase":"mount","exit":13,"message":"cannot resolve target root on /dev/vdb"}\n' > /dev/hvc0; sync; poweroff; exit 1; fi; printf 'target root %s\n' "$ROOT" > /dev/hvc0"#
-}
-
-fn mount_target_script() -> String {
-    format!(
-        "mkdir -p /mnt/target; {resolve}; mount \"$ROOT\" /mnt/target; mkdir -p /mnt/target/dev /mnt/target/proc /mnt/target/sys; mount --bind /dev /mnt/target/dev; mount -t proc proc /mnt/target/proc; mount -t sysfs sysfs /mnt/target/sys",
-        resolve = resolve_target_root_script()
-    )
-}
-
-fn unmount_target_script() -> String {
-    "umount /mnt/target/sys 2>/dev/null || true; umount /mnt/target/proc 2>/dev/null || true; umount /mnt/target/dev 2>/dev/null || true; umount /mnt/target || { printf '\\nVZCTL_BUILDER_RESULT {\"ok\":false,\"phase\":\"umount\",\"exit\":13,\"message\":\"umount failed\"}\\n' > /dev/hvc0; sync; poweroff; exit 1; }; sync"
-        .to_string()
-}
-
 pub struct BuilderRunOptions<'a> {
     pub appliance: &'a Path,
     pub target_raw: &'a Path,
-    pub runbook: &'a SealRunbook,
+    pub runbook: &'a Runbook,
     pub staging_dir: Option<&'a Path>,
     pub timeout: Duration,
     pub progress: bool,
 }
 
-pub fn run_builder_vm(options: BuilderRunOptions<'_>) -> Result<BuilderResult, Failure> {
+/// Boots the appliance once with `target_raw` as data disk and runs the runbook.
+///
+/// The target is replaced only after the runbook succeeded.
+pub fn run_builder_vm(options: BuilderRunOptions<'_>) -> Result<(), Failure> {
     if options.progress {
         eprintln!("Starting builder VM…");
     }
-    // Keep the work root short: macOS AF_UNIX sun_path is ~104 bytes, and the
-    // helper nests `{state}/helpers/{FNV64(vm_id)}.console.sock`.
-    let token = builder_run_token();
-    let work = PathBuf::from(format!("/tmp/vzb-{token}"));
-    let bundle = work.join("bundle");
-    let state = work.join("state");
-    let seed = work.join("seed");
-    fs::create_dir_all(&bundle).map_err(io_err)?;
-    fs::create_dir_all(&state).map_err(io_err)?;
-    fs::create_dir_all(&seed).map_err(io_err)?;
-
-    let disk = bundle.join("disk.raw");
-    let data_disk = bundle.join("dataDisk.raw");
-    copy_or_clone(options.appliance, &disk)?;
-    // Target must be raw; work on a sibling temp then rename is handled by caller.
-    // Here we operate in-place on the provided target via hardlink/clone when possible.
-    link_or_copy(options.target_raw, &data_disk)?;
-
-    write_seed(&seed, options.runbook, options.staging_dir, false)?;
-
-    let cidata = bundle.join("cidata.iso");
-    create_cidata_iso(&seed, &cidata)?;
-
-    let helper = helper_path()?;
-    let vm_id = format!("vzb-{token}");
-    let bundle_s = bundle
-        .to_str()
-        .ok_or_else(|| Failure::new(EXIT_UNAVAILABLE, "builder bundle path is not UTF-8"))?;
-    let disk_s = disk
-        .to_str()
-        .ok_or_else(|| Failure::new(EXIT_UNAVAILABLE, "builder disk path is not UTF-8"))?;
-    let data_s = data_disk
-        .to_str()
-        .ok_or_else(|| Failure::new(EXIT_UNAVAILABLE, "builder data-disk path is not UTF-8"))?;
-    let cidata_s = cidata
-        .to_str()
-        .ok_or_else(|| Failure::new(EXIT_UNAVAILABLE, "builder cidata path is not UTF-8"))?;
-    let sock_s = state
-        .join("missing.sock")
-        .to_str()
-        .unwrap_or("/tmp/vzb-missing.sock")
-        .to_string();
-    let mut child = Command::new(&helper)
-        .args([
-            "run",
-            "--vm-id",
-            &vm_id,
-            "--bundle",
-            bundle_s,
-            "--disk",
-            disk_s,
-            "--data-disk",
-            data_s,
-            "--cidata",
-            cidata_s,
-            "--supervisor-sock",
-            &sock_s,
-            "--cpus",
-            "2",
-            "--memory-mib",
-            "2048",
-        ])
-        .env("VZCTL_STATE_DIR", &state)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| {
-            Failure::new(EXIT_UNAVAILABLE, format!("cannot start vz-helper: {error}"))
-        })?;
-
-    let result = match wait_for_result(&mut child, &vm_id, options.timeout, options.progress) {
-        Ok(result) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            // Sync target bytes back if we used a copy (link_or_copy may have copied).
-            if data_disk.exists() && data_disk != options.target_raw {
-                // If hardlinked/cloned, mutations already visible; if copied, copy back.
-                if !same_file(&data_disk, options.target_raw) {
-                    fs::copy(&data_disk, options.target_raw).map_err(io_err)?;
-                }
-            }
-            result
-        }
-        Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = fs::remove_dir_all(&work);
-            return Err(error);
-        }
-    };
-
-    let _ = fs::remove_dir_all(&work);
-    if !result.ok {
-        return Err(Failure::new(
-            result.exit,
-            result.message.clone().unwrap_or_else(|| {
-                format!(
-                    "builder {} failed in phase {}",
-                    options.runbook.op,
-                    result.phase.as_deref().unwrap_or("unknown")
-                )
-            }),
-        ));
-    }
-    Ok(result)
+    let work = builder_work_dir()?;
+    let root_disk = work.path().join("disk.raw");
+    let data_disk = work.path().join("dataDisk.raw");
+    copy_or_clone(options.appliance, &root_disk)?;
+    copy_or_clone(options.target_raw, &data_disk)?;
+    boot_builder(&BuilderBoot {
+        work: work.path(),
+        root_disk: &root_disk,
+        data_disk: Some(&data_disk),
+        staging_dir: options.staging_dir,
+        runbook: options.runbook,
+        timeout: options.timeout,
+        progress: options.progress,
+    })?;
+    fs::rename(&data_disk, options.target_raw)
+        .or_else(|_| fs::copy(&data_disk, options.target_raw).map(|_| ()))
+        .map_err(io_err)
 }
 
-fn run_builder_bootstrap(root_raw: &Path, progress: bool) -> Result<BuilderResult, Failure> {
-    let token = builder_run_token();
-    let work = PathBuf::from(format!("/tmp/vzb-{token}"));
-    let bundle = work.join("bundle");
-    let state = work.join("state");
-    let seed = work.join("seed");
-    fs::create_dir_all(&bundle).map_err(io_err)?;
-    fs::create_dir_all(&state).map_err(io_err)?;
-    fs::create_dir_all(&seed).map_err(io_err)?;
-
-    let runbook = bootstrap_runbook();
-    write_seed(&seed, &runbook, None, true)?;
-    let cidata = bundle.join("cidata.iso");
-    create_cidata_iso(&seed, &cidata)?;
-
-    let helper = helper_path()?;
-    let vm_id = format!("vzb-{token}");
-    let bundle_s = bundle
-        .to_str()
-        .ok_or_else(|| Failure::new(EXIT_UNAVAILABLE, "builder bundle path is not UTF-8"))?;
-    let disk_s = root_raw
-        .to_str()
-        .ok_or_else(|| Failure::new(EXIT_UNAVAILABLE, "builder disk path is not UTF-8"))?;
-    let cidata_s = cidata
-        .to_str()
-        .ok_or_else(|| Failure::new(EXIT_UNAVAILABLE, "builder cidata path is not UTF-8"))?;
-    let sock_s = state
-        .join("missing.sock")
-        .to_str()
-        .unwrap_or("/tmp/vzb-missing.sock")
-        .to_string();
-    let mut child = Command::new(&helper)
-        .args([
-            "run",
-            "--vm-id",
-            &vm_id,
-            "--bundle",
-            bundle_s,
-            "--disk",
-            disk_s,
-            "--cidata",
-            cidata_s,
-            "--supervisor-sock",
-            &sock_s,
-            "--cpus",
-            "2",
-            "--memory-mib",
-            "2048",
-        ])
-        .env("VZCTL_STATE_DIR", &state)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| {
-            Failure::new(EXIT_UNAVAILABLE, format!("cannot start vz-helper: {error}"))
-        })?;
-
-    let result = match wait_for_result(&mut child, &vm_id, Duration::from_secs(1_800), progress) {
-        Ok(result) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            result
-        }
-        Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = fs::remove_dir_all(&work);
-            return Err(error);
-        }
-    };
-    let _ = fs::remove_dir_all(&work);
-    if !result.ok {
-        return Err(Failure::new(
-            result.exit,
-            result
-                .message
-                .clone()
-                .unwrap_or_else(|| "builder bootstrap failed".to_string()),
-        ));
-    }
-    Ok(result)
-}
-
-fn wait_for_result(
-    child: &mut Child,
-    vm_id: &str,
+/// One builder VM run inside a private work directory.
+struct BuilderBoot<'a> {
+    work: &'a Path,
+    root_disk: &'a Path,
+    /// Without a data disk the VM gets DHCP to provision the appliance itself.
+    data_disk: Option<&'a Path>,
+    staging_dir: Option<&'a Path>,
+    runbook: &'a Runbook,
     timeout: Duration,
     progress: bool,
+}
+
+/// Creates the private work directory, removed again on drop.
+///
+/// Kept directly under /tmp: macOS limits AF_UNIX paths to ~104 bytes, and the
+/// helper nests `{state}/helpers/{FNV64(vm_id)}.console.sock`.
+fn builder_work_dir() -> Result<tempfile::TempDir, Failure> {
+    tempfile::Builder::new()
+        .prefix("vzb-")
+        .tempdir_in("/tmp")
+        .map_err(io_err)
+}
+
+fn boot_builder(boot: &BuilderBoot<'_>) -> Result<(), Failure> {
+    let bundle = boot.work.join("bundle");
+    let state = boot.work.join("state");
+    let seed = boot.work.join("seed");
+    for directory in [&bundle, &state, &seed] {
+        fs::create_dir(directory).map_err(io_err)?;
+    }
+    let vm_id = boot
+        .work
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    write_seed(&seed, &vm_id, boot)?;
+    let cidata = bundle.join("cidata.iso");
+    create_cidata_iso(&seed, &cidata)?;
+
+    let helper = crate::hostbin::resolve("vz-helper")
+        .map_err(|error| Failure::new(EXIT_UNAVAILABLE, error))?;
+    let logs = helper_logs_dir();
+    let stderr_path = boot.work.join("helper.stderr");
+    let mut command = Command::new(helper);
+    command
+        .args(["run", "--vm-id", &vm_id, "--cpus", "2"])
+        .args(["--memory-mib", "2048", "--bundle"])
+        .arg(&bundle)
+        .arg("--disk")
+        .arg(boot.root_disk)
+        .arg("--cidata")
+        .arg(&cidata)
+        .arg("--supervisor-sock")
+        .arg(state.join("missing.sock"));
+    if let Some(data_disk) = boot.data_disk {
+        command.arg("--data-disk").arg(data_disk);
+    }
+    let mut child = command
+        .env("VZCTL_STATE_DIR", &state)
+        .env("VZCTL_LOGS_DIR", &logs)
+        .stdout(Stdio::null())
+        .stderr(File::create(&stderr_path).map_err(io_err)?)
+        .spawn()
+        .map_err(|error| {
+            Failure::new(EXIT_UNAVAILABLE, format!("cannot start vz-helper: {error}"))
+        })?;
+    let outcome = wait_for_result(&mut child, &logs, &vm_id, &stderr_path, boot);
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let result = outcome?;
+    if result.ok {
+        return Ok(());
+    }
+    Err(Failure::new(
+        result.exit,
+        result.message.unwrap_or_else(|| {
+            format!(
+                "builder {} failed in phase {}",
+                boot.runbook.op,
+                result.phase.as_deref().unwrap_or("unknown")
+            )
+        }),
+    ))
+}
+
+/// Polls the serial log until the result marker, the helper exit or the timeout.
+fn wait_for_result(
+    child: &mut Child,
+    logs: &Path,
+    vm_id: &str,
+    stderr_path: &Path,
+    boot: &BuilderBoot<'_>,
 ) -> Result<BuilderResult, Failure> {
     let started = Instant::now();
-    let mut serial_path: Option<PathBuf> = None;
-    let mut serial_offset: u64 = 0;
-    let mut stdout_buf = String::new();
-
-    if let Some(stdout) = child.stdout.as_mut() {
-        // Non-blocking-ish: read available after short waits via try_wait loop.
-        let _ = stdout;
-    }
-
+    let mut serial_offset = 0;
     loop {
-        if started.elapsed() > timeout {
-            return Err(Failure::new(
-                13,
-                format!(
-                    "builder timed out after {}s waiting for result marker",
-                    timeout.as_secs()
-                ),
-            ));
-        }
-
-        if let Some(stdout) = child.stdout.as_mut() {
-            let mut chunk = [0_u8; 4096];
-            // Best-effort non-blocking: set nonblock on fd.
-            #[cfg(unix)]
-            {
-                use std::os::fd::AsRawFd;
-                let fd = stdout.as_raw_fd();
-                // SAFETY: F_GETFL/F_SETFL on a descriptor owned by the live ChildStdout; integer-only syscalls.
-                unsafe {
-                    let flags = libc::fcntl(fd, libc::F_GETFL);
-                    if flags >= 0 {
-                        let _ = libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
-                    }
-                }
-                if let Ok(n) = stdout.read(&mut chunk) {
-                    if n > 0 {
-                        stdout_buf.push_str(&String::from_utf8_lossy(&chunk[..n]));
-                        if let Some(path) = parse_serial_path(&stdout_buf) {
-                            serial_path = Some(path);
-                        }
-                    }
-                }
-            }
-        }
-
-        if serial_path.is_none() {
-            if let Some(path) = find_serial_log(vm_id) {
-                serial_path = Some(path);
-            }
-        }
-
-        if let Some(path) = &serial_path {
-            if progress {
+        let exited = child.try_wait().map_err(|error| {
+            Failure::new(
+                EXIT_IMAGE_CUSTOMIZE,
+                format!("cannot wait for builder helper: {error}"),
+            )
+        })?;
+        let serial = find_serial_log(logs, vm_id);
+        if let Some(path) = &serial {
+            if boot.progress {
                 emit_builder_serial_progress(path, &mut serial_offset);
             }
             if let Some(result) = find_builder_result(path) {
                 return Ok(result);
             }
         }
-
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if let Some(path) = &serial_path {
-                    if progress {
-                        emit_builder_serial_progress(path, &mut serial_offset);
-                    }
-                    if let Some(result) = find_builder_result(path) {
-                        return Ok(result);
-                    }
-                }
-                let mut stderr_buf = String::new();
-                if let Some(stderr) = child.stderr.as_mut() {
-                    let _ = stderr.read_to_string(&mut stderr_buf);
-                }
-                let stderr_tail = stderr_buf.trim();
-                let serial_note = serial_path
-                    .as_ref()
-                    .map(|path| format!(" serial={}", path.display()))
-                    .unwrap_or_default();
-                return Err(Failure::new(
-                    13,
-                    if stderr_tail.is_empty() {
-                        format!(
-                            "builder helper exited ({status}) without VZCTL_BUILDER_RESULT marker{serial_note}"
-                        )
-                    } else {
-                        format!(
-                            "builder helper exited ({status}) without VZCTL_BUILDER_RESULT marker{serial_note}: {stderr_tail}"
-                        )
-                    },
-                ));
+        if let Some(status) = exited {
+            let mut message =
+                format!("builder helper exited ({status}) without VZCTL_BUILDER_RESULT marker");
+            if let Some(path) = &serial {
+                message.push_str(&format!(" serial={}", path.display()));
             }
-            Ok(None) => {}
-            Err(error) => {
-                return Err(Failure::new(
-                    13,
-                    format!("cannot wait for builder helper: {error}"),
-                ));
+            let stderr = fs::read(stderr_path).unwrap_or_default();
+            let stderr = String::from_utf8_lossy(&stderr);
+            if !stderr.trim().is_empty() {
+                message.push_str(&format!(": {}", stderr.trim()));
             }
+            return Err(Failure::new(EXIT_IMAGE_CUSTOMIZE, message));
+        }
+        if started.elapsed() > boot.timeout {
+            return Err(Failure::new(
+                EXIT_IMAGE_CUSTOMIZE,
+                format!(
+                    "builder timed out after {}s waiting for result marker",
+                    boot.timeout.as_secs()
+                ),
+            ));
         }
         thread::sleep(Duration::from_millis(500));
     }
@@ -753,7 +386,7 @@ fn should_emit_builder_serial_line(line: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    if trimmed.contains(BUILDER_RESULT_PREFIX.trim_end()) {
+    if trimmed.contains("VZCTL_BUILDER_RESULT") {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
@@ -774,38 +407,29 @@ fn should_emit_builder_serial_line(line: &str) -> bool {
 }
 
 /// Read newly completed lines from `path` starting at `offset` (byte position).
-/// Incomplete trailing fragments are left unread for the next poll.
+/// Incomplete trailing fragments are left unread for the next poll, and a
+/// truncated log is read again from the start.
 fn read_new_serial_lines(path: &Path, offset: &mut u64) -> Vec<String> {
-    let Ok(meta) = fs::metadata(path) else {
-        return Vec::new();
-    };
-    if *offset > meta.len() {
-        // Truncated / rotated log — restart from the beginning.
-        *offset = 0;
-    }
-    let Ok(mut file) = File::open(path) else {
-        return Vec::new();
-    };
-    if file.seek(SeekFrom::Start(*offset)).is_err() {
-        return Vec::new();
-    }
-    let mut buf = Vec::new();
-    if file.read_to_end(&mut buf).is_err() || buf.is_empty() {
-        return Vec::new();
-    }
-    let text = String::from_utf8_lossy(&buf);
-    let mut lines = Vec::new();
-    let mut consumed = 0usize;
-    for chunk in text.split_inclusive('\n') {
-        if !chunk.ends_with('\n') {
-            break;
+    let mut read = || -> io::Result<Vec<u8>> {
+        let mut file = File::open(path)?;
+        if *offset > file.metadata()?.len() {
+            *offset = 0;
         }
-        let clean = chunk.trim_end_matches(['\r', '\n']);
-        lines.push(clean.to_string());
-        consumed += chunk.len();
-    }
-    *offset += consumed as u64;
-    lines
+        file.seek(SeekFrom::Start(*offset))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    let bytes = read().unwrap_or_default();
+    let complete = bytes
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |end| end + 1);
+    *offset += complete as u64;
+    String::from_utf8_lossy(&bytes[..complete])
+        .lines()
+        .map(str::to_string)
+        .collect()
 }
 
 fn emit_builder_serial_progress(path: &Path, offset: &mut u64) {
@@ -816,133 +440,35 @@ fn emit_builder_serial_progress(path: &Path, offset: &mut u64) {
     }
 }
 
-fn parse_serial_path(stdout: &str) -> Option<PathBuf> {
-    for token in stdout.split_whitespace() {
-        if let Some(path) = token.strip_prefix("serial=") {
-            let path = PathBuf::from(path);
-            if !path.as_os_str().is_empty() {
-                return Some(path);
-            }
-        }
-    }
-    None
-}
-
-fn find_serial_log(vm_id: &str) -> Option<PathBuf> {
-    let logs = dirs_logs();
-    let entries = fs::read_dir(logs).ok()?;
-    let needle = sanitize_component(vm_id);
-    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if !name.ends_with(".serial.log") || !name.contains(&needle) {
-            continue;
-        }
-        let path = entry.path();
-        let modified = entry
-            .metadata()
-            .and_then(|meta| meta.modified())
-            .unwrap_or(std::time::UNIX_EPOCH);
-        if best.as_ref().is_none_or(|(stamp, _)| modified >= *stamp) {
-            best = Some((modified, path));
-        }
-    }
-    best.map(|(_, path)| path)
-}
-
-fn builder_run_token() -> String {
-    let mixed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos() as u64
-        ^ ((std::process::id() as u64) << 17);
-    format!("{:08x}", mixed as u32)
-}
-
-fn sanitize_component(value: &str) -> String {
-    value
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
+/// Finds `{vm_id}-{hash}.serial.log`, the name chosen by `vz-helper`.
+fn find_serial_log(logs: &Path, vm_id: &str) -> Option<PathBuf> {
+    let prefix = format!("{vm_id}-");
+    fs::read_dir(logs)
+        .ok()?
+        .flatten()
+        .find(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with(&prefix) && name.ends_with(".serial.log")
         })
-        .collect()
+        .map(|entry| entry.path())
 }
 
-fn dirs_logs() -> PathBuf {
-    std::env::var_os("HOME")
+/// Log directory of `vz-helper`: `VZCTL_LOGS_DIR` or `~/Library/Logs/vzctl`.
+fn helper_logs_dir() -> PathBuf {
+    std::env::var_os("VZCTL_LOGS_DIR")
+        .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join("Library/Logs/vzctl")
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/tmp".into()))
+                .join("Library/Logs/vzctl")
+        })
 }
 
-fn helper_path() -> Result<PathBuf, Failure> {
-    if let Some(path) = std::env::var_os("VZCTL_HELPER_PATH") {
-        let path = PathBuf::from(path);
-        if path.is_file() {
-            return Ok(path);
-        }
-    }
-    if let Ok(path) = which("vz-helper") {
-        return Ok(path);
-    }
-    let local = dirs_home().join(".local/bin/vz-helper");
-    if local.is_file() {
-        return Ok(local);
-    }
-    Err(Failure::new(
-        12,
-        "vz-helper not found; set VZCTL_HELPER_PATH or install vz-helper",
-    ))
-}
-
-fn which(name: &str) -> Result<PathBuf, ()> {
-    let output = Command::new("/usr/bin/which")
-        .arg(name)
-        .output()
-        .map_err(|_| ())?;
-    if !output.status.success() {
-        return Err(());
-    }
-    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if path.is_empty() {
-        Err(())
-    } else {
-        Ok(PathBuf::from(path))
-    }
-}
-
-fn dirs_home() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-}
-
-fn write_seed(
-    seed: &Path,
-    runbook: &SealRunbook,
-    staging: Option<&Path>,
-    dhcp: bool,
-) -> Result<(), Failure> {
-    let instance_id = format!(
-        "vzctl-builder-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-    );
-    fs::write(
-        seed.join("meta-data"),
-        format!("instance-id: {instance_id}\nlocal-hostname: vzctl-builder\n"),
-    )
-    .map_err(io_err)?;
-
-    let mut write_files = String::new();
-    if let Some(staging) = staging {
+/// Writes the NoCloud seed that carries the staging files and the runbook.
+fn write_seed(seed: &Path, vm_id: &str, boot: &BuilderBoot<'_>) -> Result<(), Failure> {
+    let mut write_files = Vec::new();
+    if let Some(staging) = boot.staging_dir {
         for (name, mode) in crate::guest_utils::AGENT_PAYLOAD_FILES {
             let path = staging.join(name);
             if *name == "iwatch" && !path.is_file() {
@@ -950,71 +476,35 @@ fn write_seed(
             }
             let bytes = fs::read(&path).map_err(|error| {
                 Failure::new(
-                    12,
+                    EXIT_UNAVAILABLE,
                     format!("missing bake staging file {}: {error}", path.display()),
                 )
             })?;
-            let b64 = base64_encode(&bytes);
-            write_files.push_str(&format!(
-                "  - path: {BUILDER_STAGING_DIR}/{name}\n    permissions: '{mode}'\n    encoding: b64\n    content: {b64}\n"
-            ));
+            write_files.push(json!({
+                "path": format!("{BUILDER_STAGING_DIR}/{name}"),
+                "permissions": mode,
+                "encoding": "b64",
+                "content": STANDARD.encode(bytes),
+            }));
         }
     }
-
-    let runcmd = runbook
-        .commands
-        .iter()
-        .map(|command| format!("  - |\n    {command}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    let user_data = if write_files.is_empty() {
-        format!("#cloud-config\nruncmd:\n{runcmd}\n")
-    } else {
-        format!("#cloud-config\nwrite_files:\n{write_files}runcmd:\n{runcmd}\n")
-    };
-    fs::write(seed.join("user-data"), user_data).map_err(io_err)?;
-    let network = if dhcp {
+    let user_data = json!({"write_files": write_files, "runcmd": [boot.runbook.script]});
+    let network = if boot.data_disk.is_none() {
         "version: 2\nethernets:\n  id0:\n    dhcp4: true\n    optional: true\n"
     } else {
         "version: 2\n"
     };
-    fs::write(seed.join("network-config"), network).map_err(io_err)?;
-    Ok(())
-}
-
-fn base64_encode(bytes: &[u8]) -> String {
-    const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b0 = bytes[i] as u32;
-        let b1 = if i + 1 < bytes.len() {
-            bytes[i + 1] as u32
-        } else {
-            0
-        };
-        let b2 = if i + 2 < bytes.len() {
-            bytes[i + 2] as u32
-        } else {
-            0
-        };
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((triple >> 18) & 63) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 63) as usize] as char);
-        if i + 1 < bytes.len() {
-            out.push(TABLE[((triple >> 6) & 63) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if i + 2 < bytes.len() {
-            out.push(TABLE[(triple & 63) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        i += 3;
+    for (name, content) in [
+        (
+            "meta-data",
+            format!("instance-id: {vm_id}\nlocal-hostname: vzctl-builder\n"),
+        ),
+        ("user-data", format!("#cloud-config\n{user_data}\n")),
+        ("network-config", network.to_string()),
+    ] {
+        fs::write(seed.join(name), content).map_err(io_err)?;
     }
-    out
+    Ok(())
 }
 
 fn create_cidata_iso(seed: &Path, destination: &Path) -> Result<(), Failure> {
@@ -1037,7 +527,7 @@ fn create_cidata_iso(seed: &Path, destination: &Path) -> Result<(), Failure> {
         Ok(())
     } else {
         Err(Failure::new(
-            12,
+            EXIT_UNAVAILABLE,
             format!(
                 "hdiutil failed: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
@@ -1047,77 +537,51 @@ fn create_cidata_iso(seed: &Path, destination: &Path) -> Result<(), Failure> {
 }
 
 fn copy_or_clone(source: &Path, destination: &Path) -> Result<(), Failure> {
-    #[cfg(target_os = "macos")]
-    {
-        if crate::vm_create::clonefile_path(source, destination).is_ok() {
-            return Ok(());
-        }
-    }
-    fs::copy(source, destination).map(|_| ()).map_err(io_err)
-}
-
-fn link_or_copy(source: &Path, destination: &Path) -> Result<(), Failure> {
-    #[cfg(target_os = "macos")]
-    {
-        if crate::vm_create::clonefile_path(source, destination).is_ok() {
-            return Ok(());
-        }
-    }
-    if fs::hard_link(source, destination).is_ok() {
-        return Ok(());
-    }
-    fs::copy(source, destination).map(|_| ()).map_err(io_err)
-}
-
-fn same_file(a: &Path, b: &Path) -> bool {
-    match (fs::metadata(a), fs::metadata(b)) {
-        (Ok(ma), Ok(mb)) => {
-            use std::os::unix::fs::MetadataExt;
-            ma.dev() == mb.dev() && ma.ino() == mb.ino()
-        }
-        _ => false,
-    }
+    crate::vm_create::clonefile_path(source, destination)
+        .or_else(|_| fs::copy(source, destination).map(|_| ()))
+        .map_err(io_err)
 }
 
 fn io_err(error: io::Error) -> Failure {
     Failure::new(EXIT_UNAVAILABLE, error.to_string())
 }
 
-pub fn doctor_builder_check(images_dir: &Path) -> (String, String, Value) {
-    let local_ok = virt_customize_available() && qemu_img_available();
+/// `image.backend` doctor check: which backend can bake and seal offline.
+pub(crate) fn doctor_builder_check(images_dir: &Path) -> Check {
+    let local_ok = local_backend_available();
     let cached = builder_image_path(images_dir);
     let cache_ok = cached.is_file() && verify_cached_sha256(&cached).is_ok();
     let env_set = std::env::var_os("VZCTL_BUILDER_IMAGE").is_some();
+    let (status, message) = if local_ok {
+        (
+            CheckStatus::Ok,
+            "local virt-customize/qemu-img available for image seal/bake".to_string(),
+        )
+    } else if cache_ok || env_set {
+        (
+            CheckStatus::Ok,
+            "builder appliance available for image seal/bake".to_string(),
+        )
+    } else {
+        (
+            CheckStatus::Warn,
+            format!(
+                "no image customization backend: install virt-customize or cache appliance at {}",
+                cached.display()
+            ),
+        )
+    };
     let details = json!({
         "local_virt_customize": local_ok,
         "appliance_cached": cache_ok,
         "appliance_path": cached,
         "VZCTL_BUILDER_IMAGE": env_set,
-        "backend": select_backend_kind().ok().map(|k| match k {
+        "backend": select_backend_kind().ok().map(|kind| match kind {
             ImageBackendKind::Local => "local",
             ImageBackendKind::Builder => "builder",
         }),
     });
-    if local_ok || cache_ok || env_set {
-        (
-            "ok".into(),
-            if local_ok {
-                "local virt-customize/qemu-img available for image seal/bake".into()
-            } else {
-                "builder appliance available for image seal/bake".into()
-            },
-            details,
-        )
-    } else {
-        (
-            "warn".into(),
-            format!(
-                "no image customization backend: install virt-customize or cache appliance at {}",
-                cached.display()
-            ),
-            details,
-        )
-    }
+    Check::new("image.backend", status, message, details)
 }
 
 pub fn default_timeout() -> Duration {
@@ -1131,34 +595,6 @@ pub fn default_timeout() -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_builder_result_json() {
-        let result = parse_builder_result_line(
-            "VZCTL_BUILDER_RESULT {\"ok\":true,\"phase\":\"done\",\"exit\":0,\"op\":\"seal\"}",
-        )
-        .unwrap();
-        assert!(result.ok);
-        assert_eq!(result.exit, 0);
-        assert_eq!(result.phase.as_deref(), Some("done"));
-    }
-
-    #[test]
-    fn parses_builder_result_after_login_prompt() {
-        let result = parse_builder_result_line(
-            "vzctl-builder login: VZCTL_BUILDER_RESULT {\"ok\":false,\"phase\":\"bake\",\"exit\":13,\"message\":\"bake failed\"}",
-        )
-        .unwrap();
-        assert!(!result.ok);
-        assert_eq!(result.exit, 13);
-        assert_eq!(result.phase.as_deref(), Some("bake"));
-    }
-
-    #[test]
-    fn rejects_malformed_builder_result() {
-        assert!(parse_builder_result_line("VZCTL_BUILDER_RESULT not-json").is_none());
-        assert!(parse_builder_result_line("other line").is_none());
-    }
 
     #[test]
     fn filters_empty_and_result_marker_serial_lines() {
@@ -1183,31 +619,9 @@ mod tests {
     }
 
     #[test]
-    fn bootstrap_runbook_installs_libguestfs() {
-        let runbook = bootstrap_runbook();
-        assert_eq!(runbook.op, "bootstrap");
-        assert!(runbook.commands.join(" ").contains("libguestfs-tools"));
-        assert!(runbook.commands.join(" ").contains("virt-customize"));
-    }
-
-    #[test]
     fn serial_offset_reader_returns_only_new_complete_lines() {
-        let dir = std::env::temp_dir().join(format!(
-            "vzctl-builder-serial-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        struct Guard(PathBuf);
-        impl Drop for Guard {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let _guard = Guard(dir.clone());
-        let path = dir.join("serial.log");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("serial.log");
 
         fs::write(&path, "line-one\nline-two\nincompl").unwrap();
         let mut offset = 0u64;
@@ -1229,92 +643,66 @@ mod tests {
     }
 
     #[test]
-    fn runbooks_write_results_to_serial_console() {
-        for runbook in [bake_runbook("/mnt/staging"), seal_runbook()] {
-            for command in runbook
-                .commands
-                .iter()
-                .filter(|command| command.contains(BUILDER_RESULT_PREFIX))
-            {
-                assert!(
-                    command.contains("> /dev/hvc0"),
-                    "result marker is not written to the serial console: {command}"
-                );
+    fn serial_offset_counts_bytes_of_binary_output() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("serial.log");
+        fs::write(&path, b"boot \xff\xff\xff\n").unwrap();
+        let mut offset = 0;
+        assert_eq!(read_new_serial_lines(&path, &mut offset).len(), 1);
+        let mut bytes = fs::read(&path).unwrap();
+        bytes.extend(b"target root /dev/vdb1\n");
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(
+            read_new_serial_lines(&path, &mut offset),
+            vec!["target root /dev/vdb1"]
+        );
+    }
+
+    #[test]
+    fn a_provisioned_appliance_replaces_the_old_digest() {
+        let directory = tempfile::tempdir().unwrap();
+        let destination = builder_image_path(directory.path());
+        fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        fs::write(&destination, b"corrupt").unwrap();
+        fs::write(destination.with_extension("sha256"), "a".repeat(64)).unwrap();
+        assert!(verify_cached_sha256(&destination).is_err());
+        let provisioned = directory.path().join("new.raw");
+        fs::write(&provisioned, b"fresh").unwrap();
+        publish_appliance(&provisioned, &destination).unwrap();
+        assert!(verify_cached_sha256(&destination).is_ok());
+        assert_eq!(fs::read(&destination).unwrap(), b"fresh");
+    }
+
+    #[test]
+    fn seed_carries_the_runbook_and_staging_files() {
+        let staging = tempfile::tempdir().unwrap();
+        for (name, _) in crate::guest_utils::AGENT_PAYLOAD_FILES {
+            if *name != "iwatch" {
+                fs::write(staging.path().join(name), name).unwrap();
             }
         }
-    }
-
-    #[test]
-    fn runbooks_are_valid_shell() {
-        for (name, runbook) in [
-            ("bake", bake_runbook("/mnt/staging")),
-            ("seal", seal_runbook()),
-        ] {
-            assert_eq!(runbook.commands.len(), 1, "{name}");
-            let script = &runbook.commands[0];
-            assert!(
-                !script.contains("\\ for"),
-                "{name} must not contain broken line continuations"
-            );
-            let status = std::process::Command::new("sh")
-                .args(["-n", "-c", script])
-                .status()
-                .expect("spawn sh");
-            assert!(status.success(), "{name} runbook failed sh -n: {script}");
-        }
-    }
-
-    #[test]
-    fn runbooks_mount_target_disk_directly() {
-        let bake = bake_runbook("/mnt/staging");
-        assert!(
-            bake.commands
-                .iter()
-                .any(|c| c.contains("mount") && c.contains("/mnt/target")),
-            "bake runbook should mount the target root directly"
-        );
-        assert!(
-            bake.commands.iter().any(|c| c.contains("/dev/vdb")),
-            "bake must resolve root on the data disk /dev/vdb only"
-        );
-        assert!(
-            !bake.commands.iter().any(|c| c.contains("findfs")),
-            "bake must not use findfs across all disks"
-        );
-        assert!(
-            !bake.commands.iter().any(|c| c.contains("virt-customize")),
-            "bake runbook must not nest virt-customize under Apple VZ"
-        );
+        let seed = tempfile::tempdir().unwrap();
+        let runbook = bake_runbook();
+        let boot = BuilderBoot {
+            work: seed.path(),
+            root_disk: seed.path(),
+            data_disk: Some(seed.path()),
+            staging_dir: Some(staging.path()),
+            runbook: &runbook,
+            timeout: Duration::ZERO,
+            progress: false,
+        };
+        write_seed(seed.path(), "vzb-test", &boot).unwrap();
+        let text = fs::read_to_string(seed.path().join("user-data")).unwrap();
+        assert!(text.starts_with("#cloud-config\n"));
+        let user_data: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
+        assert_eq!(user_data["runcmd"][0], runbook.script.as_str());
+        let files = user_data["write_files"].as_sequence().unwrap();
         assert_eq!(
-            bake.commands.len(),
-            1,
-            "bake must be a single runcmd to avoid false-success markers"
+            files.len(),
+            crate::guest_utils::AGENT_PAYLOAD_FILES.len() - 1
         );
-        let seal = seal_runbook();
-        assert!(
-            seal.commands
-                .iter()
-                .any(|c| c.contains("mount") && c.contains("/mnt/target")),
-            "seal runbook should mount the target root directly"
-        );
-        assert!(
-            seal.commands.iter().any(|c| c.contains("/dev/vdb")),
-            "seal must resolve root on the data disk /dev/vdb only"
-        );
-        assert!(
-            !seal.commands.iter().any(|c| c.contains("virt-customize")),
-            "seal runbook must not nest virt-customize under Apple VZ"
-        );
-        assert_eq!(
-            seal.commands.len(),
-            1,
-            "seal must be a single runcmd to avoid false-success markers"
-        );
-        assert!(
-            bake.commands.iter().any(|c| c.contains(
-                "install-agent --src /var/lib/vzctl-builder/staging --root /mnt/target --force"
-            )),
-            "bake must delegate to the shared install-agent script"
-        );
+        assert_eq!(files[0]["permissions"], "0755");
+        assert_eq!(files[0]["content"], STANDARD.encode("vzctl-agent").as_str());
     }
 }

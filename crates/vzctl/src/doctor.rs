@@ -91,7 +91,7 @@ pub(crate) fn doctor(options: DoctorOptions) -> ExitCode {
     ));
     checks.push(check_resolvers(dns_port, dns_port_free));
     checks.push(check_vmnet_hint(macos_version));
-    checks.push(check_image_backend(&images_dir));
+    checks.push(builder::doctor_builder_check(&images_dir));
     checks.push(check_supervisor());
     checks.push(Check::new(
         host_probe.id,
@@ -181,7 +181,7 @@ pub(crate) fn doctor_json(checks: &[Check], exit_code: u8) -> Value {
         .iter()
         .filter(|check| check.status == CheckStatus::Fail)
         .count();
-    let report = json!({
+    json!({
         "apiVersion": CLI_API_VERSION,
         "command": "doctor",
         "status": if failure_count > 0 { "fail" } else if warning_count > 0 { "warn" } else { "ok" },
@@ -192,8 +192,7 @@ pub(crate) fn doctor_json(checks: &[Check], exit_code: u8) -> Value {
             "failures": failure_count,
         },
         "checks": checks.iter().map(Check::to_json).collect::<Vec<_>>(),
-    });
-    report
+    })
 }
 
 pub(crate) fn check_macos(version: Option<u32>) -> Check {
@@ -361,10 +360,7 @@ pub(crate) fn has_virtualization_entitlement(output: &str) -> bool {
         return false;
     };
     let remainder = &output[key_index..];
-    remainder.contains("<true/>")
-        || remainder.contains("<true />")
-        || remainder.contains("= 1")
-        || remainder.contains("true")
+    remainder.contains("true") || remainder.contains("= 1")
 }
 
 pub(crate) fn check_apfs(path: &Path) -> Check {
@@ -708,16 +704,6 @@ pub(crate) fn check_vmnet_hint(macos_version: Option<u32>) -> Check {
             json!({ "live_create_tested": false }),
         )
     }
-}
-
-pub(crate) fn check_image_backend(images_dir: &Path) -> Check {
-    let (status, message, details) = builder::doctor_builder_check(images_dir);
-    let status = match status.as_str() {
-        "ok" => CheckStatus::Ok,
-        "fail" => CheckStatus::Fail,
-        _ => CheckStatus::Warn,
-    };
-    Check::new("image.backend", status, message, details)
 }
 
 pub(crate) fn check_certs_host_trust(state_dir: &Path) -> Check {
