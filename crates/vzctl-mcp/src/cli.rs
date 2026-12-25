@@ -1,6 +1,7 @@
 //! Subprocess wrapper around the vzctl CLI for operations without REST coverage.
 
 use serde_json::Value;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -27,7 +28,7 @@ impl VzctlCli {
     }
 
     /// Run `vzctl` with args; stdout must be a JSON envelope on success.
-    pub fn run_json(&self, args: &[&str]) -> Result<Value, String> {
+    pub fn run_json(&self, args: &[impl AsRef<OsStr>]) -> Result<Value, String> {
         let output = Command::new(&self.binary)
             .args(args)
             .output()
@@ -78,8 +79,7 @@ impl VzctlCli {
         }
         args.push("--".into());
         args.extend(command.iter().cloned());
-        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.run_json(&argv)
+        self.run_json(&args)
     }
 
     /// Tail serial console log via `vzctl vm logs --format json`.

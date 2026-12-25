@@ -4,6 +4,7 @@ use crate::util::json_pretty;
 use crate::VzctlCli;
 use serde_json::{json, Value};
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -45,6 +46,9 @@ impl RunOutput {
 
 impl VzctlCli {
     /// Runs `vzctl` without stdin, capping output and killing it after `timeout`.
+    ///
+    /// The child leads its own process group so that the deadline also ends its
+    /// descendants, which would otherwise keep the output pipes open.
     pub(crate) fn run_bounded(
         &self,
         args: &[String],
@@ -55,6 +59,7 @@ impl VzctlCli {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .process_group(0)
             .spawn()
             .map_err(|error| format!("failed to spawn {}: {error}", self.binary().display()))?;
         let stdout = capture(child.stdout.take(), STDOUT_LIMIT);
@@ -117,13 +122,19 @@ fn join(handle: Option<Capture>) -> (String, bool) {
         .unwrap_or_default()
 }
 
+/// Kills the process group led by `child`, which must not have been reaped yet.
+fn kill_group(child: &Child) {
+    // SAFETY: plain signal syscall; the unreaped child still owns its group id.
+    unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+}
+
 fn wait_until(child: &mut Child, deadline: Instant) -> Result<(Option<i32>, bool), String> {
     loop {
         if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
             return Ok((status.code(), false));
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
+            kill_group(child);
             let _ = child.wait();
             return Ok((None, true));
         }
@@ -154,9 +165,11 @@ mod tests {
     }
 
     #[test]
-    fn kills_hanging_process_at_deadline() {
-        let cli = fake_cli("hang", "sleep 30");
+    fn kills_hanging_process_tree_at_deadline() {
+        let cli = fake_cli("hang", "sleep 8; true");
+        let started = Instant::now();
         let output = cli.run_bounded(&[], Duration::from_millis(200)).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(4));
         assert!(output.timed_out);
         assert!(!output.success());
     }
