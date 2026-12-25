@@ -28,6 +28,15 @@ pub(crate) fn config_path(path: &Path) -> PathBuf {
     }
 }
 
+/// Directory holding the config file; a bare file name lives in `.`.
+pub(crate) fn config_dir(path: &Path) -> PathBuf {
+    config_path(path)
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .to_path_buf()
+}
+
 pub(crate) use cli::command;
 pub(crate) use containers::{
     ComposeBuild, ComposeFile, ComposeFileOptions, ContainerBuild, ContainerConfig,

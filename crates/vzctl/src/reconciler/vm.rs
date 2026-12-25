@@ -120,10 +120,7 @@ pub(super) fn ensure_vms(
         }
     }
     let order = dependency_order(&environment.spec.vms)?;
-    let config_dir = config::config_path(config_path)
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."));
+    let config_dir = config::config_dir(config_path);
     for name in order {
         let runtime_id = vm_runtime_id(environment, &name);
         let create_job = format!("vm:{runtime_id}:create");

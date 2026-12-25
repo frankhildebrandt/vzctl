@@ -89,12 +89,10 @@ pub(super) fn ensure_oidc_guarded(
             )?;
         }
         config::OidcMode::Embedded => {
-            let password_file = oidc.password_file.as_ref().map(|rel| {
-                config::config_path(config_path)
-                    .parent()
-                    .unwrap_or_else(|| Path::new("."))
-                    .join(rel)
-            });
+            let password_file = oidc
+                .password_file
+                .as_ref()
+                .map(|rel| config::config_dir(config_path).join(rel));
             let host_uplink = crate::oidc::load_host_uplink(&state_dir)
                 .map_err(|e| Failure::new(EXIT_OPERATION, format!("oidc host uplink: {e}")))?;
             let resolved_uplink = crate::oidc::merge_uplink(

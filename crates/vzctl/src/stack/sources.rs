@@ -159,11 +159,8 @@ fn parse(args: &[String], action: &str) -> Result<Options, Failure> {
 
 /// Absolute directory of the config file, so reported checkout paths are stable.
 fn config_dir(config_file: &Path) -> PathBuf {
-    let parent = config_file
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf())
+    let dir = crate::config::config_dir(config_file);
+    std::fs::canonicalize(&dir).unwrap_or(dir)
 }
 
 struct Context<'a> {
