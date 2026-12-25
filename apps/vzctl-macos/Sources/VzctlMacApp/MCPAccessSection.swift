@@ -58,6 +58,7 @@ struct MCPAccessSection: View {
         }
         .disabled(busy)
         .task { await load() }
+        .polling { await follow() }
         .sheet(isPresented: $confirmStop) {
             ConfirmationSheet(id: "mcp.stop", title: l("MCP-Server ausschalten?", "Turn off MCP server?"),
                               message: l("Aktive HTTP-Verbindungen werden getrennt. Tokens bleiben gültig.",
@@ -97,6 +98,14 @@ struct MCPAccessSection: View {
             async let nextTokens = client.mcpTokens()
             (status, tokens) = try await (nextStatus, nextTokens)
         }
+    }
+
+    /// Shows tokens and a server state changed by the CLI.
+    private func follow() async {
+        guard status != nil, !busy,
+              let latest = try? await (client.mcpStatus(), client.mcpTokens()), !busy, !Task.isCancelled else { return }
+        if status != latest.0 { status = latest.0 }
+        if tokens != latest.1 { tokens = latest.1 }
     }
 
     private func setEnabled(_ enabled: Bool) async {

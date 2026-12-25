@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"os"
 	"sync"
 	"syscall"
 )
@@ -79,10 +78,9 @@ func (r *serviceRegistry) reap() {
 	}
 }
 
+// processAlive also reports processes of other users, which reject the probe
+// signal of the unprivileged agent with EPERM.
 func processAlive(pid int) bool {
-	process, err := os.FindProcess(pid)
-	if err != nil {
-		return false
-	}
-	return process.Signal(syscall.Signal(0)) == nil
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
 }

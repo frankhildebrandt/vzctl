@@ -164,3 +164,10 @@ fn parse_no_start_before_the_passthrough_boundary() {
         DockerOp::Passthrough(args(&["run", "--no-start"]))
     );
 }
+
+#[test]
+fn undecodable_inspect_output_is_an_error_for_the_envelope() {
+    let error = inspected_object("no json").unwrap_err();
+    assert!(error.starts_with("docker inspect decode failed"), "{error}");
+    assert_eq!(inspected_object(r#"[{"Id":"a"}]"#).unwrap()["Id"], "a");
+}

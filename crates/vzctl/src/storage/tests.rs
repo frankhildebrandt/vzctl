@@ -116,6 +116,18 @@ fn stacks_follow_the_default_unless_they_choose() {
     assert_eq!(storage.settings().unwrap_err().code, EXIT_INVALID_INPUT);
 }
 
+/// Retries for a moment: a process that another test just spawned holds copies
+/// of open locks until its `exec`.
+fn eventually<T>(mut attempt: impl FnMut() -> Result<T, Failure>) -> Result<T, Failure> {
+    for _ in 0..100 {
+        if let Ok(value) = attempt() {
+            return Ok(value);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    attempt()
+}
+
 #[test]
 fn a_move_excludes_image_jobs_and_vm_creation() {
     let dir = tempfile::tempdir().unwrap();
@@ -126,7 +138,7 @@ fn a_move_excludes_image_jobs_and_vm_creation() {
     );
     assert!(storage.lock_exclusive().is_err());
     drop(creating);
-    let _moving = storage.lock_exclusive().unwrap();
+    let _moving = eventually(|| storage.lock_exclusive()).unwrap();
     assert_eq!(storage.lock_shared().unwrap_err().code, EXIT_STORAGE);
 }
 

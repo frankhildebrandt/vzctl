@@ -112,6 +112,32 @@ func ambiguousStartAndLostJobKeepRecoveryReadOnly(lostJob: Bool) async throws {
     #expect(try posts.map { try JSONDecoder().decode([String: Bool].self, from: $0.body) } == [["resume": true], ["abort": true]])
 }
 
+@MainActor @Test func failedCancelStaysVisibleWhileTheJobRuns() async throws {
+    let finished = Mutex(false)
+    let fixture = try WireFixture { req, _ in
+        switch (req.method, req.path) {
+        case ("GET", base + "/status"): .http(200, bundle())
+        case ("POST", base + "/apply"): .http(202, #"{"jobId":"slow"}"#)
+        case ("POST", "/v1/jobs/slow/cancel"): .http(500, "{}")
+        default: .http(200, #"{"jobId":"slow","status":"\#(finished.withLock { $0 } ? "succeeded" : "running")"}"#)
+        }
+    }
+    defer { fixture.close() }
+    let operations = ProjectOperations(project: project, client: SupervisorClient(endpoint: try .resolve(environment: fixture.environment)),
+                                       pollInterval: .milliseconds(20))
+    await operations.refreshStatus()
+    operations.submit(.apply, journalID: nil)
+    try await until { operations.job != nil }
+    operations.cancelJob()
+    try await until { !operations.cancelling }
+    let reads = fixture.requests.count
+    try await until { fixture.requests.count > reads + 3 }
+    #expect(operations.cancelError != nil && operations.operationError == nil && operations.busy)
+    finished.withLock { $0 = true }
+    try await until { !operations.busy }
+    #expect(operations.cancelError == nil && operations.job?.status == .succeeded)
+}
+
 @Test func nativeStackRoutesUseOnlyDocumentedOptions() async throws {
     let fixture = try WireFixture { req, _ in
         req.method == "GET"

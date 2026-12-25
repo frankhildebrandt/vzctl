@@ -25,14 +25,14 @@ var payloadFiles = []string{
 }
 
 type installFixture struct {
-	t                  *testing.T
-	dir, root, payload string
+	t                        *testing.T
+	dir, root, payload, path string
 }
 
 func newInstallFixture(t *testing.T, init string) *installFixture {
 	t.Helper()
 	dir := t.TempDir()
-	f := &installFixture{t: t, dir: dir, root: filepath.Join(dir, "root"), payload: filepath.Join(dir, "payload")}
+	f := &installFixture{t: t, dir: dir, root: filepath.Join(dir, "root"), payload: filepath.Join(dir, "payload"), path: os.Getenv("PATH")}
 	for _, path := range []string{"root", "payload", "tools", "state"} {
 		f.mkdir(path)
 	}
@@ -46,7 +46,7 @@ func newInstallFixture(t *testing.T, init string) *installFixture {
 	for _, name := range payloadFiles {
 		f.write("payload/"+name, name)
 	}
-	for _, name := range []string{"chroot", "id", "useradd", "adduser", "systemctl", "rc-update"} {
+	for _, name := range []string{"chroot", "id", "useradd", "addgroup", "adduser", "systemctl", "rc-update"} {
 		if err := os.WriteFile(filepath.Join(dir, "tools", name), []byte(fakeInstallTool), 0755); err != nil {
 			t.Fatal(err)
 		}
@@ -72,7 +72,7 @@ func (f *installFixture) run(success bool, extra ...string) string {
 	f.t.Helper()
 	args := append([]string{"install-agent", "--src", f.payload, "--root", f.root}, extra...)
 	cmd := exec.Command("sh", args...)
-	cmd.Env = append(os.Environ(), "INSTALL_FIXTURE="+f.dir, "PATH="+filepath.Join(f.dir, "tools")+":"+os.Getenv("PATH"))
+	cmd.Env = append(os.Environ(), "INSTALL_FIXTURE="+f.dir, "PATH="+filepath.Join(f.dir, "tools")+":"+f.path)
 	out, err := cmd.CombinedOutput()
 	if success && err != nil {
 		f.t.Fatalf("install-agent failed: %v: %s", err, out)
@@ -134,6 +134,21 @@ func TestInstallAgentOpenRC(t *testing.T) {
 	}
 	if strings.Contains(f.calls(), "systemctl") {
 		t.Fatalf("OpenRC guest must not call systemctl: %s", f.calls())
+	}
+}
+
+func TestInstallAgentCreatesMatchingGroupWithoutUseradd(t *testing.T) {
+	f := newInstallFixture(t, "openrc")
+	f.path = "/usr/bin:/bin"
+	if err := os.Remove(filepath.Join(f.dir, "tools/useradd")); err != nil {
+		t.Fatal(err)
+	}
+	f.run(true)
+	calls := f.calls()
+	group := strings.Index(calls, "addgroup -S vzctl-agent")
+	user := strings.Index(calls, "adduser -S -D -H -s /sbin/nologin -G vzctl-agent vzctl-agent")
+	if group < 0 || user < group {
+		t.Fatalf("group and user must be created together: %s", calls)
 	}
 }
 

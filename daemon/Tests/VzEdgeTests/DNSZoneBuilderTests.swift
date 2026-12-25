@@ -44,7 +44,7 @@ import VzDaemonKit
     )
     let server = DNSServer(configuration: configuration)
     defer { server.shutdown() }
-    server.setHostServices(["web.svc.edge-dmz.vz.test"])
+    server.setIngressHostServices(hosts: ["web.svc.edge-dmz.vz.test"])
     let snapshot = NetworkSnapshot(networks: [], attachments: [])
 
     #expect(server.reload(snapshot: snapshot).ok)
@@ -98,7 +98,7 @@ import VzDaemonKit
     )
     let server = DNSServer(configuration: configuration)
     defer { server.shutdown() }
-    server.setHostServices(["web.svc.edge-dmz.vz.test"])
+    server.setIngressHostServices(hosts: ["web.svc.edge-dmz.vz.test"])
     #expect(server.reload(snapshot: NetworkSnapshot(networks: [], attachments: [])).ok)
 
     let query = dnsQuery("web.svc.edge-dmz.vz.test")
@@ -247,7 +247,7 @@ import VzDaemonKit
         upstream: "127.0.0.1:9"
     ))
     defer { server.shutdown() }
-    server.setHostServices(["web.svc.edge-dmz.vz.test"])
+    server.setIngressHostServices(hosts: ["web.svc.edge-dmz.vz.test"])
     _ = server.reload(snapshot: NetworkSnapshot(
         networks: [
             NetworkRecord(name: "dmz", cidr: "10.80.0.0/24", project: "edge-dmz"),

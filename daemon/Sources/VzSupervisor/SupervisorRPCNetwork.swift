@@ -375,50 +375,6 @@ extension SupervisorServer {
         guard case let .array(items) = value else {
             throw RouteApplyError.invalid("policies must be an array")
         }
-        return try items.map { item in
-            guard case let .object(policy) = item,
-                  case let .string(name)? = policy["name"],
-                  case let .string(network)? = policy["network"],
-                  case let .string(forward)? = policy["forward"]
-            else {
-                throw RouteApplyError.invalid("invalid forward policy")
-            }
-            let rawAllows: [JSONValue]
-            if case let .array(values)? = policy["allow"] {
-                rawAllows = values
-            } else {
-                rawAllows = []
-            }
-            let allows = try rawAllows.map { item -> PolicyAllow in
-                guard case let .object(allow) = item,
-                      case let .string(to)? = allow["to"],
-                      case let .string(proto)? = allow["proto"]
-                else {
-                    throw RouteApplyError.invalid("invalid allow rule in policy \(name)")
-                }
-                let ports: [Int]
-                if case let .array(values)? = allow["ports"] {
-                    ports = try values.map {
-                        guard case let .number(value) = $0, value.rounded() == value else {
-                            throw RouteApplyError.invalid("invalid port in policy \(name)")
-                        }
-                        return Int(value)
-                    }
-                } else {
-                    ports = []
-                }
-                return PolicyAllow(to: to, proto: proto, ports: ports)
-            }
-            return ForwardPolicy(
-                name: name,
-                network: network,
-                forward: forward,
-                allow: allows,
-                via: {
-                    if case let .string(via)? = policy["via"] { return via }
-                    return nil
-                }()
-            )
-        }
+        return try items.map(ForwardPolicy.init(json:))
     }
 }

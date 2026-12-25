@@ -110,6 +110,9 @@ pub(super) fn rpc_timeout_secs(method: &str, params: &Value) -> u64 {
         // Same bounded lock handoff as direct vm start/restart: 5s + 5s,
         // plus transport/scheduling headroom.
         20
+    } else if method == "route.apply" {
+        // The supervisor waits up to 35s for each router helper.
+        40
     } else if method == "vm.exec" || method.starts_with("vm.agent.") {
         params
             .get("timeout_ms")

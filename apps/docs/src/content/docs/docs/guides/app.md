@@ -21,6 +21,8 @@ Echte Probleme stehen rot direkt unter dem Projektpfad.
 
 - **Projekt anlegen …** schreibt eine neue `hypernetwork.config.yaml` in einen Unterordner.
 - **Ordner öffnen …** registriert einen vorhandenen Stack.
+- Stacks aus CLI, REST-API und MCP erscheinen von selbst: `vzctl stack init`,
+  `up`, `apply` und `down` melden ihr Verzeichnis an.
 - Ein Klick auf die Zeile öffnet das Projekt.
 
 ## Betrieb
@@ -145,7 +147,7 @@ Default-Docker-VM**; gespeichert werden nur geänderte Werte.
 
 | Bereich | Kürzel |
 | --- | --- |
-| Navigation | **⌘0** Dashboard, **⌘1**–**⌘7** Seiten des Projekts, **⌃1**–**⌃9** Projekt wechseln |
+| Navigation | **⌘0** Dashboard, **⌘1**–**⌘8** Seiten des Projekts, **⌃1**–**⌃9** Projekt wechseln |
 | Projekt | **⇧⌘P** Plan, **⇧⌘D** Diff, **⌥⌘↑** Up, **⌥⌘↩** Apply, **⌥⌘↓** Down |
 | VM | **⌃⌘U** starten, **⌃⌘X** stoppen, **⌘T** Shell, **⇧⌘T** Konsole, **⌘L** Live-Logs |
 

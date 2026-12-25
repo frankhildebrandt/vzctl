@@ -45,9 +45,9 @@ struct VMListPage: View {
                     : l("Lege eine VM an. Sie wird in hypernetwork.config.yaml eingetragen und mit Up gestartet.",
                         "Create a VM. It is added to hypernetwork.config.yaml and started by Up."))
             }
-            .frame(maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if rows.isEmpty && !query.isEmpty {
-            ContentUnavailableView.search(text: query).frame(maxHeight: .infinity)
+            ContentUnavailableView.search(text: query).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
@@ -123,13 +123,15 @@ struct VMStatePill: View {
     let vm: ProjectVM
 
     var body: some View {
-        WorkspaceStatusPill(title: vm.stateLabel(l), symbol: vm.stateSymbol(), color: color)
+        WorkspaceStatusPill(title: vm.stateLabel(l), symbol: vm.stateSymbol(), color: vm.stateColor(palette))
             .help(vm.storage?.remedy?.text(l) ?? "")
     }
+}
 
-    private var color: Color {
-        if vm.storage?.problem != nil { return palette.warning }
-        return switch vm.present ? vm.state : "absent" {
+extension ProjectVM {
+    func stateColor(_ palette: WorkspacePalette) -> Color {
+        if storage?.problem != nil { return palette.warning }
+        return switch present ? state : "absent" {
         case "running": palette.positive
         case "failed": palette.danger
         case "starting", "stopping": palette.accent

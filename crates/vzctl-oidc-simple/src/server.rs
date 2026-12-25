@@ -1,6 +1,9 @@
 //! Minimal OIDC Authorization Code + PKCE IdP with session cookie + user picker.
 
 use std::collections::HashMap;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -63,6 +66,7 @@ struct AppState {
     kid: String,
 }
 
+#[derive(Default)]
 struct Store {
     sessions: HashMap<String, Session>,
     codes: HashMap<String, AuthCode>,
@@ -90,10 +94,6 @@ struct AuthCode {
 #[derive(Clone)]
 struct TokenRecord {
     username: String,
-    #[allow(dead_code)]
-    client_id: String,
-    #[allow(dead_code)]
-    scope: String,
     expires_at: u64,
 }
 
@@ -127,14 +127,12 @@ struct TokenForm {
     code: Option<String>,
     redirect_uri: Option<String>,
     client_id: Option<String>,
-    client_secret: Option<String>,
     code_verifier: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct EndSessionQuery {
     post_logout_redirect_uri: Option<String>,
-    client_id: Option<String>,
     state: Option<String>,
 }
 
@@ -172,31 +170,7 @@ pub fn load_config(path: &Path) -> Result<ProviderConfig, String> {
 
 pub async fn run(config: ProviderConfig, work_dir: Option<PathBuf>) -> Result<(), String> {
     let work_dir = work_dir.unwrap_or_else(|| PathBuf::from("."));
-    let (encoding_key, jwks, kid) = load_or_create_keys(&work_dir)?;
-    let state = AppState {
-        inner: Arc::new(Mutex::new(Store {
-            sessions: HashMap::new(),
-            codes: HashMap::new(),
-            access_tokens: HashMap::new(),
-        })),
-        config: Arc::new(config.clone()),
-        encoding_key,
-        jwks,
-        kid,
-    };
-
-    let app = Router::new()
-        .route("/", get(root))
-        .route("/.well-known/openid-configuration", get(discovery))
-        .route("/jwks", get(jwks_handler))
-        .route("/authorize", get(authorize))
-        .route("/auth", get(authorize))
-        .route("/login", post(login))
-        .route("/token", post(token))
-        .route("/userinfo", get(userinfo).post(userinfo))
-        .route("/end_session", get(end_session))
-        .route("/logout", get(end_session))
-        .with_state(state);
+    let app = router(Arc::new(config.clone()), &work_dir)?;
 
     let listener = tokio::net::TcpListener::bind(&config.listen)
         .await
@@ -212,6 +186,40 @@ pub async fn run(config: ProviderConfig, work_dir: Option<PathBuf>) -> Result<()
         .map_err(|e| format!("serve: {e}"))
 }
 
+/// Builds the IdP routes on top of fresh in-memory state and the persisted signing key.
+fn router(config: Arc<ProviderConfig>, work_dir: &Path) -> Result<Router, String> {
+    let (encoding_key, jwks, kid) = load_or_create_keys(work_dir)?;
+    let state = AppState {
+        inner: Arc::default(),
+        config,
+        encoding_key,
+        jwks,
+        kid,
+    };
+    Ok(Router::new()
+        .route("/", get(root))
+        .route("/.well-known/openid-configuration", get(discovery))
+        .route("/jwks", get(jwks_handler))
+        .route("/authorize", get(authorize))
+        .route("/auth", get(authorize))
+        .route("/login", post(login))
+        .route("/token", post(token))
+        .route("/userinfo", get(userinfo).post(userinfo))
+        .route("/end_session", get(end_session))
+        .route("/logout", get(end_session))
+        .with_state(state))
+}
+
+/// Writes the private key so that it is never readable by other users.
+fn write_private_key(path: &Path, pem: &str) -> std::io::Result<()> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?
+        .write_all(pem.as_bytes())
+}
+
 fn load_or_create_keys(work_dir: &Path) -> Result<(EncodingKey, Value, String), String> {
     let key_path = work_dir.join("signing.pem");
     let pem = if key_path.exists() {
@@ -225,13 +233,8 @@ fn load_or_create_keys(work_dir: &Path) -> Result<(EncodingKey, Value, String), 
             .to_pkcs1_pem(LineEnding::LF)
             .map_err(|e| format!("encode pem: {e}"))?
             .to_string();
-        std::fs::write(&key_path, &pem)
+        write_private_key(&key_path, &pem)
             .map_err(|e| format!("write {}: {e}", key_path.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
-        }
         pem
     };
     let private =
@@ -483,12 +486,8 @@ async fn authorize(
         if let Some(session) = store.sessions.get(&sid).cloned() {
             if session.expires_at > now() && find_user(&state.config, &session.username).is_some() {
                 let code = issue_code(&mut store, &session.username, client_id, redirect_uri, &q);
-                return Redirect::temporary(&build_redirect(
-                    redirect_uri,
-                    &code,
-                    q.state.as_deref(),
-                ))
-                .into_response();
+                return Redirect::to(&build_redirect(redirect_uri, &code, q.state.as_deref()))
+                    .into_response();
             }
             store.sessions.remove(&sid);
         }
@@ -556,6 +555,10 @@ fn nonempty(s: Option<String>) -> Option<String> {
     s.filter(|v| !v.is_empty())
 }
 
+/// Signs the picked user in and sends the browser back to the client.
+///
+/// The redirect must be a 303: a 307 would make the browser re-POST the login
+/// form to the client's callback.
 async fn login(State(state): State<AppState>, Form(form): Form<LoginForm>) -> Response {
     let Some(client) = find_client(&state.config, &form.client_id) else {
         return (StatusCode::BAD_REQUEST, "unknown client_id").into_response();
@@ -597,7 +600,7 @@ async fn login(State(state): State<AppState>, Form(form): Form<LoginForm>) -> Re
         )
     };
 
-    let mut response = Redirect::temporary(&build_redirect(
+    let mut response = Redirect::to(&build_redirect(
         &form.redirect_uri,
         &code,
         form.state.as_deref(),
@@ -647,6 +650,8 @@ fn verify_pkce(code: &AuthCode, verifier: Option<&str>) -> Result<(), &'static s
     }
 }
 
+/// Exchanges a code for tokens. Client secrets are deliberately not checked:
+/// this dev IdP accepts any or no secret and relies on the code and PKCE.
 async fn token(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -659,26 +664,14 @@ async fn token(
         return json_error(StatusCode::BAD_REQUEST, "invalid_request");
     };
 
-    let (client_id, client_secret) = match (
-        form.client_id.clone(),
-        form.client_secret.clone(),
-        decode_basic_auth(&headers),
-    ) {
-        (Some(id), secret, _) => (id, secret),
-        (_, _, Some((id, secret))) => (id, Some(secret)),
-        _ => return json_error(StatusCode::UNAUTHORIZED, "invalid_client"),
-    };
-
-    let Some(client) = find_client(&state.config, &client_id) else {
+    let Some(client_id) = form
+        .client_id
+        .or_else(|| decode_basic_auth(&headers).map(|(id, _)| id))
+    else {
         return json_error(StatusCode::UNAUTHORIZED, "invalid_client");
     };
-    // Relaxed: accept missing secret or matching secret.
-    if let Some(secret) = client_secret {
-        if secret != client.secret && !secret.is_empty() {
-            // Still accept mismatched secrets in this deliberately-insecure mode? Plan says
-            // "Client-Secret relaxed akzeptieren" — accept any / missing.
-            let _ = secret;
-        }
+    if find_client(&state.config, &client_id).is_none() {
+        return json_error(StatusCode::UNAUTHORIZED, "invalid_client");
     }
 
     let mut store = state.inner.lock().await;
@@ -709,8 +702,6 @@ async fn token(
         access_token.clone(),
         TokenRecord {
             username: user.username.clone(),
-            client_id: client_id.clone(),
-            scope: code.scope.clone(),
             expires_at: now() + TOKEN_TTL_SECS,
         },
     );
@@ -791,6 +782,7 @@ async fn userinfo(State(state): State<AppState>, headers: HeaderMap) -> Response
     Json(body).into_response()
 }
 
+/// Clears the session. Any http(s) logout redirect is accepted (dev only).
 async fn end_session(
     State(state): State<AppState>,
     Query(q): Query<EndSessionQuery>,
@@ -801,17 +793,10 @@ async fn end_session(
         store.sessions.remove(&sid);
     }
 
-    let redirect = q.post_logout_redirect_uri.as_deref().filter(|u| {
-        if !(u.starts_with("http://") || u.starts_with("https://")) {
-            return false;
-        }
-        // Dev mode: accept any http(s) logout redirect.
-        let _ = q
-            .client_id
-            .as_deref()
-            .and_then(|id| find_client(&state.config, id));
-        true
-    });
+    let redirect = q
+        .post_logout_redirect_uri
+        .as_deref()
+        .filter(|uri| uri.starts_with("http://") || uri.starts_with("https://"));
 
     let mut response = if let Some(uri) = redirect {
         let mut target = uri.to_string();
@@ -822,7 +807,7 @@ async fn end_session(
                 target.push_str(&urlencoding_encode(state_param));
             }
         }
-        Redirect::temporary(&target).into_response()
+        Redirect::to(&target).into_response()
     } else {
         Response::builder()
             .status(StatusCode::OK)
@@ -841,7 +826,7 @@ async fn end_session(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
+    use std::io::Read;
     use std::net::TcpStream;
     use std::time::Duration as StdDuration;
     use tokio::task::JoinHandle;
@@ -930,28 +915,7 @@ mod tests {
         config.listen = listen.clone();
         config.issuer = format!("http://{listen}");
 
-        let (encoding_key, jwks, kid) = load_or_create_keys(&work).expect("keys");
-        let state = AppState {
-            inner: Arc::new(Mutex::new(Store {
-                sessions: HashMap::new(),
-                codes: HashMap::new(),
-                access_tokens: HashMap::new(),
-            })),
-            config: Arc::new(config),
-            encoding_key,
-            jwks,
-            kid,
-        };
-        let app = Router::new()
-            .route("/", get(root))
-            .route("/.well-known/openid-configuration", get(discovery))
-            .route("/jwks", get(jwks_handler))
-            .route("/authorize", get(authorize))
-            .route("/login", post(login))
-            .route("/token", post(token))
-            .route("/userinfo", get(userinfo).post(userinfo))
-            .route("/end_session", get(end_session))
-            .with_state(state);
+        let app = router(Arc::new(config), &work).expect("router");
         let handle = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
@@ -999,7 +963,7 @@ mod tests {
                 form.len()
             ),
         );
-        assert!(status == 302 || status == 307, "status={status}");
+        assert_eq!(status, 303, "a POST must be answered with See Other");
         let location = headers.get("location").cloned().unwrap_or_default();
         assert!(location.contains("code="), "location={location}");
         let cookie = headers.get("set-cookie").cloned().unwrap_or_default();
@@ -1050,7 +1014,7 @@ mod tests {
                 urlencoding_encode("http://127.0.0.1:9/")
             ),
         );
-        assert!(status == 302 || status == 307);
+        assert_eq!(status, 303);
         assert!(headers.get("set-cookie").unwrap().contains("Max-Age=0"));
 
         let (status, _, body) = http_exchange(
@@ -1061,5 +1025,19 @@ mod tests {
         );
         assert_eq!(status, 200);
         assert!(body.contains("Pick a user"));
+    }
+
+    #[test]
+    fn signing_key_is_private_and_stable_across_restarts() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (_, _, first) = load_or_create_keys(dir.path()).unwrap();
+        let (_, _, second) = load_or_create_keys(dir.path()).unwrap();
+        assert_eq!(first, second);
+        let mode = std::fs::metadata(dir.path().join("signing.pem"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 }

@@ -69,14 +69,63 @@ import VzDaemonKit
     #expect(proxy.list() == [binding])
 }
 
+@Test func gatewayReopenFinishingAfterShutdownReleasesThePort() throws {
+    let helper = RestartableAcceptHelper()
+    let reopening = DispatchSemaphore(value: 0)
+    let shutDown = DispatchSemaphore(value: 0)
+    let proxy = HostGatewayIngressProxy(acceptStreamFactory: { _ in
+        if helper.connectionCount == 1 {
+            reopening.signal()
+            _ = shutDown.wait(timeout: .now() + 5)
+        }
+        return try helper.open()
+    })
+    let binding = HostGatewayIngressProxy.Binding(
+        gatewayIP: "127.0.0.1", port: 80, backendHost: "127.0.0.1", backendPort: 9
+    )
+    #expect(proxy.ensure([binding]).skipped.isEmpty)
+    helper.disconnect()
+    try #require(reopening.wait(timeout: .now() + 5) == .success)
+    proxy.shutdown()
+    shutDown.signal()
+    #expect(helper.waitUntilPeerClosed())
+}
+
+@Test func manyIdleIngressConnectionsDoNotStallNewOnes() throws {
+    let (backendListener, backendPort) = try bindEphemeralListener()
+    defer { Darwin.close(backendListener) }
+    setTestSocketTimeout(backendListener)
+    let helper = RestartableAcceptHelper()
+    let proxy = HostGatewayIngressProxy(acceptStreamFactory: { _ in try helper.open() })
+    defer {
+        proxy.shutdown()
+        helper.disconnect()
+    }
+    _ = proxy.ensure([.init(gatewayIP: "127.0.0.1", port: 80, backendHost: "127.0.0.1", backendPort: backendPort)])
+    var idle: [Int32] = []
+    defer { idle.forEach { Darwin.close($0) } }
+    for _ in 0..<100 {
+        idle.append(try helper.client())
+        let backend = Darwin.accept(backendListener, nil, nil)
+        try #require(backend >= 0)
+        idle.append(backend)
+    }
+    try assertForwarding(helper: helper, backendListener: backendListener)
+}
+
 private final class RestartableAcceptHelper: @unchecked Sendable {
     private let lock = NSLock()
     private var socket: Int32 = -1
     private var count = 0
+    /// Kept open: once the sender closed its copy, the kernel's collection of
+    /// in-flight descriptors can end a socket the proxy is just receiving.
+    private var passed: [Int32] = []
+    deinit { passed.forEach { Darwin.close($0) } }
     var connectionCount: Int { lock.withLock { count } }
 
     func open() throws -> DnsBindClient.TCPAcceptStream {
         let pair = try testSocketPair()
+        SocketIO.setReceiveTimeout(pair.0, seconds: 0)
         return lock.withLock {
             socket = pair.1
             count += 1
@@ -93,11 +142,21 @@ private final class RestartableAcceptHelper: @unchecked Sendable {
         }
     }
 
+    /// True when the proxy hung up the most recent stream.
+    func waitUntilPeerClosed() -> Bool {
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if connectionCount == 2, lock.withLock({ SocketIO.peerClosed(socket) }) { return true }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        return false
+    }
+
     func client() throws -> Int32 {
         let pair = try testSocketPair()
-        defer { Darwin.close(pair.1) }
         do {
             try lock.withLock {
+                passed.append(pair.1)
                 let response = try JSONEncoder().encode(DnsBind.BindResponse(ok: true, event: "accept"))
                 try UnixFDPassing.send(payload: response, fileDescriptor: pair.1, on: socket)
             }

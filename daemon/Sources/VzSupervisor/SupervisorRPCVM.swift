@@ -260,18 +260,21 @@ extension SupervisorServer {
                 )
             }
             var reconnected: NetworkResilienceController?
+            var changed = true
             let accepted = stateLock.withLock { () -> Bool in
                 if let current = helperProcesses[record.vmID],
                    Int(current.processIdentifier) != record.pid {
                     return false
                 }
                 if let current = helpers[record.vmID],
-                   current.pid != record.pid {
+                   current.pid != record.pid, current.identity?.isAlive == true {
                     return false
                 }
                 if helpers[record.vmID] == nil, record.state == "running" {
                     reconnected = networkResilience
                 }
+                // Helpers repeat their state every few seconds as a sign of life.
+                changed = helpers[record.vmID].map { !$0.reports(sameAs: record) } ?? true
                 helpers[record.vmID] = record
                 return true
             }
@@ -279,17 +282,16 @@ extension SupervisorServer {
                 return JSONRPCResponse(result: .object(["ok": .bool(false)]), id: request.id ?? .null)
             }
             reconnected?.guestDidReconnect()
-            emit(
-                type: "vm.state",
-                data: [
+            if changed {
+                emit(type: "vm.state", data: [
                     "vm_id": .string(record.vmID),
                     "state": .string(record.state),
                     "pid": .number(Double(record.pid)),
                     "bundle": .string(record.bundle),
                     "graphics": .bool(record.graphics),
                     "last_error": record.lastError.map(JSONValue.string) ?? .null,
-                ]
-            )
+                ])
+            }
             return JSONRPCResponse(
                 result: .object(["ok": .bool(true)]),
                 id: request.id ?? .null
@@ -431,6 +433,12 @@ struct HelperRecord: Sendable {
         }
     }
 
+    /// True when `other` says nothing new to clients.
+    func reports(sameAs other: Self) -> Bool {
+        state == other.state && pid == other.pid && bundle == other.bundle
+            && graphics == other.graphics && lastError == other.lastError
+    }
+
     /// Signals the recorded helper only if its pid still names the same process.
     /// Returns 0 or an errno (`ESRCH` when gone or reused).
     func signalHelper(_ signal: Int32) -> Int32 {
@@ -442,14 +450,11 @@ struct HelperRecord: Sendable {
         guard case let .object(values) = params,
               case let .string(vmID)? = values["vm_id"],
               case let .string(state)? = values["state"],
-              case let .number(pid)? = values["pid"],
+              let pid = values["pid"]?.intValue,
               case let .string(bundle)? = values["bundle"],
               !vmID.isEmpty,
               !bundle.isEmpty,
-              pid.isFinite,
               pid >= 1,
-              pid <= Double(Int.max),
-              pid.rounded() == pid,
               ["starting", "running", "stopped", "failed"].contains(state)
         else {
             return nil
@@ -463,7 +468,7 @@ struct HelperRecord: Sendable {
         self.init(
             vmID: vmID,
             state: state,
-            pid: Int(pid),
+            pid: pid,
             bundle: bundle,
             lastError: lastError,
             graphics: values["graphics"] == .bool(true)

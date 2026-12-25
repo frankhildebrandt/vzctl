@@ -181,10 +181,15 @@ fn a_vm_that_moves_away_is_stopped_and_keeps_its_disk() {
             assert_eq!(fs::read(bundle.join("root.raw")).unwrap(), b"precious");
         }
         // The next apply has nothing left to do and forgets nothing.
-        let again = mac.desired(&moved("db"), mode, &plan.desired).unwrap();
-        assert!(build_plan(mode, again.resources, plan.desired)
-            .actions
-            .is_empty());
+        let recorded = recorded_resources(mode, &plan.desired, before.clone());
+        for next in [Mode::Apply, Mode::Up] {
+            let again = mac.desired(&moved("db"), next, &recorded).unwrap();
+            let actions = build_plan(next, again.resources, recorded.clone()).actions;
+            // `up` deletes no networks; only that is left for `apply`.
+            let left = (mode == Mode::Up && next == Mode::Apply) as usize;
+            assert_eq!(actions.len(), left, "{actions:?}");
+            assert!(actions.iter().all(|action| action.kind == "network"));
+        }
     }
 }
 
@@ -194,8 +199,16 @@ fn a_vm_that_moves_here_needs_confirmation() {
     let before = mac.desired(STACK, Mode::Apply, &[]).unwrap().resources;
     assert!(before.iter().all(|resource| resource.kind != "vm"));
     let after = mac.desired(&moved("db"), Mode::Apply, &before).unwrap();
-    let plan = build_plan(Mode::Apply, after.resources, before);
+    let plan = build_plan(Mode::Apply, after.resources, before.clone());
     assert_eq!(vm_actions(&plan), [("create", "shop/db", true)]);
+    // Once here, it stays without another question.
+    for mode in [Mode::Apply, Mode::Up] {
+        let recorded = recorded_resources(mode, &plan.desired, before.clone());
+        let again = mac.desired(&moved("db"), mode, &recorded).unwrap();
+        assert!(build_plan(mode, again.resources, recorded)
+            .actions
+            .is_empty());
+    }
 }
 
 #[test]
@@ -228,6 +241,35 @@ fn a_kept_disk_is_reused_only_if_it_fits() {
             .0
             .unwrap();
     }
+    assert_eq!(fs::read(bundle.join("root.raw")).unwrap(), b"precious");
+}
+
+#[test]
+fn a_returning_vm_takes_over_what_changed_meanwhile() {
+    let mac = Mac::named("macbook");
+    let bundle = mac.bundle("db", 8, "10.90.0.20");
+    mac.bundle("web", 4, "10.90.0.10");
+    let manifest = || crate::vm::read_manifest(&bundle).unwrap();
+    let away = mac.desired(&moved("db"), Mode::Apply, &[]).unwrap();
+    let bigger = STACK.replace("disk: 8G", "disk: 8G\n      cpus: 6");
+    let wanted = mac.desired(&bigger, Mode::Up, &away.resources).unwrap();
+    let plan = build_plan(Mode::Up, wanted.resources, away.resources);
+    let come_back = || {
+        fs::write(bundle.join("moved-away"), []).unwrap();
+        converge_vms(&wanted.environment, &plan, mac.state.path()).0
+    };
+    // A disk of an older vzctl does not say what it was created from.
+    come_back().unwrap();
+    assert_eq!(manifest()["resources"]["cpus"], 6);
+
+    // The image or cloud-init only counts at creation, so it must match.
+    let vm = &wanted.environment.spec.vms["db"];
+    let same = creation_fingerprint(vm, mac.state.path()).unwrap();
+    record_creation("shop/db", &same).unwrap();
+    come_back().unwrap();
+    record_creation("shop/db", "another image").unwrap();
+    let failure = come_back().unwrap_err();
+    assert!(failure.message.contains("vm delete shop/db"), "{failure:?}");
     assert_eq!(fs::read(bundle.join("root.raw")).unwrap(), b"precious");
 }
 

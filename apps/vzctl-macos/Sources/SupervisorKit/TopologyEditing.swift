@@ -337,8 +337,6 @@ public extension TopologyDocument {
         }
     }
 
-    mutating func deleteRoute(_ name: String) throws { try delete([.route(name)]) }
-
     /// Returns the policy that holds a network's rules, creating it if needed.
     @discardableResult
     mutating func ensurePolicy(for network: String) throws -> String {
@@ -376,8 +374,6 @@ public extension TopologyDocument {
         policy.allow = rules
         try setPolicy(policy)
     }
-
-    mutating func deletePolicy(_ name: String) throws { try delete([.policy(name)]) }
 
     // MARK: Helpers
 

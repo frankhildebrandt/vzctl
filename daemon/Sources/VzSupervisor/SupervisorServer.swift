@@ -69,7 +69,7 @@ final class SupervisorServer: @unchecked Sendable {
     private var storageMonitor: StorageMonitor!
     var lastIngressWatchdogReconcile = Date.distantPast
     private let restJobs: RestJobRunner
-    private let restRouter: RestRouter
+    let restRouter: RestRouter
     private let apiListenSpec: RestListenSpec
 
     init(stateDirectory: URL, apiListen: RestListenSpec? = nil) throws {

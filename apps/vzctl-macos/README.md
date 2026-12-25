@@ -8,7 +8,7 @@ Die Job-ID, der letzte Fortschritt und das Log bleiben beim Wechsel zwischen Pro
 
 **Alle VMs** öffnet das Host-Inventar, **Virtuelle Maschinen** unter einem Projekt dessen VM-Liste. Jedes Fenster verwaltet seine VM und Logquelle. **⌘N** öffnet ein weiteres Fenster.
 
-Im Tab **Logs** wählt das Auswahlfeld **Quelle** die Logquelle. **Ansicht anhalten** in der Titelleiste hält die Zeilen zum Lesen fest. Auch das Scrollen zu älteren Zeilen unterbricht das automatische Mitlaufen. Der Zähler zeigt, wie viele neue Zeilen währenddessen eingetroffen sind. **Zurück zu Live** springt zu den neuesten Zeilen. Das gilt für iwatch und Journald in jedem Fenster einzeln.
+Im Tab **Logs** wählt das Auswahlfeld **Quelle** die Logquelle. **Ansicht anhalten** in der Titelleiste hält die Zeilen zum Lesen fest. Auch das Scrollen zu älteren Zeilen unterbricht das automatische Mitlaufen. Der Zähler unten rechts zeigt, wie viele neue Zeilen währenddessen eingetroffen sind. Ein Klick darauf oder **Zurück zu Live** springt zu den neuesten Zeilen. **Sichtbare Zeilen kopieren** kopiert alle Zeilen, die zum Filter passen. Das gilt für iwatch und Journald in jedem Fenster einzeln. Das **Serielle Log** einer laufenden VM lädt alle fünf Sekunden nach. Terminal-Steuercodes blendet die App in allen Logs aus.
 
 In der Detailansicht einer laufenden VM öffnet **Konsole** in der Titelleiste die serielle Konsole. **Neue Shell** startet jeweils eine eigene interaktive `/bin/sh` über den Gast-Agenten mit `exec_tty`. Sitzungen erscheinen als eigene Tabs hinter einem Trenner nach den festen Tabs und behalten ihre Ausgabe beim Wechsel zwischen VMs und Tabs; **×** schließt sie. **Trennen** oder **Ctrl-P Ctrl-Q** beendet die Verbindung der aktiven Sitzung, ihre Ausgabe bleibt lesbar. **⌘C** kopiert die Auswahl, **⌘V** fügt ein, **⌘+**, **⌘−** und **⌘0** ändern die Schriftgröße im fokussierten Terminal. Mit gedrückter **⌘**-Taste öffnet ein Klick `http`- und `https`-Links. Der Gast kann weder die Zwischenablage lesen oder schreiben noch Mitteilungen, Bilder oder Dateien des Hosts verwenden. Beim Schließen eines Projektfensters werden seine Sitzungen freigegeben.
 
@@ -22,7 +22,7 @@ Im Auswahlfeld **Element** des Inspektors oder mit den Pfeiltasten in der Karte 
 
 | Bereich | Kürzel |
 | --- | --- |
-| Navigation | **⌘0** Dashboard, **⌘1**–**⌘7** Seiten des Projekts, **⌃1**–**⌃9** Projekt wechseln, **⌥⌘1**–**⌥⌘5** VMs, Netze, Images, Doctor, Fehler, **⌘[** und **⌘]** zurück und vorwärts |
+| Navigation | **⌘0** Dashboard, **⌘1**–**⌘8** Seiten des Projekts, **⌃1**–**⌃9** Projekt wechseln, **⌥⌘1**–**⌥⌘5** VMs, Netze, Images, Doctor, Fehler, **⌘[** und **⌘]** zurück und vorwärts |
 | Projekt | **⇧⌘P** Plan, **⇧⌘D** Diff, **⌥⌘↑** Up, **⌥⌘↩** Apply, **⌥⌘↓** Down, **⇧⌘E** Konfiguration bearbeiten, **⇧⌘N** anlegen, **⌘O** öffnen |
 | VM | **⌃⌘U** starten, **⌃⌘X** stoppen, **⌃⌘R** neu starten, **⌘T** Shell, **⇧⌘T** Konsole, **⌘L** Live-Logs, **⇧⌘C** IP kopieren |
 
@@ -76,7 +76,7 @@ swiftc -warnings-as-errors scripts/native-app-lab/owned-app.swift scripts/native
 
 **Doctor** zeigt die Host-Prüfungen und passende Aktionen für CA, Bind-Helper und vz-edge. Mit ausgewähltem Projekt lassen sich dessen Resolver installieren und entfernen. Die App ruft ausschließlich die dafür vorgesehenen REST-Routen auf. Der Supervisor übernimmt den macOS-Admin-Dialog und setzt beim Bind-Helper die Benutzer-ID. Ein Abbruch beendet den Aufruf.
 
-**Projekt-Debug** verwendet die konfigurierten PostgreSQL-, MySQL- und NATS-Quellen des gewählten Stacks. **Fehler dieser Sitzung** sammelt bis zu 100 Einträge fensterübergreifend im Arbeitsspeicher. **Diagnose kopieren** exportiert Zeitpunkt, Aktion, Fehlerkategorie und verfügbare HTTP-/CLI-Codes. Für eine erfolgreiche Abfrage enthält der Export die Aktion und gegebenenfalls die Zeilenzahl. Datenbankzeilen und NATS-Inhalte sind in der Ergebnisansicht einsehbar.
+**Projekt-Debug** verwendet die konfigurierten PostgreSQL-, MySQL- und NATS-Quellen des gewählten Stacks. **Sitzungsfehler** sammelt bis zu 100 Einträge fensterübergreifend im Arbeitsspeicher. **Diagnose kopieren** exportiert Zeitpunkt, Aktion, Fehlerkategorie und verfügbare HTTP-/CLI-Codes. Für eine erfolgreiche Abfrage enthält der Export die Aktion und gegebenenfalls die Zeilenzahl. Datenbankzeilen und NATS-Inhalte sind in der Ergebnisansicht einsehbar.
 
 Unter **Einstellungen → MCP** schaltest du den lokalen HTTP-Dienst dauerhaft ein oder aus. Für `stack_debug`, Job-, VM- und Dienstlogs reicht ein Token mit `read`. Mit **Fehler dieser Sitzung lokal freigeben** machst du die bereinigten Berichte zusätzlich für `app_session_errors` und lokale Prozesse deines Benutzers lesbar. Diese zweite Freigabe endet beim Ausschalten oder Beenden der App. Der HTTP-Schalter steuert weder die Sitzungsfreigabe noch stdio.
 

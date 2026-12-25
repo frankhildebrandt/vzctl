@@ -41,7 +41,15 @@ pub(crate) fn command(args: impl Iterator<Item = String>) -> ExitCode {
     }
 
     let path = config_path(&options.directory);
-    match validate_path(&path) {
+    let checked = validate_path(&path).and_then(|environment| {
+        let issues = unsupported_settings(&environment);
+        if issues.is_empty() {
+            Ok(environment)
+        } else {
+            Err(issues)
+        }
+    });
+    match checked {
         Ok(environment) => {
             match options.format {
                 Format::Human => println!("valid: {}", path.display()),

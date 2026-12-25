@@ -247,7 +247,8 @@ func execBridgeReleasesIdleGuestOnDetachAndDeliversExitAfterStdinEOF(detach: Boo
         finished.signal()
     }
     // A regression must time out instead of holding a CI worker indefinitely.
-    var timeout = timeval(tv_sec: 3, tv_usec: 0)
+    // Busy CI machines have paused the whole suite for 20 seconds.
+    var timeout = timeval(tv_sec: 60, tv_usec: 0)
     for fd in [agent.server, terminal.client] {
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout.size(ofValue: timeout)))
     }
@@ -267,7 +268,32 @@ func execBridgeReleasesIdleGuestOnDetachAndDeliversExitAfterStdinEOF(detach: Boo
         try writeAll(exit, to: agent.server)
         #expect(try readExactly(exit.count, from: terminal.client) == exit)
     }
-    #expect(finished.wait(timeout: .now() + 2) == .success)
+    #expect(finished.wait(timeout: .now() + 60) == .success)
+}
+
+@Test func guestServiceBridgeReleasesQuietGuestWhenTheOpenerLeaves() throws {
+    let opener = try SocketPair()
+    let agent = try SocketPair()
+    let guest = GuestAgentClient(fileDescriptor: agent.client, ownsFileDescriptor: false)
+    let finished = DispatchSemaphore(value: 0)
+    Thread.detachNewThread {
+        HelperGuestServiceBridge.forward(guest: guest, to: opener.server)
+        finished.signal()
+    }
+    defer { Darwin.shutdown(agent.server, SHUT_RDWR) }
+    try writeAll(try GuestAgentMux.encode(type: .stdout, payload: Data("line".utf8)), to: agent.server)
+    #expect(try readExactly(4, from: opener.client) == Data("line".utf8))
+    Darwin.shutdown(opener.client, SHUT_RDWR)
+    #expect(finished.wait(timeout: .now() + 60) == .success)
+}
+
+@Test func sessionSocketIsRetiredWhenNobodyConnects() throws {
+    let state = URL(fileURLWithPath: "/tmp/vzs-\(UUID().uuidString.prefix(8))", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: state) }
+    let socket = try HelperSessionSocket(prefix: "s", vmID: "demo/web", stateDirectory: state)
+    #expect(FileManager.default.fileExists(atPath: socket.path))
+    #expect(socket.acceptOnce(timeoutMilliseconds: 10) == nil)
+    #expect(!FileManager.default.fileExists(atPath: socket.path))
 }
 
 /// Runs `handler` on a dedicated thread that is parked in `read` before the client starts.
@@ -301,7 +327,7 @@ private func withMockServer(
     defer { agent.close() }
     try client(agent)
 
-    #expect(finished.wait(timeout: .now() + 2) == .success)
+    #expect(finished.wait(timeout: .now() + 60) == .success)
     if let serverError = errorBox.get() {
         Issue.record("mock server error: \(serverError)")
     }

@@ -66,7 +66,7 @@ By making a contribution to this project, I certify that:
 - Voraussetzungen: macOS 26+ (Apple Silicon), Rust laut
   [`rust-toolchain.toml`](rust-toolchain.toml), Swift 6, Go 1.26, Node 22.
 - `make help` listet alle Targets. Vor einem PR mindestens:
-  `make fmt-check test lint`, bei UI-Änderungen `make ui-check`,
+  `make fmt-check test lint`,
   bei Dependency-Änderungen `make audit check-third-party-licenses`.
 - Builds bleiben warning-frei (Rust `-D warnings`, Swift
   `-warnings-as-errors`, clippy `-D warnings`).

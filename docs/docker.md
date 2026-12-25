@@ -191,8 +191,8 @@ läuft, und zählt nicht als Nutzung; so liest die App, ohne die VM zu wecken.
 
 ### Wartung: Prune, Trim, Idle-Stop
 
-`vzctl docker default maintain` ist ein idempotenter Wartungsschritt (später
-periodisch vom Supervisor). Eine gestoppte, fehlende oder abgeschaltete VM wird
+`vzctl docker default maintain` ist ein idempotenter Wartungsschritt, den der
+Supervisor periodisch ausführt. Eine gestoppte, fehlende oder abgeschaltete VM wird
 neutral übersprungen und nie gestartet. Bei laufender VM, alles per Guest-Agent
 (kein SSH):
 

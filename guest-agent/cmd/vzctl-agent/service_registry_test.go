@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"testing"
 )
 
@@ -80,5 +81,18 @@ func TestServiceRegistryRequiresKind(t *testing.T) {
 	err := registry.put(publishedService{Name: "app", URL: "http://127.0.0.1:1"})
 	if err != errKindRequired {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestProcessAliveIncludesOtherUsers(t *testing.T) {
+	if !processAlive(1) {
+		t.Fatal("PID 1 is running, even if the agent may not signal it")
+	}
+	command := exec.Command("/bin/sh", "-c", "exit 0")
+	if err := command.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if processAlive(command.Process.Pid) {
+		t.Fatal("exited process reported as alive")
 	}
 }

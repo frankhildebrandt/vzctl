@@ -26,10 +26,7 @@ pub(super) fn ensure_containers(
     socket_path: &Path,
     progress: &mut ProgressReporter,
 ) -> Result<(), Failure> {
-    let config_dir = config::config_path(config_path)
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."));
+    let config_dir = config::config_dir(config_path);
     let state_dir = crate::state_dir();
     remove_workloads(environment, plan, &state_dir, progress)?;
     let mut dns_records = Vec::new();

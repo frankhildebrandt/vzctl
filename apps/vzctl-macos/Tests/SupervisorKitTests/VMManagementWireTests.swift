@@ -421,3 +421,17 @@ func guestCapabilitiesGateDiscoveryAndSystemd(
     #expect(model.sources.map(\.name) == expected)
     #expect(fixture.requests.contains { $0.path.hasSuffix("/guest-services") } == publishers)
 }
+
+@Test func anUnreadableProjectOnlyBlocksVMsWithoutAMatch() async throws {
+    let fixture = try WireFixture { req, _ in
+        switch req.path {
+        case "/v1/stacks": .http(200, #"{"stacks":[{"id":"gone","path":"/gone","name":"gone"},{"id":"registry","path":"/lab/east","name":"east"}]}"#)
+        case "/v1/stacks/registry/vm-config": .http(200, config("east"))
+        default: .http(500, #"{"error":{"message":"config missing"}}"#)
+        }
+    }
+    defer { fixture.close() }
+    let api = try client(fixture)
+    #expect(try await api.vmStack(id: "east/host", in: nil)?.registry.id == "registry")
+    await #expect(throws: SupervisorAPIError.self) { _ = try await api.vmStack(id: "west/host", in: nil) }
+}

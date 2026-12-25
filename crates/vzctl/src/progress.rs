@@ -1,3 +1,4 @@
+use crate::events::{FramePoll, FrameReader};
 use crossterm::{
     cursor,
     event::{self, Event, KeyCode, KeyEvent, KeyModifiers},
@@ -8,7 +9,7 @@ use crossterm::{
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, BufRead, BufReader, IsTerminal, Write};
+use std::io::{self, BufReader, IsTerminal, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -179,12 +180,7 @@ impl JobState {
     fn fraction(&self) -> f64 {
         match self.status {
             JobStatus::Done | JobStatus::Skipped => 1.0,
-            JobStatus::Running => self
-                .progress
-                .filter(|(_, total)| *total > 0)
-                .map(|(completed, total)| (completed.min(total) as f64) / (total as f64))
-                .unwrap_or(0.0),
-            JobStatus::Failed => self
+            JobStatus::Running | JobStatus::Failed => self
                 .progress
                 .filter(|(_, total)| *total > 0)
                 .map(|(completed, total)| (completed.min(total) as f64) / (total as f64))
@@ -410,7 +406,7 @@ impl ProgressReporter {
     }
 
     pub fn pipe_subprocess_stderr(&self) -> bool {
-        self.mode != ProgressMode::Off
+        self.enabled()
     }
 
     pub fn plain_percent(&self) -> Option<u8> {
@@ -465,46 +461,24 @@ impl ProgressReporter {
         self.job_started.insert(id.to_string(), Instant::now());
         self.current = Some(id.to_string());
         self.publish(ProgressMessage::JobStart { id: id.to_string() });
-        self.plain_line("→", id, None);
     }
 
     pub fn job_progress(&mut self, id: &str, completed: u32, total: u32, detail: Option<String>) {
         self.current = Some(id.to_string());
-        let plain_detail = detail.clone();
         self.publish(ProgressMessage::JobProgress {
             id: id.to_string(),
             completed,
             total,
             detail,
         });
-        if self.mode == ProgressMode::Plain {
-            if let Some(detail) = plain_detail {
-                let label = job_path(&self.state.jobs, id);
-                eprintln!(
-                    "[{}] {:>3}%   {label}: {detail}",
-                    wall_clock(),
-                    self.state.percent()
-                );
-            }
-        }
     }
 
     pub fn job_detail(&mut self, id: &str, key: impl Into<String>, value: impl Into<String>) {
-        let key = key.into();
-        let value = value.into();
         self.publish(ProgressMessage::JobDetail {
             id: id.to_string(),
-            key: key.clone(),
-            value: value.clone(),
+            key: key.into(),
+            value: value.into(),
         });
-        if self.mode == ProgressMode::Plain {
-            eprintln!(
-                "[{}] {:>3}%   {} · {key}: {value}",
-                wall_clock(),
-                self.state.percent(),
-                job_path(&self.state.jobs, id)
-            );
-        }
     }
 
     pub fn job_done(&mut self, id: &str) {
@@ -517,37 +491,24 @@ impl ProgressReporter {
             id: id.to_string(),
             elapsed,
         });
-        self.plain_line("✓", id, Some(format_elapsed(elapsed)));
         if self.current.as_deref() == Some(id) {
             self.current = None;
         }
     }
 
     pub fn job_skip(&mut self, id: &str, detail: impl Into<String>) {
-        let detail = detail.into();
         self.publish(ProgressMessage::JobSkipped {
             id: id.to_string(),
-            detail: detail.clone(),
+            detail: detail.into(),
         });
-        self.plain_line("–", id, Some(detail));
     }
 
     pub fn job_fail(&mut self, id: &str, message: impl Into<String>) {
-        let message = message.into();
-        let elapsed = self
-            .job_started
-            .remove(id)
-            .map(|started| started.elapsed())
-            .unwrap_or_default();
+        self.job_started.remove(id);
         self.publish(ProgressMessage::JobFailed {
             id: id.to_string(),
-            message: message.clone(),
+            message: message.into(),
         });
-        self.plain_line(
-            "✗",
-            id,
-            Some(format!("{message} · {}", format_elapsed(elapsed))),
-        );
     }
 
     pub fn log(&mut self, line: impl Into<String>) {
@@ -555,23 +516,10 @@ impl ProgressReporter {
         if line.is_empty() {
             return;
         }
-        let job_id = self.current.clone();
         self.publish(ProgressMessage::Log {
-            job_id,
-            line: line.clone(),
+            job_id: self.current.clone(),
+            line,
         });
-        if self.mode == ProgressMode::Plain {
-            let hierarchy = self
-                .current
-                .as_deref()
-                .map(|id| format!("{} · ", job_path(&self.state.jobs, id)))
-                .unwrap_or_default();
-            eprintln!(
-                "[{}] {:>3}%   {hierarchy}{line}",
-                wall_clock(),
-                self.state.percent()
-            );
-        }
     }
 
     pub fn log_sender(&self) -> Option<Sender<ProgressMessage>> {
@@ -593,24 +541,18 @@ impl ProgressReporter {
     }
 
     pub fn finished(&mut self, ok: bool, message: impl Into<String>) {
-        let message = message.into();
         self.publish(ProgressMessage::Finished {
             ok,
-            message: message.clone(),
+            message: message.into(),
         });
-        if self.mode == ProgressMode::Plain {
-            let mark = if ok { "✓" } else { "✗" };
-            eprintln!(
-                "[{}] {:>3}% {mark} {message}",
-                wall_clock(),
-                self.state.percent()
-            );
-        }
     }
 
     fn publish(&mut self, message: ProgressMessage) {
         self.state.apply(message.clone());
         self.sync_plain_percent();
+        if self.mode == ProgressMode::Plain {
+            print_plain(&self.state, &message);
+        }
         self.emit(message);
     }
 
@@ -623,21 +565,6 @@ impl ProgressReporter {
         if let Some(tx) = &self.tx {
             let _ = tx.send(message);
         }
-    }
-
-    fn plain_line(&self, mark: &str, id: &str, suffix: Option<String>) {
-        if self.mode != ProgressMode::Plain {
-            return;
-        }
-        let label = job_path(&self.state.jobs, id);
-        let suffix = suffix
-            .map(|value| format!(" ({value})"))
-            .unwrap_or_default();
-        eprintln!(
-            "[{}] {:>3}% {mark} {label}{suffix}",
-            wall_clock(),
-            self.state.percent()
-        );
     }
 }
 
@@ -723,17 +650,12 @@ pub fn spawn_event_listener(
             if writeln!(stream, "{request}").is_err() {
                 return;
             }
-            let mut reader = BufReader::new(stream);
-            let mut ack = String::new();
-            if reader.read_line(&mut ack).is_err() {
-                return;
-            }
+            let mut frames = FrameReader::new(BufReader::new(stream));
             while !worker_stop.load(Ordering::Relaxed) {
-                let mut line = String::new();
-                match reader.read_line(&mut line) {
-                    Ok(0) => break,
-                    Ok(_) => {
-                        let Ok(event) = serde_json::from_str::<Value>(&line) else {
+                match frames.poll() {
+                    Ok(FramePoll::Pending) => {}
+                    Ok(FramePoll::Frame(line)) => {
+                        let Ok(event) = serde_json::from_slice::<Value>(&line) else {
                             continue;
                         };
                         if event["type"] != "vm.state" {
@@ -762,14 +684,7 @@ pub fn spawn_event_listener(
                             );
                         }
                     }
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::WouldBlock
-                                | io::ErrorKind::TimedOut
-                                | io::ErrorKind::Interrupted
-                        ) => {}
-                    Err(_) => break,
+                    Ok(FramePoll::Closed) | Err(_) => break,
                 }
             }
         }
@@ -798,11 +713,7 @@ pub fn run_ui_session(
         match done_rx.try_recv() {
             Ok(result) => {
                 while let Ok(message) = rx.try_recv() {
-                    if plain_follow {
-                        print_plain_message(&mut ui.state, message);
-                    } else {
-                        ui.apply(message);
-                    }
+                    ui.receive(message, plain_follow);
                 }
                 break result;
             }
@@ -811,11 +722,7 @@ pub fn run_ui_session(
         }
         match rx.recv_timeout(Duration::from_millis(80)) {
             Ok(message) => {
-                if plain_follow {
-                    print_plain_message(&mut ui.state, message);
-                } else {
-                    ui.apply(message);
-                }
+                ui.receive(message, plain_follow);
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {}
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -873,6 +780,16 @@ impl UiSession {
             selected: 0,
             expanded: BTreeSet::from(["phase-vms".to_string()]),
             show_log: false,
+        }
+    }
+
+    /// Updates the dashboard, or prints the message once the dashboard was left.
+    fn receive(&mut self, message: ProgressMessage, plain_follow: bool) {
+        if plain_follow {
+            self.state.apply(message.clone());
+            print_plain(&self.state, &message);
+        } else {
+            self.apply(message);
         }
     }
 
@@ -1142,10 +1059,9 @@ pub struct UiGuard {
 impl UiGuard {
     pub fn enter() -> io::Result<Self> {
         terminal::enable_raw_mode()?;
-        let mut out = io::stderr();
-        execute!(out, terminal::EnterAlternateScreen, cursor::Hide)?;
-        out.flush()?;
-        Ok(Self { active: true })
+        let guard = Self { active: true };
+        execute!(io::stderr(), terminal::EnterAlternateScreen, cursor::Hide)?;
+        Ok(guard)
     }
 
     fn leave(&mut self) -> Result<(), String> {
@@ -1168,104 +1084,42 @@ impl Drop for UiGuard {
     }
 }
 
-fn print_plain_message(state: &mut ProgressState, message: ProgressMessage) {
-    state.apply(message.clone());
-    match message {
-        ProgressMessage::JobStart { id } => {
-            if state.jobs.contains_key(&id) {
-                eprintln!(
-                    "[{}] {:>3}% → {}",
-                    wall_clock(),
-                    state.percent(),
-                    job_path(&state.jobs, &id)
-                );
-            }
-        }
-        ProgressMessage::JobProgress { id, detail, .. } => {
-            if state.jobs.contains_key(&id) {
-                let Some(detail) = detail else { return };
-                eprintln!(
-                    "[{}] {:>3}%   {}: {detail}",
-                    wall_clock(),
-                    state.percent(),
-                    job_path(&state.jobs, &id)
-                );
-            }
-        }
+/// Prints one message for plain output; `state` must already include it.
+fn print_plain(state: &ProgressState, message: &ProgressMessage) {
+    let path = |id: &str| job_path(&state.jobs, id);
+    let text = match message {
+        ProgressMessage::JobStart { id } => format!("→ {}", path(id)),
+        ProgressMessage::JobProgress {
+            id,
+            detail: Some(detail),
+            ..
+        } => format!("  {}: {detail}", path(id)),
         ProgressMessage::JobDone { id, elapsed } => {
-            if state.jobs.contains_key(&id) {
-                eprintln!(
-                    "[{}] {:>3}% ✓ {} ({})",
-                    wall_clock(),
-                    state.percent(),
-                    job_path(&state.jobs, &id),
-                    format_elapsed(elapsed)
-                );
-            }
+            format!("✓ {} ({})", path(id), format_elapsed(*elapsed))
         }
-        ProgressMessage::JobSkipped { id, detail } => {
-            if state.jobs.contains_key(&id) {
-                eprintln!(
-                    "[{}] {:>3}% – {} ({detail})",
-                    wall_clock(),
-                    state.percent(),
-                    job_path(&state.jobs, &id)
-                );
-            }
-        }
+        ProgressMessage::JobSkipped { id, detail } => format!("– {} ({detail})", path(id)),
         ProgressMessage::JobFailed { id, message } => {
-            if let Some(job) = state.jobs.get(&id) {
-                let elapsed = job.elapsed.unwrap_or_default();
-                eprintln!(
-                    "[{}] {:>3}% ✗ {} ({message} · {})",
-                    wall_clock(),
-                    state.percent(),
-                    job_path(&state.jobs, &id),
-                    format_elapsed(elapsed)
-                );
-            }
+            let elapsed = state.jobs.get(id).and_then(|job| job.elapsed);
+            format!(
+                "✗ {} ({message} · {})",
+                path(id),
+                format_elapsed(elapsed.unwrap_or_default())
+            )
         }
         ProgressMessage::JobDetail { id, key, value } => {
-            if state.jobs.contains_key(&id) {
-                eprintln!(
-                    "[{}] {:>3}%   {} · {key}: {value}",
-                    wall_clock(),
-                    state.percent(),
-                    job_path(&state.jobs, &id)
-                );
-            }
+            format!("  {} · {key}: {value}", path(id))
         }
-        ProgressMessage::Log { job_id, line } => {
-            let hierarchy = job_id
-                .as_deref()
-                .map(|id| format!("{} · ", job_path(&state.jobs, id)))
-                .unwrap_or_default();
-            eprintln!(
-                "[{}] {:>3}%   {hierarchy}{line}",
-                wall_clock(),
-                state.percent()
-            );
-        }
-        ProgressMessage::VmState {
-            vm_id,
-            state: vm_state,
-        } => {
-            eprintln!(
-                "[{}] {:>3}%   vm {vm_id} → {vm_state}",
-                wall_clock(),
-                state.percent()
-            );
-        }
+        ProgressMessage::Log { job_id, line } => match job_id {
+            Some(id) => format!("  {} · {line}", path(id)),
+            None => format!("  {line}"),
+        },
+        ProgressMessage::VmState { vm_id, state } => format!("  vm {vm_id} → {state}"),
         ProgressMessage::Finished { ok, message } => {
-            eprintln!(
-                "[{}] {:>3}% {} {message}",
-                wall_clock(),
-                state.percent(),
-                if ok { "✓" } else { "✗" }
-            );
+            format!("{} {message}", if *ok { "✓" } else { "✗" })
         }
-        ProgressMessage::Plan(_) => {}
-    }
+        ProgressMessage::JobProgress { detail: None, .. } | ProgressMessage::Plan(_) => return,
+    };
+    eprintln!("[{}] {:>3}% {text}", wall_clock(), state.percent());
 }
 
 fn default_job_specs(steps: &[&str]) -> Vec<JobSpec> {

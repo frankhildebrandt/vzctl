@@ -8,8 +8,7 @@ pub(super) fn exec_vm(
     timeout_ms: u64,
     socket_path: &Path,
 ) -> Result<Value, Failure> {
-    let outcome = exec_in_vm(id, cmd, cwd, env, timeout_ms, socket_path)
-        .map_err(|message| Failure::new(EXIT_SUPERVISOR, message))?;
+    let outcome = guest_exec(id, cmd, cwd, env, timeout_ms, socket_path)?;
     Ok(exec_envelope(id, cmd, &outcome))
 }
 
@@ -254,6 +253,10 @@ pub(super) fn transfer_envelope(
     })
 }
 
+/// Lists or controls guest units through the agent.
+///
+/// Only an agent without systemd support falls back to `systemctl` via exec; a
+/// failed agent operation is reported as is instead of being run a second time.
 pub(super) fn services_vm(
     id: &str,
     action: &ServicesAction,
@@ -261,33 +264,42 @@ pub(super) fn services_vm(
     all: bool,
     socket_path: &Path,
 ) -> Result<Value, Failure> {
-    match services_vm_agent(id, action, unit_type, all, socket_path) {
-        Ok(envelope) => Ok(envelope),
-        Err(agent_failure) => {
-            services_vm_exec_fallback(id, action, unit_type, all, socket_path, agent_failure)
+    if let ServicesAction::Status(unit) | ServicesAction::Control { unit, .. } = action {
+        validate_systemd_unit(unit)?;
+    }
+    let status = rpc(
+        socket_path,
+        "vm.agent.systemd.status",
+        json!({ "vm_id": id }),
+    )
+    .and_then(|status| {
+        if status["available"].as_bool() == Some(true) {
+            Ok(status)
+        } else {
+            Err(Failure::new(
+                EXIT_UNAVAILABLE,
+                "systemd is not available on this guest",
+            ))
+        }
+    });
+    match status {
+        Ok(status) => {
+            services_vm_agent(id, action, unit_type, all, &status["version"], socket_path)
+        }
+        Err(unavailable) => {
+            services_vm_exec_fallback(id, action, unit_type, all, socket_path, unavailable)
         }
     }
 }
 
-pub(super) fn services_vm_agent(
+fn services_vm_agent(
     id: &str,
     action: &ServicesAction,
     unit_type: &str,
     all: bool,
+    version: &Value,
     socket_path: &Path,
 ) -> Result<Value, Failure> {
-    let vm_id = json!({ "vm_id": id });
-    let status = rpc(socket_path, "vm.agent.systemd.status", vm_id.clone())?;
-    let available = status
-        .get("available")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if !available {
-        return Err(Failure::new(
-            EXIT_UNAVAILABLE,
-            "systemd is not available on this guest",
-        ));
-    }
     let mut out = json!({
         "apiVersion": API_VERSION,
         "command": "vm.services",
@@ -295,23 +307,19 @@ pub(super) fn services_vm_agent(
         "exit_code": 0,
         "systemd": {
             "available": true,
-            "version": status.get("version").cloned().unwrap_or(Value::Null),
+            "version": version,
         },
     });
     match action {
         ServicesAction::List => {
-            let mut params = vm_id;
-            if let Some(object) = params.as_object_mut() {
-                object.insert("type".into(), json!(unit_type));
-                if all {
-                    object.insert("all".into(), json!(true));
-                }
+            let mut params = json!({ "vm_id": id, "type": unit_type });
+            if all {
+                params["all"] = json!(true);
             }
             let result = rpc(socket_path, "vm.agent.systemd.list", params)?;
             out["units"] = result.get("units").cloned().unwrap_or_else(|| json!([]));
         }
         ServicesAction::Status(unit) => {
-            validate_systemd_unit(unit)?;
             let result = rpc(
                 socket_path,
                 "vm.agent.systemd.show",
@@ -319,11 +327,7 @@ pub(super) fn services_vm_agent(
             )?;
             out["unit"] = result.get("unit").cloned().unwrap_or_else(|| json!({}));
         }
-        ServicesAction::Start(unit)
-        | ServicesAction::Stop(unit)
-        | ServicesAction::Restart(unit) => {
-            let verb = services_action_verb(action);
-            validate_systemd_unit(unit)?;
+        ServicesAction::Control { verb, unit } => {
             rpc(
                 socket_path,
                 "vm.agent.systemd.control",
@@ -339,18 +343,16 @@ pub(super) fn services_vm_agent(
     Ok(out)
 }
 
-pub(super) fn services_vm_exec_fallback(
+fn services_vm_exec_fallback(
     id: &str,
     action: &ServicesAction,
     unit_type: &str,
     all: bool,
     socket_path: &Path,
-    agent_failure: Failure,
+    unavailable: Failure,
 ) -> Result<Value, Failure> {
-    if matches!(action, ServicesAction::Status(_)) {
-        return Err(agent_failure);
-    }
     let cmd = match action {
+        ServicesAction::Status(_) => return Err(unavailable),
         ServicesAction::List => {
             let mut argv = vec![
                 "systemctl".to_string(),
@@ -364,54 +366,19 @@ pub(super) fn services_vm_exec_fallback(
             }
             argv
         }
-        ServicesAction::Status(_) => unreachable!(),
-        ServicesAction::Start(unit) => {
-            validate_systemd_unit(unit)?;
-            vec!["systemctl".to_string(), "start".to_string(), unit.clone()]
-        }
-        ServicesAction::Stop(unit) => {
-            validate_systemd_unit(unit)?;
-            vec!["systemctl".to_string(), "stop".to_string(), unit.clone()]
-        }
-        ServicesAction::Restart(unit) => {
-            validate_systemd_unit(unit)?;
-            vec!["systemctl".to_string(), "restart".to_string(), unit.clone()]
-        }
+        ServicesAction::Control { verb, unit } => ["sudo", "-n", "systemctl", verb, unit]
+            .map(str::to_string)
+            .to_vec(),
     };
-    let envelope = exec_vm(id, &cmd, None, &BTreeMap::new(), 30_000, socket_path)?;
-    let mut out = envelope;
+    let mut out = exec_vm(id, &cmd, None, &BTreeMap::new(), 30_000, socket_path)?;
     out["command"] = json!("vm.services");
-    out["systemd"] = json!({ "available": false });
-    if let Some(exec) = out.get("exec") {
-        if exec.get("exit").and_then(Value::as_u64) == Some(0) {
-            if let Some(obj) = out.get_mut("systemd") {
-                if let Some(map) = obj.as_object_mut() {
-                    map.insert("available".into(), json!(true));
-                }
-            }
-        }
-    }
+    out["systemd"] = json!({ "available": out["exec"]["exit"] == 0 });
     out["services"] = out["exec"].clone();
     Ok(out)
 }
 
-pub(super) fn services_action_verb(action: &ServicesAction) -> &'static str {
-    match action {
-        ServicesAction::Start(_) => "start",
-        ServicesAction::Stop(_) => "stop",
-        ServicesAction::Restart(_) => "restart",
-        ServicesAction::List | ServicesAction::Status(_) => "list",
-    }
-}
-
 pub(super) fn validate_systemd_unit(unit: &str) -> Result<(), Failure> {
-    if unit.is_empty() || unit.len() > 256 {
-        return Err(Failure::new(
-            EXIT_INVALID_INPUT,
-            "invalid systemd unit name",
-        ));
-    }
-    if unit.contains(';') || unit.contains("..") {
+    if unit.is_empty() || unit.len() > 256 || unit.contains(';') || unit.contains("..") {
         return Err(Failure::new(
             EXIT_INVALID_INPUT,
             "invalid systemd unit name",

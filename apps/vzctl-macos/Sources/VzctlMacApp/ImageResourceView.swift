@@ -43,7 +43,7 @@ struct ImageResourceView: View {
         }
         .background(palette.canvas)
         .toolbar { catalogActions }
-        .task { await model.reload() }
+        .polling { await model.reload(quietly: true) }
         .alert(l("Image-Tag ersetzen?", "Replace image tag?"), isPresented: Binding(
             get: { replacement != nil }, set: { if !$0 { replacement = nil } }
         ), presenting: replacement) { operation in

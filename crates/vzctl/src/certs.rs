@@ -226,17 +226,21 @@ fn ca_command(args: impl Iterator<Item = String>, state_dir: &Path) -> ExitCode 
     }
 }
 
+fn parse_format_value(value: Option<String>) -> Result<Format, String> {
+    match value.as_deref() {
+        Some("human") => Ok(Format::Human),
+        Some("json") => Ok(Format::Json),
+        Some(value) => Err(format!("unsupported format: {value}")),
+        None => Err("--format requires human or json".into()),
+    }
+}
+
 fn parse_format_only(mut args: impl Iterator<Item = String>) -> Result<Format, String> {
     let mut format = Format::Human;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--format" => {
-                format = match args.next().as_deref() {
-                    Some("human") => Format::Human,
-                    Some("json") => Format::Json,
-                    Some(value) => return Err(format!("unsupported format: {value}")),
-                    None => return Err("--format requires human or json".into()),
-                };
+                format = parse_format_value(args.next())?;
             }
             other => return Err(format!("unexpected argument: {other}")),
         }
@@ -251,12 +255,7 @@ fn parse_init(mut args: impl Iterator<Item = String>) -> Result<(Format, bool), 
         match arg.as_str() {
             "--force" => force = true,
             "--format" => {
-                format = match args.next().as_deref() {
-                    Some("human") => Format::Human,
-                    Some("json") => Format::Json,
-                    Some(value) => return Err(format!("unsupported format: {value}")),
-                    None => return Err("--format requires human or json".into()),
-                };
+                format = parse_format_value(args.next())?;
             }
             other => return Err(format!("unexpected argument: {other}")),
         }
@@ -273,12 +272,7 @@ fn parse_mint(
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--format" => {
-                format = match args.next().as_deref() {
-                    Some("human") => Format::Human,
-                    Some("json") => Format::Json,
-                    Some(value) => return Err(format!("unsupported format: {value}")),
-                    None => return Err("--format requires human or json".into()),
-                };
+                format = parse_format_value(args.next())?;
             }
             "--san" => {
                 let value = args
@@ -333,9 +327,8 @@ pub(crate) fn leaf_paths(state_dir: &Path, san: &str) -> (PathBuf, PathBuf, Path
     let dir = if valid_cert_hostname(san) {
         issued_dir(state_dir).join(san)
     } else {
-        let digest = Sha256::digest(san.as_bytes());
-        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-        issued_dir(state_dir).join(format!("_invalid-{hex}"))
+        let digest = hex::encode(Sha256::digest(san.as_bytes()));
+        issued_dir(state_dir).join(format!("_invalid-{digest}"))
     };
     (
         dir.join("cert.pem"),
@@ -450,8 +443,7 @@ pub(crate) fn fingerprint_pem(pem: &str) -> String {
     let der = pem::parse(pem.as_bytes())
         .map(|p| p.contents().to_vec())
         .unwrap_or_else(|_| pem.as_bytes().to_vec());
-    let digest = Sha256::digest(der);
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+    hex::encode(Sha256::digest(der))
 }
 
 pub(crate) fn read_fingerprint(state_dir: &Path) -> Result<String, String> {
@@ -1112,11 +1104,10 @@ mod tests {
                 assert_eq!(bytes, before[&PathBuf::from(relative)]);
                 assert!(item.get("candidate_sha256").is_none());
             } else {
-                let digest: String = Sha256::digest(&bytes)
-                    .iter()
-                    .map(|v| format!("{v:02x}"))
-                    .collect();
-                assert_eq!(item["candidate_sha256"], digest);
+                assert_eq!(
+                    item["candidate_sha256"],
+                    hex::encode(Sha256::digest(&bytes))
+                );
             }
         }
         let old_root = fs::read_to_string(ca_cert_path(&state)).unwrap();

@@ -18,7 +18,7 @@ fn event_stream_preserves_fragmented_ndjson_and_additive_types() {
     ));
     fs::create_dir_all(&path).unwrap();
     let listener = UnixListener::bind(path.join("vz.sock")).unwrap();
-    let first = json!({"v": 1, "ts": "2026-10-20T12:00:00Z", "type": "vm.state", "data": {"vm_id": "demo/vm", "state": "running"}});
+    let first = json!({"v": 1, "ts": "2026-10-20T12:00:00Z", "type": "vm.state", "data": {"vm_id": "demo/vm", "state": "running", "detail": "Läuft"}});
     let second = json!({"v": 1, "ts": "2026-10-20T12:00:01Z", "type": "future.additive", "data": {"new": true}, "optional": 42});
     let expected = vec![first.clone(), second.clone()];
     let server = thread::spawn(move || {
@@ -32,10 +32,11 @@ fn event_stream_preserves_fragmented_ndjson_and_additive_types() {
         assert_eq!(request["params"]["filter"], "vm.*,future.*");
         writeln!(stream, "{}", json!({"result": {"ok": true, "v": 1}})).unwrap();
         let event = format!("{first}\n");
-        stream.write_all(&event.as_bytes()[..10]).unwrap();
-        // Deliberately cross the client's 250ms read timeout inside a frame.
+        let split = event.find('ä').unwrap() + 1;
+        stream.write_all(&event.as_bytes()[..split]).unwrap();
+        // Deliberately cross the client's 250ms read timeout inside a multibyte character.
         thread::sleep(Duration::from_millis(400));
-        stream.write_all(&event.as_bytes()[10..]).unwrap();
+        stream.write_all(&event.as_bytes()[split..]).unwrap();
         writeln!(stream, "{second}").unwrap();
     });
     let output = Command::new(env!("CARGO_BIN_EXE_vzctl"))

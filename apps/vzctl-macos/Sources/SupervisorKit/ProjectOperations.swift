@@ -30,6 +30,8 @@ public final class ProjectOperations {
     public private(set) var job: SupervisorJob?
     public private(set) var operation: StackOperation?
     public private(set) var operationError: NativeMessage?
+    /// The running job could not be cancelled; polling it says nothing about this.
+    public private(set) var cancelError: NativeMessage?
     public private(set) var busy = false
     public private(set) var statusIsCurrent = false
     public private(set) var cancelling = false
@@ -99,7 +101,7 @@ public final class ProjectOperations {
     }
 
     private func permits(_ action: StackOperation, recovery: StackStatus.Recovery?) -> Bool {
-        guard recovery?.lease?.blocks(at: Date()) != true else { return false }
+        guard recovery?.isActive(at: Date()) != true else { return false }
         switch action {
         case .resume:
             return recovery?.journal != nil && recovery?.journal?.id != changedConfigJournalID
@@ -119,6 +121,7 @@ public final class ProjectOperations {
         jobID = nil
         job = nil
         operationError = nil
+        cancelError = nil
         Task {
             // The confirmation may have been open while another client acquired
             // the lease or replaced the journal. Only the server grants ownership.
@@ -166,11 +169,12 @@ public final class ProjectOperations {
     public func cancelJob() {
         guard busy, !cancelling, let id = jobID else { return }
         cancelling = true
+        cancelError = nil
         Task {
             do { try await client.cancelJob(id) }
             catch {
                 // 409: the job ended while the confirmation was open.
-                if (error as? SupervisorAPIError)?.status != 409 { operationError = NativeMessage(error) }
+                if (error as? SupervisorAPIError)?.status != 409 { cancelError = NativeMessage(error) }
                 cancelling = false
             }
             jobUpdates?.signal()
@@ -188,6 +192,7 @@ public final class ProjectOperations {
         await refreshStatus()
         busy = false
         cancelling = false
+        cancelError = nil
         onFinish?(self)
         if statusIsCurrent, let status { discover(status) }
     }

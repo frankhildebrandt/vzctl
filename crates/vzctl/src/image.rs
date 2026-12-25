@@ -4,7 +4,7 @@ use crate::exit::{
 };
 use crate::failure::Failure;
 use serde_json::{json, Value};
-use sha2::{Digest as _, Sha256, Sha512};
+use sha2::{Digest, Sha256, Sha512};
 use std::fs::{self, File};
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -25,8 +25,8 @@ use signature::verify_checksum_signature;
 pub(crate) use signature::{PullVerification, SignatureMode};
 pub(crate) use store::{
     already_baked, existing_tag_sealed_digest, mark_aliases_baked, mark_aliases_sealed,
-    prepare_alias_for_bake, prepare_alias_for_seal, resolve_alias, resolve_alias_for_vm,
-    resolve_alias_pulled, resolve_alias_tag, tagged_seal_ready, valid_image_tag, BakeResult,
+    prepare_alias_for_bake, prepare_alias_for_seal, resolve_alias_for_vm, resolve_alias_pulled,
+    resolve_alias_tag, tagged_seal_ready, valid_image_tag, BakeResult,
 };
 use store::{is_safe_alias, safe_object_path, safe_relative_image_path, state_error};
 pub(crate) use upstream::{make_object_read_only, pulled_base_for_object, UpstreamBase};
@@ -81,7 +81,9 @@ impl CurlFetcher {
 impl Fetcher for CurlFetcher {
     fn text(&self, url: &str) -> Result<String, Failure> {
         let output = Command::new("curl")
-            .args(["--fail", "--location", "--silent", "--show-error", url])
+            .args(["--fail", "--location", "--silent", "--show-error"])
+            .args(CURL_LIMITS)
+            .arg(url)
             .output()
             .map_err(|error| {
                 Failure::new(
@@ -108,7 +110,9 @@ impl Fetcher for CurlFetcher {
 
     fn download(&self, url: &str, destination: &Path) -> Result<(), Failure> {
         let mut command = Command::new("curl");
-        command.arg("--fail").arg("--location").arg("--show-error");
+        command
+            .args(["--fail", "--location", "--show-error"])
+            .args(CURL_LIMITS);
         if self.progress {
             command.arg("--progress-bar");
         } else {
@@ -146,6 +150,16 @@ impl Fetcher for CurlFetcher {
     }
 }
 
+/// Bounds connection setup, and transfers that stall below 1 KiB/s for a minute.
+const CURL_LIMITS: [&str; 6] = [
+    "--connect-timeout",
+    "20",
+    "--speed-limit",
+    "1024",
+    "--speed-time",
+    "60",
+];
+
 /// Truthy `VZCTL_PROGRESS` forces phase lines on stderr (supervisor jobs, non-TTY).
 pub fn progress_env_enabled() -> bool {
     match std::env::var("VZCTL_PROGRESS") {
@@ -172,7 +186,7 @@ fn progress_status(message: &str) {
 
 pub fn pull(alias: &str, images_dir: &Path) -> Result<PullResult, Failure> {
     let verification = PullVerification {
-        signature: SignatureMode::from_env(),
+        signature: SignatureMode::from_env()?,
         expect_digest: None,
     };
     pull_verified(alias, images_dir, &verification)
@@ -762,61 +776,27 @@ fn resolve_source(entry: &CatalogEntry, fetcher: &dyn Fetcher) -> Result<Resolve
             repository,
             asset,
             format,
-        } => resolve_github_asset(fetcher, repository, "latest", asset, format),
+        } => resolve_github_asset(fetcher, repository, "latest", asset, None, format),
         Resolver::GithubTagged {
             repository,
             tag,
             asset,
             sha256,
             format,
-        } => resolve_github_pinned_asset(fetcher, repository, tag, asset, sha256, format),
+        } => {
+            let selector = format!("tags/{tag}");
+            resolve_github_asset(fetcher, repository, &selector, asset, Some(sha256), format)
+        }
     }
 }
 
-fn resolve_github_pinned_asset(
-    fetcher: &dyn Fetcher,
-    repository: &str,
-    tag: &str,
-    asset_name: &str,
-    sha256: &str,
-    format: SourceFormat,
-) -> Result<ResolvedSource, Failure> {
-    validate_digest_text(HashAlgorithm::Sha256, sha256)?;
-    let api_url = format!("https://api.github.com/repos/{repository}/releases/tags/{tag}");
-    let release: Value = serde_json::from_str(&fetcher.text(&api_url)?).map_err(|error| {
-        Failure::new(
-            EXIT_IMAGE_NETWORK,
-            format!("invalid GitHub release metadata for {repository}: {error}"),
-        )
-    })?;
-    let asset = release["assets"]
-        .as_array()
-        .and_then(|assets| {
-            assets
-                .iter()
-                .find(|candidate| candidate["name"] == asset_name)
-        })
-        .ok_or_else(|| {
-            Failure::new(
-                EXIT_IMAGE_NETWORK,
-                format!("GitHub release for {repository} has no asset {asset_name}"),
-            )
-        })?;
-    Ok(ResolvedSource {
-        url: required_json_string(asset, "browser_download_url", "GitHub asset URL")?,
-        filename: asset_name.to_string(),
-        format,
-        algorithm: HashAlgorithm::Sha256,
-        digest: sha256.to_string(),
-        release: release["tag_name"].as_str().map(str::to_string),
-    })
-}
-
+/// Resolves a GitHub release asset; `pinned_sha256` replaces the published digest.
 fn resolve_github_asset(
     fetcher: &dyn Fetcher,
     repository: &str,
     selector: &str,
     asset_name: &str,
+    pinned_sha256: Option<&str>,
     format: SourceFormat,
 ) -> Result<ResolvedSource, Failure> {
     let api_url = format!("https://api.github.com/repos/{repository}/releases/{selector}");
@@ -835,20 +815,24 @@ fn resolve_github_asset(
                 format!("GitHub release for {repository} has no asset {asset_name}"),
             )
         })?;
-    let url = required_json_string(asset, "browser_download_url", "GitHub asset URL")?;
-    let digest = required_json_string(asset, "digest", "GitHub asset digest")?;
-    let digest = digest.strip_prefix("sha256:").ok_or_else(|| {
-        Failure::new(
-            EXIT_IMAGE_CHECKSUM,
-            format!("GitHub asset {asset_name} has no SHA256 digest"),
-        )
-    })?;
+    let digest = match pinned_sha256 {
+        Some(digest) => digest.to_string(),
+        None => required_json_string(asset, "digest", "GitHub asset digest")?
+            .strip_prefix("sha256:")
+            .ok_or_else(|| {
+                Failure::new(
+                    EXIT_IMAGE_CHECKSUM,
+                    format!("GitHub asset {asset_name} has no SHA256 digest"),
+                )
+            })?
+            .to_string(),
+    };
     Ok(ResolvedSource {
-        url,
+        url: required_json_string(asset, "browser_download_url", "GitHub asset URL")?,
         filename: asset_name.to_string(),
         format,
         algorithm: HashAlgorithm::Sha256,
-        digest: digest.to_string(),
+        digest,
         release: release["tag_name"].as_str().map(str::to_string),
     })
 }
@@ -919,43 +903,27 @@ fn validate_digest_text(algorithm: HashAlgorithm, digest: &str) -> Result<(), Fa
     }
 }
 
+pub(crate) fn sha256_file(path: &Path) -> Result<String, Failure> {
+    hash_file(path, HashAlgorithm::Sha256)
+}
+
 fn hash_file(path: &Path, algorithm: HashAlgorithm) -> Result<String, Failure> {
-    let mut file = File::open(path).map_err(state_error)?;
-    let mut buffer = [0_u8; 1024 * 1024];
     match algorithm {
-        HashAlgorithm::Sha256 => {
-            let mut hasher = Sha256::new();
-            loop {
-                let read = file.read(&mut buffer).map_err(state_error)?;
-                if read == 0 {
-                    break;
-                }
-                hasher.update(&buffer[..read]);
-            }
-            Ok(hex(&hasher.finalize()))
-        }
-        HashAlgorithm::Sha512 => {
-            let mut hasher = Sha512::new();
-            loop {
-                let read = file.read(&mut buffer).map_err(state_error)?;
-                if read == 0 {
-                    break;
-                }
-                hasher.update(&buffer[..read]);
-            }
-            Ok(hex(&hasher.finalize()))
-        }
+        HashAlgorithm::Sha256 => hash_with(Sha256::new(), path),
+        HashAlgorithm::Sha512 => hash_with(Sha512::new(), path),
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut result = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        result.push(DIGITS[(byte >> 4) as usize] as char);
-        result.push(DIGITS[(byte & 0x0f) as usize] as char);
+fn hash_with(mut hasher: impl Digest, path: &Path) -> Result<String, Failure> {
+    let mut file = File::open(path).map_err(state_error)?;
+    let mut buffer = vec![0_u8; 1024 * 1024];
+    loop {
+        let read = file.read(&mut buffer).map_err(state_error)?;
+        if read == 0 {
+            return Ok(hex::encode(hasher.finalize()));
+        }
+        hasher.update(&buffer[..read]);
     }
-    result
 }
 
 fn normalize(
@@ -1088,27 +1056,36 @@ fn run_with_progress_relay(
         .stderr
         .take()
         .ok_or_else(|| Failure::new(EXIT_IMAGE_STATE, format!("{context} missing stderr pipe")))?;
-    let label_for_thread = label.to_string();
-    let label_done = label.to_string();
-    let relay = thread::spawn(move || relay_cr_progress(&mut stderr, &label_for_thread));
+    let relay_label = label.to_string();
+    let relay = thread::spawn(move || relay_cr_progress(&mut stderr, &relay_label));
     let status = child
         .wait()
         .map_err(|error| Failure::new(EXIT_IMAGE_STATE, format!("{context} failed: {error}")))?;
-    let last_percent = relay.join().ok().flatten();
+    let relayed = relay.join().unwrap_or_default();
     if status.success() {
-        if last_percent.is_some_and(|percent| percent < 100) {
-            eprintln!("{label_done} 100%");
+        if relayed.percent.is_some_and(|percent| percent < 100) {
+            eprintln!("{label} 100%");
         }
-        Ok(())
-    } else {
-        Err(Failure::new(fail_code, format!("{context} failed")))
+        return Ok(());
     }
+    let reason = relayed.message.map(|line| format!(": {line}"));
+    Err(Failure::new(
+        fail_code,
+        format!("{context} failed{}", reason.unwrap_or_default()),
+    ))
 }
 
-fn relay_cr_progress(reader: &mut impl Read, label: &str) -> Option<u8> {
+/// Last meter value and last diagnostic line seen on a relayed stderr.
+#[derive(Default)]
+struct RelayedOutput {
+    percent: Option<u8>,
+    message: Option<String>,
+}
+
+fn relay_cr_progress(reader: &mut impl Read, label: &str) -> RelayedOutput {
     let mut buf = [0_u8; 512];
     let mut current = Vec::new();
-    let mut last_percent: Option<u8> = None;
+    let mut output = RelayedOutput::default();
     loop {
         let n = match reader.read(&mut buf) {
             Ok(0) => break,
@@ -1117,27 +1094,29 @@ fn relay_cr_progress(reader: &mut impl Read, label: &str) -> Option<u8> {
         };
         for &byte in &buf[..n] {
             if byte == b'\r' || byte == b'\n' {
-                emit_progress_line(label, &current, &mut last_percent);
+                emit_progress_line(label, &current, &mut output);
                 current.clear();
             } else {
                 current.push(byte);
             }
         }
     }
-    emit_progress_line(label, &current, &mut last_percent);
-    last_percent
+    emit_progress_line(label, &current, &mut output);
+    output
 }
 
-fn emit_progress_line(label: &str, raw: &[u8], last_percent: &mut Option<u8>) {
+fn emit_progress_line(label: &str, raw: &[u8], output: &mut RelayedOutput) {
     let line = String::from_utf8_lossy(raw);
     let Some(percent) = parse_progress_percent(&line) else {
+        if line.chars().any(char::is_alphanumeric) {
+            output.message = Some(line.trim().to_string());
+        }
         return;
     };
-    if *last_percent == Some(percent) {
-        return;
+    if output.percent != Some(percent) {
+        output.percent = Some(percent);
+        eprintln!("{label} {percent}%");
     }
-    *last_percent = Some(percent);
-    eprintln!("{label} {percent}%");
 }
 
 /// Parse curl `--progress-bar` (`12.4%`) and qemu-img `-p` (`(30.00/100%)`) meters.
@@ -1223,14 +1202,7 @@ fn unchanged_result(
             format!("local image checksum mismatch: {}", object_path.display()),
         ));
     }
-    let sealed = manifest
-        .get("tags")
-        .and_then(Value::as_object)
-        .is_some_and(|tags| {
-            tags.values()
-                .any(|entry| entry.get("sealed") == Some(&Value::Bool(true)))
-        })
-        || manifest["sealed"].as_bool().unwrap_or(false);
+    let sealed = store::any_tag_sealed(&manifest) || manifest["sealed"] == true;
     // Pull idempotency only needs the content-addressed object. Tagged sealed
     // products are independent artifacts and are not re-hashed here.
     Ok(Some(PullResult {
@@ -1679,6 +1651,33 @@ mod tests {
         let bad = format!("[GNUPG:] BADSIG 1A5D6C4C7DB87C81 Ubuntu\n{good}");
         assert!(evaluate_gpg_status(&bad, &[UBUNTU_CLOUD_IMAGE_KEY]).is_err());
         assert!(evaluate_gpg_status("", &[UBUNTU_CLOUD_IMAGE_KEY]).is_err());
+        let revoked = good.replace("GOODSIG", "REVKEYSIG");
+        assert!(evaluate_gpg_status(&revoked, &[UBUNTU_CLOUD_IMAGE_KEY]).is_err());
+    }
+
+    #[test]
+    fn unknown_signature_mode_in_the_environment_is_an_error() {
+        let _environment = crate::test_env::lock();
+        std::env::set_var("VZCTL_IMAGE_SIGNATURE", "required");
+        let mode = SignatureMode::from_env();
+        std::env::remove_var("VZCTL_IMAGE_SIGNATURE");
+        assert_eq!(mode.unwrap_err().code, EXIT_INVALID_INPUT);
+        assert_eq!(SignatureMode::from_env().unwrap(), SignatureMode::Auto);
+    }
+
+    #[test]
+    fn a_failed_relayed_command_reports_its_diagnostic() {
+        let failure = run_with_progress_relay(
+            Command::new("sh").args([
+                "-c",
+                "printf '# 12.0%%\\r' >&2; echo 'curl: (6) no such host' >&2; exit 6",
+            ]),
+            "Downloading…",
+            EXIT_IMAGE_NETWORK,
+            "download",
+        )
+        .unwrap_err();
+        assert_eq!(failure.message, "download failed: curl: (6) no such host");
     }
 
     #[test]
@@ -1728,7 +1727,7 @@ mod tests {
         assert!(result.unchanged);
         assert_eq!(*fetcher.download_count.borrow(), 1);
         assert_eq!(
-            resolve_alias(&directory, "test-latest").unwrap(),
+            resolve_alias_pulled(&directory, "test-latest").unwrap(),
             Some(result.image_path)
         );
         fs::remove_dir_all(directory).unwrap();
@@ -1976,14 +1975,21 @@ mod tests {
         .unwrap();
         assert!(prepare_alias_for_bake(&directory, "test-latest", "v1", "0.1.7", false).is_ok());
         assert!(prepare_alias_for_bake(&directory, "test-latest", "v1", "0.1.0", false).is_err());
-        assert!(prepare_alias_for_bake(&directory, "test-latest", "v1", "0.1.0", true).is_ok());
+        fs::create_dir_all(directory.join("baked")).unwrap();
+        let previous = directory.join("baked/test-latest@v1.raw");
+        fs::write(&previous, b"previous bake").unwrap();
+        let target =
+            prepare_alias_for_bake(&directory, "test-latest", "v1", "0.1.0", true).unwrap();
+        assert_eq!(target.destination, previous);
+        assert_eq!(fs::read(&target.work).unwrap(), b"object");
+        assert_eq!(fs::read(&previous).unwrap(), b"previous bake");
         fs::remove_dir_all(directory).unwrap();
     }
 
     fn hash_file_from_bytes(bytes: &[u8]) -> String {
         let mut hasher = Sha256::new();
         hasher.update(bytes);
-        hex(&hasher.finalize())
+        hex::encode(hasher.finalize())
     }
 
     #[test]

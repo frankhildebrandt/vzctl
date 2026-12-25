@@ -156,15 +156,6 @@ extension VMAction {
         case .restart: "arrow.clockwise"
         }
     }
-
-    /// Icon-only power buttons: start green, stop neutral (as on the dashboard).
-    func tint(_ palette: WorkspacePalette) -> Color {
-        switch self {
-        case .start: palette.positive
-        case .stop: palette.ink
-        case .restart: palette.accent
-        }
-    }
 }
 
 extension ProjectVM {

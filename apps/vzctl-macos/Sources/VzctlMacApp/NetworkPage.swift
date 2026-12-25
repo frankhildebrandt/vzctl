@@ -21,7 +21,7 @@ struct NetworkPage: View {
                 if value.networks.isEmpty && value.defaultName == nil {
                     ContentUnavailableView(l("Keine Netze", "No networks"), systemImage: WorkspaceSymbol.network,
                         description: Text(l("VMs ohne eigenes Netz nutzen das Default-Netz des Hosts.", "VMs without a network use the host's default network.")))
-                        .frame(maxHeight: .infinity)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
                         WorkspaceListPanel { rows(value) }
@@ -68,7 +68,7 @@ struct NetworkPage: View {
         }
         ForEach(value.networks) { row in
             WorkspaceListRow(identifier: "resources.net." + row.id, open: topologyAction(row)) {
-                NetworkRowLabel(name: row.id, cidr: row.cidr, facts: [row.backend, row.state].compactMap { $0 },
+                NetworkRowLabel(name: row.id, cidr: row.cidr, facts: [row.backend, row.state == "active" ? nil : row.state].compactMap { $0 },
                                 usage: usage(row), isDefault: row.isDefault)
                     .help(declaredHelp(row) ?? "")
             } actions: {

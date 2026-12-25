@@ -9,13 +9,10 @@ import (
 	"github.com/coreos/go-systemd/v22/dbus"
 )
 
-func startWatcher(ctx context.Context, manager *Manager) *watcherHandle {
-	if !Available() {
-		return nil
+func startWatcher(ctx context.Context, manager *Manager) {
+	if Available() {
+		go runDBusWatcher(ctx, manager)
 	}
-	watchCtx, cancel := context.WithCancel(ctx)
-	go runDBusWatcher(watchCtx, manager)
-	return &watcherHandle{cancel: cancel}
 }
 
 func runDBusWatcher(ctx context.Context, manager *Manager) {

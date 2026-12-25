@@ -37,7 +37,7 @@ private func next(_ status: StackStatus?, current: Bool = true, busy: Bool = fal
     let journal = #"{"id":"j","status":"failed","step":"ensure_nets"}"#
     #expect(next(try status(phase: "running", journal: journal), plan: try plan([])) == .recover(resumable: true))
     let held = #"{"holder":"cli:1","expires_at":"2099-01-01T00:00:00Z"}"#
-    #expect(next(try status(phase: "running", journal: journal, lease: held)) == .locked)
+    #expect(next(try status(phase: "running", journal: journal, lease: held)) == .locked(step: "ensure_nets"))
 }
 
 @Test func statusPublishesRuntimeIDs() throws {

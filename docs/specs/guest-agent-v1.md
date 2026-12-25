@@ -246,7 +246,9 @@ guest unit management without shell `exec`:
 | `systemd.events` | `{since?: string, limit?: int}` | `{events[], cursor}` |
 
 `systemd.list` uses `systemctl list-units --output=json`. `systemd.show` uses
-`systemctl show`. Unit names are validated (no `;`, no `..`, max 256 bytes).
+`systemctl show`. `systemd.control` runs `systemctl` via `sudo -n` because
+systemd refuses state changes to the unprivileged agent user. Unit names are
+validated (no `;`, no `..`, max 256 bytes).
 
 When systemd is unavailable (OpenRC guests), `systemd.status` returns
 `available: false` and other methods return `unavailable`.
@@ -306,7 +308,7 @@ Zwei Parameter-Modi (genau einer Pflicht):
   enthalten. Logs und Fehler enthalten weder URL/Query noch öffentliche IP oder
   Secrets.
 - **Connect** (`target` = `host:port`): Guest-DNS plus TCP-Connect. `via` ist
-  `dns`, `ip` oder `both` (Default `both`). Bei `via=ip`/`both` darf der Host
+  `dns`, `ip` oder `both` (Default `dns`). Bei `via=ip`/`both` darf der Host
   `connect_ip` setzen (vom Host-Resolver aufgelöst), damit Guest-DNS-Ausfälle
   den TCP-Pfad nicht blockieren. Antwort enthält `resolved_ips`, `chosen_ip`,
   `connect_ms`, `error_stage` (`dns`|`tcp`|`timeout`) und bei `both` die Legs
@@ -464,7 +466,8 @@ must not be accepted as a guest address.
 
 `status` is `ok`, `degraded`, or `down`. `down` is reserved for missing/untrusted
 token or handshake failure. `degraded` is set when in-flight RPCs (`queue_depth`)
-are at least 2 or p99 exec latency exceeds 5s. `checks` is an object whose values
+are at least 2 or p99 exec latency exceeds 5s. Interactive `tty` sessions count
+towards neither. `checks` is an object whose values
 contain at least `ok: boolean` and may include a diagnostic `message`. Health must
 not expose secrets, arbitrary files or process environments.
 
@@ -529,7 +532,7 @@ because systemd would otherwise block the narrowly scoped capability.
   `{"cancelled":true}`; an already completed or unknown ID returns
   `{"cancelled":false}`.
 - On accepted cancellation the target operation is terminated, its child
-  process group is stopped for `exec`, pipes are drained, and the target
+  process group is stopped for `exec` (root members via `sudo -n`), pipes are drained, and the target
   request returns `timeout` with `details.reason: "cancelled"`.
 - Closing the connection cancels all its in-flight work. No operation survives
   reconnect and no response is replayed. Callers may retry only operations they
@@ -599,9 +602,10 @@ rebaking the sealed base image. The bundle contains:
 
 - `/usr/local/sbin/vzctl-agent` (cross-built ARM64 binary)
 - `/usr/local/bin/iwatch` (GitHub Release `linux_arm64` from `releases/latest`; override `VZCTL_IWATCH_VERSION` / `VZCTL_IWATCH_BIN`)
-- `/usr/local/lib/vzctl/{virtiofs-bind,router-apply,ca-inject}`
-- `/etc/sudoers.d/vzctl-{agent,virtiofs,router,ca}`
-- `/etc/systemd/system/vzctl-agent.service` (and OpenRC unit when present)
+- `/usr/local/lib/vzctl/{virtiofs-bind,router-apply,member-routes,ca-inject}`
+- `/etc/sudoers.d/vzctl-{agent,virtiofs,router,member-routes,ca}`
+- `/etc/systemd/system/vzctl-agent.service` and the OpenRC unit
+  `/etc/init.d/vzctl-agent`
 - `/usr/lib/vzctl-agent/image-metadata.json`
 
 The iwatch archive and `checksums.txt` are downloaded from the same resolved
@@ -612,6 +616,13 @@ fallback never switches to a newer release or bypasses SHA256: missing/invalid
 checksums and archive mismatches fail before extraction. Without an explicit
 iwatch override, rollout warns and skips unavailable iwatch while preserving
 an existing guest binary; an explicitly requested version remains an error.
+
+Each verified release (archive and `checksums.txt`) is kept under
+`$VZCTL_STATE_DIR/guest-utils/iwatch/{tag}/` and used instead of a new download.
+Every use checks the archive against its `checksums.txt` again; a damaged entry
+is downloaded anew. While `releases/latest` or its download is unreachable, the
+release staged last is reused with a warning, so an outage changes neither the
+bundle ID nor the guests.
 
 Rollout is triggered by `vzctl apply` (`ensure_guest_utils`, after agents are
 ready) and manually via `vzctl vm agent upgrade`. The host caches the bundle
@@ -652,7 +663,7 @@ All install paths share one POSIX script, `guest-agent/scripts/install-agent`
 (`--src DIR [--root DIR] [--start] [--force]`). It copies the payload
 (`vzctl-agent`, optional `iwatch`, systemd units + tmpfiles or the OpenRC unit,
 `image-metadata.json`), creates the system user `vzctl-agent`
-(`useradd`, fallback `adduser -S`), detects the init system (OpenRC when
+(`useradd`, fallback `addgroup -S` and `adduser -S`), detects the init system (OpenRC when
 `/etc/init.d` and `/etc/runlevels/default` exist, otherwise systemd) and
 enables the agent. `image-metadata.json` is written last and marks a complete
 install; without `--force` the script is a no-op once it exists.

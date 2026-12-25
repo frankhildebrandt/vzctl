@@ -575,7 +575,7 @@ enum VzDnsBindMain {
             let stdin = Pipe()
             process.standardInput = stdin
             try process.run()
-            stdin.fileHandleForWriting.write(input)
+            try? stdin.fileHandleForWriting.write(contentsOf: input)
             try? stdin.fileHandleForWriting.close()
         } else {
             try process.run()

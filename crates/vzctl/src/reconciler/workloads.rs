@@ -15,6 +15,15 @@ pub(super) const COMPOSE_KIND: &str = "compose_project";
 /// VM spec fields planned as workload resources instead.
 const WORKLOAD_FIELDS: [&str; 2] = ["containers", "composeFiles"];
 
+/// VM spec fields that change without replacing the VM, and what happens then.
+const IN_PLACE_FIELDS: [(&str, &str); 2] = [
+    ("graphics", "graphics change takes effect on next VM start"),
+    (
+        "mounts",
+        "mounts changed; the VM keeps running and its disk stays",
+    ),
+];
+
 /// Whether `kind` is a Docker workload resource.
 pub(super) fn is_workload(kind: &str) -> bool {
     matches!(kind, CONTAINER_KIND | COMPOSE_KIND)
@@ -62,10 +71,13 @@ pub(super) fn vm_core_change(current: Option<&String>, wanted: Option<&String>) 
         return SpecChange::Unchanged;
     }
     if let (Some(a), Some(b)) = (before.as_object_mut(), after.as_object_mut()) {
-        a.remove("graphics");
-        b.remove("graphics");
+        let effects = IN_PLACE_FIELDS
+            .into_iter()
+            .filter(|(field, _)| a.remove(*field) != b.remove(*field))
+            .map(|(_, effect)| effect)
+            .collect::<Vec<_>>();
         if a == b {
-            return SpecChange::Graphics;
+            return SpecChange::InPlace(effects.join("; "));
         }
     }
     SpecChange::Other

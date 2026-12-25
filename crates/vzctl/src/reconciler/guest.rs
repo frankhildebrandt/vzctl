@@ -432,11 +432,11 @@ pub(super) fn ensure_guest_utils(
 }
 
 /// Share the hypernetwork project directory into docker-role VMs at the same
-/// absolute path so container `-v /Users/…/project:…` binds work.
+/// absolute path so container `-v /Users/…/project:…` binds work. An existing
+/// mount is requested again, so a running VM that lost the bind remounts.
 pub(super) fn ensure_docker_project_mount(
     environment: &Environment,
     config_path: &Path,
-    _socket_path: &Path,
     progress: &mut ProgressReporter,
 ) -> Result<(), Failure> {
     let docker_vms = environment
@@ -460,23 +460,20 @@ pub(super) fn ensure_docker_project_mount(
             continue;
         }
         let mounts = crate::mounts::read_manifest_mounts(&bundle).unwrap_or_default();
-        if let Some(existing) = mounts.iter().find(|mount| mount.target == target) {
-            if existing.source == project_dir
-                && existing.name == crate::mounts::DOCKER_PROJECT_MOUNT_TAG
-            {
-                // Still call mount so a running VM that lost the bind remounts.
-            } else if existing.source != project_dir {
-                return Err(Failure::new(
-                    EXIT_INVALID_INPUT,
-                    format!(
-                        "docker VM {runtime_id}: mount target {target} already uses source {} (expected project dir {})",
-                        existing.source.display(),
-                        project_dir.display()
-                    ),
-                ));
-            }
+        let conflict = mounts
+            .iter()
+            .find(|mount| mount.target == target && mount.source != project_dir);
+        if let Some(existing) = conflict {
+            return Err(Failure::new(
+                EXIT_INVALID_INPUT,
+                format!(
+                    "docker VM {runtime_id}: mount target {target} already uses source {} (expected project dir {})",
+                    existing.source.display(),
+                    project_dir.display()
+                ),
+            ));
         }
-        run_self_retrying(
+        run_mount_command(
             &[
                 "vm",
                 "mount",
@@ -487,18 +484,27 @@ pub(super) fn ensure_docker_project_mount(
                 &target,
                 "--tag",
                 crate::mounts::DOCKER_PROJECT_MOUNT_TAG,
-                "--format",
-                "json",
             ],
-            Duration::from_secs(90),
-            |failure| {
-                failure.message.contains("is not running")
-                    || failure.message.contains("guest agent unavailable")
-                    || failure.message.contains("Connection reset")
-                    || failure.message.contains("Connection refused")
-            },
             progress,
         )?;
     }
     Ok(())
+}
+
+/// Runs a `vm mount` or `vm unmount` and waits for an agent that just started.
+pub(super) fn run_mount_command(
+    args: &[&str],
+    progress: &mut ProgressReporter,
+) -> Result<Value, Failure> {
+    run_self_retrying(
+        &[args, &["--format", "json"]].concat(),
+        Duration::from_secs(90),
+        |failure| {
+            failure.message.contains("is not running")
+                || failure.message.contains("guest agent unavailable")
+                || failure.message.contains("Connection reset")
+                || failure.message.contains("Connection refused")
+        },
+        progress,
+    )
 }

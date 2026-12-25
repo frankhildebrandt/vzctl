@@ -36,6 +36,7 @@ public struct RouterNetwork: Equatable, Sendable {
     public let name: String
     public let cidr: String
     public let address: String
+    /// False means forward-only, e.g. container traffic towards a peer router.
     public let natEgress: Bool
 
     public init(name: String, cidr: String, address: String, natEgress: Bool = true) {
@@ -68,6 +69,23 @@ public struct PolicyAllow: Equatable, Sendable {
         self.ports = ports
     }
 
+    public init(json: JSONValue) throws {
+        guard case let .object(values) = json,
+              case let .string(to)? = values["to"],
+              case let .string(proto)? = values["proto"]
+        else {
+            throw RouteApplyError.invalid("invalid policy allow rule")
+        }
+        var ports: [Int] = []
+        if case let .array(items)? = values["ports"] {
+            ports = try items.map {
+                guard let port = $0.intValue else { throw RouteApplyError.invalid("invalid policy port") }
+                return port
+            }
+        }
+        self.init(to: to, proto: proto, ports: ports)
+    }
+
     public var json: JSONValue {
         .object([
             "to": .string(to),
@@ -97,6 +115,21 @@ public struct ForwardPolicy: Equatable, Sendable {
         self.forward = forward
         self.allow = allow
         self.via = via
+    }
+
+    public init(json: JSONValue) throws {
+        guard case let .object(values) = json,
+              case let .string(name)? = values["name"],
+              case let .string(network)? = values["network"],
+              case let .string(forward)? = values["forward"]
+        else {
+            throw RouteApplyError.invalid("invalid forward policy")
+        }
+        var allow: [PolicyAllow] = []
+        if case let .array(items)? = values["allow"] { allow = try items.map(PolicyAllow.init(json:)) }
+        var via: String?
+        if case let .string(value)? = values["via"] { via = value }
+        self.init(name: name, network: network, forward: forward, allow: allow, via: via)
     }
 
     public var json: JSONValue {
@@ -170,6 +203,16 @@ public struct StaticRoute: Equatable, Sendable {
     public init(destination: String, via: String) {
         self.destination = destination
         self.via = via
+    }
+
+    public init(json: JSONValue) throws {
+        guard case let .object(values) = json,
+              case let .string(destination)? = values["destination"],
+              case let .string(via)? = values["via"]
+        else {
+            throw RouteApplyError.invalid("invalid static route")
+        }
+        self.init(destination: destination, via: via)
     }
 
     public var json: JSONValue {
@@ -252,7 +295,7 @@ public struct RouterPlan: Equatable, Sendable {
         let isDockerRouter = selected.contains {
             records[$0.networkID]?.isDockerBackend == true
         }
-        networks = try selected.map { attachment in
+        let networks = try selected.map { attachment in
             guard let network = records[attachment.networkID] else {
                 throw RouteApplyError.invalid(
                     "router attachment references unknown network \(attachment.networkName)"
@@ -276,15 +319,7 @@ public struct RouterPlan: Equatable, Sendable {
                 natEgress: network.natEgress
             )
         }
-        self.vmID = vmID
-        self.policies = policies.sorted { $0.name < $1.name }
-        self.staticRoutes = staticRoutes.sorted {
-            if $0.destination != $1.destination {
-                return $0.destination < $1.destination
-            }
-            return $0.via < $1.via
-        }
-        try validate()
+        try self.init(vmID: vmID, networks: networks, policies: policies, staticRoutes: staticRoutes)
     }
 
     public var rules: [ActiveForwardRule] {
@@ -380,24 +415,8 @@ public struct RouterPlan: Equatable, Sendable {
         for network in networks {
             _ = try IPv4CIDR(network.cidr)
         }
-        let routerOwned = networks.filter {
-            $0.address == IPv4CIDR.router(for: $0.cidr)
-        }
-        let parentOwned = networks.filter {
-            $0.address != IPv4CIDR.router(for: $0.cidr)
-        }
-        if parentOwned.isEmpty {
-            // Classic dual-homed router: every attachment is .2.
-            guard routerOwned.count == networks.count else {
-                throw RouteApplyError.invalid("router plan requires .2 on every network")
-            }
-        } else {
-            // Docker+router: docker bip is .2; parent NIC keeps the guest IP.
-            guard !routerOwned.isEmpty else {
-                throw RouteApplyError.invalid(
-                    "docker router plan requires at least one .2 attachment"
-                )
-            }
+        guard networks.contains(where: { $0.address == IPv4CIDR.router(for: $0.cidr) }) else {
+            throw RouteApplyError.invalid("router plan requires at least one .2 attachment")
         }
         guard Set(policies.map(\.name)).count == policies.count else {
             throw RouteApplyError.invalid("policy names must be unique")
@@ -427,15 +446,10 @@ public struct RouterPlan: Equatable, Sendable {
                 )
             }
             for allow in policy.allow {
-                if allow.to == internetPolicyTarget {
-                    // With natEgress: MASQUERADE. Without: forward-only (e.g. docker
-                    // router sending container traffic toward a peer router).
-                } else {
-                    guard networkNames.contains(allow.to) else {
-                        throw RouteApplyError.invalid(
-                            "policy \(policy.name) references unattached destination network \(allow.to)"
-                        )
-                    }
+                guard allow.to == internetPolicyTarget || networkNames.contains(allow.to) else {
+                    throw RouteApplyError.invalid(
+                        "policy \(policy.name) references unattached destination network \(allow.to)"
+                    )
                 }
                 switch allow.proto {
                 case "icmp":

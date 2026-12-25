@@ -126,16 +126,8 @@ fn validate_sql_data_source_type(
             "semantic",
         ));
     }
-    let mut names = BTreeSet::new();
     for (name, entry) in &type_config.entries {
         let entry_base = format!("{base}.entries.{name}");
-        if !names.insert(name.as_str()) {
-            issues.push(ValidationIssue::new(
-                entry_base.clone(),
-                format!("duplicate data source name {:?}", name),
-                "semantic",
-            ));
-        }
         if !valid_name(name) {
             issues.push(ValidationIssue::new(
                 entry_base.clone(),
@@ -207,16 +199,8 @@ fn validate_nats_data_source_type(
             "semantic",
         ));
     }
-    let mut names = BTreeSet::new();
     for (name, entry) in &type_config.entries {
         let entry_base = format!("{base}.entries.{name}");
-        if !names.insert(name.as_str()) {
-            issues.push(ValidationIssue::new(
-                entry_base.clone(),
-                format!("duplicate data source name {:?}", name),
-                "semantic",
-            ));
-        }
         if !valid_name(name) {
             issues.push(ValidationIssue::new(
                 entry_base.clone(),
@@ -257,10 +241,6 @@ pub(super) fn validate_certs_ingress_oidc(
         .ingress
         .as_ref()
         .is_some_and(|ingress| ingress.enabled);
-
-    if let Some(certs) = &environment.spec.certs {
-        let _ = certs; // enabled + onRotate validated by schema/serde
-    }
 
     let mut oidc_route_hosts = BTreeSet::new();
     if let Some(ingress) = &environment.spec.ingress {

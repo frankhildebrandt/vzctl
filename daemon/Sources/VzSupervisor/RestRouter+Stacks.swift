@@ -33,6 +33,7 @@ extension RestRouter {
                 try server?.controllerReconciler.unregister(configPath: RestStackStore.configURL(for: stack.path).path)
                 try database.deleteStackSourcesSettings(stackID: stackId)
                 try database.deleteStack(id: stackId)
+                server?.stackRegistryChanged(stackId, change: "removed")
                 return RestHTTPResponse.empty(204)
             }
         }
@@ -86,7 +87,8 @@ extension RestRouter {
                                                inspectStack: { try self.database.stackState(stackID: $0) })
                 }
                 guard case var .object(bundle) = cached else { throw RestRouteError(500, .internalError, "invalid stack status") }
-                // The CLI snapshot is cached. Job admission and completion must be visible immediately.
+                // The CLI snapshot is cached. Jobs, journal and lease must be visible immediately.
+                RestStatusBundle.refreshApply(in: &bundle) { try self.database.stackState(stackID: $0) }
                 bundle["activeJob"] = jobs.activeStackJob(projectID: stack.id, path: stack.path)
                 return try RestHTTPResponse.jsonValue(200, .object(bundle))
             case ("up", "POST"):
@@ -138,22 +140,12 @@ extension RestRouter {
             base.append("doctor")
             return try workerJSON(base + common)
         }
-        if rest == ["postgres", "query"], method == "POST" {
+        if rest == ["postgres", "query"] || rest == ["mysql", "query"], method == "POST" {
             let obj = try bodyObject(request)
             guard case let .string(sql)? = obj["sql"], !sql.isEmpty else {
                 throw RestRouteError(400, .badRequest, "sql required")
             }
-            base += ["postgres", "query"]
-            appendDebugQueryFlags(&base, obj: obj, request: request)
-            base += common + ["--", sql]
-            return try workerJSON(base)
-        }
-        if rest == ["mysql", "query"], method == "POST" {
-            let obj = try bodyObject(request)
-            guard case let .string(sql)? = obj["sql"], !sql.isEmpty else {
-                throw RestRouteError(400, .badRequest, "sql required")
-            }
-            base += ["mysql", "query"]
+            base += rest
             appendDebugQueryFlags(&base, obj: obj, request: request)
             base += common + ["--", sql]
             return try workerJSON(base)
@@ -246,14 +238,6 @@ extension RestRouter {
         } else {
             name = URL(fileURLWithPath: path).lastPathComponent
         }
-        let id: String
-        if case let .string(explicit)? = obj["id"], !explicit.isEmpty {
-            id = explicit
-        } else if let existing = try database.getStackByPath(path) {
-            id = existing.id
-        } else {
-            id = RestStackStore.stackId(from: path, explicit: nil)
-        }
         let createScaffold = optionalBool(obj["create"]) ?? false
         if createScaffold {
             try FileManager.default.createDirectory(
@@ -272,13 +256,17 @@ extension RestRouter {
             """
             try RestStackStore.createScaffold(yaml, at: config)
         }
-        let record = StackRegistryRecord(
-            id: id,
-            path: path,
-            name: name,
-            openedAt: ISO8601DateFormatter().string(from: Date())
-        )
+        let record: StackRegistryRecord
+        if case let .string(id)? = obj["id"], !id.isEmpty {
+            record = StackRegistryRecord(id: id, path: path, name: name, openedAt: ISO8601DateFormatter().string(from: Date()))
+        } else {
+            var registered = try database.registerStack(path: path, name: name).record
+            registered.name = name
+            registered.openedAt = ISO8601DateFormatter().string(from: Date())
+            record = registered
+        }
         try database.upsertStack(record)
+        server?.stackRegistryChanged(record.id, change: "registered")
         return try RestHTTPResponse.jsonValue(201, record.json)
     }
 

@@ -17,8 +17,7 @@ vzctl kubernetes kubeconfig -C examples/k3s --cluster dev --output /tmp/k3s-lab-
 
 Die Kubeconfig-Datei darf noch nicht existieren und wird privat mit 0600 angelegt.
 Das API ist über die konfigurierte Knotenadresse erreichbar; kein automatischer
-öffentlicher Host-Port. Dieser Beispielstand wurde auf Schema-/Vertragsebene
-geprüft; die Live-Abnahme des neuen K3s-Lifecycle bleibt im Release-Tracker offen.
+öffentlicher Host-Port.
 
 Version und ARM64-Prüfsumme stammen aus dem offiziellen
 [K3s-Release v1.37.1+k3s1](https://github.com/k3s-io/k3s/releases/tag/v1.37.1%2Bk3s1)

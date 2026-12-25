@@ -12,6 +12,12 @@ const UNIT: &str = "vzctl-k3s.service";
 const OWNER: &str = "/var/lib/vzctl/kubernetes/owner.json";
 const CONFIG: &str = "/etc/rancher/k3s/config.yaml";
 const TOKEN: &str = "/etc/rancher/k3s/vzctl-token";
+/// Guest shell that records an outstanding K3s restart. It runs right before
+/// the first change, so an aborted apply still restarts the service next time.
+pub(super) const MARK_RESTART: &str =
+    "mkdir -p /var/lib/vzctl/kubernetes; : > /var/lib/vzctl/kubernetes/restart-pending; ";
+/// Restarts K3s when a change is outstanding and forgets it only on success.
+pub(super) const START_K3S: &str = "if test -e /var/lib/vzctl/kubernetes/restart-pending; then systemctl daemon-reload; systemctl enable vzctl-k3s.service >/dev/null; systemctl restart vzctl-k3s.service; rm -f /var/lib/vzctl/kubernetes/restart-pending; else systemctl enable --now vzctl-k3s.service >/dev/null; fi";
 
 pub(super) struct Guest<'a> {
     pub(super) environment: &'a Environment,
@@ -108,8 +114,7 @@ pub(crate) fn ensure(
         environment,
         socket,
     };
-    let config_file = crate::config::config_path(config_path);
-    let base = config_file.parent().unwrap_or_else(|| Path::new("."));
+    let base = crate::config::config_dir(config_path);
     // Complete every preflight before installing anything on the first node.
     for (name, cluster) in &environment.spec.kubernetes.clusters {
         resolver::upstream(environment, cluster)?;
@@ -644,11 +649,11 @@ fn install_node(
     }
     let marker = serde_json::to_vec(&owner(guest.environment, name, cluster, vm))
         .map_err(|e| e.to_string())?;
-    guest_file(guest, vm, OWNER, &marker)?;
-    let mut changed = guest.shell(vm, &install_script(cluster), &[], 360)?.trim() == "changed";
-    changed |= guest_file(guest, vm, TOKEN, token.as_bytes())?;
+    guest.shell(vm, &file_script(OWNER, "", ""), &marker, 30)?;
+    guest.shell(vm, &install_script(cluster), &[], 360)?;
+    guest_file(guest, vm, TOKEN, "", token.as_bytes())?;
     if let Some(upstream) = upstream.as_deref() {
-        changed |= guarded_guest_file(
+        guest_file(
             guest,
             vm,
             resolver::PATH,
@@ -657,25 +662,23 @@ fn install_node(
         )?;
     }
     let config = node_config(guest.environment, cluster, vm, interface)?;
-    changed |= guest_file(
+    guest_file(
         guest,
         vm,
         CONFIG,
+        "",
         serde_yaml::to_string(&config)
             .map_err(|e| e.to_string())?
             .as_bytes(),
     )?;
-    changed |= guest_file(
+    guest_file(
         guest,
         vm,
         &format!("/etc/systemd/system/{UNIT}"),
+        "",
         unit(vm == cluster.server).as_bytes(),
     )?;
-    guest.shell(vm, if changed {
-        "systemctl daemon-reload; systemctl enable vzctl-k3s.service >/dev/null; systemctl restart vzctl-k3s.service"
-    } else {
-        "systemctl enable --now vzctl-k3s.service >/dev/null"
-    }, &[], 200)?;
+    guest.shell(vm, START_K3S, &[], 200)?;
     if upstream.is_none() {
         guest.shell(
             vm,
@@ -745,8 +748,8 @@ trap 'rm -f "$tmp"' EXIT
 curl --fail --location --proto '=https' --proto-redir '=https' --retry 2 --retry-max-time 300 --connect-timeout 15 --max-time 240 --silent --show-error {url} -o "$tmp"
 echo "$wanted  $tmp" | sha256sum -c - >/dev/null
 chmod 0755 "$tmp"
+{MARK_RESTART}
 mv "$tmp" /usr/local/bin/k3s
-echo changed
 "#
     )
 }
@@ -755,26 +758,30 @@ fn unit(server: bool) -> String {
     format!("[Unit]\nDescription=vzctl managed K3s\nWants=network-online.target\nAfter=network-online.target\n\n[Service]\nType=notify\nUser=root\nKillMode=process\nDelegate=yes\nLimitNOFILE=1048576\nLimitNPROC=infinity\nLimitCORE=infinity\nTasksMax=infinity\nTimeoutStartSec=180\nRestart=always\nRestartSec=5\nExecStartPre=-/sbin/modprobe br_netfilter\nExecStartPre=-/sbin/modprobe overlay\nExecStart=/usr/local/bin/k3s {} --config {CONFIG}\n\n[Install]\nWantedBy=multi-user.target\n", if server {"server"} else {"agent"})
 }
 
-fn guest_file(guest: &Guest<'_>, vm: &str, path: &str, value: &[u8]) -> Result<bool, String> {
-    guarded_guest_file(guest, vm, path, "", value)
-}
-
-fn guarded_guest_file(
+/// Writes a file K3s reads; a changed file leaves the restart outstanding.
+fn guest_file(
     guest: &Guest<'_>,
     vm: &str,
     path: &str,
     guard: &str,
     value: &[u8],
-) -> Result<bool, String> {
+) -> Result<(), String> {
+    guest
+        .shell(vm, &file_script(path, guard, MARK_RESTART), value, 30)
+        .map(drop)
+}
+
+/// Shell that replaces `path` with stdin if the content differs, after `guard`
+/// passed and `before_change` ran.
+pub(super) fn file_script(path: &str, guard: &str, before_change: &str) -> String {
     let directory = Path::new(path)
         .parent()
-        .ok_or("invalid guest path")?
+        .unwrap_or(Path::new("/"))
         .to_string_lossy();
-    let script = format!(
-        "umask 077; {guard}mkdir -p {}; tmp=$(mktemp {}); trap 'rm -f \"$tmp\"' EXIT; cat > \"$tmp\"; chmod 0600 \"$tmp\"; if ! cmp -s \"$tmp\" {}; then mv \"$tmp\" {}; echo changed; fi; chmod 0600 {}",
+    format!(
+        "umask 077; {guard}mkdir -p {}; tmp=$(mktemp {}); trap 'rm -f \"$tmp\"' EXIT; cat > \"$tmp\"; chmod 0600 \"$tmp\"; if ! cmp -s \"$tmp\" {}; then {before_change}mv \"$tmp\" {}; fi; chmod 0600 {}",
         quote(&directory),quote(&format!("{path}.vzctl.XXXXXX")),quote(path),quote(path),quote(path)
-    );
-    Ok(guest.shell(vm, &script, value, 30)?.trim() == "changed")
+    )
 }
 
 pub(super) fn cluster_directory(state: &Path, project: &str, cluster: &str) -> PathBuf {

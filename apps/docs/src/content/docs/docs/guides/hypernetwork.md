@@ -23,7 +23,13 @@ metadata:
 spec:
   project: demo
   domain: demo.vz.test
-  dns: {}
+  dns:
+    enabled: true
+    hostResolver: true
+    hostListen: 127.0.0.1:15353
+    forward:
+      enabled: true
+      upstream: system
   images:
     ubuntu:
       from: ubuntu-latest
@@ -34,7 +40,7 @@ spec:
       cidr: 10.90.0.0/24
       mode: shared
   routes: []
-  policies: {}
+  policies: []
   vms:
     web:
       from: ubuntu
@@ -63,6 +69,10 @@ Unvollständige Apply-Journals: `--resume` (nur bei unveränderter Config) oder 
   (ohne `tag`: clone-safe Upstream-Image, Agent kommt beim ersten Boot)
 - **VMs:** `from`, `disk` (Root-Kapazität), mindestens ein Netz mit `name` + `ip`
 - **Optional:** `cpus`, `memory`, `graphics`, `cloudInit`, `dependsOn`, `roles` (`router`, `docker`)
+- **Nur beim Erzeugen wirksam:** `from` und `cloudInit` (auch der Dateiinhalt).
+  Änderst du sie bei einer bestehenden VM, löscht `apply` die VM samt Disk und legt sie neu an,
+  aber erst nach Bestätigung oder mit `--force`
+- **Mounts:** Geänderte `mounts` übernimmt `apply` in der laufenden VM
 - **Policies:** bei mehreren passenden Routern `policies.*.via` setzen
 
 VMs ohne explizites Netz landen im konfigurierbaren Default-Netz (shared, NAT-Egress).

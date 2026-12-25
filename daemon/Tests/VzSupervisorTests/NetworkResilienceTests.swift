@@ -61,7 +61,7 @@ import VzDaemonKit
     let counter = LockedCounter()
     let controller = NetworkResilienceController(
         debounce: 0.02,
-        recoveryBudget: 0.1,
+        recoveryBudget: 5,
         probe: {
             counter.increment()
             return NetworkRecoveryResult(
@@ -81,7 +81,7 @@ import VzDaemonKit
     #expect(counter.value == 0)
 
     controller.receiveForTest(satisfied: true, interfaces: ["wifi"], event: "path")
-    try await Task.sleep(for: .milliseconds(80))
+    try await waitUntilHealthy(controller)
     #expect(counter.value == 1)
     guard case let .object(values) = controller.health() else {
         Issue.record("health must be object")
@@ -95,7 +95,7 @@ import VzDaemonKit
     let counter = LockedCounter()
     let controller = NetworkResilienceController(
         debounce: 0.01,
-        recoveryBudget: 0.05,
+        recoveryBudget: 5,
         probe: {
             counter.increment()
             return .healthyForTest
@@ -109,7 +109,7 @@ import VzDaemonKit
     #expect(counter.value == 0)
 
     controller.receiveForTest(satisfied: true, interfaces: ["wifi"], event: "path")
-    try await Task.sleep(for: .milliseconds(40))
+    try await waitUntilHealthy(controller)
     #expect(counter.value == 1)
     controller.stop()
 }
@@ -176,7 +176,7 @@ import VzDaemonKit
     let metrics = LockedProbeMetrics()
     let controller = NetworkResilienceController(
         debounce: 0.001,
-        recoveryBudget: 0.02,
+        recoveryBudget: 5,
         passiveRetry: 0.02,
         probe: {
             metrics.enter()
@@ -196,7 +196,7 @@ import VzDaemonKit
         event: { _, _ in }
     )
     controller.receiveForTest(satisfied: true, interfaces: ["wifi"], event: "path")
-    try await Task.sleep(for: .milliseconds(70))
+    try await waitUntilHealthy(controller)
     #expect(metrics.calls == 2)
     guard case let .object(values) = controller.health() else {
         Issue.record("health must be object")
@@ -396,7 +396,7 @@ import VzDaemonKit
     let counter = LockedCounter()
     let controller = NetworkResilienceController(
         debounce: 0.001,
-        recoveryBudget: 0.02,
+        recoveryBudget: 5,
         probe: {
             counter.increment()
             return .healthyForTest
@@ -404,7 +404,7 @@ import VzDaemonKit
         event: { _, _ in }
     )
     controller.receiveForTest(satisfied: true, interfaces: ["wifi"], event: "path")
-    try await Task.sleep(for: .milliseconds(20))
+    try await waitUntilHealthy(controller)
     controller.receiveForTest(
         satisfied: true, interfaces: ["wifi"], event: "locale_changed"
     )
@@ -425,12 +425,12 @@ import VzDaemonKit
     let events = LockedEvents()
     let controller = NetworkResilienceController(
         debounce: 0.001,
-        recoveryBudget: 0.02,
+        recoveryBudget: 5,
         probe: { .healthyForTest },
         event: { type, data in events.append(type: type, data: data) }
     )
     controller.receiveForTest(satisfied: true, interfaces: ["ethernet"], event: "path")
-    try await Task.sleep(for: .milliseconds(30))
+    try await waitUntil { events.types.count >= 3 }
     #expect(events.types == [
         "host.network_changed", "network.recovering", "network.recovered",
     ])
@@ -445,6 +445,18 @@ import VzDaemonKit
     #expect(values["network_egress"] != nil)
     #expect(values["cidr_conflicts"] != nil)
     controller.stop()
+}
+
+private func waitUntilHealthy(_ controller: NetworkResilienceController) async throws {
+    try await waitUntil { controller.health().objectFields?["state"] == .string("healthy") }
+}
+
+private func waitUntil(_ condition: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(10)
+    while !condition() {
+        try #require(ContinuousClock.now < deadline, "condition was never met")
+        try await Task.sleep(for: .milliseconds(2))
+    }
 }
 
 private extension NetworkRecoveryResult {

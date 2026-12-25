@@ -17,6 +17,7 @@ fields: skill `vzctl` (`yaml.md`).
 
 ```
 - [ ] stack_list — is the directory registered? else stack_register(path)
+      (`vzctl stack init`, `up`, `apply` and `down` register it on their own)
 - [ ] stack_validate — fix errors (they include a JSON path)
 - [ ] stack_diff — show the user what will change
 - [ ] stack_apply → jobId

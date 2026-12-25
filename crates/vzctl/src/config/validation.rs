@@ -28,6 +28,8 @@ pub(crate) struct ValidationIssue {
     pub(crate) kind: &'static str,
 }
 
+pub(crate) const UNSUPPORTED_HOST_MODE: &str = "network mode host is not supported and never had an effect; use mode shared, with natEgress: false (--no-nat-egress) for a host-only network";
+
 const ALLOWED_VM_ROLES: &[&str] = &["router", "docker"];
 
 pub(crate) fn validate_path(path: &Path) -> Result<Environment, Vec<ValidationIssue>> {
@@ -63,7 +65,7 @@ pub(crate) fn validate_source_with_base(
         )]
     })?;
 
-    let schema = json_schema();
+    let schema = schema::readable_schema();
     let compiled = jsonschema::validator_for(&schema).map_err(|error| {
         vec![ValidationIssue::new(
             "$",
@@ -102,6 +104,24 @@ pub(crate) fn validate_source_with_base(
     } else {
         Err(issues)
     }
+}
+
+/// Settings no run can put into effect. They do not make a config invalid, so
+/// an existing stack that has them can still be inspected, stopped and removed.
+pub(crate) fn unsupported_settings(environment: &Environment) -> Vec<ValidationIssue> {
+    environment
+        .spec
+        .networks
+        .iter()
+        .filter(|(_, network)| matches!(network.mode, NetworkMode::Host))
+        .map(|(name, _)| {
+            ValidationIssue::new(
+                format!("{}.mode", json_path_key("$.spec.networks", name)),
+                UNSUPPORTED_HOST_MODE,
+                "semantic",
+            )
+        })
+        .collect()
 }
 
 fn validate_references(
@@ -895,7 +915,7 @@ fn validate_vm_logs(vm_base: &str, logs: &VmLogsConfig, issues: &mut Vec<Validat
     let mut seen = BTreeSet::new();
     for (index, unit) in logs.journald.iter().enumerate() {
         let path = format!("{vm_base}.logs.journald[{index}]");
-        if !valid_systemd_unit(unit) {
+        if !is_valid_systemd_unit(unit) {
             issues.push(ValidationIssue::new(
                 path.clone(),
                 "journald unit must be 1-256 chars: alphanumeric start, then letters, digits, @._-\\, with a type suffix (e.g. .service)",
@@ -914,10 +934,6 @@ fn validate_vm_logs(vm_base: &str, logs: &VmLogsConfig, issues: &mut Vec<Validat
 
 /// Whether `unit` is a syntactically valid systemd unit name for journald config.
 pub(crate) fn is_valid_systemd_unit(unit: &str) -> bool {
-    valid_systemd_unit(unit)
-}
-
-fn valid_systemd_unit(unit: &str) -> bool {
     if unit.is_empty() || unit.len() > 256 || !unit.contains('.') {
         return false;
     }

@@ -125,5 +125,6 @@ fn grow_disk(state_dir: &Path, gib: u64) -> Result<(), Failure> {
         .map_err(disk_error)?;
     manifest["disks"]["root"]["size_gib"] = gib.into();
     let text = serde_json::to_string_pretty(&manifest).expect("manifest serializes");
-    fs::write(&manifest_path, format!("{text}\n")).map_err(disk_error)
+    crate::config::write_durable(&manifest_path, format!("{text}\n").as_bytes())
+        .map_err(|message| Failure::new(EXIT_VM_DISK, message))
 }

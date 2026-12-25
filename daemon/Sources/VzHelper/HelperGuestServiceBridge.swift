@@ -3,18 +3,6 @@ import Foundation
 import VzDaemonKit
 
 enum HelperGuestServiceBridge {
-    private final class Session: @unchecked Sendable {
-        let client: GuestAgentClient
-        let socketPath: String
-        var listener: Int32 = -1
-        var clientFD: Int32 = -1
-
-        init(client: GuestAgentClient, socketPath: String) {
-            self.client = client
-            self.socketPath = socketPath
-        }
-    }
-
     static func start(
         params: HelperAgentRequest.ServicesHTTPParams,
         runtime: VirtualMachineRuntime,
@@ -43,27 +31,16 @@ enum HelperGuestServiceBridge {
             throw error
         }
 
-        let helpers = stateDirectory.appendingPathComponent("helpers", isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: helpers,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
-        let sessionID = String(
-            UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16)
-        ).lowercased()
-        let vmToken = String(StateFileName.component(vmID).suffix(8))
-        let socketPath = helpers
-            .appendingPathComponent("s-\(vmToken)-\(sessionID).sock")
-            .path
-        let session = Session(client: client, socketPath: socketPath)
-        try bindListener(session)
+        let socket = try HelperSessionSocket(prefix: "s", vmID: vmID, stateDirectory: stateDirectory)
         DispatchQueue.global().async {
-            bridge(session: session)
+            defer { client.close() }
+            guard let opener = socket.acceptOnce() else { return }
+            forward(guest: client, to: opener)
+            Darwin.close(opener)
         }
         var result: [String: JSONValue] = [
-            "socket": .string(socketPath),
-            "session_id": .string(sessionID),
+            "socket": .string(socket.path),
+            "session_id": .string(socket.sessionID),
             "upgraded": .bool(true),
         ]
         if let status = meta["status"] as? Int {
@@ -75,65 +52,22 @@ enum HelperGuestServiceBridge {
         return .object(result)
     }
 
-    private static func bindListener(_ session: Session) throws {
-        if FileManager.default.fileExists(atPath: session.socketPath) {
-            guard Darwin.unlink(session.socketPath) == 0 else {
-                throw HelperError.system("unlink stale guest service socket", errno)
-            }
+    /// Copies guest output until the stream ends or the opener hangs up. The
+    /// hangup is watched separately because a quiet guest never causes a write.
+    static func forward(guest: GuestAgentClient, to opener: Int32) {
+        let hangup = DispatchGroup()
+        DispatchQueue.global().async(group: hangup) {
+            var byte: UInt8 = 0
+            var count: Int
+            repeat { count = Darwin.read(opener, &byte, 1) } while count > 0 || (count < 0 && errno == EINTR)
+            guest.interruptIO()
         }
-        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw HelperError.system("guest service socket", errno) }
-        guard let bound = SocketIO.withUnixAddress(path: session.socketPath, {
-            Darwin.bind(fd, $0, $1)
-        }) else {
-            Darwin.close(fd)
-            throw HelperError.invalid("guest service socket path is too long")
+        defer {
+            Darwin.shutdown(opener, SHUT_RDWR)
+            hangup.wait()
         }
-        guard bound == 0 else {
-            let code = errno
-            Darwin.close(fd)
-            throw HelperError.system("bind guest service socket", code)
+        while let (type, payload) = try? guest.readMux(timeout: 3600), type != .exit {
+            if type == .stdout, !SocketIO.writeAll(payload, to: opener) { return }
         }
-        guard chmod(session.socketPath, 0o600) == 0, Darwin.listen(fd, 1) == 0 else {
-            let code = errno
-            Darwin.close(fd)
-            Darwin.unlink(session.socketPath)
-            throw HelperError.system("listen guest service socket", code)
-        }
-        session.listener = fd
-    }
-
-    private static func bridge(session: Session) {
-        defer { cleanup(session: session) }
-        var address = sockaddr_un()
-        var length = socklen_t(MemoryLayout<sockaddr_un>.size)
-        let clientFD = withUnsafeMutablePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.accept(session.listener, $0, &length)
-            }
-        }
-        guard clientFD >= 0 else { return }
-        session.clientFD = clientFD
-        Darwin.close(session.listener)
-        session.listener = -1
-
-        while true {
-            do {
-                let (type, payload) = try session.client.readMux(timeout: 3600)
-                if type == .stdout, !payload.isEmpty {
-                    if !SocketIO.writeAll(payload, to: clientFD) { return }
-                }
-                if type == .exit { return }
-            } catch {
-                return
-            }
-        }
-    }
-
-    private static func cleanup(session: Session) {
-        if session.clientFD >= 0 { Darwin.close(session.clientFD) }
-        if session.listener >= 0 { Darwin.close(session.listener) }
-        session.client.close()
-        Darwin.unlink(session.socketPath)
     }
 }

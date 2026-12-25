@@ -32,7 +32,7 @@ vzctl vm modify <id> --graphics on
 vzctl vm stop <id>
 vzctl vm restart <id>
 vzctl vm delete <id>
-vzctl vm ps
+vzctl vm ps <id>
 vzctl vm inspect <id>
 vzctl vm exec <id> -- <cmd>
 vzctl vm probe <id> --target HOST:PORT [--via dns|ip|both]
@@ -74,9 +74,9 @@ die [Default-Docker-VM](/vzctl/docs/guides/docker/#default-docker-vm).
 ## Agent-Skill
 
 ```bash
-vzctl skill                     # Skill + Anhänge auf stdout
-vzctl skill --install-local     # ./.agents/skills/vzctl
-vzctl skill --install-global    # ~/.agents/skills/vzctl
+vzctl skill                     # Skill vzctl + Anhänge auf stdout
+vzctl skill --install-local     # alle Skills nach ./.agents/skills/
+vzctl skill --install-global    # alle Skills nach ~/.agents/skills/
 ```
 
 Der Skill beschreibt CLI und `hypernetwork.config.yaml`, damit ein LLM einen

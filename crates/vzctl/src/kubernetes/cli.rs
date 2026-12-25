@@ -8,11 +8,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-pub(crate) fn command(
-    args: impl Iterator<Item = String>,
-    _state: &Path,
-    socket: &Path,
-) -> ExitCode {
+pub(crate) fn command(args: impl Iterator<Item = String>, socket: &Path) -> ExitCode {
     let args: Vec<String> = args.collect();
     let json_output = args.windows(2).any(|pair| pair == ["--format", "json"]);
     let command = match args.first().map(String::as_str) {
@@ -152,11 +148,11 @@ fn run(args: &[String], socket: &Path) -> Result<Value, (u8, String)> {
         }
         return Ok(json!({"cluster":name,"path":output,"credentials":"file-only","mode":"0600"}));
     }
-    let base = config_file.parent().unwrap_or_else(|| Path::new("."));
+    let base = config::config_dir(&config_file);
     let statuses: Vec<Value> = clusters
         .iter()
         .filter(|(name, _)| cluster_name.is_none_or(|wanted| *name == wanted))
-        .map(|(name, cluster)| cluster_status(&guest, &environment, base, name, cluster))
+        .map(|(name, cluster)| cluster_status(&guest, &environment, &base, name, cluster))
         .collect();
     Ok(json!({"project":environment.spec.project,"clusters":statuses}))
 }

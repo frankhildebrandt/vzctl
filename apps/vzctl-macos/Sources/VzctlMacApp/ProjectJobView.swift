@@ -38,17 +38,8 @@ struct ProjectJobView: View {
                         }
                         .labelStyle(.iconOnly).buttonStyle(.borderless).help(l("Log kopieren", "Copy log"))
                     }
-                    ScrollView {
-                        Text(verbatim: job.log.joined(separator: "\n"))
-                            .font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(10)
-                    }
-                    .frame(height: min(212, max(50, CGFloat(job.log.count) * 19 + 20)))
-                    .defaultScrollAnchor(.bottom, for: .initialOffset)
-                    .defaultScrollAnchor(.top, for: .alignment)
-                    .background(palette.console, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(palette.line).allowsHitTesting(false) }
+                    LogConsole(lines: job.log)
+                        .frame(height: min(212, max(50, CGFloat(job.log.count) * 19 + 20)))
                 }
             } else if model.busy {
                 ProgressView(l("Auftrag wird geladen …", "Loading job…")).controlSize(.small)

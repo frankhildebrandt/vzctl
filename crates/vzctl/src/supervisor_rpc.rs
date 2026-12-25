@@ -1,5 +1,5 @@
-//! Shared JSON-RPC-over-UDS client for the supervisor (`api.sock` sibling
-//! `supervisor.sock`) and other line-framed JSON-RPC daemons.
+//! Shared JSON-RPC-over-UDS client for the supervisor (`vz.sock`) and other
+//! line-framed JSON-RPC daemons.
 //!
 //! Wire format (unchanged): one request object per line
 //! `{"jsonrpc":"2.0","method":…,"params":…,"id":1}`, one response line back.
@@ -121,7 +121,7 @@ impl RemoteError {
             .as_ref()
             .and_then(|data| data.get("exit_code"))
             .and_then(Value::as_u64)
-            .map(|code| code as u8)
+            .and_then(|code| u8::try_from(code).ok())
     }
 }
 
