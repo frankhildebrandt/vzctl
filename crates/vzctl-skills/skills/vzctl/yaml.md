@@ -26,7 +26,7 @@ spec:
   networks:
     lan:
       cidr: 10.90.0.0/24
-      mode: shared              # shared | host
+      mode: shared              # only shared; host-only = natEgress: false
       dhcp: false               # keep false (default)
       natEgress: true           # false = host-only; internet only via router
       backend: vmnet            # vmnet (default) | docker

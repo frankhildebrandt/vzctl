@@ -24,7 +24,7 @@ vzctl stack init [DIR] --name <project> [--cidr CIDR] [--force]
 vzctl stack vm add <name> [--from image-key|alias] [--network net] [--ip addr] \
   [--disk SIZE] [--cpus N] [--memory SIZE] [--role router|docker] [--cloud-init path]
 vzctl stack vm remove <name>
-vzctl stack net add <name> --cidr CIDR [--mode shared|host] [--backend vmnet|docker] \
+vzctl stack net add <name> --cidr CIDR [--mode shared] [--backend vmnet|docker] \
   [--nat-egress|--no-nat-egress]
 vzctl stack net remove <name>
 vzctl stack volume add <name> <path>

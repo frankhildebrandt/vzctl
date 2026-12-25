@@ -1262,3 +1262,21 @@ fn serialize_round_trips_through_validator() {
     assert!(!yaml.contains("serviceClaims"));
     validate_source(&yaml).unwrap();
 }
+
+#[test]
+fn host_mode_is_readable_but_neither_supported_nor_exported() {
+    let source = include_str!("../../tests/fixtures/validate/valid-full.yaml").replacen(
+        "mode: shared",
+        "mode: host",
+        1,
+    );
+    let environment = validate_source(&source).unwrap();
+    let issues = unsupported_settings(&environment);
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].path, "$.spec.networks.dmz.mode");
+    let document: Value = serde_yaml::from_str(&source).unwrap();
+    let schema = json_schema();
+    assert!(!jsonschema::validator_for(&schema)
+        .unwrap()
+        .is_valid(&document));
+}

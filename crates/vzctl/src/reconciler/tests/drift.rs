@@ -244,3 +244,26 @@ fn failed_oidc_env_write_fails_the_step() {
     );
     assert_eq!(calls[0]["params"]["cmd"][0], "sudo");
 }
+
+#[test]
+fn retired_host_mode_blocks_new_runs_but_not_down() {
+    let mut old = scoped_network_environment();
+    old.spec.networks.get_mut("lan").unwrap().mode = config::NetworkMode::Host;
+    for mode in [Mode::Plan, Mode::Diff, Mode::Up, Mode::Apply] {
+        let refused = require_supported(&old, mode).unwrap_err();
+        assert_eq!(refused.code, EXIT_INVALID_INPUT);
+        let message = refused.message;
+        assert!(message.contains("$.spec.networks.lan.mode"), "{message}");
+        assert!(message.contains("natEgress: false"), "{message}");
+    }
+    require_supported(&old, Mode::Down).unwrap();
+
+    let new = scoped_network_environment();
+    require_supported(&new, Mode::Apply).unwrap();
+    let plan = build_plan(
+        Mode::Apply,
+        desired_resources(&new).unwrap(),
+        desired_resources(&old).unwrap(),
+    );
+    assert!(plan.actions.is_empty(), "{:?}", plan.actions);
+}

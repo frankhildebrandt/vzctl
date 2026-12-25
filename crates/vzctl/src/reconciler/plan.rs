@@ -7,18 +7,26 @@ impl PlanAction {
     }
 }
 
+/// Refuses settings no run can put into effect; `down` must work regardless.
+pub(super) fn require_supported(environment: &Environment, mode: Mode) -> Result<(), Failure> {
+    let issues = config::unsupported_settings(environment);
+    if issues.is_empty() || matches!(mode, Mode::Down | Mode::Adopt) {
+        return Ok(());
+    }
+    Err(invalid_config(&issues))
+}
+
 pub(super) fn load_config(path: &Path) -> Result<Environment, Failure> {
     let path = config::config_path(path);
-    config::validate_path(&path).map_err(|issues| {
-        Failure::new(
-            EXIT_INVALID_INPUT,
-            issues
-                .iter()
-                .map(|issue| format!("{}: {}", issue.path, issue.message))
-                .collect::<Vec<_>>()
-                .join("; "),
-        )
-    })
+    config::validate_path(&path).map_err(|issues| invalid_config(&issues))
+}
+
+fn invalid_config(issues: &[config::ValidationIssue]) -> Failure {
+    let issues = issues
+        .iter()
+        .map(|issue| format!("{}: {}", issue.path, issue.message))
+        .collect::<Vec<_>>();
+    Failure::new(EXIT_INVALID_INPUT, issues.join("; "))
 }
 
 pub(super) fn desired_resources(environment: &Environment) -> Result<Vec<Resource>, Failure> {
@@ -315,11 +323,24 @@ fn spec_change(current: &Resource, wanted: &Resource) -> SpecChange {
     let (current_spec, wanted_spec) = (current.labels.get("spec"), wanted.labels.get("spec"));
     if wanted.kind == "vm" {
         vm_core_change(current_spec, wanted_spec)
-    } else if current_spec == wanted_spec {
+    } else if current_spec == wanted_spec
+        || (wanted.kind == "network" && same_network(current, wanted))
+    {
         SpecChange::Unchanged
     } else {
         SpecChange::Other
     }
+}
+
+/// Whether two network specs differ at most in `mode`, which never reached the
+/// live network.
+fn same_network(current: &Resource, wanted: &Resource) -> bool {
+    let settings = |network: &Resource| {
+        let mut spec: Value = serde_json::from_str(network.labels.get("spec")?).ok()?;
+        spec.as_object_mut()?.remove("mode");
+        Some(spec)
+    };
+    settings(current).is_some_and(|current| Some(current) == settings(wanted))
 }
 
 fn update_reason(kind: &str) -> &'static str {

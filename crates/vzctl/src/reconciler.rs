@@ -326,6 +326,7 @@ fn run(
     let state = rpc(socket_path, "stack.inspect", json!({"stack_id": stack_id}))?;
     let actual = actual_resources(&state)?;
     let (effective_mode, effective_purge) = effective_mode(options, &state)?;
+    require_supported(&environment, effective_mode)?;
 
     // Plan and apply use the same live ownership gate, before acquiring a lease
     // or creating any network. Force never authorizes touching a foreign owner.
