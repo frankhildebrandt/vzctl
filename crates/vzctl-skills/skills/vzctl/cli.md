@@ -131,7 +131,7 @@ vzctl oidc status|clients [--project P]
 ```
 
 DNS resolver and bind-helper need privileges (`Permission denied` otherwise).
-`apply`/UI elevate via the admin dialog. Guest DNS is `.0:53` via `vz-dns-bind`.
+`apply`/UI elevate via the admin dialog. Guest DNS is `.254:53` via `vz-dns-bind`.
 
 Start order: `vz-net` → `vz-edge` → `vz-supervisor`.
 `docker` uses SSH context `vzctl-{project}` (not TCP 2375). Without `--project` it

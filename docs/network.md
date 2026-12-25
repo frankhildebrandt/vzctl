@@ -30,15 +30,33 @@ werden. Bridged Mode ist in v0.1 unsupported.
 - Sauberer CP-Stop releast **keine** vmnet-Refs. Sauberer `vz-net`-Stop
   (SIGTERM) gibt alle CIDRs frei; `stop_interface` allein reicht laut G0 nicht.
 
-IP-Konvention: Host-Gateway und DNS liegen auf der Netzadresse `.0`; der
-geschützte macOS-Host-/Ingress-Alias liegt auf `.1`, Router auf `.2`, Gäste
-beginnen bei `.10`. Auf `.1` veröffentlicht vzctl ausschließlich konfigurierte
+IP-Konvention: Host-Gateway und DNS liegen auf der letzten nutzbaren Adresse (`.254` in einem /24); der
+geschützte macOS-Host-/Ingress-Alias liegt auf `.253`, Router auf `.2`, Gäste
+beginnen bei `.10`. Auf `.253` veröffentlicht vzctl ausschließlich konfigurierte
 Ingress-Ports. Eine Attachment-IP muss `.2` oder im
 Guest-Bereich liegen; IPs sind pro Netz eindeutig.
 
-`.0:53` bleibt der logische Guest-DNS-Endpunkt. PF leitet ihn intern auf einen
+`.254:53` bleibt der logische Guest-DNS-Endpunkt. PF leitet ihn intern auf einen
 exklusiven hohen `vz-edge`-Port um, damit `mDNSResponder` nicht versehentlich
 die Host-Antwort ausliefert. Die Guest-Konfiguration ändert sich dadurch nicht.
+
+In anderen Netzgrößen zählen dieselben Rollen vom Netzende: Gateway/DNS ist
+Broadcast − 1, der Ingress-Alias Broadcast − 2. Das kleinste vmnet ist daher
+ein /29. PF blockiert TCP zum Gateway, damit Dienste, die auf dem Mac auf allen
+Adressen lauschen, für Gäste nicht über `.254` erreichbar werden.
+
+### Umstellung von `.0`/`.1`
+
+Bis v0.3 lag der Mac auf `.0` und der Ingress-Alias auf `.1`. TCP zu `.0`
+verwirft macOS, weil es die Netzadresse ist. Bestehende Gäste haben `.0` als
+Default-Route und DNS gespeichert. `vzctl apply` (Schritt `ensure_guest_utils`)
+und `vzctl vm agent upgrade` stellen laufende Gäste um: Der Guest-Helper
+`/usr/local/lib/vzctl/host-gateway` ersetzt die alte Adresse in der
+Netzkonfiguration und im laufenden Zustand. Das läuft über vsock und braucht
+kein funktionierendes Gast-Netz. Der Root-Helper `vz-dns-bind` muss aus
+derselben Version stammen (`sudo vzctl dns install-bind-helper`); `vzctl doctor`
+meldet eine Abweichung. VMs, die `.253` oder `.254` selbst als IP nutzen,
+brauchen eine andere Adresse.
 
 ## Default-Netzwerk
 
@@ -49,7 +67,7 @@ Happy Path für VMs ohne explizites Attachment:
 vzctl net default set lan --cidr 10.70.0.0/24
 vzctl net default show
 vzctl vm create web --from ubuntu-base --disk 20
-# web erhält z. B. 10.70.0.10/24, Gateway/DNS 10.70.0.0
+# web erhält z. B. 10.70.0.10/24, Gateway/DNS 10.70.0.254
 ```
 
 Die Konfiguration aus Name und CIDR liegt als Singleton im SQLite Desired
@@ -65,16 +83,16 @@ Multi-NIC-Attachments, etwa für Router, bleiben erhalten.
 
 `shared` lässt NAT44 standardmäßig aktiv (`natEgress: true`) und bietet damit
 Zugriff auf Host und Internet. Mit `natEgress: false` wird das Netz als
-host-only (`VMNET_HOST_MODE`) angelegt: ICMP zum Host-Gateway `.0` bleibt
-erreichbar; Guest-DNS `.0:53` läuft über denselben PF-Redirect wie in
+host-only (`VMNET_HOST_MODE`) angelegt: ICMP zum Host-Gateway `.254` bleibt
+erreichbar; Guest-DNS `.254:53` läuft über denselben PF-Redirect wie in
 Shared-Mode-Netzen. Internet-NAT entfällt; Gäste
 nutzen dann Router `.2` als Default-Gateway und brauchen Policy `to: internet`
 auf dem Router. Für Stacks, die Gast-DNS brauchen (cloud-init/`apt`), `lan`
 daher mit `natEgress: true` belassen und Router-Zuordnung über `policies.*.via`
 steuern.
 DHCP und vmnet-DNS-Proxy bleiben deaktiviert; die VM erhält ihre
-statische Adresse, Default-Route `via .0 on-link` (bzw. `via .2` ohne NAT) und
-ausschließlich `.0` als DNS über den pro Clone erzeugten NoCloud-Seed. Bei einem
+statische Adresse, Default-Route `via .254 on-link` (bzw. `via .2` ohne NAT) und
+ausschließlich `.254` als DNS über den pro Clone erzeugten NoCloud-Seed. Bei einem
 projektgebundenen Netz wird zusätzlich `{project}.vz.test` als Search-Domain
 gesetzt. Das gilt identisch für explizite und automatische Default-Attachments
 sowie für die Primär-NIC einer Router-VM. Router `.2` bleibt der Next Hop für
@@ -119,7 +137,7 @@ Live `vmnet_network_ref` + Host-Bridge liegen in **`vz-net`** (LaunchAgent
 hält Desired State in SQLite und orchestriert über
 [`docs/specs/vz-net-v1.md`](specs/vz-net-v1.md) (`net.acquire` /
 `net.release` / `net.serialize`). DNS-Listener liegen in `vz-edge` und binden
-erst nach erfolgreichem Acquire auf Bridge-`.0`.
+erst nach erfolgreichem Acquire auf Bridge-`.254`.
 
 ## Unclean Exit
 

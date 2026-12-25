@@ -482,7 +482,7 @@ Newline wird entfernt, mehrzeilige Passwörter sind ungültig. `ssh_pwauth` wird
 kompatibel, ist aber deprecated (Warnung auf stderr, Passwort in argv/`ps`
 sichtbar). Das Passwort erscheint nicht im JSON-Envelope. Ohne `--network` wird das
 konfigurierte Default-Netz verwendet; `network` enthält Name, CIDR, IP,
-Prefix, Gateway/DNS `.0` und `automatic=true`. `--network` oder ein bestehendes
+Prefix, Gateway/DNS `.254` und `automatic=true`. `--network` oder ein bestehendes
 explizites Attachment gewinnt. APFS liefert
 `disks.root.clone=linked`. Nicht-APFS fällt mit `status=warn`, Exit `0` und
 `clone=full` zurück. Usage liefert `2`, ungültige IDs/Größen/Formate/leeres

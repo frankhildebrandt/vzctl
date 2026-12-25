@@ -149,7 +149,8 @@ pub(crate) fn next_free_ip(
     }
     for offset in 10..254 {
         let ip = offset_ip(cidr, offset)?;
-        if cidr.contains(&ip) && !used.contains(&ip) {
+        if cidr.contains(&ip) && !crate::network::is_host_reserved(cidr, ip) && !used.contains(&ip)
+        {
             return Ok(ip.to_string());
         }
     }

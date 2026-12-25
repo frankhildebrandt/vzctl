@@ -4,7 +4,7 @@ Referenz-Environment für einen isolierten DMZ-Stack mit zwei Netzen:
 
 - `router` hängt mit der reservierten Router-Adresse `.2` an `dmz` und `lan`;
 - `web` und `docker` sind APFS Linked Clones im DMZ-Netz;
-- vzctl-DNS bedient Guests über die Bridge-Adresse `.0` und den Host über
+- vzctl-DNS bedient Guests über die Bridge-Adresse `.254` und den Host über
   `127.0.0.1:15353`;
 - Forwarding ist standardmäßig gesperrt. Die Policy erlaubt aus der DMZ nur
   TCP/5432 ins LAN sowie ICMP innerhalb der DMZ.

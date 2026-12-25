@@ -9,7 +9,7 @@ Pfad im Repo: `examples/edge-dmz`.
 
 - `router` an `dmz` und `lan` mit Router-Adresse `.2`
 - `web` und `docker` als Linked Clones im DMZ-Netz
-- DNS: Guests über Bridge `.0`, Host über `127.0.0.1:15353`
+- DNS: Guests über Bridge `.254`, Host über `127.0.0.1:15353`
 - Forwarding default deny; Policy erlaubt u. a. TCP/5432 DMZ→LAN
 - v0.2: Local CA, Caddy Ingress, `oidc-simple`
 

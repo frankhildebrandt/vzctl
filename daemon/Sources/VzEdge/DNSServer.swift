@@ -12,7 +12,7 @@ private struct DNSListener {
     let descriptor: Int32
     let source: DispatchSourceRead
     /// Fixed at bind time so concurrent DispatchSource handlers cannot mis-classify
-    /// guest `.0:53` sockets as the host horizon (which maps `*.svc` → 127.0.0.1).
+    /// guest `.254:53` sockets as the host horizon (which maps `*.svc` → 127.0.0.1).
     let horizon: DNSHorizon
 }
 
@@ -73,7 +73,7 @@ final class DNSServer: @unchecked Sendable {
         }
     }
 
-    /// Legacy host-only ingress list; guests resolve via bridge `.1` for every host.
+    /// Legacy host-only ingress list; guests resolve via bridge `.253` for every host.
     func setHostServices(_ names: [String]) {
         setIngressHostServices(hosts: names)
     }

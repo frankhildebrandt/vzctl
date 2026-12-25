@@ -50,7 +50,7 @@ Work from the outside in and stay read-only until the cause is clear.
 ## Rules
 
 - Do not start VMs the user stopped just to debug them; ask first.
-- DNS inside guests: nameserver is the bridge `.0:53`; names are
+- DNS inside guests: nameserver is the bridge `.254:53`; names are
   `{vm}.{net}.{project}.vz.test`.
 - Persistent fixes belong in `hypernetwork.config.yaml` / cloud-init, not in
   ad-hoc guest edits — say so when you patch a running guest.

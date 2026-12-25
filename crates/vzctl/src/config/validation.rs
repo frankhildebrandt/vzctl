@@ -152,6 +152,18 @@ fn validate_references(
                         "semantic",
                     ));
                 }
+                if network.backend == NetworkBackend::Vmnet
+                    && canonical.prefix_len() > crate::network::MAX_VMNET_PREFIX
+                {
+                    issues.push(ValidationIssue::new(
+                        format!("{base}.cidr"),
+                        format!(
+                            "vmnet {canonical} is too small; use /{} or larger",
+                            crate::network::MAX_VMNET_PREFIX
+                        ),
+                        "semantic",
+                    ));
+                }
                 networks.insert(name.as_str(), canonical);
             }
             Err(error) => issues.push(ValidationIssue::new(
@@ -488,9 +500,9 @@ fn validate_references(
                         "semantic",
                     ));
                 }
-                Ok(ip) if host_offset(*cidr, ip) <= 1 => issues.push(ValidationIssue::new(
+                Ok(ip) if crate::network::is_host_reserved(*cidr, ip) => issues.push(ValidationIssue::new(
                     format!("{base}.ip"),
-                    format!("IP {ip} is reserved for gateway/DNS (.0) or future use (.1)"),
+                    format!("IP {ip} is reserved for the Mac (gateway/DNS {}, ingress {}) or future use (.1)", crate::network::host_gateway_address(*cidr), crate::network::host_service_address(*cidr)),
                     "semantic",
                 )),
                 Ok(ip) => {

@@ -5,7 +5,7 @@ import vmnet
 
 /// Process-local vmnet reservation + host bridge (ADR 0002 / vz-net).
 ///
-/// G0: `.0` is only bindable after `vmnet_interface_start_with_network`.
+/// The gateway (`.254`) is only bindable after `vmnet_interface_start_with_network`.
 public enum NativeVmnetError: Error, CustomStringConvertible, Sendable {
     case invalid(String)
     case runtime(String)
@@ -63,6 +63,10 @@ public enum NativeVmnetRuntime {
             throw NativeVmnetError.invalid(String(describing: error))
         }
 
+        guard cidr.fitsVmnet else {
+            throw NativeVmnetError.invalid("vmnet \(cidr.canonical) is too small; use /29 or larger")
+        }
+
         let operationMode: operating_modes_t =
             natEgress ? .VMNET_SHARED_MODE : .VMNET_HOST_MODE
 
@@ -74,7 +78,7 @@ public enum NativeVmnetRuntime {
             )
         }
         defer { releaseOpaqueCF(configuration) }
-        var subnet = cidr.subnetAddress
+        var subnet = cidr.gatewayAddress
         var mask = cidr.maskAddress
         status = vmnet_network_configuration_set_ipv4_subnet(configuration, &subnet, &mask)
         guard status == .VMNET_SUCCESS else {

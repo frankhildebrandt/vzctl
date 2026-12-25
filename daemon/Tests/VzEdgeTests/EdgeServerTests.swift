@@ -72,7 +72,7 @@ import VzDaemonKit
         backendPort: 18_443
     )
     let guest = HostGatewayIngressProxy.Binding(
-        gatewayIP: "10.90.0.1",
+        gatewayIP: "10.90.0.253",
         port: 443,
         backendHost: "127.0.0.1",
         backendPort: 18_443
@@ -87,7 +87,7 @@ import VzDaemonKit
         httpPort: 80,
         httpsPort: 443
     )
-    #expect(warning?.contains("10.90.0.1:443") == true)
+    #expect(warning?.contains("10.90.0.253:443") == true)
 
     #expect(throws: EdgeServerError.self) {
         _ = try evaluateIngressGatewayEnsure(

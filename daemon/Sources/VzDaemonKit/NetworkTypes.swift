@@ -35,8 +35,7 @@ public struct IPv4CIDR: Equatable, Sendable {
 
     public func containsGuest(_ value: String) -> Bool {
         guard let address = Self.parse(value) else { return false }
-        let broadcast = network | ~mask
-        return address >= network + 10 && address < broadcast
+        return address >= network + 10 && address < hostServiceValue
     }
 
     public func containsAttachment(_ value: String) -> Bool {
@@ -45,16 +44,25 @@ public struct IPv4CIDR: Equatable, Sendable {
     }
 
     public func guestAddress(offset: UInt32) -> String? {
-        let broadcast = network | ~mask
         let address = network + offset
-        guard offset >= 10, address < broadcast else { return nil }
+        guard offset >= 10, address < hostServiceValue else { return nil }
         return Self.string(address)
     }
 
     public var prefix: Int { prefixLength }
 
-    public var subnetAddress: in_addr {
-        in_addr(s_addr: network.bigEndian)
+    /// Mac-side address (gateway and DNS): the last usable one, `.254` in a /24.
+    /// vmnet assigns the bridge exactly the address passed as subnet address.
+    fileprivate var gatewayValue: UInt32 { (network | ~mask) - 1 }
+
+    /// Mac-side TCP service address (ingress), `.253` in a /24.
+    fileprivate var hostServiceValue: UInt32 { (network | ~mask) - 2 }
+
+    /// Smallest usable vmnet is a /29: router `.2` plus the two host addresses.
+    public var fitsVmnet: Bool { prefixLength <= 29 }
+
+    public var gatewayAddress: in_addr {
+        in_addr(s_addr: gatewayValue.bigEndian)
     }
 
     public var maskAddress: in_addr {
@@ -103,7 +111,7 @@ public enum NetworkValidationError: Error, CustomStringConvertible, Equatable {
         case let .nonCanonicalCIDR(value):
             return "CIDR must use its network address: \(value)"
         case let .invalidIP(value, cidr):
-            return "IP \(value) must be router offset .2 or a guest offset .10 or later in \(cidr)"
+            return "IP \(value) must be router offset .2 or a guest address from .10 up to the two host addresses at the end of \(cidr)"
         }
     }
 }
@@ -158,7 +166,7 @@ public struct NetworkRecord: Equatable, Sendable {
         self.updatedAt = updatedAt
     }
 
-    /// Guest default gateway: host `.0` with NAT, router `.2` without NAT.
+    /// Guest default gateway: host `.254` with NAT, router `.2` without NAT.
     public var guestGateway: String {
         natEgress ? IPv4CIDR.gateway(for: cidr) : IPv4CIDR.router(for: cidr)
     }
@@ -335,15 +343,15 @@ public struct PortForwardRecord: Equatable, Sendable {
 }
 
 public extension IPv4CIDR {
-    /// Host bridge address used for UDP DNS / gateway identity (network `.0`).
+    /// Host bridge address: guest default gateway and DNS (`.254` in a /24).
     static func gateway(for cidr: String) -> String {
-        (try? IPv4CIDR(cidr)).map { string($0.network) } ?? ""
+        (try? IPv4CIDR(cidr)).map { string($0.gatewayValue) } ?? ""
     }
 
-    /// Host TCP service address for guest ingress (network `.1`).
-    /// Guest TCP to `.0` is blackholed on macOS vmnet; `.1` is reachable once aliased.
+    /// Host TCP service address for guest ingress (`.253` in a /24). Separate from
+    /// the gateway so PF can limit it to the configured ingress ports.
     static func hostService(for cidr: String) -> String {
-        (try? IPv4CIDR(cidr)).map { string($0.network + 1) } ?? ""
+        (try? IPv4CIDR(cidr)).map { string($0.hostServiceValue) } ?? ""
     }
 
     static func router(for cidr: String) -> String {

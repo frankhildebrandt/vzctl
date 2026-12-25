@@ -632,7 +632,7 @@ fn record_dns_split(
             Health::Degraded,
             format!("{runtime_id} DNS probe to {fqdn} failed; IP {ip} ok"),
             Some(runtime_id.to_string()),
-            "check guest nameserver .0:53 and vzctl dns status",
+            "check guest nameserver .254:53 and vzctl dns status",
         );
     }
 }
@@ -1424,7 +1424,7 @@ mod tests {
     fn dns_sections_split_host_and_bridge() {
         let sections = dns_sections(&json!({
             "ok": true,
-            "listeners": ["127.0.0.1:15353", "10.90.0.0:53"],
+            "listeners": ["127.0.0.1:15353", "10.90.0.254:53"],
             "upstream": "system",
             "last_error": Value::Null
         }));

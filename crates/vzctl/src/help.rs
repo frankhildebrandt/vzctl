@@ -379,7 +379,7 @@ vzctl dns — Hypervisor DNS and macOS resolver
   uninstall-resolver [--project P] [--config <path>] [--format human|json]
   install-bind-helper [--allow-uid <uid>]|uninstall-bind-helper [--format human|json]
 
-Guest nameserver is bridge .0:53 (needs bind-helper). Host resolver is
+Guest nameserver is bridge .254:53 (needs bind-helper). Host resolver is
 127.0.0.1:15353. `status` reports host_resolver, bridge_dns, and upstream
 separately. Resolver/bind-helper writes need privileges."
     );
