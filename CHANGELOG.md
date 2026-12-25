@@ -12,6 +12,18 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 - Neu angelegte Router-VMs starten wieder: Die Bootstrap-Regel für `nft` hatte
   einen Syntaxfehler, dadurch blieb der Guest-Agent dauerhaft aus.
 
+### Guest-Agent 0.1.9
+
+- `exec` mit `sudo` endet jetzt beim Timeout oder Abbruch. Bisher lief der
+  Prozess weiter und belegte eine Verbindung.
+- Terminal-Sitzungen und Log-Streams hinterlassen nach dem Trennen keine
+  Prozesse mehr. Offene Terminals setzen die Health nicht mehr auf `degraded`.
+- Der Agent startet und stoppt systemd-Units über `sudo`.
+- Dienste, die ein anderer Benutzer im Gast registriert, bleiben sichtbar.
+- Farbige Journald-Meldungen erscheinen als Text statt als Zahlenliste.
+- Alpine: Der Installer legt die Gruppe `vzctl-agent` an, der Dienst das
+  Verzeichnis `/run/vzctl`.
+
 ### Default-Docker
 
 - Die automatische Wartung stoppt `default/docker` nicht mehr, während der

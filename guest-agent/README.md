@@ -1,8 +1,7 @@
 # vzctl guest agent
 
 `vzctl-agent` is the unprivileged Linux endpoint for the protocol in
-[`docs/specs/guest-agent-v1.md`](../docs/specs/guest-agent-v1.md). The P0
-P0 agent slice implements:
+[`docs/specs/guest-agent-v1.md`](../docs/specs/guest-agent-v1.md). It implements:
 
 - little-endian length-prefixed JSON framing, capped at 1 MiB;
 - first-frame `hello`, constant-time token comparison and bounded auth delay;
@@ -21,9 +20,8 @@ P0 agent slice implements:
 
 Only implemented command methods are advertised as capabilities. `time_hint`
 defaults to a 1-second threshold. The systemd service runs as `vzctl-agent` with
-`CAP_SYS_TIME` plus `CAP_SETUID`/`CAP_SETGID` for passwordless `sudo` (helpers
-and interactive `vm exec`). Hardening flags that imply `no_new_privs` are
-omitted so setuid sudo works.
+`CAP_SYS_TIME`. Helpers and interactive `vm exec` use passwordless `sudo`, so
+hardening flags that imply `no_new_privs` are omitted.
 
 ## Build and test
 
