@@ -9,20 +9,9 @@ import (
 	"strings"
 )
 
-type runner func(ctx context.Context, unit string, args []string) ([]byte, error)
-
-func defaultRunner(ctx context.Context, unit string, args []string) ([]byte, error) {
-	return runJournalctl(ctx, unit, args)
-}
-
-func journalctlArgv(unit string, args []string) []string {
-	binary := journalctlBinary()
-	return append([]string{binary, "-u", unit, "--no-pager", "-o", "json"}, args...)
-}
-
 func journalctlCommand(ctx context.Context, unit string, args []string) *exec.Cmd {
-	argv := journalctlArgv(unit, args)
-	cmd := exec.CommandContext(ctx, "sudo", append([]string{"-n"}, argv...)...)
+	argv := append([]string{"-n", journalctlBinary(), "-u", unit, "--no-pager", "-o", "json"}, args...)
+	cmd := exec.CommandContext(ctx, "sudo", argv...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	return cmd
 }
@@ -57,10 +46,7 @@ func journalctlBinary() string {
 	return "/usr/bin/journalctl"
 }
 
-func snapshotLines(ctx context.Context, unit string, query Query, run runner) ([]Line, error) {
-	if run == nil {
-		run = defaultRunner
-	}
+func snapshotLines(ctx context.Context, unit string, query Query) ([]Line, error) {
 	tail := query.Tail
 	if tail <= 0 {
 		tail = 200
@@ -69,7 +55,7 @@ func snapshotLines(ctx context.Context, unit string, query Query, run runner) ([
 	if priority := priorityArg(query.MinLevel); priority != "" {
 		args = append(args, "-p", priority)
 	}
-	raw, err := run(ctx, unit, args)
+	raw, err := runJournalctl(ctx, unit, args)
 	if err != nil {
 		return nil, err
 	}
