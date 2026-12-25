@@ -41,6 +41,22 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 - Git-Quellen überstehen abgebrochene Klone und folgen einer geänderten `url`.
 - `vm.json` wird atomar ersetzt und bleibt bei einem Absturz lesbar.
 
+### Hostdienste
+
+- `vz-supervisor` stürzt nicht mehr ab, wenn ein Client systemd-Ereignisse
+  abonniert oder eine Anfrage ungültige Zahlen oder Parameter enthält.
+- Auftragslogs bleiben nach 500 Zeilen nicht mehr stehen. Geschlossene
+  Log-Ansichten geben ihre Verbindung wieder frei.
+- Viele offene Verbindungen blockieren die Dienste und den Ingress nicht mehr.
+- Ein angehaltenes `vzctl vm attach` oder eine volle Platte friert die VM nicht
+  mehr ein.
+- Ein belegter Host-Port macht nur noch das eigene `apply` ungültig, nicht mehr
+  die Netzwerkdienste aller Stacks.
+- Port-Forwards lassen sich auf ein neues Ziel umstellen und verlieren keine
+  Antworten mehr, wenn der Client das Senden beendet.
+- Router erhalten wieder die Routen zu Docker-Netzen anderer VMs.
+- Ein abgestürzter VM-Helper meldet sich nach dem Neustart wieder an.
+
 ### Images und Builder
 
 - Ein fehlgeschlagener Bake- oder Seal-Schritt gilt nicht mehr als Erfolg.
