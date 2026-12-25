@@ -52,6 +52,73 @@ fn interface_selection_executes_real_shell_and_matches_exact_guest_address() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// Runs guest scripts with the host shell, all guest paths below one directory.
+struct ScriptSandbox {
+    root: PathBuf,
+}
+
+impl ScriptSandbox {
+    fn new() -> Self {
+        let root = temp_dir();
+        fs::create_dir_all(root.join("bin")).unwrap();
+        let systemctl = root.join("bin/systemctl");
+        let stub = format!(
+            "#!/bin/sh\necho \"$*\" >> {0}/calls\ntest \"$1\" != restart || test ! -e {0}/broken\n",
+            root.display()
+        );
+        fs::write(&systemctl, stub).unwrap();
+        fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
+        Self { root }
+    }
+
+    fn run(&self, script: &str, input: &str) -> bool {
+        use std::io::Write;
+        let state = format!("{}/state", self.root.display());
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-eu", "-c"])
+            .arg(script.replace("/var/lib/vzctl", &state))
+            .env("PATH", format!("{}/bin:/usr/bin:/bin", self.root.display()))
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.as_bytes()).unwrap();
+        drop(stdin);
+        child.wait().unwrap().success()
+    }
+
+    fn write(&self, content: &str) {
+        let path = self.root.join("config.yaml");
+        let script = controller::file_script(path.to_str().unwrap(), "", controller::MARK_RESTART);
+        assert!(self.run(&script, content));
+        assert_eq!(fs::read_to_string(path).unwrap(), content);
+    }
+
+    /// Starts K3s and returns whether that worked and whether it restarted.
+    fn start(&self) -> (bool, bool) {
+        let calls = self.root.join("calls");
+        let _ = fs::remove_file(&calls);
+        let succeeded = self.run(controller::START_K3S, "");
+        let restarted = fs::read_to_string(calls).unwrap().contains("restart");
+        (succeeded, restarted)
+    }
+}
+
+#[test]
+fn outstanding_restart_survives_an_aborted_or_failed_apply() {
+    let guest = ScriptSandbox::new();
+    guest.write("one");
+    // The first apply ends here; the next one finds the file unchanged.
+    guest.write("one");
+    fs::write(guest.root.join("broken"), "").unwrap();
+    assert_eq!(guest.start(), (false, true));
+    fs::remove_file(guest.root.join("broken")).unwrap();
+    assert_eq!(guest.start(), (true, true));
+    guest.write("one");
+    assert_eq!(guest.start(), (true, false));
+    fs::remove_dir_all(&guest.root).unwrap();
+}
+
 const VERSION_CONFLICT: &str = "error: Operation cannot be fulfilled on configmaps \"example\": the object has been modified; please apply your changes to the latest version and try again";
 
 fn apply_race_fixture(
@@ -457,6 +524,8 @@ fn repeated_ensure_preserves_node_configuration_and_refuses_foreign_resources() 
         files: BTreeMap<(String, String), Vec<u8>>,
         binaries: BTreeSet<String>,
         objects: BTreeMap<String, Value>,
+        pending: BTreeSet<String>,
+        restart_fails: bool,
         restarts: usize,
         applies: usize,
         dns_patches: usize,
@@ -493,6 +562,7 @@ fn repeated_ensure_preserves_node_configuration_and_refuses_foreign_resources() 
                 .unwrap();
             let mut state = server_fake.lock().unwrap();
             let mut output = String::new();
+            let mut exit = 0;
             if argv.contains(&"kubectl") {
                 let command = argv[8];
                 if argv.contains(&"deployment")
@@ -583,8 +653,10 @@ fn repeated_ensure_preserves_node_configuration_and_refuses_foreign_resources() 
                         .to_string();
                     let key = (vm.clone(), path);
                     if state.files.get(&key) != Some(&input) {
-                        output = "changed".into();
                         state.files.insert(key, input);
+                        if script.contains(controller::MARK_RESTART) {
+                            state.pending.insert(vm.clone());
+                        }
                     }
                 } else if script.starts_with("if test -f /var/lib/vzctl/kubernetes/owner.json") {
                     output = state
@@ -603,22 +675,25 @@ fn repeated_ensure_preserves_node_configuration_and_refuses_foreign_resources() 
                     output = "eth0\n".into();
                 } else if script.starts_with("wanted=") {
                     if state.binaries.insert(vm.clone()) {
-                        output = "changed\n".into();
+                        state.pending.insert(vm.clone());
                     }
-                } else if script.contains("systemctl restart") {
-                    state.restarts += 1;
+                } else if *script == controller::START_K3S {
+                    if state.pending.contains(&vm) && state.restart_fails {
+                        exit = 1;
+                    } else if state.pending.remove(&vm) {
+                        state.restarts += 1;
+                    }
                 } else if *script == "cat /var/lib/rancher/k3s/server/token" {
                     output = "K10secure-server-join-token".into();
                 } else {
                     assert!(
-                        script.starts_with("test \"$(cat /proc/1/comm)")
-                            || script.starts_with("systemctl enable --now"),
+                        script.starts_with("test \"$(cat /proc/1/comm)"),
                         "unexpected command {script}"
                     );
                 }
             }
             state.requests.push(request.clone());
-            writeln!(stream,"{}",json!({"jsonrpc":"2.0","id":request["id"],"result":{"exit":0,"stdout":output,"stderr":"","truncated":false}})).unwrap();
+            writeln!(stream,"{}",json!({"jsonrpc":"2.0","id":request["id"],"result":{"exit":exit,"stdout":output,"stderr":"","truncated":false}})).unwrap();
         }
     });
     let environment = fixture();
@@ -691,6 +766,15 @@ fn repeated_ensure_preserves_node_configuration_and_refuses_foreign_resources() 
         assert_eq!(state.restarts, 6);
         assert_eq!(state.dns_patches, 3);
         assert_eq!(state.files, first_files);
+        state.restart_fails = true;
+    }
+    // An apply that dies between writing files and restarting is caught up later.
+    controller::ensure(&disabled, &fixture_path(), &socket, &root, &mut progress).unwrap_err();
+    fake.lock().unwrap().restart_fails = false;
+    controller::ensure(&disabled, &fixture_path(), &socket, &root, &mut progress).unwrap();
+    {
+        let mut state = fake.lock().unwrap();
+        assert_eq!(state.restarts, 8);
         state.objects.get_mut("ConfigMap/example").unwrap()["metadata"]["labels"]
             [manifests::PROJECT] = json!("foreign-project");
     }
