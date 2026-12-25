@@ -331,7 +331,7 @@ fn run(
         return adopt_report(&stack_id, &desired, &actual, socket_path);
     }
 
-    let plan = build_plan(effective_mode, desired, actual);
+    let plan = build_plan(effective_mode, desired, actual.clone());
     let vm_ids = if effective_mode != Mode::Down {
         let vm_ids = dependency_order(&environment.spec.vms)?
             .into_iter()
@@ -443,19 +443,8 @@ fn run(
 
     let final_resources = if effective_mode == Mode::Down && effective_purge {
         Vec::new()
-    } else if effective_mode == Mode::Down {
-        plan.desired
-            .iter()
-            .cloned()
-            .map(|mut resource| {
-                if resource.kind == "vm" {
-                    resource.state = "stopped".to_string();
-                }
-                resource
-            })
-            .collect()
     } else {
-        plan.desired.clone()
+        recorded_resources(effective_mode, &plan.desired, actual)
     };
     // Files are read again by subprocesses during apply. Refuse to commit an old
     // snapshot if a user edited the config or a referenced input in the meantime.

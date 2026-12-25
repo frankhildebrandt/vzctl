@@ -250,6 +250,43 @@ pub(super) fn build_plan(mode: Mode, desired: Vec<Resource>, actual: Vec<Resourc
     Plan { actions, desired }
 }
 
+/// Resources to record after a successful run. `up` and a plain `down` delete
+/// nothing and do not update everything, so what they leave behind keeps its
+/// recorded entry and stays visible as drift.
+pub(super) fn recorded_resources(
+    mode: Mode,
+    desired: &[Resource],
+    actual: Vec<Resource>,
+) -> Vec<Resource> {
+    let mut recorded = desired.to_vec();
+    if mode == Mode::Apply {
+        return recorded;
+    }
+    if mode == Mode::Down {
+        for vm in recorded.iter_mut().filter(|entry| entry.kind == "vm") {
+            vm.state = "stopped".to_string();
+        }
+    }
+    for current in with_legacy_workloads(actual) {
+        let entry = recorded
+            .iter_mut()
+            .find(|entry| entry.kind == current.kind && entry.name == current.name);
+        match entry {
+            Some(entry) if mode == Mode::Down || !up_applies_changes(&entry.kind) => {
+                entry.labels = current.labels;
+            }
+            Some(_) => {}
+            None => recorded.push(current),
+        }
+    }
+    recorded
+}
+
+/// `up` keeps changed VMs as they are and never withdraws a disabled edge section.
+fn up_applies_changes(kind: &str) -> bool {
+    !matches!(kind, "vm" | "ingress" | "oidc")
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum SpecChange {
     Unchanged,
@@ -275,6 +312,12 @@ fn update_reason(kind: &str) -> &'static str {
         COMPOSE_KIND => "Compose entry changed; apply brings the project up again",
         _ => "desired spec differs from actual state",
     }
+}
+
+/// Workloads are removed as routinely as they are recreated on change, and an
+/// `input` is only the fingerprint of a file the config no longer references.
+fn removal_is_routine(kind: &str) -> bool {
+    is_workload(kind) || kind == "input"
 }
 
 /// Plan action for a resource that left the desired state.
@@ -313,12 +356,6 @@ pub(super) fn dependency_order(vms: &BTreeMap<String, VmConfig>) -> Result<Vec<S
         }
         if !visiting.insert(name.to_string()) {
             return Err(Failure::new(EXIT_INVALID_INPUT, "VM dependency cycle"));
-/// Workloads are removed as routinely as they are recreated on change, and an
-/// `input` is only the fingerprint of a file the config no longer references.
-fn removal_is_routine(kind: &str) -> bool {
-    is_workload(kind) || kind == "input"
-}
-
         }
         for dependency in &vms[name].depends_on {
             visit(dependency, vms, visiting, visited, result)?;

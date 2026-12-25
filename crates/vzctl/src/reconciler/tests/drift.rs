@@ -181,6 +181,40 @@ fn disabled_edge_sections_are_withdrawn_once() {
 }
 
 #[test]
+fn up_and_down_keep_unapplied_drift_visible() {
+    let old = resource("vm", "lab/web", r#"{"disk":"16G"}"#, "running");
+    let gone = resource("vm", "lab/old", r#"{"disk":"8G"}"#, "running");
+    let wanted = resource("vm", "lab/web", r#"{"disk":"32G"}"#, "running");
+    let port = |spec| resource("port", "web", spec, "active");
+    for mode in [Mode::Up, Mode::Down] {
+        let recorded = recorded_resources(
+            mode,
+            &[wanted.clone(), port("\"8080:80\"")],
+            vec![old.clone(), gone.clone(), port("\"8080:80\"")],
+        );
+        let next = build_plan(
+            Mode::Apply,
+            vec![wanted.clone(), port("\"8080:80\"")],
+            recorded.clone(),
+        );
+        let planned = next
+            .actions
+            .iter()
+            .map(|action| (action.action, action.name.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(planned, [("delete", "lab/old"), ("update", "lab/web")]);
+        let state = if mode == Mode::Down {
+            "stopped"
+        } else {
+            "running"
+        };
+        assert_eq!(recorded[0].state, state);
+    }
+    let applied = recorded_resources(Mode::Apply, std::slice::from_ref(&wanted), vec![old, gone]);
+    assert_eq!(applied, [wanted]);
+}
+
+#[test]
 fn failed_oidc_env_write_fails_the_step() {
     let mut environment = scoped_network_environment();
     environment.spec.oidc = Some(
