@@ -1,11 +1,12 @@
 use super::copy::copy_image;
 use super::*;
+use std::io::ErrorKind;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 fn linked_vm(state: &Path) -> Storage {
-    let storage = Storage {
-        state_dir: state.to_path_buf(),
-    };
+    let storage = Storage::at(state.to_path_buf());
     fs::create_dir_all(state.join("vms/shop/db")).unwrap();
     fs::create_dir_all(state.join("volumes")).unwrap();
     symlink(
@@ -127,4 +128,48 @@ fn a_move_excludes_image_jobs_and_vm_creation() {
     drop(creating);
     let _moving = storage.lock_exclusive().unwrap();
     assert_eq!(storage.lock_shared().unwrap_err().code, EXIT_STORAGE);
+}
+
+#[test]
+fn a_volume_held_back_by_macos_is_waiting_and_not_missing() {
+    let answer =
+        |result: io::Result<()>| Access::from_answer(Duration::from_secs(5), move || result);
+    assert_eq!(answer(Ok(())), Access::Available);
+    let denied = Err(ErrorKind::PermissionDenied.into());
+    assert_eq!(answer(denied), Access::Denied);
+    assert_eq!(answer(Err(ErrorKind::NotFound.into())), Access::Missing);
+
+    let (dialog, answered) = mpsc::channel::<()>();
+    let waiting = Access::from_answer(Duration::from_millis(20), move || {
+        let _ = answered.recv();
+        Ok(())
+    });
+    assert_eq!(waiting, Access::Waiting);
+    drop(dialog);
+}
+
+#[test]
+fn a_volume_that_does_not_answer_is_asked_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = linked_vm(dir.path());
+    let volume = Location::Volume("AB-CD".into());
+    storage.waiting.borrow_mut().insert(volume);
+
+    let started = Instant::now();
+    let failure = storage.require_disks("shop/db").unwrap_err();
+    assert_eq!(failure.code, EXIT_STORAGE);
+    assert!(failure.message.contains("allow access in the macOS dialog"));
+    assert_eq!(storage.describe_vm("shop/db")["state"], "waiting");
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_filesystem_is_the_one_behind_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let link = dir.path().join("images");
+    symlink("/dev", &link).unwrap();
+    assert_eq!(filesystem_type(&link).as_deref(), Some("devfs"));
+    assert_eq!(filesystem_type(Path::new("/")).as_deref(), Some("apfs"));
+    assert_eq!(filesystem_type(&dir.path().join("none")), None);
 }

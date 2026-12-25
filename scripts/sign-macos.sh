@@ -13,6 +13,12 @@
 # runtime and a secure timestamp. Without it everything is signed ad hoc and a
 # loud warning is printed: such artefacts are NOT distributable.
 #
+# Local mode is active when VZCTL_LOCAL_SIGNING_IDENTITY is set, as `make
+# install` does: "auto" picks a certificate from the keychain, a name or SHA-1
+# picks that one, "-" signs ad hoc. macOS ties privacy grants, such as access to
+# removable volumes, to the signature; an ad-hoc one changes with every build.
+# APPLE_SIGNING_IDENTITY wins over local mode.
+#
 # Notarization needs either APPLE_API_KEY + APPLE_API_ISSUER + APPLE_API_KEY_PATH
 # (App Store Connect API key) or APPLE_ID + APPLE_PASSWORD (app-specific) +
 # APPLE_TEAM_ID. Without credentials notarize is skipped with a warning.
@@ -29,6 +35,8 @@ PLAIN_DAEMON_BINARIES="vz-edge vz-dns-bind"
 RUST_BINARIES="vzctl vzctl-mcp vzctl-oidc-simple"
 APP_DEFAULT="$ROOT/apps/vzctl-macos/.build/vzctl.app"
 IDENTITY="${APPLE_SIGNING_IDENTITY:-}"
+LOCAL_IDENTITY="${VZCTL_LOCAL_SIGNING_IDENTITY:-}"
+[ -z "$IDENTITY" ] || LOCAL_IDENTITY=""
 
 warn() {
   if [ -n "${GITHUB_ACTIONS:-}" ]; then
@@ -47,11 +55,46 @@ mode() {
 }
 
 adhoc_warning() {
+  [ -z "$LOCAL_IDENTITY" ] || return 0
   if [ -z "${GITHUB_ACTIONS:-}" ] && [ -z "${VZCTL_RELEASE:-}" ]; then
     echo "sign-macos: signing ad hoc (local build; set APPLE_SIGNING_IDENTITY for Developer ID)" >&2
     return 0
   fi
   warn "APPLE_SIGNING_IDENTITY is not set: artefacts are signed AD HOC, without hardened runtime or notarization. Gatekeeper will block them on other Macs; do not publish them as a trusted release." "UNSIGNED (ad-hoc) build"
+}
+
+# SHA-1 of the Developer ID certificate, else of a development certificate. The
+# lowest SHA-1 keeps the choice stable when several fit.
+keychain_identity() {
+  local identities kind found
+  identities="$(security find-identity -v -p codesigning 2>/dev/null)" || return 0
+  for kind in "Developer ID Application" "Apple Development"; do
+    found="$(sed -nE "s/^ *[0-9]+\) ([0-9A-F]{40}) \"$kind: .*/\1/p" <<<"$identities" | sort | head -n 1)"
+    [ -z "$found" ] || { printf '%s\n' "$found"; return 0; }
+  done
+}
+
+# Turns LOCAL_IDENTITY into one that works. A trial run finds a locked keychain
+# or a refused key once, instead of failing half way through the binaries.
+resolve_local_identity() {
+  local trial
+  [ "$LOCAL_IDENTITY" != auto ] || LOCAL_IDENTITY="$(keychain_identity)"
+  case "$LOCAL_IDENTITY" in ""|-) LOCAL_IDENTITY=-; return 0 ;; esac
+  trial="$(mktemp)"
+  cp /usr/bin/true "$trial"
+  if ! codesign --force --timestamp=none --sign "$LOCAL_IDENTITY" "$trial" 2>/dev/null; then
+    echo "sign-macos: cannot use certificate $LOCAL_IDENTITY; signing ad hoc" >&2
+    LOCAL_IDENTITY=-
+  fi
+  rm -f "$trial"
+}
+
+report_local_identity() {
+  if [ "$LOCAL_IDENTITY" = - ]; then
+    echo "sign-macos: signing ad hoc; macOS asks again for access to removable volumes after every install" >&2
+  else
+    echo "sign-macos: signing with certificate $LOCAL_IDENTITY (VZCTL_LOCAL_SIGNING_IDENTITY picks another)" >&2
+  fi
 }
 
 sign() {
@@ -61,7 +104,7 @@ sign() {
   if [ -n "$IDENTITY" ]; then
     codesign --force --options runtime --timestamp --sign "$IDENTITY" "$@" "$path"
   else
-    codesign --force --sign - "$@" "$path"
+    codesign --force --timestamp=none --sign "${LOCAL_IDENTITY:--}" "$@" "$path"
   fi
 }
 
@@ -224,6 +267,10 @@ cmd_notarize() {
 command=${1:-}
 [ -n "$command" ] || die "usage: sign-macos.sh binaries|vendor|app|verify|notarize|mode"
 shift
+case "$command" in
+  binaries|vendor|app)
+    [ -z "$LOCAL_IDENTITY" ] || { resolve_local_identity; report_local_identity; } ;;
+esac
 case "$command" in
   binaries) cmd_binaries ;;
   vendor) cmd_vendor ;;

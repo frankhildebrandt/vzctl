@@ -110,7 +110,8 @@ final class SupervisorServer: @unchecked Sendable {
             worker: StorageMonitor.cliWorker(stateDirectory: stateDirectory),
             isRunning: { [weak self] in self?.isActive(vmID: $0) ?? false },
             event: { [weak self] type, data in self?.emit(type: type, data: data) },
-            disksLost: { [weak self] in self?.endVMs(withLostDisks: $0) }
+            disksLost: { [weak self] in self?.endVMs(withLostDisks: $0) },
+            awaitAnswer: { VolumeAccess.awaitAnswer(for: stateDirectory.appendingPathComponent("volumes/\($0)").path) }
         )
     }
 

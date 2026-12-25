@@ -29,6 +29,13 @@ private let status = #"""
     #expect(value.shortages.first?.place.problem?.text(.deDE) == "Datenträger „SSD“ fehlt")
 }
 
+@Test func aVolumeWaitingForPermissionPointsAtTheDialog() throws {
+    let json = Data(#"{"location":"AAAA","volume":"SSD","state":"waiting"}"#.utf8)
+    let place = try JSONDecoder().decode(StoragePlace.self, from: json)
+    #expect(place.problem?.text(.deDE) == "Zugriff auf „SSD“ bestätigen")
+    #expect(place.remedy?.text(.deDE).contains("vz-supervisor") == true)
+}
+
 @Test func storageChangesRunAsJobsAndASecondOneIsRefused() async throws {
     let fixture = try WireFixture { request, _ in
         switch (request.method, request.path) {

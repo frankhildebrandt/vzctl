@@ -29,6 +29,12 @@ nach `~/Applications/vzctl.app` und aktiviert den LaunchAgent
 `com.vzctl.supervisor.plist`. Laufende Agents werden vor dem Binary-Replace
 gestoppt; `vz-net` nur graceful (kein SIGKILL), damit keine CIDR-Orphans bleiben.
 
+`make install` signiert mit einem Zertifikat aus deinem Schlüsselbund, wenn es
+eines gibt (Developer ID, sonst Apple Development). So fragt macOS nicht nach
+jeder Installation neu, ob vzctl auf Wechselmedien zugreifen darf. Ein anderes
+Zertifikat wählst du mit `VZCTL_LOCAL_SIGNING_IDENTITY=<Name oder SHA-1>`, mit
+`VZCTL_LOCAL_SIGNING_IDENTITY=-` wird ad hoc signiert.
+
 Test ohne launchd-Aktivierung:
 
 ```bash

@@ -48,6 +48,8 @@ impl Mounted {
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) use macos::filesystem_type;
+#[cfg(target_os = "macos")]
 pub(super) use macos::{free_bytes, mounted};
 
 #[cfg(target_os = "macos")]
@@ -79,6 +81,17 @@ mod macos {
     }
 
     pub(in crate::storage) fn free_bytes(path: &Path) -> io::Result<u64> {
+        let entry = file_system(path)?;
+        Ok(entry.f_bavail * u64::from(entry.f_bsize))
+    }
+
+    /// Filesystem that holds `path`, such as `apfs`; a link counts as what it
+    /// points to.
+    pub(crate) fn filesystem_type(path: &Path) -> Option<String> {
+        Some(text(&file_system(path).ok()?.f_fstypename))
+    }
+
+    fn file_system(path: &Path) -> io::Result<libc::statfs> {
         let path = CString::new(path.as_os_str().as_bytes())?;
         // SAFETY: statfs is plain data, valid when zeroed; the kernel fills it
         // and only reads the NUL-terminated path.
@@ -89,7 +102,7 @@ mod macos {
         if status != 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(entry.f_bavail * u64::from(entry.f_bsize))
+        Ok(entry)
     }
 
     fn file_systems() -> Vec<libc::statfs> {
@@ -165,4 +178,9 @@ pub(super) fn mounted() -> Vec<Mounted> {
 #[cfg(not(target_os = "macos"))]
 pub(super) fn free_bytes(_path: &Path) -> std::io::Result<u64> {
     Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn filesystem_type(_path: &Path) -> Option<String> {
+    None
 }

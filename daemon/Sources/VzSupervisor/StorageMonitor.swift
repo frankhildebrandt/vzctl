@@ -12,6 +12,8 @@ final class StorageMonitor: @unchecked Sendable {
     typealias Event = @Sendable (String, [String: JSONValue]) -> Void
     /// Volume name by the ID of a running VM whose disk is gone.
     typealias DisksLost = @Sendable ([String: String]) -> Void
+    /// Returns once the user let vzctl use the volume with this UUID or refused.
+    typealias AwaitAnswer = @Sendable (String) -> Void
 
     private let queue = DispatchQueue(label: "vzctl.storage-monitor", qos: .utility)
     private let directory: String
@@ -20,21 +22,25 @@ final class StorageMonitor: @unchecked Sendable {
     private let isRunning: @Sendable (String) -> Bool
     private let event: Event
     private let disksLost: DisksLost
+    private let awaitAnswer: AwaitAnswer
     private var source: DispatchSourceFileSystemObject?
     private var scheduled = false
     private var stopped = false
+    private var awaitsAnswer = false
     private var lastPlacement: JSONValue?
     /// Seen missing once; a volume that is only being renamed is back by the next look.
     private var suspects: Set<String> = []
 
     init(directory: String = "/Volumes", settle: TimeInterval = 1.5, worker: @escaping Worker,
-         isRunning: @escaping @Sendable (String) -> Bool, event: @escaping Event, disksLost: @escaping DisksLost) {
+         isRunning: @escaping @Sendable (String) -> Bool, event: @escaping Event, disksLost: @escaping DisksLost,
+         awaitAnswer: @escaping AwaitAnswer) {
         self.directory = directory
         self.settle = settle
         self.worker = worker
         self.isRunning = isRunning
         self.event = event
         self.disksLost = disksLost
+        self.awaitAnswer = awaitAnswer
     }
 
     func start() {
@@ -90,6 +96,31 @@ final class StorageMonitor: @unchecked Sendable {
         suspects = Set(gone.keys).subtracting(lost.keys)
         if !lost.isEmpty { disksLost(lost) }
         if !suspects.isEmpty { schedule() }
+        lookAgainAfterAnswer(for: Self.waitingVolumes(status))
+    }
+
+    /// Answering the permission dialog mounts nothing, so nothing else would
+    /// tell that a volume became usable.
+    private func lookAgainAfterAnswer(for volumes: [String]) {
+        guard !volumes.isEmpty, !awaitsAnswer else { return }
+        awaitsAnswer = true
+        Thread.detachNewThread { [weak self, awaitAnswer] in
+            volumes.forEach(awaitAnswer)
+            guard let self else { return }
+            queue.async {
+                self.awaitsAnswer = false
+                self.schedule()
+            }
+        }
+    }
+
+    private static func waitingVolumes(_ status: JSONValue) -> [String] {
+        guard case let .object(fields) = status, case let .array(volumes)? = fields["volumes"] else { return [] }
+        return volumes.compactMap { volume in
+            guard case let .object(volume) = volume, volume["state"] == .string("waiting"),
+                  case let .string(uuid)? = volume["uuid"] else { return nil }
+            return uuid
+        }
     }
 
     /// The part of the status worth an event; free space changes all the time.

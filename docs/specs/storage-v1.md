@@ -49,6 +49,7 @@ Jede VM trägt in `vm list`, `vm inspect` (`vm.storage`), `stack status`
 | `available` | erreichbar |
 | `missing` | nicht angeschlossen |
 | `denied` | angeschlossen, aber macOS verweigert den Zugriff (Datenschutz → Wechselmedien) |
+| `waiting` | angeschlossen, aber nach 5 Sekunden ohne Antwort: macOS hält jeden Zugriff an, bis der Dialog für Wechselmedien beantwortet ist |
 
 `storage status` liefert `summary`:
 
@@ -61,6 +62,10 @@ Jede VM trägt in `vm list`, `vm inspect` (`vm.storage`), `stack status`
 
 `stack status` meldet `VOLUME_UNAVAILABLE` (degraded), `doctor` den Check
 `storage.volumes` als WARN.
+
+macOS fragt je Programm. VMs, Jobs und REST laufen unter `vz-supervisor`, die
+CLI unter dem Terminal. Der Supervisor schaut nach der Antwort von selbst
+erneut nach und meldet `storage.status.changed`.
 
 ## Umzug
 
@@ -84,7 +89,8 @@ nicht, sie brechen mit Exit `27` ab.
 
 - `vm start`, `up` und `apply` ändern nichts und liefern Exit `27` mit dem Namen
   des Volumes. Der Supervisor lehnt den Start auch direkt ab (`409
-  failed_precondition`).
+  failed_precondition`). Das gilt auch, solange macOS den Zugriff sperrt oder auf
+  eine Antwort wartet. Der Start hängt dann nicht.
 - `vm delete` verweigert ebenfalls. `--force` und `down --purge` löschen das
   Bundle und melden die Dateien, die auf dem Volume zurückbleiben, als
   `abandoned_disks`.

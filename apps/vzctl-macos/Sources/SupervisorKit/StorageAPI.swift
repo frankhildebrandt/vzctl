@@ -2,7 +2,7 @@ import Foundation
 
 /// Where the disks of a VM live, and whether that place is within reach.
 public struct StoragePlace: Decodable, Hashable, Sendable {
-    public enum State: String, Decodable, Sendable { case available, missing, denied }
+    public enum State: String, Decodable, Sendable { case available, missing, denied, waiting }
     /// `internal` or the UUID of a volume.
     public let location: String
     public let volume: String?
@@ -22,6 +22,7 @@ public struct StoragePlace: Decodable, Hashable, Sendable {
         case .available: nil
         case .missing: NativeMessage("Datenträger „\(name)“ fehlt", "Volume “\(name)” is missing")
         case .denied: NativeMessage("Kein Zugriff auf „\(name)“", "No access to “\(name)”")
+        case .waiting: NativeMessage("Zugriff auf „\(name)“ bestätigen", "Allow access to “\(name)”")
         }
     }
 
@@ -34,6 +35,9 @@ public struct StoragePlace: Decodable, Hashable, Sendable {
         case .denied:
             NativeMessage("Erlaube vzctl in den Systemeinstellungen unter Datenschutz den Zugriff auf Wechselmedien.",
                           "Allow vzctl to access removable volumes under Privacy in System Settings.")
+        case .waiting:
+            NativeMessage("macOS fragt, ob vz-supervisor auf Wechselmedien zugreifen darf. Erlaube es und versuche es erneut.",
+                          "macOS asks whether vz-supervisor may access removable volumes. Allow it and try again.")
         }
     }
 }
