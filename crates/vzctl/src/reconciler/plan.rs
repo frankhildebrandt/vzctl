@@ -10,6 +10,10 @@ impl PlanAction {
     pub(super) fn changes_vm(&self) -> bool {
         self.kind == "vm" && matches!(self.action, "update" | "recreate")
     }
+
+    pub(super) fn deletes_vm(&self) -> bool {
+        self.kind == "vm" && self.action == "delete"
+    }
 }
 
 /// Refuses settings no run can put into effect; `down` must work regardless.

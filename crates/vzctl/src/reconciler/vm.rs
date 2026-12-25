@@ -124,17 +124,11 @@ pub(super) fn ensure_vms(
     socket_path: &Path,
     progress: &mut ProgressReporter,
 ) -> Result<(), Failure> {
-    if options_apply_deletes(plan) {
-        for action in plan
-            .actions
-            .iter()
-            .filter(|action| action.action == "delete" && action.kind == "vm")
-        {
-            let _mutation = crate::vm::lock_bundle(&action.name)?;
-            stop_one(&action.name, socket_path)?;
-            wait_stopped(&action.name, socket_path)?;
-            remove_managed_vm(&action.name)?;
-        }
+    for action in plan.actions.iter().filter(|action| action.deletes_vm()) {
+        let _mutation = crate::vm::lock_bundle(&action.name)?;
+        stop_one(&action.name, socket_path)?;
+        wait_stopped(&action.name, socket_path)?;
+        remove_managed_vm(&action.name)?;
     }
     let order = dependency_order(&environment.spec.vms)?;
     let config_dir = config::config_dir(config_path);
@@ -445,6 +439,13 @@ pub(super) fn wait_stopped(vm_id: &str, socket_path: &Path) -> Result<(), Failur
     wait_stopped_until(vm_id, socket_path, Duration::from_secs(30))
 }
 
+fn is_active(vm_id: &str, socket_path: &Path) -> Result<bool, Failure> {
+    let records = rpc(socket_path, "vm.list", json!({}))?;
+    Ok(records.as_array().into_iter().flatten().any(|record| {
+        record["vm_id"] == vm_id && matches!(record["state"].as_str(), Some("starting" | "running"))
+    }))
+}
+
 pub(super) fn wait_stopped_until(
     vm_id: &str,
     socket_path: &Path,
@@ -452,12 +453,7 @@ pub(super) fn wait_stopped_until(
 ) -> Result<(), Failure> {
     let deadline = Instant::now() + timeout;
     loop {
-        let records = rpc(socket_path, "vm.list", json!({}))?;
-        let active = records.as_array().into_iter().flatten().any(|record| {
-            record["vm_id"] == vm_id
-                && matches!(record["state"].as_str(), Some("starting" | "running"))
-        });
-        if !active {
+        if !is_active(vm_id, socket_path)? {
             return Ok(());
         }
         if Instant::now() >= deadline {
@@ -470,10 +466,20 @@ pub(super) fn wait_stopped_until(
     }
 }
 
-pub(super) fn options_apply_deletes(plan: &Plan) -> bool {
-    plan.actions
-        .iter()
-        .any(|action| action.action == "delete" && action.kind == "vm")
+/// Stops a VM whose attachments are about to change; `start_helpers` starts
+/// it again if the stack still wants it.
+pub(super) fn stop_for_network_change(
+    vm_id: &str,
+    socket_path: &Path,
+    progress: &mut ProgressReporter,
+) -> Result<(), Failure> {
+    if !is_active(vm_id, socket_path)? {
+        return Ok(());
+    }
+    let _mutation = crate::vm::lock_bundle(vm_id)?;
+    progress.log(format!("vm {vm_id}: stopping it, its network changes"));
+    stop_one(vm_id, socket_path)?;
+    wait_stopped(vm_id, socket_path)
 }
 
 pub(super) fn purge_managed(

@@ -62,7 +62,8 @@ fn confirmed_network_change_recreates_without_force() {
     let environment = scoped_network_environment();
     let run = |plan: &Plan| {
         network_rpc_requests(live_lan("10.89.0.0/24"), |path| {
-            ensure_networks(&environment, false, plan, path)
+            let mut progress = ProgressReporter::new(ProgressMode::Off, None, &[]);
+            ensure_networks(&environment, false, plan, path, &mut progress)
         })
     };
     let (result, calls) = run(&action("update", "network", "lan", true));
@@ -79,7 +80,7 @@ fn host_mode_network_is_not_recreated_on_every_apply() {
     let mut environment = scoped_network_environment();
     environment.spec.networks.get_mut("lan").unwrap().mode = config::NetworkMode::Host;
     let (result, calls) = network_rpc_requests(live_lan("10.90.0.0/24"), |path| {
-        ensure_networks(&environment, true, &no_plan(), path)
+        force_networks(&environment, path)
     });
     result.unwrap();
     assert_eq!(methods(&calls), ["net.list"]);

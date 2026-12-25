@@ -85,6 +85,7 @@ pub(super) fn ensure_networks(
     force: bool,
     plan: &Plan,
     socket_path: &Path,
+    progress: &mut ProgressReporter,
 ) -> Result<(), Failure> {
     let snapshot = rpc(socket_path, "net.list", json!({}))?;
     validate_network_ownership(environment, &snapshot)?;
@@ -105,6 +106,8 @@ pub(super) fn ensure_networks(
                     ));
                 }
                 for attachment in network_attachments(&snapshot, existing) {
+                    let vm_id = attachment["vm_id"].as_str().unwrap_or_default();
+                    stop_for_network_change(vm_id, socket_path, progress)?;
                     rpc(
                         socket_path,
                         "net.detach",
@@ -234,8 +237,23 @@ pub(super) fn runtime_project_cidrs(socket_path: &Path, project: &str) -> Vec<St
 pub(super) fn ensure_attachments(
     environment: &Environment,
     mode: Mode,
+    plan: &Plan,
     socket_path: &Path,
+    progress: &mut ProgressReporter,
 ) -> Result<(), Failure> {
+    // Only VMs the confirmed plan deletes or replaces are stopped here. Drift on
+    // any other running VM stays an error of the supervisor.
+    let mut stop_if_planned = |vm_id: &str| {
+        let planned = plan
+            .actions
+            .iter()
+            .any(|action| action.name == vm_id && (action.deletes_vm() || action.replaces_vm()));
+        if planned {
+            stop_for_network_change(vm_id, socket_path, progress)
+        } else {
+            Ok(())
+        }
+    };
     let snapshot = rpc(socket_path, "net.list", json!({}))?;
     let desired = environment
         .spec
@@ -262,6 +280,7 @@ pub(super) fn ensure_attachments(
                 && attachment["stack"] == stack_id(environment)
                 && !desired.contains(&current)
             {
+                stop_if_planned(&current.0)?;
                 rpc(
                     socket_path,
                     "net.detach",
@@ -288,6 +307,7 @@ pub(super) fn ensure_attachments(
                         && item["ip"] == attachment.ip
                 });
             if !exists {
+                stop_if_planned(&runtime_id)?;
                 let mut labels = serde_json::Map::new();
                 labels.insert("managed-by".into(), json!("vzctl"));
                 let is_docker_backend = environment
