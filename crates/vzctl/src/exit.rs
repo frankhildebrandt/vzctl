@@ -50,6 +50,8 @@ pub(crate) const EXIT_OPERATION: u8 = 24;
 pub(crate) const EXIT_SERVICES: u8 = 25;
 /// Debug data source or prerequisite failed.
 pub(crate) const EXIT_DEBUG: u8 = 26;
+/// External volume missing or unusable, or a storage move failed.
+pub(crate) const EXIT_STORAGE: u8 = 27;
 
 #[cfg(test)]
 mod tests {
@@ -84,6 +86,7 @@ mod tests {
         EXIT_OPERATION,
         EXIT_SERVICES,
         EXIT_DEBUG,
+        EXIT_STORAGE,
     ];
 
     fn spec_codes() -> BTreeSet<u8> {

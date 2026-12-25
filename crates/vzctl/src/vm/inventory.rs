@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::Storage;
 
 pub(super) fn list_vms(command: &str, socket_path: &Path) -> Result<Value, Failure> {
     let mut by_id = scan_bundles()?;
@@ -71,7 +72,9 @@ pub(super) fn list_vms(command: &str, socket_path: &Path) -> Result<Value, Failu
         Err(failure) => return Err(map_network_failure(failure)),
     };
 
+    let storage = Storage::open(&crate::state_dir());
     for (id, entry) in by_id.iter_mut() {
+        entry["storage"] = storage.describe_vm(id);
         let networks = if let Some(networks) = attachment_networks.get(id) {
             networks.clone()
         } else {
@@ -261,6 +264,7 @@ pub(super) fn inspect_vm(id: &str, socket_path: &Path) -> Result<Value, Failure>
             "helper_start_us": helper_start_us,
             "graphics": graphics,
             "bundle": bundle,
+            "storage": Storage::open(&crate::state_dir()).describe_vm(id),
             "managed-by": manifest.get("managed-by").cloned().unwrap_or(Value::Null),
             "roles": manifest.get("roles").cloned().unwrap_or_else(|| json!([])),
             "resources": manifest.get("resources").cloned().unwrap_or_else(|| {

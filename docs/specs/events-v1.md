@@ -191,6 +191,14 @@ Idle-Stop), `missing`, `starting`, `stopping`, `disabled`; ein gescheiterter
 Lauf meldet `Degraded` mit `reason` (`MaintainFailed`,
 `MaintainDeadlineExceeded`, `MaintainCancelled`).
 
+### `storage.status.changed`
+
+Der `StorageMonitor` des Supervisors beobachtet `/Volumes`. Kommt oder geht ein
+Datenträger und ändert sich dadurch das Ergebnis von `vzctl storage status`,
+sendet er `{status}` mit dessen `summary`. Verliert eine laufende VM ihren
+Datenträger, beendet er sie hart, setzt sie auf `failed` und sendet zusätzlich
+`vm.state` ([`storage-v1.md`](storage-v1.md)).
+
 ### Git-Sources (`stack.sources.*`)
 
 Der `SourceWatcher` des Supervisors prüft registrierte Stacks alle 30 s. Ein

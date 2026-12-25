@@ -60,6 +60,17 @@ def payload(path, query=''):
                            for i, name in enumerate(PROJECTS)]}
     if path == '/v1/vms':
         return {'vms': [vm for idx in range(len(PROJECTS)) for vm in machines(idx)]}
+    if path == '/v1/storage':
+        here, ssd = dict(location='internal', state='available'), dict(location='SSD', volume='VM-Platte', state='available')
+        return {'summary': {
+            'default': ssd, 'library': ssd,
+            'volumes': [dict(uuid='SSD', name='VM-Platte', state='available', usable=True, free_bytes=812_000_000_000),
+                        dict(uuid=None, name='Austausch', state='available', usable=False, filesystem='exfat')],
+            'stacks': [dict(name=name, choice='internal' if i == 1 else 'default',
+                            vms=[dict(id=vm['id'], storage=here if i == 1 else ssd) for vm in machines(i)])
+                       for i, name in enumerate(PROJECTS)]}}
+    if path == '/v1/jobs':
+        return {'jobs': []}
     if path == '/v1/vms/edge-dmz%2Fhost':
         return dict(vm=dict(id='edge-dmz/host', state='running', resources=dict(cpus=3, memory_mib=768), roles=['docker']),
                     agent=dict(state='ready', capabilities=['exec', 'exec_tty', 'stats', 'systemd']),
@@ -153,7 +164,7 @@ def main():
     expected += ['dashboard-light-1100.png', 'operations-dark-1100.png', 'dashboard-light-en.png',
                  'services-light-de.png', 'services-dark-en.png']
     expected += [f'{page}-{theme}.png' for page in ('vms', 'vm-live', 'vm-overview', 'operations-stopped', 'quick-open',
-                                                    'shortcuts', 'networks') for theme in ('light', 'dark')]
+                                                    'shortcuts', 'networks', 'storage') for theme in ('light', 'dark')]
     with tempfile.TemporaryDirectory(prefix='vz-preview-', dir='/private/tmp') as state:
         with Server(str(Path(state) / 'api.sock'), Handler) as server:
             server.stopped = threading.Event()

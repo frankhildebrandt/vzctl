@@ -353,6 +353,9 @@ gestartet wurden, bekommen `builtFrom` erst beim nächsten Recreate.
 | `GET` | `/v1/docker/default` | Envelope von `vzctl docker default status`; zusätzlich `summary.controller` = `{lastStatus, lastAttemptAt}` des periodischen Wartungslaufs (`null` vor dem ersten Lauf; s. Event `docker.default.status.changed`) |
 | `POST` | `/v1/docker/default/{ensure,maintain,stop}` | Job `docker.default.{action}` → `202 {jobId}`; nur ein Default-VM-Job gleichzeitig (sonst `409`). `maintain` nimmt optional `{"now": true, "dryRun": true}` |
 | `GET`/`PUT` | `/v1/docker/default/config` | Einstellungen der Default-Docker-VM. `GET` = Envelope von `vzctl docker default config show` (`settings` wirksam, `overrides` = in der Datei gesetzte Schlüssel), `PUT` = JSON- oder YAML-Body an `… config replace --stdin`; ungültig → Envelope mit `exit_code` 3, Datei unverändert |
+| `GET` | `/v1/storage` | Envelope von `vzctl storage status` ([`storage-v1.md`](storage-v1.md)) |
+| `POST` | `/v1/storage/default` | Job `storage.default` → `202 {jobId}`. Body `{"volume", "migrate"?}`; `migrate: true` zieht Images und VMs mit um |
+| `POST` | `/v1/storage/stacks/{stack}` | Job `storage.move` → `202 {jobId}`. Body `{"volume"}` (`internal`, `default` oder Volume). Nur ein Storage-Job gleichzeitig (sonst `409`) |
 | `GET` | `/v1/oidc/status` | OIDC status |
 | `PUT` | `/v1/projects/{project}/oidc/secret` | Project OIDC secret (`{project}`: `[A-Za-z0-9][A-Za-z0-9._-]{0,62}`, kein `..`; sonst `400`) |
 | `GET` | `/v1/projects/{project}/oidc/secret/capabilities` | Read-only. Antwort `{"staging":1}` für die gemeinsame Speicherung mit der Projekt-YAML. |

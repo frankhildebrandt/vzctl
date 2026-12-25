@@ -128,8 +128,13 @@ extension SupervisorServer {
         guard stopped else { throw RestRouteError(409, .conflict, "VM is not confirmed stopped") }
         let bundle = try replacementBundle(vmID: vmID, instanceID: instanceID)
 
+        let disks = BundleDisks(bundle: bundle, stateDirectory: stateDirectory)
+        try disks.requireConnected(vmID: vmID)
+        let externalFiles = disks.externalFiles
+
         // No signals. If cleanup fails, the confirmed bundle is still available for retry.
         let cleanup = try cleanupPurgedVM(vmID)
+        for file in externalFiles { try FileManager.default.removeItem(at: file) }
         try FileManager.default.removeItem(at: bundle)
         stateLock.withLock {
             helpers.removeValue(forKey: vmID)

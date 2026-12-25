@@ -99,7 +99,7 @@ pub(super) fn allocated_bytes(state_dir: &Path) -> u64 {
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|entry| entry.metadata().ok())
+        .filter_map(|entry| std::fs::metadata(entry.path()).ok())
         .filter(|metadata| metadata.is_file())
         .map(|metadata| metadata.blocks() * 512)
         .sum()

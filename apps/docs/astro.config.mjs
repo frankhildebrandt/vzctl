@@ -49,6 +49,7 @@ export default defineConfig({
             { label: 'Docker', slug: 'docs/guides/docker' },
             { label: 'Kubernetes & Dienste', slug: 'docs/guides/kubernetes' },
             { label: 'Images', slug: 'docs/guides/images' },
+            { label: 'Externer Datenträger', slug: 'docs/guides/storage' },
             { label: 'CLI', slug: 'docs/guides/cli' },
             { label: 'KI-Agents (MCP)', slug: 'docs/guides/mcp' },
           ],

@@ -14,6 +14,7 @@ mod services;
 mod vm;
 mod workloads;
 
+pub(crate) use adopt::discover_vm_manifests;
 use adopt::*;
 use ca_preflight::*;
 use containers::*;
@@ -277,6 +278,11 @@ fn run(
             .into_iter()
             .map(|name| vm_runtime_id(&environment, &name))
             .collect::<Vec<_>>();
+        // Refuse before anything changes; `up` cannot run without its disks.
+        let storage = crate::storage::Storage::open(&crate::state_dir());
+        for vm_id in &vm_ids {
+            storage.require_for_up(vm_id)?;
+        }
         progress.add_vm_jobs(&vm_ids);
         vm_ids
     } else {

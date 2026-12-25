@@ -8,6 +8,7 @@ use crate::config::{
     VmConfig,
 };
 use crate::exit::{EXIT_CRITICAL, EXIT_DEGRADED, EXIT_INVALID_INPUT, EXIT_USAGE};
+use crate::storage::Storage;
 use serde_json::{json, Value};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -32,6 +33,7 @@ pub(crate) const INGRESS_CADDY_BACKEND_DOWN: &str = "INGRESS_CADDY_BACKEND_DOWN"
 pub(crate) const INGRESS_CADDY_ORPHAN: &str = "INGRESS_CADDY_ORPHAN";
 pub(crate) const NETWORK_EGRESS_DEGRADED: &str = "NETWORK_EGRESS_DEGRADED";
 pub(crate) const MOUNT_MISSING: &str = "MOUNT_MISSING";
+pub(crate) const VOLUME_UNAVAILABLE: &str = "VOLUME_UNAVAILABLE";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Format {
@@ -504,10 +506,24 @@ fn inspect_declared_vm(
         }
     }
 
+    let storage = Storage::open(&crate::state_dir());
+    if let Err(failure) = storage.require_disks(&runtime_id) {
+        push_warning(
+            warnings,
+            health,
+            VOLUME_UNAVAILABLE,
+            Health::Degraded,
+            failure.message,
+            Some(runtime_id.clone()),
+            "vzctl storage status",
+        );
+    }
+
     json!({
         "id": runtime_id,
         "name": name,
         "state": state,
+        "storage": storage.describe_vm(&runtime_id),
         "checks": if state == "stopped" { skipped(Some(name)) } else { json!({"status":"evaluated"}) },
         "pid": pid,
         "roles": vm.roles,
@@ -1191,6 +1207,7 @@ pub(crate) fn doctor_stack_checks(directory: &Path, socket_path: &Path) -> Vec<c
                     INGRESS_CADDY_BACKEND_DOWN => "stack.ingress_caddy_backend_down",
                     INGRESS_CADDY_ORPHAN => "stack.ingress_caddy_orphan",
                     MOUNT_MISSING => "stack.mount_missing",
+                    VOLUME_UNAVAILABLE => "stack.volume_unavailable",
                     _ => "stack.warning",
                 },
                 status: match warning.severity {

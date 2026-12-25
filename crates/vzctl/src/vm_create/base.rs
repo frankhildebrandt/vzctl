@@ -56,7 +56,7 @@ impl BaseImage {
 /// with a hint to bake and seal it.
 pub(crate) fn resolve_base_image(from: &str, images_dir: &Path) -> Result<BaseImage, Failure> {
     let path = resolve_vm_image_input(from, images_dir)?;
-    let path = fs::canonicalize(&path).map_err(|error| {
+    let path = crate::storage::canonical_image_path(images_dir, &path).map_err(|error| {
         Failure::new(
             EXIT_INVALID_INPUT,
             format!("cannot resolve image {}: {error}", path.display()),

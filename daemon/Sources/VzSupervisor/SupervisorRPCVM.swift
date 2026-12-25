@@ -35,6 +35,8 @@ extension SupervisorServer {
                     return Darwin.kill(pid_t(pid), 0) == 0 || errno == EPERM
                 }, timeout: helperStartupTimeout)
                 try checkStartBundle(bundle, vmID: vmID)
+                try BundleDisks(bundle: URL(fileURLWithPath: bundle), stateDirectory: stateDirectory)
+                    .requireConnected(vmID: vmID)
                 let helperURL = URL(fileURLWithPath: CommandLine.arguments[0])
                     .deletingLastPathComponent()
                     .appendingPathComponent("vz-helper")

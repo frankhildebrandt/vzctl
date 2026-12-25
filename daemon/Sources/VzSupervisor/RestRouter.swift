@@ -131,6 +131,9 @@ final class RestRouter: @unchecked Sendable {
         if rest.starts(with: ["docker", "default"]) {
             return try routeDefaultDocker(request: request, method: method, rest: rest)
         }
+        if rest.first == "storage" {
+            return try routeStorage(request: request, method: method, rest: rest)
+        }
         if rest == ["host", "reboot"], method == "POST" {
             return try hostReboot()
         }
