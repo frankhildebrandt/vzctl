@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod payload;
-pub use payload::{agent_version_string, build_agent_staging, ensure_cached_bundle, preflight};
+pub use payload::{
+    agent_version_string, build_agent_staging, ensure_cached_bundle, preflight, sha256_file,
+};
 
 pub const VIRTIOFS_BIND_SCRIPT: &str = include_str!("../../../guest-agent/scripts/virtiofs-bind");
 pub const ROUTER_APPLY_SCRIPT: &str = include_str!("../../../guest-agent/scripts/router-apply");
@@ -166,23 +168,9 @@ pub fn needs_update(guest_bundle_id: Option<&str>, host_bundle_id: &str) -> bool
     guest_bundle_id != Some(host_bundle_id)
 }
 
-pub fn split_chunks(data: &[u8]) -> Vec<&[u8]> {
-    if data.is_empty() {
-        return vec![];
-    }
-    data.chunks(CHUNK_SIZE).collect()
-}
-
-pub fn deploy_file_shell(path: &str, mode: &str, content: &str) -> String {
-    if content.contains(DEPLOY_HEREDOC) {
-        let encoded = base64::engine::general_purpose::STANDARD.encode(content.as_bytes());
-        return format!(
-            "set -eu\ntarget={path}\ncat >\"$target.new\" <<'{DEPLOY_HEREDOC}'\n{encoded}\n{DEPLOY_HEREDOC}\nbase64 -d \"$target.new\" >\"$target.new.dec\"\nmv -f \"$target.new.dec\" \"$target.new\"\nchmod {mode} \"$target.new\"\nmv -f \"$target.new\" \"$target\"\n",
-            path = sh_escape(path),
-            mode = mode,
-            encoded = encoded,
-        );
-    }
+/// Script that atomically installs one of the bundled text files, which never
+/// contain the heredoc delimiter.
+fn deploy_file_shell(path: &str, mode: &str, content: &str) -> String {
     format!(
         "set -eu\ntarget={path}\ncat >\"$target.new\" <<'{DEPLOY_HEREDOC}'\n{content}\n{DEPLOY_HEREDOC}\nchmod {mode} \"$target.new\"\nmv -f \"$target.new\" \"$target\"\n",
         path = sh_escape(path),
@@ -428,7 +416,7 @@ where
     }
 
     let staging_script = format!("cat >> {}", sh_escape(staging));
-    for chunk in split_chunks(bytes) {
+    for chunk in bytes.chunks(CHUNK_SIZE) {
         let encoded = base64::engine::general_purpose::STANDARD.encode(chunk);
         let (exit, _, stderr, truncated) = guest_exec(
             call,
@@ -608,16 +596,6 @@ fn sh_escape(value: &str) -> String {
     }
 }
 
-mod hex {
-    pub fn encode(bytes: impl AsRef<[u8]>) -> String {
-        bytes
-            .as_ref()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -757,16 +735,6 @@ mod tests {
     }
 
     #[test]
-    fn split_chunks_respects_limit() {
-        let data = vec![0_u8; CHUNK_SIZE * 2 + 10];
-        let chunks = split_chunks(&data);
-        assert_eq!(chunks.len(), 3);
-        assert_eq!(chunks[0].len(), CHUNK_SIZE);
-        assert_eq!(chunks[1].len(), CHUNK_SIZE);
-        assert_eq!(chunks[2].len(), 10);
-    }
-
-    #[test]
     fn agent_restart_prefers_systemd_over_openrc_initd() {
         let script = agent_restart_script();
         let systemd_at = script.find("/run/systemd/system").expect("systemd probe");
@@ -831,8 +799,11 @@ mod tests {
     #[test]
     fn deploy_file_shell_uses_heredoc() {
         let script = deploy_file_shell("/tmp/test", "0755", "#!/bin/sh\necho hi\n");
-        assert!(script.contains(DEPLOY_HEREDOC));
         assert!(script.contains("echo hi"));
+        for file in guest_deploy_files() {
+            let script = deploy_file_shell(file.path, file.mode, &file.content);
+            assert_eq!(script.matches(DEPLOY_HEREDOC).count(), 2, "{}", file.path);
+        }
     }
 
     #[test]

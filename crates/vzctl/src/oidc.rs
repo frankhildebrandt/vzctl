@@ -768,10 +768,7 @@ fn ensure_dev_login_with(
                     value
                 }
             };
-            let digest: String = Sha256::digest(password.as_bytes())
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
+            let digest = hex::encode(Sha256::digest(password.as_bytes()));
             let cached = directory
                 .read(DEV_HASH_FILE)?
                 .and_then(|bytes| String::from_utf8(bytes).ok())
@@ -788,11 +785,8 @@ fn ensure_dev_login_with(
                     hash
                 }
             };
-            let id: String = Sha256::digest(format!("vzctl-dev-admin:{project}").as_bytes())
-                .iter()
-                .take(16)
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
+            let id =
+                hex::encode(&Sha256::digest(format!("vzctl-dev-admin:{project}").as_bytes())[..16]);
             Ok(DevLogin {
                 email: DEV_LOGIN_EMAIL.into(),
                 username: DEV_LOGIN_USERNAME.into(),
