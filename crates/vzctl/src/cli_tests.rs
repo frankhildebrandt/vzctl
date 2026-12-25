@@ -4,9 +4,9 @@ use crate::cloud_init::{
     render_cloud_init_network_config, summarize_cloud_init,
 };
 use crate::doctor::{
-    doctor_json, filesystem_for_mount_point, filesystem_type, has_virtualization_entitlement,
-    parse_df_available_kib, parse_doctor_options, resilience_doctor_status, resolver_points_to,
-    settle_dns_port_check, supervisor_edge_remediation,
+    doctor_json, has_virtualization_entitlement, parse_df_available_kib, parse_doctor_options,
+    resilience_doctor_status, resolver_points_to, settle_dns_port_check,
+    supervisor_edge_remediation,
 };
 use crate::events::{parse_events_options, valid_event_filter};
 use crate::image_cli::{
@@ -1333,7 +1333,9 @@ fn clonefile_failure_is_exit_16_and_removes_partial_bundle() {
 fn two_native_apfs_clonefiles_diverge_without_changing_shared_base() {
     let directory = test_directory("vm-native-apfs");
     fs::create_dir_all(&directory).unwrap();
-    if !filesystem_type(&directory).is_some_and(|value| value.eq_ignore_ascii_case("apfs")) {
+    if !crate::storage::filesystem_type(&directory)
+        .is_some_and(|value| value.eq_ignore_ascii_case("apfs"))
+    {
         fs::remove_dir_all(directory).unwrap();
         return;
     }
@@ -1541,16 +1543,6 @@ fn detects_virtualization_entitlement() {
     let plist = "<key>com.apple.security.virtualization</key><true/>";
     assert!(has_virtualization_entitlement(plist));
     assert!(!has_virtualization_entitlement("<dict></dict>"));
-}
-
-#[test]
-fn parses_apfs_from_mount_output() {
-    let mounts = "/dev/disk3s1s1 on / (apfs, sealed, local, read-only)\n\
-                  devfs on /dev (devfs, local, nobrowse)\n";
-    assert_eq!(
-        filesystem_for_mount_point(mounts, "/").as_deref(),
-        Some("apfs")
-    );
 }
 
 #[test]

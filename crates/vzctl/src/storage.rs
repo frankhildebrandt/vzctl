@@ -6,6 +6,7 @@
 //! `volumes/<uuid>`, which points at `<mount>/vzctl/<uuid>`. That directory
 //! only exists on the right volume, so a link that resolves is proof enough,
 //! and a changed mount point is repaired in one place.
+mod access;
 mod cli;
 mod copy;
 mod disks;
@@ -16,21 +17,25 @@ mod settings;
 mod tests;
 mod volume;
 
+pub(crate) use access::Access;
 pub(crate) use cli::command;
 pub(crate) use report::doctor_check;
+pub(crate) use volume::filesystem_type;
 
 use crate::exit::{EXIT_INVALID_INPUT, EXIT_STORAGE};
 use crate::failure::Failure;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, Read};
 use std::os::unix::fs::{symlink, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 const INTERNAL: &str = "internal";
 
 /// The state directory or an external volume, named by its volume UUID.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub(crate) enum Location {
     #[default]
@@ -57,37 +62,26 @@ impl From<Location> for String {
     }
 }
 
-/// Whether the files at a location can be used right now.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Access {
-    Available,
-    /// The volume is not connected.
-    Missing,
-    /// Connected, but macOS privacy settings refuse access.
-    Denied,
-}
-
-impl Access {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Available => "available",
-            Self::Missing => "missing",
-            Self::Denied => "denied",
-        }
-    }
-}
-
 pub(crate) struct Storage {
     state_dir: PathBuf,
+    /// Locations that did not answer. Asking again for every VM would add up.
+    waiting: RefCell<HashSet<Location>>,
 }
 
 impl Storage {
     /// Storage of `state_dir`, with the links of remounted volumes repaired.
     pub(crate) fn open(state_dir: &Path) -> Self {
         let state_dir = std::path::absolute(state_dir).unwrap_or_else(|_| state_dir.into());
-        let storage = Self { state_dir };
+        let storage = Self::at(state_dir);
         storage.relink_volumes();
         storage
+    }
+
+    fn at(state_dir: PathBuf) -> Self {
+        Self {
+            state_dir,
+            waiting: RefCell::default(),
+        }
     }
 
     /// Directory holding `disks/`, `bases/` and a moved image library.
@@ -133,11 +127,14 @@ impl Storage {
         if *location == Location::Internal {
             return Access::Available;
         }
-        match fs::read_dir(self.root(location)) {
-            Ok(_) => Access::Available,
-            Err(error) if error.kind() == ErrorKind::PermissionDenied => Access::Denied,
-            Err(_) => Access::Missing,
+        if self.waiting.borrow().contains(location) {
+            return Access::Waiting;
         }
+        let access = Access::to(&self.root(location));
+        if access == Access::Waiting {
+            self.waiting.borrow_mut().insert(location.clone());
+        }
+        access
     }
 
     /// Name of the volume, also while it is away: its link points at
@@ -162,15 +159,10 @@ impl Storage {
     /// Fails with a message that says what to do when `location` is unusable;
     /// `purpose` completes "connect it to …".
     pub(crate) fn require(&self, location: &Location, purpose: &str) -> Result<(), Failure> {
-        let name = self.name(location);
-        let message = match self.access(location) {
-            Access::Available => return Ok(()),
-            Access::Missing => format!("{name} is not connected; connect it to {purpose}"),
-            Access::Denied => format!(
-                "macOS denies access to {name}; allow it in System Settings > Privacy & Security > Files and Folders to {purpose}"
-            ),
-        };
-        Err(Failure::new(EXIT_STORAGE, message))
+        match self.access(location).problem(&self.name(location), purpose) {
+            None => Ok(()),
+            Some(problem) => Err(Failure::new(EXIT_STORAGE, problem)),
+        }
     }
 
     /// Resolves `internal`, or a volume by name, mount point or UUID, and
@@ -204,6 +196,10 @@ impl Storage {
                 EXIT_INVALID_INPUT,
                 format!("volume {:?} cannot hold VMs: {problem}", volume.name),
             ));
+        }
+        let name = format!("volume {:?}", volume.name);
+        if let Some(problem) = Access::to(&volume.mount).problem(&name, "use it for VMs") {
+            return Err(Failure::new(EXIT_STORAGE, problem));
         }
         let uuid = volume.uuid.clone().unwrap_or_default();
         let home = volume.home(&uuid);
@@ -283,9 +279,7 @@ pub(crate) fn canonical_image_path(images_dir: &Path, path: &Path) -> io::Result
     let (Some(parent), Some(name)) = (images_dir.parent(), images_dir.file_name()) else {
         return Ok(path);
     };
-    let storage = Storage {
-        state_dir: parent.to_path_buf(),
-    };
+    let storage = Storage::at(parent.to_path_buf());
     if storage.location_of(images_dir) == Location::Internal {
         return Ok(path);
     }
