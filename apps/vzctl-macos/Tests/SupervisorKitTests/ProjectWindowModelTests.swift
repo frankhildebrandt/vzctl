@@ -27,6 +27,7 @@ private actor WindowAPI: ProjectAPI {
     func listProjects() async throws -> [SupervisorProject] { try connected(); return [first, second] }
     func openProject(folder: URL) async throws -> SupervisorProject {
         await pause("open:" + folder.path)
+        if folder.path == "/lab/empty" { throw ProjectReadError.invalidFolder }
         return folder.path == first.path ? first : second
     }
 
@@ -201,6 +202,20 @@ private struct WindowTestFailure: Error {
     #expect(model.detailState == .idle)
     #expect(model.selectedVMID == nil)
     #expect(!(await api.reads).contains("sources:" + firstVM))
+}
+
+@MainActor @Test func rejectedFolderReportsItsErrorAndKeepsTheInventoryLive() async throws {
+    let api = WindowAPI()
+    let model = ProjectWindowModel(api: api, pollInterval: .milliseconds(20), retryInterval: .milliseconds(15))
+    defer { model.close() }
+    model.start()
+    try await waitFor("inventory") { model.vms.count == 2 }
+    var rejection: (any Error)?
+    model.openProject(folder: URL(fileURLWithPath: "/lab/empty"), onError: { rejection = $0 })
+    try await waitFor("rejection") { rejection != nil }
+    #expect(rejection as? ProjectReadError == .invalidFolder)
+    await api.setInventory([ProjectVM(id: firstVM, state: "stopped")])
+    try await waitFor("inventory still polled") { model.vms.map(\.state) == ["stopped"] && model.inventoryState == .ready }
 }
 
 @MainActor @Test func stoppedAndMissingVMsAreNeutralAndCanLaterBecomeReady() async throws {

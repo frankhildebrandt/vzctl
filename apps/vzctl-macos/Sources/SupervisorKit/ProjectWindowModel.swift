@@ -76,6 +76,8 @@ public final class ProjectWindowModel {
         }
     }
 
+    /// Registers the folder and selects its project. A rejected folder goes to
+    /// `onError` and leaves the inventory running.
     public func openProject(folder: URL, loadVMs: Bool = true,
                             onOpen: ((SupervisorProject) -> Void)? = nil,
                             onError: ((any Error) -> Void)? = nil) {
@@ -98,7 +100,8 @@ public final class ProjectWindowModel {
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                self?.failure(error, operation: .openProject, state: \.inventoryState)
+                self?.reportFailure?(.openProject, DiagnosticIssue(error))
+                self?.loadInventory()
                 onError?(error)
             }
         }
