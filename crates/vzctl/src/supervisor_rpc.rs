@@ -358,9 +358,14 @@ fn read_line(
             if remaining.is_zero() {
                 return Err(RpcError::Read(io::ErrorKind::TimedOut.into()));
             }
-            stream
-                .set_read_timeout(Some(remaining))
-                .map_err(RpcError::Setup)?;
+            if let Err(error) = stream.set_read_timeout(Some(remaining)) {
+                // macOS returns EINVAL once the peer has closed, even if a
+                // complete reply is buffered. call_with already installed a
+                // finite timeout before writing. Drain the reply or EOF.
+                if !cfg!(target_os = "macos") || error.raw_os_error() != Some(libc::EINVAL) {
+                    return Err(RpcError::Setup(error));
+                }
+            }
         }
         let count = match stream.read(&mut chunk) {
             Ok(count) => count,
@@ -504,6 +509,17 @@ mod tests {
             source: io::ErrorKind::ConnectionRefused.into(),
         };
         assert!(refused.is_transient());
+    }
+
+    #[test]
+    fn bounded_read_drains_a_reply_after_the_peer_has_closed() {
+        let (mut client, mut peer) = UnixStream::pair().unwrap();
+        let timeout = Duration::from_secs(2);
+        client.set_read_timeout(Some(timeout)).unwrap();
+        peer.write_all(b"reply\n").unwrap();
+        drop(peer);
+        let line = read_line(&mut client, Some(Instant::now() + timeout), Some(16)).unwrap();
+        assert_eq!(line, b"reply\n");
     }
 
     #[test]

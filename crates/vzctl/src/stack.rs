@@ -1,5 +1,6 @@
 mod fork;
 pub(crate) mod lock;
+mod logs;
 pub(crate) mod registry;
 mod sources;
 mod vm_config;
@@ -47,6 +48,7 @@ pub(crate) fn command(args: impl Iterator<Item = String>, socket_path: &Path) ->
             crate::help::print_topic("stack");
             ExitCode::SUCCESS
         }
+        Some("logs") => logs::command(&args[1..], requested_format, socket_path),
         Some("vm") => vm_command(&args[1..], requested_format),
         Some("container") => workloads::container_command(&args[1..], requested_format),
         Some("compose") => workloads::compose_command(&args[1..], requested_format),
@@ -1190,7 +1192,7 @@ fn emit_failure(format: Format, command: &str, failure: &Failure) {
 }
 
 fn usage() -> &'static str {
-    "usage: vzctl stack init|fork|status|watch|wait|sources|lock|vm|net|volume|mount|container|compose …"
+    "usage: vzctl stack init|fork|status|watch|wait|sources|lock|logs|vm|net|volume|mount|container|compose …"
 }
 
 fn vm_usage() -> &'static str {

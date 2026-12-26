@@ -1,14 +1,16 @@
 //! Shared bounds and best-effort credential filtering for diagnostic log tails.
 
+#[path = "../../log_redaction.rs"]
+mod redaction;
+pub(crate) use redaction::diagnostic_text;
+use redaction::{redact_key_blocks, sensitive, MAX_LINE_BYTES, REDACTED};
 use serde_json::{json, Value};
 use std::io::{self, Read};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
-const MAX_LINE_BYTES: usize = 4096;
 const MAX_TEXT_BYTES: usize = 64 * 1024;
-const REDACTED: &str = "[redacted]";
 
 /// The native app publishes its existing copy-safe reports only while opted in.
 /// A connection receives one JSON array and closes, without a request or path argument.
@@ -44,30 +46,6 @@ pub(crate) fn session_reports() -> io::Result<Vec<String>> {
     Ok(entries)
 }
 
-fn sensitive(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    [
-        "password",
-        "passwd",
-        "secret",
-        "token",
-        "authorization",
-        "bearer ",
-        "vzmcp_",
-        "private key",
-        "private_key",
-        "api_key",
-        "api-key",
-        "apikey",
-        "cookie",
-        "x-auth-",
-        "access_key",
-    ]
-    .iter()
-    .any(|marker| lower.contains(marker))
-        || (lower.contains("://") && lower.contains('@'))
-}
-
 /// Keep structured job results usable without forwarding raw process streams.
 pub(crate) fn redact_result(value: &mut Value) {
     match value {
@@ -91,19 +69,6 @@ pub(crate) fn redact_result(value: &mut Value) {
     }
 }
 
-/// Inspect the full input before clipping it or applying a caller's search term.
-pub(crate) fn diagnostic_text(text: &str) -> String {
-    if sensitive(text) {
-        return REDACTED.into();
-    }
-    let mut line = text[..text.floor_char_boundary(MAX_LINE_BYTES)].to_string();
-    line.retain(|c| !c.is_control() || c == '\t');
-    if text.len() > MAX_LINE_BYTES {
-        line.push_str(" [line truncated]");
-    }
-    line
-}
-
 pub(crate) fn validate_filter(tail: usize, query: Option<&str>) -> Result<(), String> {
     if !(1..=500).contains(&tail) {
         return Err("tail must be between 1 and 500".into());
@@ -112,24 +77,6 @@ pub(crate) fn validate_filter(tail: usize, query: Option<&str>) -> Result<(), St
         return Err("query must not exceed 512 bytes".into());
     }
     Ok(())
-}
-
-/// Protect PEM bodies even when the start or end fell outside the log window.
-fn redact_key_blocks(lines: &mut [&str]) {
-    let mut start = None;
-    for i in 0..lines.len() {
-        let line = lines[i];
-        if line.contains("PRIVATE KEY-----") {
-            if line.contains("-----BEGIN ") {
-                start = Some(i);
-            } else if line.contains("-----END ") {
-                lines[start.take().unwrap_or(0)..=i].fill(REDACTED);
-            }
-        }
-    }
-    if let Some(start) = start {
-        lines[start..].fill(REDACTED);
-    }
 }
 
 /// Select the newest matching lines and return them in chronological order.

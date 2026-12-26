@@ -180,6 +180,7 @@ vzctl stack — write hypernetwork.config.yaml (source of truth)
   sources branches|reset <name> [-C path]
   sources switch <name> (--branch <ref> | --return) [-C path]
   lock [-C <directory|config>] [--check] [--format human|json]
+  logs [-C path] [--tail N] [--format human|json]
   vm add <name> [-C path] [--from image-key|pull-alias] [--network net] [--ip addr]
        [--disk SIZE] [--cpus N] [--memory SIZE] [--graphics] [--role router|docker] [--cloud-init path]
        [--host mac]
@@ -222,6 +223,7 @@ non-diverged checkouts and never resets or forces.
 `lock` writes Git commit IDs and local base image digests to hypernetwork.lock.json.
 `lock --check` only verifies them (exit 3 on drift). URL sources use git ls-remote.
 Use `plan --locked` and `apply --locked` to require matching pins before changes.
+`logs` merges the last N messages across VMs, guest services and containers.
 `--format human|json` is accepted except on `watch`, which always emits NDJSON."
     );
 }
@@ -329,6 +331,23 @@ one in `host`; every Mac applies the same config and manages only its own VMs.
 If a VM's `host` changes, its old Mac stops it and keeps the disk; the new Mac
 creates it with an empty one. Nothing is copied. `vzctl vm delete` removes the
 kept disk. Networks do not connect the Macs yet."
+    );
+}
+
+pub(crate) fn print_stack_logs() {
+    println!(
+        "\
+vzctl stack logs — recent messages from the local VMs of one stack
+
+  vzctl stack logs [-C DIR|FILE] [--tail N] [--format human|json]
+
+Merge serial, journald, iwatch and stack container logs. The last N messages
+across all sources are printed oldest first (default 200, range 1..1000).
+Undated messages sort first. Original times and suspected clock skew are shown.
+Each read has a 3s deadline. Stopped VMs stay off. Docker uses --no-start.
+Container logs use the project's SSH key and known_hosts directly. No Docker
+context or SSH files are changed. Missing or untrusted keys fail that source.
+Partial results include source failures. Exit 26 if all reads fail."
     );
 }
 
@@ -467,6 +486,7 @@ vzctl docker — Docker via SSH context vzctl-{{project}} (not TCP 2375)
   vzctl docker default config show|set <key> <value>|unset <key>|replace --stdin
 
 Structured verbs return a JSON envelope. Unknown args pass through to docker.
+The --vm selector is reserved for read-only queries from stack logs.
 VM needs roles: [docker]. Without --project: spec.project of ./hypernetwork.config.yaml,\nelse the default Docker VM default/docker, created and started on demand.\n--no-start uses it only when it runs and does not count as use for idle-stop."
     );
 }
