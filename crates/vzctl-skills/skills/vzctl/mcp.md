@@ -101,7 +101,9 @@ Pick the smallest scope that does the job.
 - **Jobs:** `job_list`, `job_logs`, `job_status`, `job_cancel`
 - **Images:** `image_list`, `image_pull`, `image_bake`, `image_seal`
 - **Docker:** `docker_default_status`, `docker_ps`, `container_inspect`, `container_start`,
-  `container_stop`, `container_restart`
+  `container_stop`, `container_restart`, `container_logs`, `docker_image_list`,
+  `docker_volume_list`; admin: `container_remove`, `docker_image_remove`,
+  `docker_volume_remove` (deletes the data)
 - **Debug sources:** `debug_sources_list`, `debug_doctor`,
   `debug_postgres_query`, `debug_mysql_query`, `debug_nats_*`
 - **Everything else:** `vzctl_run` (`args` after `vzctl`, add

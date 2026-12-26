@@ -67,6 +67,28 @@ Beide schreiben `hypernetwork.config.yaml`; gestartet wird mit Apply.
 `vzctl docker ps` und die Container-Seite der App zeigen die Herkunft
 (Stack, Compose-Projekt, manuell).
 
+## Container, Images und Volumes verwalten
+
+Die App zeigt unter **Container** (je Stack) und **Host → Default-Docker** drei
+Bereiche:
+
+- **Container:** erstellen, starten, stoppen, löschen, Logs und Inspect
+- **Images:** laden, löschen, Images ohne Tag aufräumen
+- **Volumes:** anlegen, löschen, Größe und Nutzer sehen
+
+Löschen fragt immer nach. Was ein Container nutzt, lässt sich nicht löschen. Ein
+gelöschtes Volume ist samt Daten weg. Container aus der Stack-Config legt das
+nächste `vzctl apply` wieder an.
+
+Im Terminal geht dasselbe mit den normalen Docker-Befehlen:
+
+```bash
+vzctl docker logs -f web
+vzctl docker image ls
+vzctl docker volume rm data
+vzctl docker --format json volume ls     # als JSON für Skripte
+```
+
 ## Default-Docker-VM
 
 Ohne Stack braucht Docker keine eigene VM: `vzctl docker` ohne `--project` und

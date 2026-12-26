@@ -136,6 +136,9 @@ vzctl dns status|query <name>
 vzctl dns install-resolver|uninstall-resolver [--project P]
 vzctl dns install-bind-helper|uninstall-bind-helper
 vzctl docker [--project P] ps|inspect|start|stop|restart|run ...
+vzctl docker [--project P] --format json rm [--force] ID | logs [--tail N] ID
+vzctl docker [--project P] --format json image ls|prune|pull IMG|rm IMG
+vzctl docker [--project P] --format json volume ls|create NAME|rm NAME   # rm deletes the data
 vzctl port list
 vzctl services status|start|stop|restart [all|net|edge|supervisor]
 vzctl doctor [--stack|-C dir]

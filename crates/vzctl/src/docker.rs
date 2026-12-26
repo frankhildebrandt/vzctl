@@ -12,6 +12,7 @@ pub(crate) mod default_vm;
 mod dns;
 mod doctor;
 mod exec;
+mod manage;
 mod origin;
 mod project;
 mod ps;

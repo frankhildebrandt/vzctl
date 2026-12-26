@@ -83,8 +83,8 @@ struct DefaultDockerPage: View {
                 Button(l("Einstellungen öffnen", "Open settings")) { navigate(.settings) }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let containers = value.containers, case .running(let vmID) = containers.host {
-            ContainerInventory(resources: containers, vmID: vmID, scopeID: DefaultDocker.project, client: client,
-                               terminals: terminals, locked: locked, selectedID: $selectedID) { action in
+            DockerInventory(resources: containers, vmID: vmID, scopeID: DefaultDocker.project, client: client,
+                            terminals: terminals, locked: locked, selectedID: $selectedID) { action in
                 await feed.perform(action, then: read)
             }
         } else if status.state == "missing" || status.state == "stopped" {

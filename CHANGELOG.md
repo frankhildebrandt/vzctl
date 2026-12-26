@@ -176,6 +176,9 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
   sie bis zu 12 GiB, sobald Container ihn brauchen, ohne Neustart. CPUs stehen
   immer alle erlaubten bereit. Der Mac bekommt den RAM beim Stopp der VM zurück.
   Bestehende VMs wechseln ab dem zweiten Start nach dem Update.
+- **Container, Images und Volumes in der App verwalten:** löschen, Logs lesen,
+  Images laden und aufräumen, Volumes anlegen, je Stack und für die Default-VM.
+  Dasselbe gibt es in der REST-API, über MCP und mit `vzctl docker --format json`.
 - Die automatische Wartung stoppt `default/docker` nicht mehr, während der
   Start auf Docker wartet oder wenn die VM beim Aufräumen erneut genutzt wurde.
 

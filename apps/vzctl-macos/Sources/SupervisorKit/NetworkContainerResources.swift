@@ -72,16 +72,20 @@ public struct ContainerRunRequest: Encodable, Sendable {
     public var name: String?
     public var env: [String]
     public var ports: [String]
+    /// `volume:/path` or `/mac/folder:/path`.
+    public var volumes: [String]
     public var cmd: [String]
-    public init(image: String, name: String? = nil, env: [String] = [], ports: [String] = [], cmd: [String] = []) {
+    public init(image: String, name: String? = nil, env: [String] = [], ports: [String] = [], volumes: [String] = [],
+                cmd: [String] = []) {
         self.image = image
         self.name = name
         self.env = env
         self.ports = ports
+        self.volumes = volumes
         self.cmd = cmd
     }
 }
-public enum ContainerAction: String, Sendable { case start, stop, restart }
+public enum ContainerAction: String, Sendable { case start, stop, restart, remove }
 
 private enum ResourceIssue {
     static let scope = NativeMessage("Das Projekt lässt sich keinem eindeutigen Laufzeit-Kontext zuordnen.",
@@ -291,8 +295,11 @@ extension SupervisorClient {
         return String(decoding: try JSONSerialization.data(withJSONObject: inspect, options: [.prettyPrinted, .sortedKeys]), as: UTF8.self)
     }
 
+    /// `remove` also ends a running container; its volumes stay.
     public func updateContainer(_ action: ContainerAction, projectName: String, id: String) async throws {
-        _ = try await request(.post, path: containersPath(projectName) + "/" + Self.segment(id) + "/" + action.rawValue)
+        let path = containersPath(projectName) + "/" + Self.segment(id)
+        if action == .remove { _ = try await request(.delete, path: path + "?force=true") }
+        else { _ = try await request(.post, path: path + "/" + action.rawValue) }
     }
 
     public func runContainer(_ input: ContainerRunRequest, projectName: String) async throws -> String {

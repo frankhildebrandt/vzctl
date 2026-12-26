@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use super::params::ProjectParams;
 use crate::api::encode_id;
-use crate::util::{api_json, api_post_json, json_pretty};
+use crate::util::{api_delete_json, api_json, api_post_json, json_pretty};
 use crate::VzctlMcp;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -14,6 +14,32 @@ struct ContainerParams {
     project: String,
     /// Container id or name from `docker_ps`.
     container: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct ContainerLogsParams {
+    /// Project name (stack `metadata.name`).
+    project: String,
+    /// Container id or name from `docker_ps`.
+    container: String,
+    /// Last lines to return, 1 to 5000 (default 500).
+    tail: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct DockerImageParams {
+    /// Project name (stack `metadata.name`).
+    project: String,
+    /// `reference` from `docker_image_list`.
+    image: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct DockerVolumeParams {
+    /// Project name (stack `metadata.name`).
+    project: String,
+    /// Volume name from `docker_volume_list`.
+    volume: String,
 }
 
 impl VzctlMcp {
@@ -113,5 +139,90 @@ impl VzctlMcp {
         Parameters(params): Parameters<ContainerParams>,
     ) -> Result<String, String> {
         self.container_action(&params, "restart")
+    }
+
+    #[tool(
+        description = "Read the last log lines of a Docker container (stdout and stderr, with timestamps).",
+        annotations(read_only_hint = true)
+    )]
+    fn container_logs(
+        &self,
+        Parameters(params): Parameters<ContainerLogsParams>,
+    ) -> Result<String, String> {
+        let path = Self::container_path(&params.project, &params.container);
+        let tail = params.tail.unwrap_or(500);
+        api_json(&self.api, &format!("{path}/logs?tail={tail}"))
+    }
+
+    #[tool(
+        description = "Remove a Docker container, also a running one. Volumes stay. A container declared in the stack returns with the next apply.",
+        annotations(read_only_hint = false, destructive_hint = true)
+    )]
+    fn container_remove(
+        &self,
+        Parameters(params): Parameters<ContainerParams>,
+    ) -> Result<String, String> {
+        let path = Self::container_path(&params.project, &params.container);
+        api_delete_json(&self.api, &format!("{path}?force=true"))
+    }
+
+    #[tool(
+        description = "List the Docker images of a project's Docker VM with size and number of containers. VM images: image_list.",
+        annotations(read_only_hint = true)
+    )]
+    fn docker_image_list(
+        &self,
+        Parameters(ProjectParams { project }): Parameters<ProjectParams>,
+    ) -> Result<String, String> {
+        api_json(
+            &self.api,
+            &format!("/v1/projects/{}/images", encode_id(&project)),
+        )
+    }
+
+    #[tool(
+        description = "Remove a Docker image. Fails while a container uses it.",
+        annotations(read_only_hint = false, destructive_hint = true)
+    )]
+    fn docker_image_remove(
+        &self,
+        Parameters(params): Parameters<DockerImageParams>,
+    ) -> Result<String, String> {
+        let path = format!(
+            "/v1/projects/{}/images/{}",
+            encode_id(&params.project),
+            encode_id(&params.image)
+        );
+        api_delete_json(&self.api, &path)
+    }
+
+    #[tool(
+        description = "List the Docker volumes of a project's Docker VM with size and the containers that mount them.",
+        annotations(read_only_hint = true)
+    )]
+    fn docker_volume_list(
+        &self,
+        Parameters(ProjectParams { project }): Parameters<ProjectParams>,
+    ) -> Result<String, String> {
+        api_json(
+            &self.api,
+            &format!("/v1/projects/{}/volumes", encode_id(&project)),
+        )
+    }
+
+    #[tool(
+        description = "Delete a Docker volume and all its data. Fails while a container mounts it.",
+        annotations(read_only_hint = false, destructive_hint = true)
+    )]
+    fn docker_volume_remove(
+        &self,
+        Parameters(params): Parameters<DockerVolumeParams>,
+    ) -> Result<String, String> {
+        let path = format!(
+            "/v1/projects/{}/volumes/{}",
+            encode_id(&params.project),
+            encode_id(&params.volume)
+        );
+        api_delete_json(&self.api, &path)
     }
 }

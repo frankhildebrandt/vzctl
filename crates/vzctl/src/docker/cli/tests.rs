@@ -66,6 +66,7 @@ fn parse_run_accepts_project_after_verb() {
             name: None,
             env: vec![],
             ports: vec![],
+            volumes: Vec::new(),
             cmd: vec![],
         }
     );
@@ -101,6 +102,7 @@ fn parse_run_with_flags_and_cmd() {
             name: Some("web".into()),
             env: vec!["FOO=bar".into()],
             ports: vec!["8080:80".into()],
+            volumes: Vec::new(),
             cmd: vec!["nginx".into(), "-g".into(), "daemon off;".into()],
         }
     );
@@ -170,4 +172,25 @@ fn undecodable_inspect_output_is_an_error_for_the_envelope() {
     let error = inspected_object("no json").unwrap_err();
     assert!(error.starts_with("docker inspect decode failed"), "{error}");
     assert_eq!(inspected_object(r#"[{"Id":"a"}]"#).unwrap()["Id"], "a");
+}
+
+#[test]
+fn json_selects_the_managed_verbs_and_human_keeps_the_passthrough() {
+    let parse =
+        |line: &str| parse_docker_args(line.split(' ').map(String::from).collect()).unwrap();
+    let managed = parse("--project demo --no-start --format json volume ls");
+    assert!(managed.no_start);
+    assert_eq!(structured_command(&managed.op), Some("docker.volume.ls"));
+    for line in ["volume ls", "logs -f web", "--format json logs -f web"] {
+        assert!(matches!(parse(line).op, DockerOp::Passthrough(_)), "{line}");
+    }
+}
+
+#[test]
+fn run_takes_volumes() {
+    let args = ["run", "-v", "data:/data", "--image", "redis"].map(String::from);
+    let DockerOp::Run { volumes, .. } = parse_docker_args(args.into()).unwrap().op else {
+        panic!("not a run");
+    };
+    assert_eq!(volumes, ["data:/data"]);
 }

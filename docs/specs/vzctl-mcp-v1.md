@@ -80,7 +80,7 @@ Ausnahme-Liste für nicht destruktive Host-Eingriffe: `services_start` → `admi
 | App und Betrieb | `stack_debug`, `app_session_errors`, `service_logs`, `docker_default_status` | read |
 | Jobs | `job_list`, `job_logs`, `job_status` · `job_cancel` | read · control |
 | Images | `image_list` · `image_pull`, `image_bake`, `image_seal` | read · control |
-| Docker | `docker_ps`, `container_inspect` · `container_start`, `container_stop`, `container_restart` | read · control |
+| Docker | `docker_ps`, `container_inspect`, `container_logs`, `docker_image_list`, `docker_volume_list` · `container_start`, `container_stop`, `container_restart` · `container_remove`, `docker_image_remove`, `docker_volume_remove` | read · control · admin |
 | Debug-Quellen | `debug_sources_list`, `debug_doctor`, `debug_postgres_query`, `debug_mysql_query`, `debug_nats_streams`, `debug_nats_subscribe`, `debug_nats_kv_get`, `debug_nats_kv_watch` | read |
 | Generisch | `vzctl_run` | admin |
 
@@ -150,6 +150,11 @@ den Exitcode und die betroffenen YAML-Pfade. Der Laufzeitabgleich erfolgt mit
 `docker_ps` reicht die Zeilen unter `summary.containers` aus der Supervisor-API
 durch. `source` kennzeichnet `stack`, `compose` oder `manual`. Compose-Labels
 liefern `composeProject` und `service`, das Build-Label liefert `builtFrom`.
+
+`container_remove` löscht einen laufenden Container nur mit `force: true`.
+`docker_volume_remove` löscht ein Volume samt Daten; Docker lehnt das ab, solange
+ein Container es nutzt. `docker_image_list` und `docker_volume_list` nennen
+unter `containers`, wie viele Container das Objekt nutzen.
 
 ### Systemdienste
 
