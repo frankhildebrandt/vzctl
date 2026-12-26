@@ -56,7 +56,7 @@ pub(super) fn presence_from(bundle_exists: bool, inventory: &Value) -> Presence 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Step {
     Create(Size),
-    /// Applies the learned size to the stopped VM.
+    /// Applies the size of the next start to the stopped VM.
     Resize(Size),
     Start,
     WaitReady(Duration),
@@ -91,14 +91,14 @@ pub(super) trait Host {
     fn wait_ready(&self, timeout: Duration) -> Result<(), Failure>;
     /// Waits until a stopping VM is down.
     fn wait_stopped(&self, timeout: Duration) -> Result<(), Failure>;
-    /// The learned size when it differs from the active one.
+    /// The size of the next start when it differs from the active one.
     fn resize_target(&self, settings: &Settings) -> Option<Size>;
     fn resize(&self, target: Size) -> Result<(), Failure>;
 }
 
 /// The steps that bring the VM from `presence` to running and ready. A
 /// running VM needs none, so everyday `vzctl docker` calls stay fast. A
-/// stopped VM takes its learned size (`resize`) before it starts.
+/// stopped VM takes its new size (`resize`) before it starts.
 pub(super) fn plan(
     settings: &Settings,
     presence: Presence,

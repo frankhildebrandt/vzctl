@@ -59,10 +59,11 @@ pub(super) fn stats(state_dir: &Path) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// Fill of the filesystem holding Docker's data (percent) and OOM kills
-/// since the guest booted.
+/// Fill of the filesystem holding Docker's data (percent) and the memory
+/// (MiB) that is not reserved.
 pub(super) fn usage(state_dir: &Path) -> Result<(f64, u64), Failure> {
-    let script = "df -P /var/lib/docker / 2>/dev/null | sed -n 2p; grep '^oom_kill ' /proc/vmstat";
+    let script = "df -P /var/lib/docker / 2>/dev/null | sed -n 2p; \
+         awk '/^(MemTotal|HugePages_Free|Hugepagesize):/ { print $2 }' /proc/meminfo";
     let output = run(state_dir, &["sh", "-c", script].map(String::from))?;
     parse_usage(&output).ok_or_else(|| {
         Failure::new(
@@ -72,7 +73,8 @@ pub(super) fn usage(state_dir: &Path) -> Result<(f64, u64), Failure> {
     })
 }
 
-/// `df -P` data line (capacity in column 5, e.g. `42%`) then `oom_kill N`.
+/// `df -P` data line (capacity in column 5, e.g. `42%`), then total memory
+/// (KiB), free huge pages and their size (KiB).
 pub(super) fn parse_usage(output: &str) -> Option<(f64, u64)> {
     let mut lines = output.lines();
     let percent = lines
@@ -82,13 +84,29 @@ pub(super) fn parse_usage(output: &str) -> Option<(f64, u64)> {
         .strip_suffix('%')?
         .parse()
         .ok()?;
-    let kills = lines
-        .next()?
-        .strip_prefix("oom_kill ")?
-        .trim()
-        .parse()
-        .ok()?;
-    Some((percent, kills))
+    let mut number = || lines.next()?.trim().parse::<u64>().ok();
+    let (total_kib, pages, page_kib) = (number()?, number()?, number()?);
+    Some((percent, total_kib.checked_sub(pages * page_kib)? / 1024))
+}
+
+/// Writes `content` to `path` as root unless the file is current; whether it
+/// changed.
+pub(super) fn install_file(
+    state_dir: &Path,
+    path: &str,
+    content: &str,
+    mode: &str,
+) -> Result<bool, Failure> {
+    let script = r#"set -e
+content=$2
+[ "$(cat "$1" 2>/dev/null)" != "${content%
+}" ] || exit 0
+sudo -n mkdir -p "${1%/*}"
+printf '%s' "$content" | sudo -n tee "$1" >/dev/null
+sudo -n chmod "$3" "$1"
+echo changed"#;
+    let command = ["sh", "-c", script, "sh", path, content, mode];
+    Ok(!run(state_dir, &command.map(String::from))?.is_empty())
 }
 
 /// Host bytes the VM bundle's files occupy (sparse disks count allocated

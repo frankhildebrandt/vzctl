@@ -93,9 +93,10 @@ der nächste `vzctl docker`-Aufruf startet sie wieder. Während der Start auf
 Docker wartet, bleibt die VM an. Beginnt eine neue Nutzung beim Aufräumen,
 verwirft der Supervisor den geplanten Idle-Stop.
 
-**Autosizing:** Größen auf `auto` lernt die VM aus ihren Tagesspitzen der
-letzten 7 Tage (p95 × 1,25, innerhalb von `autosize`); ein OOM-Kill hebt den
-RAM an. Angewendet wird das vor dem nächsten Start, die Disk wächst nur.
+**Größe:** Bei `memory: auto` startet die VM mit wenig RAM und öffnet im Betrieb
+mehr, sobald Container ihn brauchen, bis zum Maximum in `autosize`. Der Mac
+bekommt ihn beim Stopp der VM zurück. CPUs stehen immer alle erlaubten bereit,
+die Disk wächst beim nächsten Start.
 
 ### Direkt mit `docker` arbeiten
 

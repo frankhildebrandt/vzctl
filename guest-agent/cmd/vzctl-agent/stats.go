@@ -181,8 +181,10 @@ func parseCPUStat(text string) (idle uint64, total uint64, err error) {
 	return 0, 0, errStats("missing cpu line in /proc/stat")
 }
 
+// parseMeminfo reports free huge pages as unused: MemAvailable leaves them out,
+// although nothing uses them.
 func parseMeminfo(text string) (usedMiB int, totalMiB int, percent float64, err error) {
-	var totalKB, availableKB uint64
+	var totalKB, availableKB, hugePages, hugePageKB uint64
 	var haveTotal, haveAvail bool
 	scanner := bufio.NewScanner(strings.NewReader(text))
 	for scanner.Scan() {
@@ -204,12 +206,16 @@ func parseMeminfo(text string) (usedMiB int, totalMiB int, percent float64, err 
 				return 0, 0, 0, errStats("invalid MemAvailable")
 			}
 			haveAvail = true
+		case "HugePages_Free:":
+			hugePages, _ = strconv.ParseUint(fields[1], 10, 64)
+		case "Hugepagesize:":
+			hugePageKB, _ = strconv.ParseUint(fields[1], 10, 64)
 		}
 	}
 	if !haveTotal || !haveAvail || totalKB == 0 {
 		return 0, 0, 0, errStats("incomplete /proc/meminfo")
 	}
-	usedKB := totalKB - availableKB
+	usedKB := totalKB - min(totalKB, availableKB+hugePages*hugePageKB)
 	totalMiB = int(totalKB / 1024)
 	usedMiB = int(usedKB / 1024)
 	percent = 100.0 * float64(usedKB) / float64(totalKB)

@@ -33,10 +33,7 @@ pub(crate) fn assess_with_host_memory(
         };
         sum.saturating_add(memory)
     });
-    // Leave at least 2 GiB or 20% for macOS and host applications.
-    let reserve = host
-        .map(|total| 2048.max(total.div_ceil(5)))
-        .unwrap_or(2048);
+    let reserve = host.map_or(2048, reserve_mib);
     let available = host.map(|total| total.saturating_sub(reserve));
     match available {
         Some(available) if requested > available => warnings.push(format!(
@@ -52,6 +49,16 @@ pub(crate) fn assess_with_host_memory(
         available_for_vms_mib: available,
         warnings,
     }
+}
+
+/// At least 2 GiB or 20% stay with macOS and host applications.
+fn reserve_mib(host: u64) -> u64 {
+    2048.max(host.div_ceil(5))
+}
+
+/// Memory of this Mac that VMs may use.
+pub(crate) fn vm_memory_mib() -> Option<u64> {
+    host_memory_mib().map(|total| total.saturating_sub(reserve_mib(total)))
 }
 
 #[cfg(target_os = "macos")]

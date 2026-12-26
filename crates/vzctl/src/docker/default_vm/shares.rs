@@ -14,13 +14,7 @@ const PREFIX: &str = "share-";
 const ROOTS: [&str; 2] = ["/Users/", "/Volumes/"];
 const BIND: &str = "/usr/local/lib/vzctl/virtiofs-bind";
 
-/// Installs the drop-in `$1` unless it is current.
-const INSTALL_DROP_IN: &str = r#"set -e
-file=/etc/systemd/system/docker.service.d/vzctl-shares.conf
-[ "$(cat "$file" 2>/dev/null)" != "$1" ] || exit 0
-sudo -n mkdir -p "${file%/*}"
-printf '%s\n' "$1" | sudo -n tee "$file" >/dev/null
-sudo -n systemctl daemon-reload"#;
+const DROP_IN: &str = "/etc/systemd/system/docker.service.d/vzctl-shares.conf";
 
 /// The absolute path of a `shares` entry; `None` when it cannot be shared.
 pub(super) fn resolve(entry: &str) -> Option<PathBuf> {
@@ -83,8 +77,11 @@ pub(super) fn attach(state_dir: &Path) -> Result<(), Failure> {
         let command = ["sudo", "-n", BIND, "mount", &mount.name, &mount.target];
         guest::run(state_dir, &command.map(String::from))?;
     }
-    let install = ["sh", "-c", INSTALL_DROP_IN, "sh", &drop_in(&mounts)];
-    guest::run(state_dir, &install.map(String::from)).map(drop)
+    if guest::install_file(state_dir, DROP_IN, &drop_in(&mounts), "644")? {
+        let reload = ["sudo", "-n", "systemctl", "daemon-reload"];
+        guest::run(state_dir, &reload.map(String::from))?;
+    }
+    Ok(())
 }
 
 /// systemd drop-in for `docker.service`. The leading `-` lets Docker start
@@ -98,6 +95,7 @@ fn drop_in(mounts: &[ResolvedMount]) -> String {
             mount.name
         ));
     }
+    unit.push('\n');
     unit
 }
 

@@ -65,7 +65,7 @@ pub(super) fn run(
     } else if skipped.is_none() {
         let stats = guest::stats(state_dir);
         if !options.dry_run {
-            learn(&host, state_dir, &stats, now);
+            sample(state_dir);
         }
         let facts = facts(state_dir, now, &stats)?;
         let mut plan = maintenance::plan(settings, &facts, options.force_prune);
@@ -88,14 +88,13 @@ pub(super) fn run(
     Ok(report)
 }
 
-/// Feeds autosizing; a failed sample only costs learning, so it warns.
-fn learn(host: &SupervisorHost, state_dir: &Path, stats: &Value, now: OffsetDateTime) {
-    let cpus = host
-        .manifest()
-        .and_then(|m| autosize::active(&m))
-        .map_or(1, |size| size.cpus);
-    if let Err(failure) = autosize::sample(state_dir, stats, cpus, now) {
-        eprintln!("warning: autosizing sample failed: {}", failure.message);
+/// Feeds the size of the next start; a failed sample changes nothing, so it warns.
+fn sample(state_dir: &Path) {
+    if let Err(failure) = autosize::sample(state_dir) {
+        eprintln!(
+            "warning: cannot read the guest's usage: {}",
+            failure.message
+        );
     }
 }
 

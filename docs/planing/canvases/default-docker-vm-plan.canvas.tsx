@@ -42,7 +42,7 @@ export default function DefaultDockerVMPlan() {
         rows={[
           ["Identität", "Projekt-Name „default“ reservieren, VM default/docker (Code erzwingt „default“ bei --role docker ohne Projekt schon heute)", "Eigener Bezeichner außerhalb der Projekt-Namen (mehr Umbau in REST/Pfaden)"],
           ["Defaults", "Idle-Stop 30 min · Prune täglich · gestoppte Container nach 24 h · Build-Cache älter 7 Tage · fstrim nach jedem Prune · Start mit 2 vCPU / 4 GiB / 60G", "anpassbar: vzctl docker default config set … / REST PUT /v1/docker/default/config"],
-          ["Autosizing", "VM lernt CPU/RAM/Disk aus vm.agent.stats; angewendet beim nächsten Start (CPU/RAM sind ab Start fest), Disk wächst nur", "Grenzen in config; feste Zahl schaltet Autosizing pro Ressource ab"],
+          ["Autosizing", "RAM öffnet der Gast bei Bedarf bis zum Maximum, CPUs immer Maximum; Disk wächst beim nächsten Start", "Grenzen in config; feste Zahl schaltet Autosizing pro Ressource ab"],
           ["Branch", "Neuer Branch auf Basis von PR #273 (nutzt docker/-Module)", "Erst nach Merge von #273 starten"],
           ["docker CLI direkt", "Auto-Start nur über vzctl docker und App; docker --context vzctl-default bei gestoppter VM scheitert mit Hinweis", "SSH-Wrapper, der vorher startet (komplex)"],
         ]}
@@ -92,14 +92,13 @@ export default function DefaultDockerVMPlan() {
       </Grid>
 
       <Card>
-        <CardHeader><H3>Autosizing (D8)</H3></CardHeader>
+        <CardHeader><H3>Größe im Betrieb (ersetzt D8)</H3></CardHeader>
         <CardBody>
           <Stack gap={6}>
-            <Text>• Controller sammelt bei laufender VM alle 60 s RAM (ohne Page-Cache), load1 und Dateisystem-Füllstand</Text>
-            <Text>• Tages-Spitzen der letzten 7 Tage → p95 × 1,25; RAM auf 512 MiB, CPUs auf ganze Zahl gerundet, in Grenzen</Text>
-            <Text>• OOM-Kills im Gast seit letztem Start → RAM sofort eine Stufe höher</Text>
+            <Text>• RAM: Start mit dem Maximum; der Gast hält alles über dem Minimum als Huge Pages zurück und öffnet es bei Bedarf im laufenden Betrieb</Text>
+            <Text>• CPUs: immer das Maximum aus autosize, begrenzt durch den Mac</Text>
             <Text>• Disk: Füllstand über 75 % → logische Größe +25 % (sparse, kostet nichts bis belegt); nie verkleinern, Platz kommt per fstrim zurück</Text>
-            <Text>• Angewendet nur bei gestoppter VM vor dem nächsten Start; Status zeigt „gelernt“ vs. „aktiv“</Text>
+            <Text>• Gemessen am 26.12.2026: Der Balloon von Apple gibt dem Mac keinen RAM zurück; ein cgroup-Limit lässt ihn weiter wachsen (4,7 GB bei 2 GiB Limit), die Reserve nicht (2,4 GB)</Text>
           </Stack>
         </CardBody>
       </Card>
@@ -110,9 +109,9 @@ export default function DefaultDockerVMPlan() {
           <pre style={{ margin: 0, fontSize: 12 }}>{`# ~/Library/Application Support/vzctl/config/default-docker.yaml
 enabled: true
 image: ubuntu-latest        # sealed Alias wie bei vm create --from
-memory: auto              # Start 4GiB, lernt mit
+memory: auto              # wächst im Betrieb
 disk: auto                # Start 60G, wächst nur
-cpus: auto                # Start 2
+cpus: auto                # Maximum aus autosize
 autosize:
   cpus: [2, 6]
   memory: [2GiB, 12GiB]

@@ -2,7 +2,7 @@ import Foundation
 
 /// Lifecycle jobs of the default Docker VM (`POST /v1/docker/default/{action}`).
 public enum DefaultDockerAction: Sendable {
-    /// Creates the VM if needed, applies its learned size, starts it and waits for Docker.
+    /// Creates the VM if needed, applies its next size, starts it and waits for Docker.
     case ensure
     case stop
     /// Prunes and trims now; an idle VM may also be stopped.

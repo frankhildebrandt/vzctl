@@ -158,7 +158,8 @@ install-socket` links `/var/run/docker.sock` to it). Published TCP ports answer 
 the same path from the next VM start;
 lifecycle `vzctl docker default ensure|start|stop|status`;
 `maintain [--now] [--dry-run]` prunes (never volumes or used images), trims, idle-stops
-and samples usage; `auto` sizes are learned (p95 × 1.25) and applied before the next start.
+and samples usage. With `memory: auto` the running VM opens more memory on demand, up to
+`autosize.memory`'s maximum; the Mac gets it back when the VM stops. Fixed sizes apply at the next start.
 Its host settings:
 `vzctl docker default config show|set <key> <value>|unset <key>|replace --stdin`
 (`config/default-docker.yaml`, invalid → exit 3, file unchanged). Host forwards listen on `127.0.0.1`.
