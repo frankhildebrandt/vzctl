@@ -1046,6 +1046,19 @@ rufen vorher `ensure` auf (außer mit `--no-start`) und übernehmen dessen Exitc
 false`), `24` (Lifecycle, Timeout, `start` ohne VM). Eine VM, die gerade stoppt,
 wird abgewartet und dann gestartet.
 
+`status` nennt außerdem `shares` (geteilte Ordner) und `ports`: `{hostPort,
+protocol, container, target, problem}` je veröffentlichtem Port; `problem` ist
+`null`, wenn `127.0.0.1:hostPort` weiterleitet, sonst der Grund.
+
+`docker default serve` bedient `$VZCTL_STATE_DIR/docker.sock` und die Ports. Der
+Supervisor startet ihn; er endet, wenn stdin schließt, oder mit `24`, wenn der
+Socket schon bedient wird.
+`docker default install-socket|uninstall-socket [--format json]` (Root) verwaltet
+den Link `/var/run/docker.sock` über den LaunchDaemon `com.vzctl.docker-socket`.
+Exitcodes: `0`, `3` (nicht Root oder falsches State-Verzeichnis), `24` (Socket
+einer anderen Installation, IO), Fehler von `launchctl` wie bei
+`dns install-bind-helper`.
+
 `docker default maintain [--now] [--dry-run] [--format json]` (Kommando
 `docker.default.maintain`) prunt fällig oder mit `--now`, trimmt danach und
 stoppt eine idle VM. Payload `{message, vmId, at, dryRun, skipped, actions,

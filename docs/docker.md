@@ -179,15 +179,62 @@ vzctl docker default maintain [--now] [--dry-run]   # Wartung, s. u.
 ```
 
 Gestoppt ist ein normaler Zustand: `status` meldet ihn neutral, gestartet wird
-nur über `ensure`/`start` oder einen `vzctl docker`-Aufruf. Ein direktes
+nur über `ensure`/`start`, einen `vzctl docker`-Aufruf oder `docker.sock`
+(s. u.). Ein direktes
 `docker --context vzctl-default` startet die VM nicht und zählt nicht als
 Nutzung: Laufen dabei keine Container und ist der Gast ruhig, kann Idle-Stop
-die VM nach `idleStop` stoppen. Wer länger direkt mit dem Context arbeitet,
-ruft vorher `vzctl docker default ensure` auf oder setzt `idleStop: 0`. Jede Nutzung schreibt
+die VM nach `idleStop` stoppen. Für die direkte Arbeit mit `docker` ist deshalb
+`docker.sock` gedacht. Jede Nutzung schreibt
 `lastUsed` nach `projects/default/docker/activity.json` (Grundlage für
 Idle-Stop). Mit `enabled: false` scheitern alle diese Wege mit Exit 12.
 `--no-start` (z. B. `vzctl docker ps --no-start`) nutzt die VM nur, wenn sie
 läuft, und zählt nicht als Nutzung; so liest die App, ohne die VM zu wecken.
+
+### `docker.sock`, Ports und Ordner des Mac
+
+`vz-supervisor` hält `vzctl docker default serve` am Laufen. Der Prozess endet
+mit dem Supervisor und bietet drei Dinge:
+
+**Socket.** `~/Library/Application Support/vzctl/docker.sock` (nur für den
+eigenen Benutzer) führt zur Docker-Engine in der VM. Jede Verbindung startet die
+VM bei Bedarf und zählt als Nutzung. Scheitert der Start, zeigt `docker` die
+Meldung von vzctl. Den Standardpfad richtet Root einmalig ein:
+
+```bash
+sudo vzctl docker default install-socket     # /var/run/docker.sock, auch nach Neustart
+docker context use default
+docker ps
+sudo vzctl docker default uninstall-socket   # wieder entfernen
+```
+
+Gehört `/var/run/docker.sock` zu einer anderen Docker-Installation, bricht der
+Befehl ab. Ohne Root geht ein eigener Context:
+
+```bash
+docker context create vzctl \
+  --docker "host=unix://$HOME/Library/Application Support/vzctl/docker.sock"
+docker context use vzctl
+```
+
+**Ports.** Veröffentlichte TCP-Ports laufender Container antworten auf
+`127.0.0.1` des Mac, auch wenn der Container nur auf `127.0.0.1` veröffentlicht
+(`-p 127.0.0.1:5432:5432`). Das geschieht über dieselbe SSH-Verbindung, kurz
+nach dem Containerstart. Nicht weitergeleitet werden UDP, Ports unter 1024 und
+Ports, die auf dem Mac belegt sind; `vzctl docker default status` nennt den Grund.
+
+**Ordner.** `shares` (Default `[~]`) macht Ordner des Mac unter demselben Pfad in
+der VM sichtbar, damit `docker run -v "$PWD":/app …` funktioniert. **Container
+mit einem solchen Mount können dort auch schreiben.** Erlaubt sind Ordner unter
+`/Users` und `/Volumes`; andere Pfade wie `/tmp` meinen weiterhin die VM.
+Änderungen gelten ab dem nächsten Start der VM:
+
+```bash
+vzctl docker default config set shares '[~/Repositories, /Volumes/Data]'
+vzctl docker default config set shares '[]'   # nichts teilen
+```
+
+Docker wartet beim Booten auf diese Ordner. Schützt macOS einen Ordner (z. B.
+Dokumente), fragt es beim ersten Zugriff nach einer Freigabe für `vz-helper`.
 
 ### Wartung: Prune, Trim, Idle-Stop
 
@@ -263,6 +310,7 @@ prune:
   stoppedContainersAfter: 24h
   buildCacheAfter: 168h
 trim: afterPrune            # afterPrune | never
+shares: [~]                 # Ordner unter /Users oder /Volumes, [] = keine
 ```
 
 ```bash

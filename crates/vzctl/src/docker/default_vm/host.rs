@@ -2,6 +2,7 @@
 use super::autosize;
 use super::lifecycle::{presence_from, Host, Presence};
 use super::settings::{Settings, Size};
+use super::shares;
 use super::{PROJECT, VM};
 use crate::docker::context::{ensure_context, ssh_command};
 use crate::docker::exec::docker_output;
@@ -94,6 +95,7 @@ impl Host for SupervisorHost {
     }
 
     fn start(&self) -> Result<(), Failure> {
+        shares::configure(&self.state_dir)?;
         progress(&format!("starting {}", vm_id()));
         crate::vm::start_vm(&vm_id(), &self.socket()).map(drop)
     }
@@ -104,6 +106,9 @@ impl Host for SupervisorHost {
         poll(deadline, "the guest agent", || {
             self.agent_ready().then_some(())
         })?;
+        if let Err(failure) = shares::attach(&self.state_dir) {
+            progress(&format!("warning: folders not shared: {}", failure.message));
+        }
         progress("waiting for Docker");
         let context = poll(deadline, "the Docker context", || {
             ensure_context(PROJECT, &self.state_dir, None).ok()

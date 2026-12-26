@@ -1,5 +1,4 @@
-//! launchd job of the root `vz-dns-bind` helper in the system domain.
-use super::BIND_HELPER_LABEL;
+//! A root LaunchDaemon of vzctl in the system domain.
 use crate::exit::EXIT_RESOLVER;
 use crate::failure::Failure;
 use std::path::{Path, PathBuf};
@@ -10,19 +9,21 @@ use std::time::Duration;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const GONE_TIMEOUT_POLLS: u32 = 100;
 
-pub(super) struct HelperJob {
+pub(crate) struct HelperJob {
+    label: &'static str,
     launchctl: PathBuf,
 }
 
 impl HelperJob {
-    pub(super) fn system() -> Self {
+    pub(crate) fn system(label: &'static str) -> Self {
         Self {
+            label,
             launchctl: PathBuf::from("launchctl"),
         }
     }
 
-    pub(super) fn is_loaded(&self) -> bool {
-        self.command(&["print", &target()])
+    pub(crate) fn is_loaded(&self) -> bool {
+        self.command(&["print", &self.target()])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
@@ -30,26 +31,26 @@ impl HelperJob {
     }
 
     /// Replaces the loaded job, so that launchd reads the new plist and binary.
-    pub(super) fn reload(&self, plist: &Path) -> Result<(), Failure> {
+    pub(crate) fn reload(&self, plist: &Path) -> Result<(), Failure> {
         self.unload()?;
         self.restart(plist)
     }
 
     /// Restarts the job and loads it first when launchd does not know it.
-    pub(super) fn restart(&self, plist: &Path) -> Result<(), Failure> {
+    pub(crate) fn restart(&self, plist: &Path) -> Result<(), Failure> {
         if !self.is_loaded() {
             self.run(&["bootstrap", "system", &plist.display().to_string()])?;
         }
-        self.run(&["kickstart", "-k", &target()])
+        self.run(&["kickstart", "-k", &self.target()])
     }
 
     /// Unloads the job and waits until it is gone: `bootout` returns while the
     /// helper still shuts down, and launchd refuses a `bootstrap` until then.
-    pub(super) fn unload(&self) -> Result<(), Failure> {
+    pub(crate) fn unload(&self) -> Result<(), Failure> {
         if !self.is_loaded() {
             return Ok(());
         }
-        let _ = self.command(&["bootout", &target()]).status();
+        let _ = self.command(&["bootout", &self.target()]).status();
         for _ in 0..GONE_TIMEOUT_POLLS {
             if !self.is_loaded() {
                 return Ok(());
@@ -58,8 +59,15 @@ impl HelperJob {
         }
         Err(Failure::new(
             EXIT_RESOLVER,
-            format!("{BIND_HELPER_LABEL} still loaded after bootout; run this command with sudo"),
+            format!(
+                "{} still loaded after bootout; run this command with sudo",
+                self.label
+            ),
         ))
+    }
+
+    fn target(&self) -> String {
+        format!("system/{}", self.label)
     }
 
     fn run(&self, args: &[&str]) -> Result<(), Failure> {
@@ -81,10 +89,6 @@ impl HelperJob {
         command.args(args);
         command
     }
-}
-
-fn target() -> String {
-    format!("system/{BIND_HELPER_LABEL}")
 }
 
 #[cfg(test)]
@@ -117,7 +121,13 @@ esac
         if loaded {
             fs::write(root.path().join("loaded"), "").unwrap();
         }
-        (root, HelperJob { launchctl })
+        (
+            root,
+            HelperJob {
+                label: "com.vzctl.test",
+                launchctl,
+            },
+        )
     }
 
     fn calls(root: &tempfile::TempDir) -> Vec<String> {

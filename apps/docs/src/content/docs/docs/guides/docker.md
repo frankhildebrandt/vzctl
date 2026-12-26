@@ -97,9 +97,25 @@ verwirft der Supervisor den geplanten Idle-Stop.
 letzten 7 Tage (p95 × 1,25, innerhalb von `autosize`); ein OOM-Kill hebt den
 RAM an. Angewendet wird das vor dem nächsten Start, die Disk wächst nur.
 
-**Grenze:** Ein direktes `docker --context vzctl-default` startet die VM nicht
-und zählt nicht als Nutzung. Vorher `vzctl docker default ensure` aufrufen oder
-`idleStop: 0` setzen.
+### Direkt mit `docker` arbeiten
+
+```bash
+sudo vzctl docker default install-socket   # einmalig: /var/run/docker.sock
+docker context use default
+docker run -d -p 8080:80 -v "$PWD":/usr/share/nginx/html nginx:alpine
+curl http://127.0.0.1:8080
+```
+
+- **Socket:** Jede Verbindung startet die VM bei Bedarf und zählt als Nutzung.
+- **Ports:** Veröffentlichte TCP-Ports antworten auf `127.0.0.1` des Mac. UDP und
+  Ports unter 1024 werden nicht weitergeleitet; `vzctl docker default status`
+  nennt den Grund.
+- **Ordner:** Dein Home-Verzeichnis ist unter demselben Pfad in der VM sichtbar,
+  **auch zum Schreiben**. Mit `vzctl docker default config set shares '[]'`
+  schaltest du das ab. Änderungen gelten ab dem nächsten Start der VM.
+
+**Grenze:** Der Context `vzctl-default` (SSH) startet die VM nicht und zählt nicht
+als Nutzung.
 
 Einstellungen stehen in `~/Library/Application Support/vzctl/config/default-docker.yaml`
 (nur gesetzte Schlüssel):

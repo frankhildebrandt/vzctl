@@ -65,6 +65,7 @@ final class SupervisorServer: @unchecked Sendable {
     private var systemdEvents: SystemdEventBridge?
     private(set) var controllerReconciler: ControllerReconciler!
     private(set) var defaultDocker: DefaultDockerController!
+    private let defaultDockerService: DefaultDockerService
     private(set) var sourceWatcher: SourceWatcher!
     private var storageMonitor: StorageMonitor!
     var lastIngressWatchdogReconcile = Date.distantPast
@@ -95,6 +96,7 @@ final class SupervisorServer: @unchecked Sendable {
             flagValue: nil
         )
         restJobs = RestJobRunner(stateDirectory: stateDirectory)
+        defaultDockerService = DefaultDockerService(stateDirectory: stateDirectory)
         restRouter = RestRouter(
             jobs: restJobs,
             database: database,
@@ -179,6 +181,7 @@ final class SupervisorServer: @unchecked Sendable {
             systemdBridge.start()
             controllerReconciler.start()
             defaultDocker.start()
+            defaultDockerService.start()
             sourceWatcher.start()
             storageMonitor.start()
 
@@ -210,6 +213,7 @@ final class SupervisorServer: @unchecked Sendable {
         guard let (rpc, rest, resilience, systemd) = components else { return }
         controllerReconciler.stop()
         defaultDocker.stop()
+        defaultDockerService.stop()
         sourceWatcher.stop()
         storageMonitor.stop()
         resilience?.stop()

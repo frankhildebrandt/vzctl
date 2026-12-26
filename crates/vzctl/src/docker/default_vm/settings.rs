@@ -65,6 +65,8 @@ pub(crate) struct Settings {
     pub(crate) idle_stop: Duration,
     pub(crate) prune: Prune,
     pub(crate) trim: Trim,
+    /// Folders of the Mac the VM sees at the same path (`~` allowed).
+    pub(crate) shares: Vec<String>,
 }
 
 /// Resources of the VM: what it is created with, or what it runs with.
@@ -117,6 +119,7 @@ impl Default for Settings {
                 build_cache_after: Duration::from_secs(168 * HOUR),
             },
             trim: Trim::AfterPrune,
+            shares: vec!["~".into()],
         }
     }
 }
@@ -152,6 +155,7 @@ impl Settings {
                 "buildCacheAfter": format_duration(self.prune.build_cache_after),
             },
             "trim": self.trim.as_str(),
+            "shares": self.shares,
         })
     }
 }

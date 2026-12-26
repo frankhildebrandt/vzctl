@@ -74,6 +74,7 @@ Zielbild: Control Plane + **1 Helper/VM** + minimaler `vz-net` + `vz-edge`, dami
   `vz-net`-Shutdown ohne SIGKILL abgebrochen.
 - `doctor` warnt bei fehlendem `net.sock` / unhealthy `vz-net` und bei orphaned CIDRs.
 - DNS, Ports und Ingress überleben einen Control-Plane-Crash.
+- Ausnahme: `docker.sock` und Ports der Default-Docker-VM hält ein Kindprozess des Supervisors (`vzctl docker default serve`), weil der Socket die VM über den Supervisor startet. Bei einem Neustart des Supervisors verbinden sie sich neu.
 - Bridged / `com.apple.vm.networking` bleiben out of scope (ADR 0001).
 
 ## Alternatives verworfen

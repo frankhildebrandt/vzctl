@@ -50,7 +50,7 @@ fn a_missing_file_means_the_documented_defaults() {
         json!({"enabled":true,"image":"ubuntu-latest","cpus":"auto","memory":"auto","disk":"auto",
             "autosize":{"cpus":[2,6],"memory":["2GiB","12GiB"],"disk":["40G","200G"]},
             "idleStop":"30m","prune":{"every":"24h","stoppedContainersAfter":"24h","buildCacheAfter":"168h"},
-            "trim":"afterPrune"})
+            "trim":"afterPrune","shares":["~"]})
     );
 }
 
@@ -188,4 +188,20 @@ fn only_other_vms_of_the_default_project_are_foreign() {
     assert_eq!(implied_vm_key(PROJECT, None), Some(VM));
     assert_eq!(implied_vm_key(PROJECT, Some("old")), Some("old"));
     assert_eq!(implied_vm_key("lab", None), None);
+}
+
+#[test]
+fn shares_are_folders_below_users_or_volumes() {
+    let state = State::new();
+    // YAML reads a bare `~` as null; it still means the home folder.
+    let settings = store::set(&state.0, "shares", "[~, /Volumes/Data]").unwrap();
+    assert_eq!(settings.shares, ["~", "/Volumes/Data"]);
+    assert_eq!(
+        store::load(&state.0).unwrap().0.shares,
+        ["~", "/Volumes/Data"]
+    );
+    for value in ["[/etc]", "[/Users]", "~", "/Volumes/Data"] {
+        let error = store::set(&state.0, "shares", value).unwrap_err();
+        assert!(matches!(error, store::StoreError::Invalid(_)), "{value}");
+    }
 }

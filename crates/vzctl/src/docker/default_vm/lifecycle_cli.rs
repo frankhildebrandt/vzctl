@@ -1,8 +1,9 @@
-//! `vzctl docker default ensure|start|stop|status|maintain`.
+//! `vzctl docker default ensure|start|stop|status|maintain|serve` and the
+//! `/var/run/docker.sock` link.
 use super::host::{vm_id, SupervisorHost};
 use super::lifecycle::{Host, Missing, Presence};
 use super::maintain::{self, Options};
-use super::{activity, autosize, load_settings, status};
+use super::{activity, autosize, load_settings, ports, serve, status, system_socket};
 use crate::docker::cli::{docker_failure, print_envelope_or_human, OutputFormat};
 use crate::failure::Failure;
 use serde_json::{json, Value};
@@ -16,6 +17,9 @@ pub(super) enum Verb {
     Stop,
     Status,
     Maintain(Options),
+    Serve,
+    InstallSocket,
+    UninstallSocket,
 }
 
 impl Verb {
@@ -26,6 +30,9 @@ impl Verb {
             ["start"] => Some(Self::Start),
             ["stop"] => Some(Self::Stop),
             ["status"] => Some(Self::Status),
+            ["serve"] => Some(Self::Serve),
+            ["install-socket"] => Some(Self::InstallSocket),
+            ["uninstall-socket"] => Some(Self::UninstallSocket),
             ["maintain", flags @ ..] => {
                 let mut options = Options::default();
                 for flag in flags {
@@ -48,6 +55,9 @@ impl Verb {
             Self::Stop => "stop",
             Self::Status => "status",
             Self::Maintain(_) => "maintain",
+            Self::Serve => "serve",
+            Self::InstallSocket => "install-socket",
+            Self::UninstallSocket => "uninstall-socket",
         }
     }
 }
@@ -63,6 +73,9 @@ pub(super) fn command(verb: Verb, format: OutputFormat, state_dir: &Path) -> Exi
         Verb::Status => current_status(&host, state_dir),
         Verb::Maintain(options) => load_settings(state_dir)
             .and_then(|settings| maintain::run(state_dir, &settings, options)),
+        Verb::Serve => Err(serve::run(state_dir)),
+        Verb::InstallSocket => system_socket::install(state_dir),
+        Verb::UninstallSocket => system_socket::uninstall(state_dir),
     };
     match result {
         Ok(summary) => print_envelope_or_human(format, &command, 0, summary.clone(), || {
@@ -115,5 +128,6 @@ fn current_status(host: &SupervisorHost, state_dir: &Path) -> Result<Value, Fail
         activity: &activity::load(state_dir),
         maintenance: &maintain::load(state_dir),
         sizing: &autosize::load(state_dir),
+        ports: &ports::load(state_dir),
     }))
 }

@@ -4,6 +4,7 @@ use super::settings::{
     Bounds, Settings, Sizing, Trim, CPU_LIMITS, DISK_LIMITS_GIB, MEMORY_LIMITS_MIB, MIN_IDLE_STOP,
     MIN_PRUNE_EVERY,
 };
+use super::shares::resolve;
 use crate::units::{format_duration, parse_duration, parse_gib, parse_mib};
 use serde_yaml::{Mapping, Value};
 use std::time::Duration;
@@ -96,6 +97,16 @@ impl Reader {
                 "trim" => {
                     if let Some(v) = self.read(key, value, "afterPrune or never", trim) {
                         self.settings.trim = v;
+                    }
+                }
+                "shares" => {
+                    if let Some(v) = self.read(
+                        key,
+                        value,
+                        "a list of folders below /Users or /Volumes, e.g. [~]",
+                        shares,
+                    ) {
+                        self.settings.shares = v;
                     }
                 }
                 "autosize" => self.nested(key, value, Self::autosize),
@@ -284,6 +295,22 @@ fn duration(value: &Value) -> Option<Duration> {
         Value::String(text) => parse_duration(text),
         _ => None,
     }
+}
+
+/// YAML reads a bare `~` as null, so null means the home folder.
+fn shares(value: &Value) -> Option<Vec<String>> {
+    value
+        .as_sequence()?
+        .iter()
+        .map(|entry| {
+            let entry = if entry.is_null() {
+                "~"
+            } else {
+                entry.as_str()?
+            };
+            resolve(entry).map(|_| entry.to_string())
+        })
+        .collect()
 }
 
 fn trim(value: &Value) -> Option<Trim> {

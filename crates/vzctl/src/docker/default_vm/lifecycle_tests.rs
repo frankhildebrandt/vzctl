@@ -239,7 +239,7 @@ fn status_shows_configured_and_active_sizes() {
         "disks": { "root": { "size_gib": 60 } },
     });
     let settings = Settings::default();
-    let (activity, maintenance, sizing) = Default::default();
+    let (activity, maintenance, sizing, ports) = Default::default();
     let inputs = |presence, manifest| status::Inputs {
         presence,
         settings: &settings,
@@ -247,6 +247,7 @@ fn status_shows_configured_and_active_sizes() {
         activity: &activity,
         maintenance: &maintenance,
         sizing: &sizing,
+        ports: &ports,
     };
     let document = status::document(&inputs(Presence::Stopped, Some(&manifest)));
     assert_eq!(document["state"], "stopped");

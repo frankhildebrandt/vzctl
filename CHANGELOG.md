@@ -164,6 +164,14 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 
 ### Default-Docker
 
+- **`docker` funktioniert ohne `vzctl` davor:** `docker.sock` auf dem Mac startet
+  die Default-VM bei Bedarf. Einmalig `sudo vzctl docker default install-socket`
+  legt `/var/run/docker.sock` an.
+- Veröffentlichte TCP-Ports (`docker run -p 8080:80`) antworten auf `127.0.0.1`
+  des Mac. Ausgenommen sind UDP und Ports unter 1024.
+- `docker run -v "$PWD":/app` findet Ordner des Mac. **Das Home-Verzeichnis ist ab
+  dem nächsten Start der VM beschreibbar geteilt**; abschalten mit
+  `vzctl docker default config set shares '[]'`.
 - Die automatische Wartung stoppt `default/docker` nicht mehr, während der
   Start auf Docker wartet oder wenn die VM beim Aufräumen erneut genutzt wurde.
 

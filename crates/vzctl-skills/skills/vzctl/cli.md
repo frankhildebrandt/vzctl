@@ -151,7 +151,11 @@ Start order: `vz-net` → `vz-edge` → `vz-supervisor`.
 uses `spec.project` of `./hypernetwork.config.yaml`, else the default Docker VM
 `default/docker` (project `default` is reserved), created/started on demand and
 awaited until `docker info` works (`--no-start`: only if it runs, not counted as use;
-a direct `docker --context vzctl-default` neither starts it nor counts as use);
+a direct `docker --context vzctl-default` neither starts it nor counts as use;
+plain `docker` on `<state dir>/docker.sock` does both, and `sudo vzctl docker default
+install-socket` links `/var/run/docker.sock` to it). Published TCP ports answer on the Mac's
+`127.0.0.1` (not UDP, not below 1024); `shares` (default `[~]`, writable) mounts Mac folders at
+the same path from the next VM start;
 lifecycle `vzctl docker default ensure|start|stop|status`;
 `maintain [--now] [--dry-run]` prunes (never volumes or used images), trims, idle-stops
 and samples usage; `auto` sizes are learned (p95 × 1.25) and applied before the next start.
