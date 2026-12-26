@@ -133,13 +133,22 @@ mod tests {
         );
     }
 
+    /// Leaves a socket file nobody serves. A process that another test starts
+    /// right now holds the listener a moment longer.
+    fn dead_socket(path: &Path) {
+        drop(UnixListener::bind(path).unwrap());
+        while UnixStream::connect(path).is_ok() {
+            thread::yield_now();
+        }
+    }
+
     #[test]
     fn only_a_dead_socket_is_replaced() {
         let socket = connect(|_| Err("unused".into()));
         let path = socket.root.path().join("docker.sock");
         assert!(listen(&path).unwrap_err().contains("already served"));
         let dead = socket.root.path().join("dead.sock");
-        drop(UnixListener::bind(&dead).unwrap());
+        dead_socket(&dead);
         assert_eq!(
             listen(&dead).map(|_| fs::metadata(&dead).unwrap().permissions().mode() & 0o777),
             Ok(0o600)
