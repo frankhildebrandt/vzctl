@@ -42,6 +42,32 @@ import Testing
     #expect(run("POST", "/v1/mcp/tokens", #"{"name":" claude code ","scope":"control"}"#) == 200)
     let created = ["mcp", "token", "create", "--name", "claude code", "--scope", "control", "--format", "json"]
     #expect(try captured() == created)
+    let tokens = "/v1/mcp/tokens"
+    let base = ["mcp", "token", "create", "--name", "agent", "--scope", "read"]
+    let format = ["--format", "json"]
+    #expect(run("POST", tokens + "/restricted", #"{"name":"agent","scope":"read"}"#) == 400)
+    #expect(run("POST", tokens + "/other", #"{"name":"agent","scope":"read"}"#) == 404)
+    #expect(run("POST", tokens + "/restricted", #"{"name":"agent","scope":"read","stackId":"team/shop"}"#) == 200)
+    #expect(try captured() == base + ["--stack-id", "team/shop"] + format)
+    #expect(run("POST", tokens, #"{"name":"agent","scope":"read","stackId":"team/shop","ttlSeconds":3600}"#) == 200)
+    #expect(try captured() == base + ["--stack-id", "team/shop", "--ttl-seconds", "3600"] + format)
+    #expect(run("POST", tokens, #"{"name":"agent","scope":"read","ttlSeconds":1}"#) == 200)
+    #expect(try captured() == base + ["--ttl-seconds", "1"] + format)
+    #expect(run("POST", tokens, #"{"name":"agent","scope":"read","stackId":"group?one#"}"#) == 200)
+    #expect(try captured() == base + ["--stack-id", "group?one#"] + format)
+    for field in [
+        #""stackId":null"#, #""stackId":" ""#, #""stackId":"--format""#, #""stackId":"a\u0000b""#,
+        #""stackId":false"#, #""stack_id":"other""#, #""project":"lab""#, #""ttlSeconds":null"#,
+        #""ttlSeconds":true"#, #""ttlSeconds":"1""#, #""ttlSeconds":-1"#, #""ttlSeconds":0"#,
+        #""ttlSeconds":1.5"#, #""ttlSeconds":4294967296"#, #""ttl":1"#,
+    ] {
+        #expect(run("POST", tokens, #"{"name":"agent","scope":"read",\#(field)}"#) == 400, "\(field)")
+    }
+    for body in ["{", "[]", #"{"name":"agent","scope":"admin","ttlSeconds":1}"#,
+                 #"{"name":"agent","scope":"control","stackId":"shop"}"#] {
+        #expect(run("POST", tokens, body) == 400, "\(body)")
+    }
+    #expect(try captured() == base + ["--stack-id", "group?one#"] + format)
     #expect(run("DELETE", "/v1/mcp/tokens/t_1a2b3c4d") == 200)
     #expect(try captured() == ["mcp", "token", "revoke", "t_1a2b3c4d", "--format", "json"])
 

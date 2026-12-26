@@ -85,7 +85,7 @@ Wird nach einer vom Guest-Agent bestätigten Uhrkorrektur emittiert.
 ### `apply.started`
 
 ```json
-{"invocation_id":"1234-1785398400000","mode":"apply"}
+{"invocation_id":"1234-1785398400000","mode":"apply","stack_id":"project:stack"}
 ```
 
 `mode` ist `up`, `apply`, `down`, `resume` oder `abort`.
@@ -93,7 +93,7 @@ Wird nach einer vom Guest-Agent bestätigten Uhrkorrektur emittiert.
 ### `apply.step`
 
 ```json
-{"invocation_id":"7e14728c","step":"ensure_nets","status":"running","error":null}
+{"invocation_id":"7e14728c","stack_id":"project:stack","step":"ensure_nets","status":"running","error":null}
 ```
 
 `status` ist `running`, `done` oder `failed`. Die Step-Reihenfolge folgt ADR
@@ -112,8 +112,12 @@ Wird nach Commit des Actual-State und Freigabe der Lease emittiert.
 ### `apply.failed`
 
 ```json
-{"invocation_id":"7e14728c","mode":"apply","step":"ensure_vms","exit_code":24,"error":"helper failed"}
+{"invocation_id":"7e14728c","stack_id":"project:stack","mode":"apply","step":"ensure_vms","exit_code":24,"error":"helper failed"}
 ```
+
+Bei Apply-Ereignissen ist `stack_id` die interne Kennung aus `spec.project`
+und `metadata.name`. Ältere Sender können sie weglassen. MCP verwirft
+solche Ereignisse bei einer projektbezogenen Abfrage.
 
 ### `dns.reloaded`
 

@@ -55,6 +55,9 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 
 ### KI-Clients
 
+- HTTP-Lesetokens lassen sich mit `--stack-id` auf einen registrierten Stack
+  und mit `--ttl-seconds` auf eine Laufzeit begrenzen. Die App zeigt beide
+  Grenzen an. `stack_events` liefert aktuelle Ereignisse des gewählten Stacks.
 - Die fünf Skills verwenden geprüfte CLI-Beispiele. Lokale und globale
   Installationen aktualisieren geänderte Dateien einzeln und atomar.
   MCP lädt nur die mitgelieferten Skills der laufenden Version.

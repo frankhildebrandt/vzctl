@@ -53,16 +53,16 @@ struct MCPAccessSection: View {
         } header: {
             Text("MCP")
         } footer: {
-            Text(l("Die Einstellung bleibt bei der Anmeldung erhalten. Für Diagnose und Logs genügt ein eigenes Lesetoken pro Client. Lokale stdio-Clients laufen unabhängig davon.",
-                   "This setting persists across logins. Use a separate read token per client for diagnostics and logs. Local stdio clients run independently."))
+            Text(l("Die App erstellt Tokens für alle Projekte ohne Ablaufdatum. Mit der CLI kannst du Lesetokens auf einen Stack und eine Laufzeit begrenzen. Lokale stdio-Clients laufen unabhängig davon.",
+                   "The app creates tokens for all projects without an expiry date. Use the CLI to limit read tokens to one stack and set a lifetime. Local stdio clients run independently."))
         }
         .disabled(busy)
         .task { await load() }
         .polling { await follow() }
         .sheet(isPresented: $confirmStop) {
             ConfirmationSheet(id: "mcp.stop", title: l("MCP-Server ausschalten?", "Turn off MCP server?"),
-                              message: l("Aktive HTTP-Verbindungen werden getrennt. Tokens bleiben gültig.",
-                                         "Active HTTP connections will close. Tokens remain valid."),
+                              message: l("Aktive HTTP-Verbindungen werden getrennt. Tokens werden dadurch nicht widerrufen.",
+                                         "Active HTTP connections will close. This does not revoke tokens."),
                               action: l("Ausschalten", "Turn off")) { Task { await setEnabled(false) } }
         }
         .sheet(item: $issued) { MCPSecretSheet(issued: $0, url: status?.url ?? "") }
@@ -147,7 +147,7 @@ private struct MCPServerStatus: View {
     }
 }
 
-/// One token: name, scope, creation date and a revoke button.
+/// Show the limits of tokens issued through the CLI or REST, too.
 private struct MCPTokenRow: View {
     let token: MCPToken
     let revoke: () -> Void
@@ -160,8 +160,15 @@ private struct MCPTokenRow: View {
                 .accessibilityIdentifier("mcp.token.revoke." + token.id)
         } label: {
             Text(token.name)
-            let created = token.created.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: l.locale))
-            Text(verbatim: token.scope.rawValue + " · " + created)
+            let format = Date.FormatStyle(date: .abbreviated, time: .shortened, locale: l.locale)
+            Text(verbatim: token.scope.rawValue + " · " + token.created.formatted(format))
+            if let stackID = token.stackID, let project = token.project {
+                Text(verbatim: "Stack \(stackID) · \(project)").help(token.stackPath ?? "")
+            }
+            if let expires = token.expires {
+                let date = expires.formatted(format)
+                Text(l("Gültig bis \(date)", "Expires \(date)"))
+            }
         }
         .accessibilityIdentifier("mcp.token." + token.id)
     }

@@ -6,7 +6,7 @@ use std::net::TcpStream;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone)]
 enum Upstream {
@@ -56,11 +56,10 @@ pub struct ApiClient {
 }
 
 impl ApiClient {
-    #[cfg(test)]
-    pub(crate) fn for_test_tcp(address: String) -> Self {
-        Self {
-            upstream: Upstream::Tcp(address),
-        }
+    pub fn from_listen(listen: &str) -> Result<Self, String> {
+        Ok(Self {
+            upstream: parse_listen(listen)?,
+        })
     }
 
     pub fn from_env() -> Result<Self, String> {
@@ -88,13 +87,60 @@ impl ApiClient {
     }
 
     /// Error bodies can include raw worker output. Keep them out of read-only diagnostics.
-    pub(crate) fn diagnostic_json(&self, path: &str) -> Result<Value, String> {
+    pub fn diagnostic_json(&self, path: &str) -> Result<Value, String> {
         let response = self.get(path)?;
         if response.status != 200 {
             return Err(format!("diagnostic unavailable (HTTP {})", response.status));
         }
         serde_json::from_str(&response.body)
             .map_err(|_| "invalid supervisor diagnostic JSON".into())
+    }
+
+    /// The supervisor emits one JSON data line per SSE frame. Stop at a
+    /// fixed deadline even if unrelated events keep the connection busy.
+    pub fn event_window(&self, timeout: Duration) -> Result<Vec<Value>, String> {
+        const MAX_BYTES: usize = 1024 * 1024;
+        let mut stream = connect_upstream(&self.upstream)?;
+        stream.write_all(b"GET /v1/events?filter=vm.*,apply.*,stack.* HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\n\r\n")
+            .map_err(|_| "cannot subscribe to supervisor events")?;
+        let deadline = Instant::now() + timeout;
+        let mut raw = Vec::new();
+        let mut buffer = [0; 8192];
+        while raw.len() < MAX_BYTES {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match &stream {
+                UpstreamStream::Unix(socket) => socket.set_read_timeout(Some(remaining)),
+                UpstreamStream::Tcp(socket) => socket.set_read_timeout(Some(remaining)),
+            }
+            .map_err(|_| "cannot bound supervisor events")?;
+            let size = buffer.len().min(MAX_BYTES - raw.len());
+            match stream.read(&mut buffer[..size]) {
+                Ok(0) => break,
+                Ok(count) => raw.extend_from_slice(&buffer[..count]),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    break
+                }
+                Err(_) => return Err("supervisor event stream failed".into()),
+            }
+        }
+        let response = parse_http_response(&raw)?;
+        if response.status != 200 {
+            return Err("supervisor events unavailable".into());
+        }
+        Ok(response
+            .body
+            .split_inclusive('\n')
+            .filter_map(|line| line.strip_suffix('\n')?.strip_prefix("data:"))
+            .filter_map(|data| serde_json::from_str(data).ok())
+            .collect())
     }
 
     pub fn post_json(&self, path: &str, body: Option<&Value>) -> Result<Value, String> {

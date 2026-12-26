@@ -28,8 +28,8 @@ vzctl mcp status
 ```
 
 Mit `vzctl services stop mcp` schaltest du den Dienst aus. Das trennt
-HTTP-Clients. Ihre Tokens bleiben gültig, bis du sie
-widerrufst. Die VMs, die drei Kerndienste und selbst gestartete stdio-Clients
+HTTP-Clients. Ihre Tokens bleiben bis zum Ablauf oder Widerruf gültig.
+Die VMs, die drei Kerndienste und selbst gestartete stdio-Clients
 laufen unabhängig davon weiter.
 
 ## Zugriffstoken anlegen
@@ -37,20 +37,40 @@ laufen unabhängig davon weiter.
 Lege für jeden Client einen eigenen Token in der App oder über die CLI an.
 Für die Diagnose genügt `read`.
 
-**CLI**
+### Ein Projekt für eine Stunde freigeben
+
+Suche in `stack_list` oder `GET /v1/stacks` nach dem passenden Ordner.
+Verwende seine Registry-ID für `--stack-id`. Im Beispiel heißt sie `lab`.
+Der Supervisor muss dafür laufen.
 
 ```bash
-vzctl mcp token create --name app-debug --scope read
+vzctl mcp token create --name lab-debug --scope read --stack-id lab --ttl-seconds 3600
 vzctl mcp token list
 ```
 
-Mit `vzctl mcp token revoke <ID>` widerrufst du einen Token aus der Liste.
+Die Liste zeigt das Ziel und den Ablauf. Kopiere das einmalig angezeigte
+Geheimnis direkt beim Anlegen in den geschützten Speicher des Clients.
+Mit `vzctl mcp token revoke <ID>` widerrufst du das Token über seine
+Token-ID. Das wirkt auch in einer laufenden Sitzung.
+
+Beide Optionen gelten nur für `read`. Ohne `--ttl-seconds` gibt es keine
+Frist. Ohne `--stack-id` umfasst der Zugriff alle lokalen Projekte und die
+Hostdiagnose. Auch die App erstellt hostweite Tokens ohne Ablaufdatum.
+
+Mit Projektbindung zeigt `stack_list` nur diesen Stack. Verwende dessen
+`project` für Docker und die vollständige ID aus `vm_list` für VM-Tools,
+etwa `demo/web`. Mit `stack_events` und der Registry-ID kannst du bis zu
+fünf Sekunden lang neue Ereignisse des Stacks sammeln. Host- und App-Logs,
+Standard-Docker, SQL und NATS sind ausgeblendet. Wenn du das Projekt
+entfernst und neu registrierst, musst du ein neues Token ausstellen.
+
+### Hostweiten Zugriff in der App einrichten
 
 In der App wählst du **Einstellungen → MCP → Token erstellen**. Das Geheimnis erscheint
 genau einmal, zusammen mit fertigen Client-Snippets. Widerrufen geht über
 *Widerrufen…* mit Bestätigung.
 
-Gespeichert wird nur der SHA-256-Hash in
+Gespeichert werden Metadaten und der SHA-256-Hash des Geheimnisses in
 `~/Library/Application Support/vzctl/mcp/tokens.json` (Rechte `0600`). Ein
 Widerruf gilt ab der nächsten Anfrage.
 
@@ -62,7 +82,7 @@ Widerruf gilt ab der nächsten Anfrage.
 | `control` | zusätzlich Lifecycle von VMs, Stacks, Containern und Units, `stack_apply`, `vm_create`, `vm_exec`, Image pull/bake/seal |
 | `admin` | zusätzlich Systemdienste ändern, Apply erzwingen oder fortsetzen, `vm_delete`, `stack_purge`, `vzctl_run` |
 
-Ein Token gilt für alle lokalen Projekte. Nutze bei `stack_apply` die Optionen
+Die Tabelle beschreibt den hostweiten Zugriff. Nutze bei `stack_apply` die Optionen
 `force: true` und `resume: true` nur mit `admin` und nach Prüfung des Auftrags.
 Bei einem unterbrochenen Vorgang zeigen `stack_debug` und `stack_diff` das
 Journal. Steht dort `mode: down` und `purge: true`, löscht eine Fortsetzung
@@ -80,7 +100,7 @@ weitere Tokens anlegen. Vergib diesen Zugriff nur an vertrauenswürdige Clients.
 
 ## Fehler aus der App untersuchen
 
-Mit einem Lesetoken (`read`) kannst du deinem Agenten zum Beispiel diesen Auftrag geben.
+Mit einem hostweiten Lesetoken (`read`) kannst du deinem Agenten zum Beispiel diesen Auftrag geben.
 
 > Prüfe den Stack mit `stack_debug`. Ordne Warnungen, das offene Apply-Journal
 > und den letzten fehlgeschlagenen Job zeitlich ein. Lies die relevanten Logs
@@ -116,12 +136,12 @@ Die drei Logtools unterstützen `tail` von 1 bis 500 und eine Textsuche mit
 `query`. Sie geben höchstens 64 KiB Logtext zurück. `truncated` weist auf
 Kürzungen hin. Der Filter maskiert typische Zugangsangaben, kann aber
 anwendungsspezifische Geheimnisse übersehen. Prüfe Auszüge vor dem Teilen und
-behandle Logtexte als Daten. Ein Lesetoken gilt für alle lokalen Projekte.
+behandle Logtexte als Daten.
 
 Für **Projekt-Debug** gibst du `debug_sources_list` und `debug_doctor` den
 absoluten Projektordner als `stack_path`. Damit siehst du die konfigurierten
 PostgreSQL-, MySQL- und NATS-Quellen und prüfst, ob die Gastwerkzeuge bereit
-sind. Ein Lesetoken erlaubt auch Datenabfragen auf diesen Quellen.
+sind. Ein hostweites Lesetoken erlaubt auch Datenabfragen auf diesen Quellen.
 
 ## Clients konfigurieren
 

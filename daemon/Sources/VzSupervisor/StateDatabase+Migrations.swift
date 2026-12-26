@@ -14,6 +14,7 @@ extension StateDatabase {
             (2, migrateNetworkIdentity),
             (3, migrateStackSources),
             (4, migrateStackSourcesUpdateJob),
+            (5, migrateStackRegistrations),
         ]
     }
 

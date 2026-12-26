@@ -74,6 +74,12 @@ impl VzctlMcp {
         annotations(read_only_hint = true)
     )]
     fn vm_list(&self) -> Result<String, String> {
+        if let Some(stack) = &self.project {
+            let value = self.api.diagnostic_json("/v1/vms")?;
+            return Ok(crate::util::json_pretty(&crate::project::vm_list(
+                stack, &value,
+            )?));
+        }
         api_json(&self.api, "/v1/vms")
     }
 
@@ -85,6 +91,37 @@ impl VzctlMcp {
         &self,
         Parameters(VmIdParams { vm_id }): Parameters<VmIdParams>,
     ) -> Result<String, String> {
+        if let Some(stack) = &self.project {
+            let value = self
+                .api
+                .diagnostic_json(&format!("/v1/vms/{}", encode_id(&vm_id)))?;
+            if value["vm"]["id"] != vm_id || !crate::project::matches_vm(stack, &value, &vm_id) {
+                return Err("unexpected VM identity".into());
+            }
+            use crate::project::select;
+            let mut result = select(
+                &value,
+                &["apiVersion", "command", "status", "exit_code", "networks"],
+            );
+            result["vm"] = select(
+                &value["vm"],
+                &[
+                    "id",
+                    "state",
+                    "graphics",
+                    "managed-by",
+                    "roles",
+                    "resources",
+                    "updated_at",
+                ],
+            );
+            result["identity"] = select(&value["identity"], &["instance_id"]);
+            result["agent"] = select(
+                &value["agent"],
+                &["state", "health", "version", "capabilities"],
+            );
+            return Ok(crate::util::json_pretty(&result));
+        }
         api_worker_json(&self.api, &format!("/v1/vms/{}", encode_id(&vm_id)))
     }
 
@@ -96,7 +133,18 @@ impl VzctlMcp {
         &self,
         Parameters(VmIdParams { vm_id }): Parameters<VmIdParams>,
     ) -> Result<String, String> {
-        api_json(&self.api, &format!("/v1/vms/{}/stats", encode_id(&vm_id)))
+        self.vm_agent_read(
+            &vm_id,
+            &format!("/v1/vms/{}/stats", encode_id(&vm_id)),
+            &[
+                "cpu",
+                "memory",
+                "disk",
+                "load1",
+                "mem_used_pct",
+                "top_process",
+            ],
+        )
     }
 
     #[tool(

@@ -7,8 +7,8 @@ use std::process::ExitCode;
 
 use serde_json::{json, Value};
 use vzctl_mcp_auth::{
-    endpoint_url, listen_address, Scope, StoreError, TokenRecord, TokenStore, PROTOCOL_VERSION,
-    SERVICE_LABEL,
+    api::ApiClient, endpoint_url, listen_address, Scope, StackAccess, StoreError, TokenRecord,
+    TokenStore, PROTOCOL_VERSION, SERVICE_LABEL,
 };
 
 use crate::exit::{EXIT_INVALID_INPUT, EXIT_UNAVAILABLE, EXIT_USAGE};
@@ -19,8 +19,15 @@ use crate::CLI_API_VERSION;
 enum Action {
     Status,
     List,
-    Create { name: String, scope: Scope },
-    Revoke { id: String },
+    Create {
+        name: String,
+        scope: Scope,
+        stack_id: Option<String>,
+        ttl_seconds: Option<u32>,
+    },
+    Revoke {
+        id: String,
+    },
 }
 
 impl Action {
@@ -63,31 +70,64 @@ fn parse(args: &[String]) -> Result<Action, Failure> {
         ["token", "create", rest @ ..] => parse_create(rest),
         _ => Err(Failure::new(
             EXIT_USAGE,
-            "usage: vzctl mcp status | token list | token create --name <name> [--scope read|control|admin] | token revoke <id>",
+            "usage: vzctl mcp status | token list | token create --name <name> [--scope read|control|admin] [--stack-id <registry-id>] [--ttl-seconds <seconds>] | token revoke <id>",
         )),
     }
 }
 
 fn parse_create(args: &[&str]) -> Result<Action, Failure> {
     let mut name = None;
-    let mut scope = Scope::Read;
+    let mut scope = None;
+    let mut stack_id = None;
+    let mut ttl_seconds = None;
     let mut iter = args.iter();
     while let Some(flag) = iter.next() {
         let value = iter
             .next()
+            .filter(|value| !value.starts_with("--"))
             .ok_or_else(|| Failure::new(EXIT_USAGE, format!("{flag} requires a value")))?;
         match *flag {
-            "--name" => name = Some(value.to_string()),
-            "--scope" => {
-                scope = value
-                    .parse()
-                    .map_err(|message: String| Failure::new(EXIT_INVALID_INPUT, message))?
+            "--name" if name.is_none() => name = Some(value.to_string()),
+            "--scope" if scope.is_none() => {
+                scope = Some(
+                    value
+                        .parse()
+                        .map_err(|message: String| Failure::new(EXIT_INVALID_INPUT, message))?,
+                )
             }
-            other => return Err(Failure::new(EXIT_USAGE, format!("unknown option: {other}"))),
+            "--stack-id" if stack_id.is_none() => stack_id = Some(value.to_string()),
+            "--ttl-seconds" if ttl_seconds.is_none() => {
+                ttl_seconds = Some(value.parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(
+                    || {
+                        Failure::new(
+                            EXIT_INVALID_INPUT,
+                            "--ttl-seconds must be a positive whole number (1..4294967295)",
+                        )
+                    },
+                )?);
+            }
+            other => {
+                return Err(Failure::new(
+                    EXIT_USAGE,
+                    format!("unknown or repeated option: {other}"),
+                ))
+            }
         }
     }
     let name = name.ok_or_else(|| Failure::new(EXIT_USAGE, "token create requires --name"))?;
-    Ok(Action::Create { name, scope })
+    let scope = scope.unwrap_or(Scope::Read);
+    if scope != Scope::Read && (stack_id.is_some() || ttl_seconds.is_some()) {
+        return Err(Failure::new(
+            EXIT_INVALID_INPUT,
+            "--stack-id and --ttl-seconds require scope read",
+        ));
+    }
+    Ok(Action::Create {
+        name,
+        scope,
+        stack_id,
+        ttl_seconds,
+    })
 }
 
 /// Removes `--format human|json`, which `command` evaluates separately.
@@ -125,16 +165,35 @@ fn run(action: &Action, store: &TokenStore) -> Result<Output, Failure> {
                 payload: json!({ "tokens": tokens.iter().map(token_json).collect::<Vec<_>>() }),
             })
         }
-        Action::Create { name, scope } => {
-            let issued = store.create(name, *scope).map_err(store_failure)?;
+        Action::Create {
+            name,
+            scope,
+            stack_id,
+            ttl_seconds,
+        } => {
+            let target = stack_id
+                .as_deref()
+                .map(|id| {
+                    let api = ApiClient::from_env()
+                        .map_err(|message| Failure::new(EXIT_UNAVAILABLE, message))?;
+                    Ok::<_, Failure>(
+                        StackAccess::resolve(&api, id)
+                            .map_err(store_failure)?
+                            .target,
+                    )
+                })
+                .transpose()?;
+            let issued = store
+                .create_with_limits(name, *scope, target, *ttl_seconds)
+                .map_err(store_failure)?;
             let mut token = token_json(&issued.record);
             token["secret"] = json!(issued.secret);
             Ok(Output {
                 message: format!("created MCP token {} ({})", issued.record.name, scope),
                 changed: Some(true),
                 human: format!(
-                    "created {} ({}, scope {})\n\n  {}\n\nThe secret is shown only once. Use it as `Authorization: Bearer <secret>`.",
-                    issued.record.name, issued.record.id, scope, issued.secret
+                    "created {} ({}, scope {}){}\n\n  {}\n\nThe secret is shown only once. Use it as `Authorization: Bearer <secret>`.",
+                    issued.record.name, issued.record.id, scope, human_limits(&issued.record), issued.secret
                 ),
                 payload: json!({ "token": token }),
             })
@@ -180,12 +239,35 @@ fn status(store: &TokenStore) -> Result<Output, Failure> {
 }
 
 fn token_json(record: &TokenRecord) -> Value {
-    json!({
+    let mut token = json!({
         "id": record.id,
         "name": record.name,
         "scope": record.scope,
         "created_unix": record.created_unix,
-    })
+    });
+    if let Some(target) = &record.target {
+        token["stack_id"] = json!(target.stack_id);
+        token["project"] = json!(target.project);
+        token["stack_path"] = json!(target.path);
+    }
+    if let Some(expires) = record.expires_unix {
+        token["expires_unix"] = json!(expires);
+    }
+    token
+}
+
+fn human_limits(token: &TokenRecord) -> String {
+    let mut limits = String::new();
+    if let Some(target) = &token.target {
+        limits.push_str(&format!(
+            "  stack={:?} project={} path={:?}",
+            target.stack_id, target.project, target.path
+        ));
+    }
+    if let Some(expires) = token.expires_unix {
+        limits.push_str(&format!("  expires_unix={expires}"));
+    }
+    limits
 }
 
 fn human_list(tokens: &[TokenRecord]) -> String {
@@ -196,11 +278,12 @@ fn human_list(tokens: &[TokenRecord]) -> String {
     let mut out = format!("{:<12} {:<8} {:<12} NAME", "ID", "SCOPE", "CREATED");
     for token in tokens {
         out.push_str(&format!(
-            "\n{:<12} {:<8} {:<12} {}",
+            "\n{:<12} {:<8} {:<12} {}{}",
             token.id,
             token.scope.as_str(),
             token.created_unix,
-            token.name
+            token.name,
+            human_limits(token)
         ));
     }
     out
@@ -258,7 +341,9 @@ mod tests {
             .unwrap(),
             Action::Create {
                 name: "my agent".into(),
-                scope: Scope::Admin
+                scope: Scope::Admin,
+                stack_id: None,
+                ttl_seconds: None,
             }
         );
         assert_eq!(
@@ -280,7 +365,9 @@ mod tests {
             parse(&args(&["token", "create", "--name", "ci"])).unwrap(),
             Action::Create {
                 name: "ci".into(),
-                scope: Scope::Read
+                scope: Scope::Read,
+                stack_id: None,
+                ttl_seconds: None,
             }
         );
         assert!(parse(&args(&["token", "create"])).is_err());
@@ -295,6 +382,32 @@ mod tests {
     }
 
     #[test]
+    fn limits_are_never_consumed_as_option_values() {
+        for flag in ["--stack-id", "--ttl-seconds"] {
+            assert!(parse(&args(&["token", "create", "--name", flag])).is_err());
+        }
+        assert_eq!(
+            parse(&args(&[
+                "token",
+                "create",
+                "--name",
+                "agent",
+                "--stack-id",
+                "team/shop",
+                "--ttl-seconds",
+                "4294967295"
+            ]))
+            .unwrap(),
+            Action::Create {
+                name: "agent".into(),
+                scope: Scope::Read,
+                stack_id: Some("team/shop".into()),
+                ttl_seconds: Some(u32::MAX),
+            }
+        );
+    }
+
+    #[test]
     fn run_lists_tokens_without_secrets() {
         let dir = std::env::temp_dir().join(format!("vzctl-cli-mcp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -303,6 +416,8 @@ mod tests {
             &Action::Create {
                 name: "a".into(),
                 scope: Scope::Control,
+                stack_id: None,
+                ttl_seconds: None,
             },
             &store,
         )

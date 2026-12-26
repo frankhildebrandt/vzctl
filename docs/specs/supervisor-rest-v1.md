@@ -100,26 +100,33 @@ Verbindungen erneut. Die Netz-Epoche bleibt dabei erhalten.
 | Method | Path | Beschreibung |
 |---|---|---|
 | `GET` | `/v1/jobs` | `{jobs:[…]}` mit Metadaten aller noch im Speicher vorhandenen Jobs, zuletzt angelegte zuerst |
-| `GET` | `/v1/stacks/{id}/jobs` | Dieselben Metadaten für Jobs mit passender Registry-ID und passendem Projektpfad. Unbekannter Stack ergibt `404`. |
+| `GET` | `/v1/stacks/{id}/jobs` | Dieselben Metadaten für Jobs mit passender Registry-ID, Registrierung und passendem Projektpfad. Unbekannter Stack ergibt `404`. |
 | `GET` | `/v1/jobs/{jobId}` | Job-Status (`queued`/`running`/`succeeded`/`failed`) plus `log[]` (bisherige Console-Zeilen) |
 | `GET` | `/v1/jobs/{jobId}/log` | SSE Log-Zeilen (Console); live während `running` |
 | `POST` | `/v1/jobs/{jobId}/cancel` | Abbruch anfordern (`202`); unbekannter Job `404`, bereits beendet `409` |
 
 Die Listen enthalten `jobId`, `kind`, `status`, `createdAt` und `updatedAt`, bei
-Stack-Jobs zusätzlich `projectId` und `operation`. Diese Felder stehen auch im
+Stack-Jobs zusätzlich `projectId` (Registry-ID), `registrationId` und `operation`. Diese Felder stehen auch im
 Detailabruf. Argumente, Projektpfade, Logzeilen, Fehler und CLI-Ergebnisse
-bleiben aus den Listen heraus. Bei einer erneuten Registrierung derselben ID
-für ein anderes Verzeichnis erscheinen die bisherigen Jobs nur im globalen Abruf.
+bleiben aus den Listen heraus. Nach einer Neuregistrierung derselben ID
+erscheinen bisherige Jobs nur im globalen Abruf, auch bei identischem Pfad.
 
 Der Supervisor hält die letzten 32 Jobs im Speicher und verdrängt keine aktiven
 Jobs. Höchstens vier Jobs laufen gleichzeitig, weitere Starts erhalten `429`.
 Beim Öffnen oder Wechseln eines Clients liefert `GET /v1/stacks/{id}/status` im Feld `activeJob` den angenommenen, noch laufenden REST-Auftrag dieses Registrierungseintrags. Beispiel:
 
 ```json
-{"jobId":"a1","projectId":"team","projectPath":"/work/team","operation":"apply","status":"running"}
+{"jobId":"a1","projectId":"team","registrationId":"r1","projectPath":"/work/team","operation":"apply","status":"running"}
 ```
 
-`activeJob` ist sonst `null`. Ältere Supervisor-Versionen lassen das Feld weg. Der Wert wird auch bei einem zwischengespeicherten Stackstatus bei jeder Abfrage neu bestimmt. Die Registrierung wird anhand von ID und Pfad zugeordnet. Die möglichen Operationen sind `up`, `apply`, `down`, `purge`, `resume` und `abort`. Ihr Jobstatus ist `queued` oder `running`. Der Client fragt ausschließlich die konkrete `jobId` per GET bis zum Endstatus ab. Ein zweiter Start für dieselbe Registry-ID oder denselben Projektpfad liefert atomar `409 conflict`. Andere Projekte und Image-Jobs laufen unabhängig weiter.
+`activeJob` ist sonst `null`. Ältere Supervisor-Versionen lassen das Feld weg.
+Der Wert wird auch bei einem zwischengespeicherten Stackstatus bei jeder Abfrage
+neu bestimmt. Registry-ID, Pfad und `registrationId` müssen übereinstimmen.
+Die möglichen Operationen sind `up`, `apply`, `down`, `purge`, `resume`, `abort`
+und `sources.update`. Ihr Jobstatus ist `queued` oder `running`. Der Client
+fragt ausschließlich die konkrete `jobId` per GET bis zum Endstatus ab.
+Ein zweiter Start für dieselbe Registry-ID oder denselben Projektpfad liefert
+atomar `409 conflict`. Andere Projekte und Image-Jobs laufen unabhängig weiter.
 
 Jobs bleiben an den gestarteten Supervisorprozess gebunden. Nach dessen Neustart zeigen Journal und Lease den Wiederherstellungszustand. Ein im CLI außerhalb der REST-API gestarteter Prozess hat keine REST-Job-ID. Tauri-Versionen vor Einführung der Jobbeobachtung können das neue Feld über „Status“ → „Debug“ einsehen. Die automatische Fortschrittsanzeige beim Rückwechsel setzt die aktualisierte Tauri-Version voraus.
 
@@ -141,7 +148,7 @@ SSE. stdout bleibt das JSON-Ergebnis.
 
 | Method | Path | Beschreibung |
 |---|---|---|
-| `GET` | `/v1/stacks` | Registry-Liste |
+| `GET` | `/v1/stacks` | Registry-Liste `stacks[]{id,registrationId,path,name,openedAt}`. Die undurchsichtige `registrationId` bleibt beim erneuten Öffnen gleich. Ein Pfadwechsel oder eine Neuregistrierung nach Löschen erzeugt eine neue Kennung. |
 | `POST` | `/v1/stacks` | Registrieren/anlegen `{path,name?,id?,create?}` |
 | `DELETE` | `/v1/stacks/{id}` | Aus Registry entfernen (kein FS-Delete) |
 | `GET` | `/v1/stacks/{id}` | Meta + path |
@@ -411,9 +418,10 @@ gestartet wurden, bekommen `builtFrom` erst beim nächsten Recreate.
 | `POST` | `/v1/services/edge/restart` | Restart `com.vzctl.edge` LaunchAgent |
 | `GET` | `/v1/mcp` | MCP server status (`vzctl mcp status`: `mcp.url`, `listen`, `protocol_version`, `service`, `token_count`) |
 | `PUT` | `/v1/mcp/service` | Genau `{"enabled":true}` oder `{"enabled":false}`, sonst `400`. Startet oder stoppt nur den HTTP-LaunchAgent und speichert die Wahl. Antwort ist das CLI-Envelope von `services start` bzw. `services stop` für `mcp`. Der Client liest den tatsächlichen Zustand wieder mit `GET /v1/mcp`. |
-| `GET` | `/v1/mcp/tokens` | MCP tokens without secrets (`vzctl mcp token list`) |
-| `POST` | `/v1/mcp/tokens` | Create token. Body `{"name", "scope": "read"\|"control"\|"admin"}` (beide Pflicht, `name` nicht mit `-` beginnend; sonst `400`). Antwort `token.secret` nur dieses eine Mal. |
-| `DELETE` | `/v1/mcp/tokens/{id}` | Revoke token (`{id}`: `[a-z0-9_]{1,32}`, sonst `400`) |
+| `GET` | `/v1/mcp/tokens` | `tokens[]{id,name,scope,created_unix,stack_id?,project?,stack_path?,expires_unix?}` ohne Geheimnis oder Hash. Enthält auch abgelaufene Einträge. |
+| `POST` | `/v1/mcp/tokens` | Pflichtfelder `name` und `scope` (`read`, `control`, `admin`). Bei `read` optional `stackId` und/oder `ttlSeconds`. Metadaten unter `token` und einmalig `token.secret`. |
+| `POST` | `/v1/mcp/tokens/restricted` | Wie oben, mindestens eine Grenze ist Pflicht. Für Clients mit unbekannter Supervisor-Version zwingend diese Route nutzen. |
+| `DELETE` | `/v1/mcp/tokens/{id}` | Widerruf über die Token-ID (`[a-z0-9_]{1,32}`, sonst `400`). Antwort `token.id` und `summary.changed=true`. |
 | `POST` | `/v1/certs/ca/init` | Init CA |
 | `POST` | `/v1/certs/ca/install` | Install into Keychain (elevated path) |
 | `GET` | `/v1/certs/fingerprint` | CA fingerprint |
@@ -433,6 +441,27 @@ gestartet wurden, bekommen `builtFrom` erst beim nächsten Recreate.
 | `GET` | `/v1/projects/{project}/oidc/secret/capabilities` | Read-only. Antwort `{"staging":1}` für die gemeinsame Speicherung mit der Projekt-YAML. |
 | `POST` | `/v1/projects/{project}/oidc/secret` | Befüllt eine vom lokalen Editor reservierte Ersatzdatei. JSON-Body `{slot, content}`, Antwort `{slot}`. |
 | `POST` | `/v1/host/reboot` | Request host reboot (osascript) |
+
+### MCP-Lesetoken mit Einschränkung erstellen
+
+```http
+POST /v1/mcp/tokens/restricted HTTP/1.1
+Content-Type: application/json
+
+{"name":"lab-debug","scope":"read","stackId":"lab","ttlSeconds":3600}
+```
+
+`stackId` bezeichnet den Eintrag aus `GET /v1/stacks`. Der Supervisor vergibt
+beim Übergang auf SQLite-Schema v5 für jeden vorhandenen Eintrag eine eigene
+`registrationId`. Die CLI prüft die Zuordnung beim Anlegen. `ttlSeconds` muss
+eine JSON-Ganzzahl von 1 bis
+4294967295 sein. Ab `expires_unix` (Unix-Sekunden) endet der Zugriff.
+Unbekannte Felder, falsche Typen, fehlende Pflichtfelder, führendes `-` in
+Name oder ID und Grenzen für andere Scopes führen zu `400`. Die drei
+Token-Operationen liefern ein CLI-Envelope mit HTTP `200`. Bei fachlichen
+Fehlern `status` und `exit_code` beachten. Ältere Supervisoren ignorieren
+neue Felder auf `/tokens`. Bei `404` auf `/restricted` aktualisieren und
+die eingeschränkte Anfrage beibehalten.
 
 ### Projekt-Secret speichern
 

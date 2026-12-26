@@ -1206,7 +1206,7 @@ Exitcodes: Usage `2`, unbekannter Service-Name `3`, fehlende LaunchAgents
 ```bash
 vzctl mcp status [--format human|json]
 vzctl mcp token list [--format human|json]
-vzctl mcp token create --name <name> [--scope read|control|admin] [--format human|json]
+vzctl mcp token create --name <name> [--scope read|control|admin] [--stack-id <registry-id>] [--ttl-seconds <seconds>] [--format human|json]
 vzctl mcp token revoke <id> [--format human|json]
 ```
 
@@ -1220,13 +1220,30 @@ Kanonische Commands und Payload:
 | Command | Payload |
 |---|---|
 | `mcp.status` | `mcp{url, listen, protocol_version, service{label, installed, loaded}, token_count}` |
-| `mcp.token.list` | `tokens[]{id, name, scope, created_unix}` |
-| `mcp.token.create` | `token{id, name, scope, created_unix, secret}` — `secret` erscheint nur hier, einmalig; `summary.changed=true` |
+| `mcp.token.list` | `tokens[]{id, name, scope, created_unix, stack_id?, project?, stack_path?, expires_unix?}` |
+| `mcp.token.create` | Wie ein Listeneintrag unter `token`, dazu einmalig `token.secret` und `summary.changed=true` |
 | `mcp.token.revoke` | `token{id}`, `summary.changed=true` |
 
 Default-Scope bei `create` ist `read`. Namen sind 1–64 Zeichen (Buchstaben,
 Ziffern, Leerzeichen, `-`, `_`, `.`) und eindeutig. Exitcodes: Usage `2`,
 ungültiger Name/Scope, doppelter Name oder unbekannte ID `3`, Store-I/O `12`.
+
+#### Lesetoken für einen Stack
+
+```bash
+vzctl mcp token create --name lab-debug --scope read --stack-id lab --ttl-seconds 3600
+```
+
+Nur bei `read` sind die beiden Grenzen einzeln oder zusammen zulässig.
+`--stack-id` wählt die Registry-ID aus `GET /v1/stacks` bzw. `stack_list`.
+Die CLI löst sie über den laufenden Supervisor auf und speichert zusätzlich
+`spec.project` und den kanonischen Stack-Ordner. `--ttl-seconds` ist eine
+ganze Zahl von 1 bis 4294967295. Ab `expires_unix = created_unix + ttl_seconds`
+(Unix-Sekunden) ist der Token ungültig. Ohne die jeweilige Option gilt er für
+alle Projekte bzw. unbefristet. Fehlende oder mehrdeutige Zuordnung und
+ungültige Laufzeit ergeben Exit `3`, eine unerreichbare Registry Exit `12`.
+Abgelaufene Einträge bleiben bis zum Widerruf in der Liste. Für Grenzen und
+Werkzeuge gilt der [MCP-Vertrag](vzctl-mcp-v1.md#projektgebundene-lesetokens).
 
 ### `vzctl skill [--install-local|--install-global]`
 

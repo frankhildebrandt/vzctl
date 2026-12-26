@@ -1,5 +1,6 @@
 //! Streamable HTTP transport with bearer-token auth (`vzctl-mcp http`).
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -13,9 +14,21 @@ use axum::{
 use rmcp::transport::streamable_http_server::{
     session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
 };
-use vzctl_mcp_auth::TokenStore;
+use tokio::sync::Mutex;
+use vzctl_mcp_auth::{TokenRecord, TokenStore};
 
-use crate::VzctlMcp;
+use crate::{scope::Caller, ApiClient, VzctlMcp};
+
+const SESSION: &str = "mcp-session-id";
+
+struct HttpState {
+    api: ApiClient,
+    store: TokenStore,
+    sessions: Arc<LocalSessionManager>,
+    // rmcp's resumable SSE channels belong to the initializing credential.
+    // Never let another valid bearer read, continue or delete that session.
+    owners: Mutex<HashMap<String, TokenRecord>>,
+}
 
 /// Serves MCP on `listen` (loopback only) until SIGINT/SIGTERM.
 pub async fn serve(server: VzctlMcp, listen: &str, store: TokenStore) -> anyhow::Result<()> {
@@ -38,45 +51,81 @@ pub async fn serve(server: VzctlMcp, listen: &str, store: TokenStore) -> anyhow:
 }
 
 /// Router: `/mcp` behind bearer auth. Host/Origin checks reject DNS rebinding and browsers.
-fn app(server: VzctlMcp, store: TokenStore) -> Router {
+fn app(mut server: VzctlMcp, store: TokenStore) -> Router {
+    server.http = true;
+    let state = Arc::new(HttpState {
+        api: server.api.clone(),
+        store,
+        sessions: Arc::new(LocalSessionManager::default()),
+        owners: Mutex::new(HashMap::new()),
+    });
     let config = StreamableHttpServerConfig::default().enforce_origin_validation();
-    let mcp = StreamableHttpService::new(
-        move || Ok(server.clone()),
-        Arc::new(LocalSessionManager::default()),
-        config,
-    );
+    let mcp =
+        StreamableHttpService::new(move || Ok(server.clone()), state.sessions.clone(), config);
     Router::new()
         .nest_service("/mcp", mcp)
-        .layer(middleware::from_fn_with_state(store, authenticate))
+        .layer(middleware::from_fn_with_state(state, authenticate))
 }
 
-/// Resolves the bearer token and attaches its scope for `crate::scope::caller_scope`.
+/// Authenticate every method, including notifications, SSE resumes and DELETE.
 async fn authenticate(
-    State(store): State<TokenStore>,
+    State(state): State<Arc<HttpState>>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    let secret = request
+    if request
         .headers()
-        .get(header::AUTHORIZATION)
+        .get_all(header::AUTHORIZATION)
+        .iter()
+        .count()
+        != 1
+        || request.headers().get_all(SESSION).iter().count() > 1
+    {
+        return unauthorized();
+    }
+    let Some(secret) = request
+        .headers_mut()
+        .remove(header::AUTHORIZATION)
+        .as_ref()
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
         .map(str::trim)
-        .map(str::to_owned);
-    let record = match secret {
-        Some(secret) => store.authenticate(&secret).unwrap_or_else(|error| {
-            eprintln!("vzctl-mcp: {error}");
-            None
-        }),
-        None => None,
+        .map(str::to_owned)
+    else {
+        return unauthorized();
     };
-    match record {
-        Some(record) => {
-            request.extensions_mut().insert(record.scope);
-            next.run(request).await
+    let store = state.store.clone();
+    let api = state.api.clone();
+    let Ok(Some((record, caller))) = tokio::task::spawn_blocking(move || {
+        let token = store.authenticate(&secret).ok()??;
+        let caller = Caller::from_token(store, token.clone(), &api)?;
+        Some((token, caller))
+    })
+    .await
+    else {
+        return unauthorized();
+    };
+    if let Some(id) = request.headers().get(SESSION) {
+        let Ok(id) = id.to_str() else {
+            return unauthorized();
+        };
+        if state.owners.lock().await.get(id) != Some(&record) {
+            return unauthorized();
         }
-        None => unauthorized(),
     }
+    request.extensions_mut().insert(caller);
+    let response = next.run(request).await;
+    if let Some(id) = response
+        .headers()
+        .get(SESSION)
+        .and_then(|value| value.to_str().ok())
+    {
+        let live = state.sessions.sessions.read().await;
+        let mut owners = state.owners.lock().await;
+        owners.retain(|key, _| live.contains_key(key.as_str()));
+        owners.insert(id.to_owned(), record);
+    }
+    response
 }
 
 fn unauthorized() -> Response {
@@ -111,13 +160,23 @@ mod tests {
     }
 
     async fn post(address: SocketAddr, token: Option<&str>) -> (u16, String) {
+        request(address, token, "", INIT).await
+    }
+
+    const INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#;
+
+    async fn request(
+        address: SocketAddr,
+        token: Option<&str>,
+        headers: &str,
+        body: &str,
+    ) -> (u16, String) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#;
         let auth = token
             .map(|t| format!("Authorization: Bearer {t}\r\n"))
             .unwrap_or_default();
         let request = format!(
-            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}{headers}Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
         let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
@@ -159,5 +218,73 @@ mod tests {
         let (status, text) = post(address, Some(&issued.secret)).await;
         assert_eq!(status, 200, "{text}");
         assert!(text.contains("\"serverInfo\""), "{text}");
+    }
+
+    #[tokio::test]
+    async fn running_session_checks_owner_expiry_and_revocation_on_each_request() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let now = Arc::new(AtomicU64::new(100));
+        let clock = now.clone();
+        let tokens = store("session").with_clock(move || clock.load(Ordering::SeqCst));
+        let address = spawn(tokens.clone()).await;
+        let other = tokens.create("other", Scope::Admin).unwrap();
+        for (name, revoke) in [("expires", false), ("revoked", true)] {
+            now.store(100, Ordering::SeqCst);
+            let key = tokens
+                .create_with_limits(name, Scope::Read, None, Some(10))
+                .unwrap();
+            let (status, response) = post(address, Some(&key.secret)).await;
+            assert_eq!(status, 200);
+            let session = response
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case(SESSION).then(|| value.trim())
+                })
+                .unwrap();
+            let headers =
+                format!("Mcp-Session-Id: {session}\r\nMCP-Protocol-Version: 2025-11-25\r\n");
+            let ready = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+            let list = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#;
+            let modern = "Mcp-Method: tools/list\r\nMCP-Protocol-Version: 2026-07-28\r\n";
+            let stateless_list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{
+                "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+                "io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"},
+                "io.modelcontextprotocol/clientCapabilities":{}}}}"#;
+            assert_eq!(
+                request(address, Some(&key.secret), &headers, ready).await.0,
+                202
+            );
+            assert_eq!(
+                request(address, Some(&other.secret), &headers, list)
+                    .await
+                    .0,
+                401
+            );
+            now.store(109, Ordering::SeqCst);
+            let (status, result) = request(address, Some(&key.secret), &headers, list).await;
+            assert_eq!(status, 200);
+            assert!(result.contains("stack_list") && !result.contains("vm_delete"));
+            let (status, result) =
+                request(address, Some(&key.secret), modern, stateless_list).await;
+            assert_eq!(status, 200);
+            assert!(result.contains("stack_list") && !result.contains("vm_delete"));
+            if revoke {
+                tokens.revoke(&key.record.id).unwrap();
+            } else {
+                now.store(110, Ordering::SeqCst);
+            }
+            assert_eq!(
+                request(address, Some(&key.secret), &headers, list).await.0,
+                401
+            );
+            assert_eq!(post(address, Some(&key.secret)).await.0, 401);
+            assert_eq!(
+                request(address, Some(&key.secret), modern, stateless_list)
+                    .await
+                    .0,
+                401
+            );
+        }
     }
 }

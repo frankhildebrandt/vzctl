@@ -31,6 +31,7 @@ private let envelope = #""apiVersion":"vzctl.dev/v1","status":"ok","exit_code":0
     #expect(tokens.map(\.id) == ["t_1a2b3c4d"])
     #expect(tokens.first?.scope == .control)
     #expect(tokens.first?.created == Date(timeIntervalSince1970: 1764950000))
+    #expect(tokens.first?.stackID == nil && tokens.first?.expires == nil)
 
     let issued = try await api.createMCPToken(name: "ci", scope: .admin)
     #expect(issued.token.name == "ci" && issued.token.scope == .admin && issued.secret == "vzmcp_abc")
@@ -39,6 +40,14 @@ private let envelope = #""apiVersion":"vzctl.dev/v1","status":"ok","exit_code":0
 
     try await api.revokeMCPToken(id: "t_9")
     #expect(fixture.requests.last?.path == "/v1/mcp/tokens/t_9")
+}
+
+@Test func mcpReadTokenKeepsRegistryAndRuntimeNamesSeparate() throws {
+    let response = #"{"id":"t_1","name":"support","scope":"read","created_unix":100,"stack_id":"team/shop","project":"lab","stack_path":"/tmp/fixture","expires_unix":160}"#
+    let token = try JSONDecoder().decode(MCPToken.self, from: Data(response.utf8))
+    #expect(token.stackID == "team/shop" && token.project == "lab")
+    #expect(token.stackPath == "/tmp/fixture")
+    #expect(token.expires == Date(timeIntervalSince1970: 160))
 }
 
 @Test func mcpRevokeSurfacesCLIFailure() async throws {

@@ -79,6 +79,9 @@ impl VzctlMcp {
             &self.cli,
             &["vm", "logs", &vm_id, "--format", "json", "--list-sources"],
         )?;
+        if self.project.is_some() && value["summary"]["vm_id"] != vm_id {
+            return Err("unexpected VM log source identity".into());
+        }
         let sources = value["sources"]
             .as_array()
             .ok_or("guest log sources unavailable")?;
@@ -134,6 +137,9 @@ impl VzctlMcp {
         if envelope["command"] != "vm.logs" {
             return Err("VM log unavailable; check VM state and log source".into());
         }
+        if self.project.is_some() && envelope["summary"]["vm_id"] != vm_id {
+            return Err("unexpected VM log identity".into());
+        }
         let lines = envelope["lines"]
             .as_array()
             .ok_or("invalid VM log snapshot")?;
@@ -143,6 +149,12 @@ impl VzctlMcp {
             tail as usize,
             query.as_deref(),
         )?;
+        if self.project.is_some() {
+            return Ok(json_pretty(&json!({
+                "command": "vm.logs", "summary": {"vm_id": vm_id, "source": source, "lines": result["lines"].as_array().map(Vec::len)},
+                "lines": result["lines"], "redacted": result["redacted"], "truncated": result["truncated"]
+            })));
+        }
         for key in ["lines", "redacted", "truncated"] {
             envelope[key] = result[key].clone();
         }
@@ -174,6 +186,7 @@ impl VzctlMcp {
         args.extend(DISK_PATHS);
         let value = collect(&self.cli, &args)?;
         if value["command"] != "vm.exec"
+            || (self.project.is_some() && value["summary"]["vm_id"] != vm_id)
             || value["exec"]["exit"] != 0
             || value["exec"]["truncated"] == true
         {

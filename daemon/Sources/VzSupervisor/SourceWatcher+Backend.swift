@@ -20,7 +20,7 @@ extension SourceWatcher.Backend {
                 var arguments = ["stack", "sources", "update", "-C", stack.path, "--format", "json"]
                 if confirm { arguments.append("--confirm") }
                 if let trustedHooks { arguments += ["--trusted-hooks", trustedHooks] }
-                let scope = RestStackJobScope(projectID: stack.id, projectPath: stack.path, operation: "sources.update")
+                let scope = RestStackJobScope(stack: stack, operation: "sources.update")
                 return try jobs.start(kind: "stack.sources.update", arguments: arguments, stack: scope)
             },
             plan: { path, cancelled in
