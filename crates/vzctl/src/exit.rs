@@ -52,6 +52,10 @@ pub(crate) const EXIT_SERVICES: u8 = 25;
 pub(crate) const EXIT_DEBUG: u8 = 26;
 /// External volume missing or unusable, or a storage move failed.
 pub(crate) const EXIT_STORAGE: u8 = 27;
+/// `stack wait`: the overall deadline was reached.
+pub(crate) const EXIT_TIMEOUT: u8 = 124;
+/// `stack wait`: interrupted with Ctrl-C.
+pub(crate) const EXIT_INTERRUPTED: u8 = 130;
 
 #[cfg(test)]
 mod tests {
@@ -87,6 +91,8 @@ mod tests {
         EXIT_SERVICES,
         EXIT_DEBUG,
         EXIT_STORAGE,
+        EXIT_TIMEOUT,
+        EXIT_INTERRUPTED,
     ];
 
     fn spec_codes() -> BTreeSet<u8> {

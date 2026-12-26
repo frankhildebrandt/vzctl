@@ -186,7 +186,13 @@ pub(super) fn ensure_vms_with(
             progress.job_skip(&create_job, "bereits vorhanden");
             continue;
         }
-        let owned = vm_create_args(environment, &name, config_path, images_dir)?;
+        let owned = vm_create_args(
+            environment,
+            &name,
+            config_path,
+            images_dir,
+            plan.pins.as_ref(),
+        )?;
         if let Some(_mutation) = replacement_lock {
             // Validate the exact create arguments before discarding the old disk.
             // Release the bundle lock here so the child can acquire it for create.
@@ -264,7 +270,7 @@ pub(super) fn preflight_replacements(
         if !needs_replacement(action, environment, vm, &bundle, &fingerprint)? {
             continue;
         }
-        if matches!(phase, ReplacementCheck::BeforeImages) {
+        if plan.pins.is_none() && matches!(phase, ReplacementCheck::BeforeImages) {
             // ensure_nets precedes ensure_images. A new base may still need
             // pulling or sealing, but its local seed inputs must already work.
             let image = &environment.spec.images[&vm.from];
@@ -284,7 +290,13 @@ pub(super) fn preflight_replacements(
                 continue;
             }
         }
-        let args = vm_create_args(environment, name, config_path, &images_dir)?;
+        let args = vm_create_args(
+            environment,
+            name,
+            config_path,
+            &images_dir,
+            plan.pins.as_ref(),
+        )?;
         crate::vm_create::check_replacement_inputs(args.into_iter().skip(2), &images_dir)?;
     }
     Ok(())
@@ -295,11 +307,15 @@ fn vm_create_args(
     name: &str,
     config_path: &Path,
     images_dir: &Path,
+    pins: Option<&lock::Verified>,
 ) -> Result<Vec<String>, Failure> {
     let vm = &environment.spec.vms[name];
     let config_dir = config::config_dir(config_path);
     let image_cfg = &environment.spec.images[&vm.from];
-    let base_path = image_base_path(image_cfg, images_dir)?;
+    let base_path = match pins {
+        Some(pins) => pins.base(&vm.from)?,
+        None => image_base_path(image_cfg, images_dir)?,
+    };
     let size = disk_gib(&vm.disk)?;
     let mut owned = vec![
         "vm".to_string(),

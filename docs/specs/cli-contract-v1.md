@@ -115,6 +115,8 @@ Resolver oder APFS-Empfehlungen bleiben WARN/Exit `0`, soweit
 | `25` | Host-Service-Lifecycle fehlgeschlagen | `services start|stop|restart` (Helper-Timeout, vz-net bootout, Socket nicht ready) |
 | `26` | Debug-Datenquelle oder Voraussetzung fehlgeschlagen | `debug doctor|postgres|mysql|nats` |
 | `27` | Externer Datenträger fehlt oder ist unbrauchbar, oder Umzug fehlgeschlagen | `storage default|move`, `vm create|start|delete`, `up`, `apply` |
+| `124` | Gesamtfrist abgelaufen | `stack wait` |
+| `130` | Abbruch mit Strg-C | `stack wait` |
 
 Exitcodes werden innerhalb von v1 nicht wiederverwendet. Ein Command darf nur
 Codes aus dieser Tabelle oder aus seiner commandspezifischen Erweiterung
@@ -141,9 +143,10 @@ Hints sind actionable (z. B. `vm agent upgrade`, Resolver installieren).
 ### `vzctl plan|diff|up|apply|down|adopt`
 
 ```bash
-vzctl plan|diff [-C <directory|config>] [--format human|json]
+vzctl plan [-C <directory|config>] [--locked] [--format human|json]
+vzctl diff [-C <directory|config>] [--format human|json]
 vzctl up [-C <directory|config>] [--force] [--progress plain|ui|off] [--format human|json]
-vzctl apply [-C <directory|config>] [--force] [--resume|--abort [--reason <text>]] [--journal-id <id>] [--progress plain|ui|off] [--format human|json]
+vzctl apply [-C <directory|config>] [--locked] [--force] [--resume|--abort [--reason <text>]] [--journal-id <id>] [--progress plain|ui|off] [--format human|json]
 vzctl down [-C <directory|config>] [--purge] [--progress plain|ui|off] [--format human|json]
 vzctl adopt [-C <directory|config>] [--format human|json]
 ```
@@ -422,6 +425,84 @@ beschränkt; das globale Runtime-Default-Netz wird dadurch nicht neu bewertet.
 `stack.watch` korreliert periodische Status-Ticks mit `events.subscribe` und
 schreibt NDJSON auf stdout. `--filter` ist eine Komma-Liste von Globs
 (`vm.*`, `probe.*`, `stack.status`). Ctrl-C beendet mit Exit `0`.
+
+### `vzctl stack wait`
+
+```bash
+vzctl stack wait [-C dir|config] (--probe NAME | --claim NAME)... [--timeout SEKUNDEN] [--format human|json]
+```
+
+`wait` liest die validierte Konfiguration beim Start wie `stack status` in der
+lokalen Sicht dieses Mac. Mindestens eine Auswahl ist Pflicht. `--probe`
+bezeichnet einen Namen aus `spec.observability.probes`, `--claim` einen Schlüssel
+aus `spec.serviceClaims`. Beide Optionen sind wiederholbar. Dieselbe Auswahl
+zählt einmal, in der Reihenfolge des ersten Auftretens. Automatische Peer-Probes
+und erst in Kubernetes entdeckte Claims sind keine auswählbaren YAML-Ziele.
+
+Die erste Prüfung beginnt sofort. Nach einer erfolglosen Runde wartet die CLI
+höchstens 500 ms. **Alle ausgewählten Ziele müssen in derselben Runde bereit
+sein.** Die monotone Gesamtfrist umfasst Validierung, Inventar, Einzelabfragen
+und Pausen. `--timeout` akzeptiert positive ganze Sekunden, Standard 120.
+Ein nach Fristablauf eintreffendes Ergebnis zählt nicht. Strg-C bricht auch
+eine laufende Abfrage ab.
+
+- Jede Runde liest `vm.list`. Für abhängige VMs muss der Zustand `running`
+  feststehen. Eine gestoppte oder im gültigen Inventar fehlende VM ergibt
+  `Skipped` mit `vm_stopped`. Andere Zustände wie `failed` oder unbekannte
+  Werte ergeben `Unknown` mit `vm_not_running`. Unabhängige Host-Probes
+  bleiben prüfbar.
+- Die Probe verwendet die Prüfungen von `stack status`. Eine HTTP-Probe kann
+  sich etwa von 503 auf 204 erholen. Eine fehlgeschlagene DNS-Prüfung bei
+  funktionierender direkter IP genügt für eine TCP-Probe nicht.
+- Für einen Claim liest die CLI den letzten lokalen Controller-Status und
+  vergleicht den Sollzustand wie `controller status`. Erforderlich sind
+  `state=Ready` und die eindeutige Bedingung `Ready=True`. Auch Provider-,
+  Backend- und Empfänger-VMs müssen laufen. Die CLI startet keine VMs,
+  registriert keinen Stack und löst keinen Abgleich aus.
+
+`--format json` schreibt genau ein v1-Dokument mit `command=stack.wait`.
+Nach erfolgreichem Parsen enthalten `summary.elapsed_ms` die Gesamtdauer und
+`summary.timeout_seconds` die Frist. `targets[]` liefert je Auswahl `kind`
+(`probe` oder `claim`), `name`, `state`, `reason` und `elapsed_ms` seit
+Aufruf bis zur letzten Beobachtung. Bei einer blockierenden VM kommen `vm` und
+`vm_state` hinzu. Bei einer unvollständigen Runde markiert
+`checked_in_last_round=false` ältere oder noch fehlende Ergebnisse. Ohne
+abgeschlossene Beobachtung gilt `Unknown` mit der Ursache und der bisherigen
+Gesamtdauer. Freie Fehlermeldungen der Provider und Bindings fehlen im Bericht.
+
+Erfolg liefert `ok/0`. Fehler liefern `fail` und den passenden Exitcode.
+
+| Code | Ergebnis |
+|---|---|
+| `2` | Unbekannte Option, fehlender Wert oder ungültiges Format |
+| `3` | Fehlende oder unbekannte Auswahl, ungültige Konfiguration oder Frist |
+| `10` | Supervisor nicht erreichbar oder Inventar unbrauchbar |
+| `24` | Signalbehandlung oder Abfrage konnte nicht eingerichtet werden |
+| `124` | Gesamtfrist erreicht, auch während einer einzelnen Abfrage |
+| `130` | Mit Strg-C abgebrochen |
+
+### `vzctl stack lock`
+
+```bash
+vzctl stack lock [-C <directory|config>] [--check] [--format human|json]
+vzctl plan --locked -C ./lab
+vzctl apply --locked -C ./lab
+```
+
+`stack lock` schreibt [hypernetwork.lock.json](stack-lock-v1.md) atomar
+neben die validierte YAML. `--check` prüft die vollständige Auflösung ohne
+Schreibzugriff und ohne Supervisor. Das JSON-Envelope hat `command=stack.lock`,
+`file`, `change=written|unchanged|verified` und das Dokument in `lock`.
+Ungültige Optionen liefern Exit `2`. Fehlende, nicht auflösbare oder
+abweichende Eingaben sowie ein unbekanntes Dateiformat liefern Exit `3`.
+`summary.message` nennt die betroffenen Schlüssel unter `sources` und `images`.
+
+`plan --locked` und `apply --locked` prüfen vor dem ersten Supervisor-Aufruf.
+`--force` umgeht die Prüfung nicht. Nur ein mit `--locked` begonnener Lauf
+kann mit `apply --locked --resume` fortgesetzt werden. Sein Journal trägt
+in der Planausgabe zusätzlich `locked: true`. `--abort` bleibt ohne Lock
+verfügbar und lässt sich nicht mit `--locked` kombinieren. Aufrufe ohne
+`--locked` lesen die Datei nicht.
 
 ### `vzctl stack sources`
 

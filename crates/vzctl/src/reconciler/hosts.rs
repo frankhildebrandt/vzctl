@@ -38,6 +38,7 @@ pub(super) fn desired_state(
     options: &Options,
     mode: Mode,
     actual: &[Resource],
+    pins: Option<&lock::Verified>,
 ) -> Result<Desired, Failure> {
     let state_dir = crate::state_dir();
     let stack = load_config(&options.config)?;
@@ -52,11 +53,19 @@ pub(super) fn desired_state(
     } else {
         cluster::warnings(&stack, &ownership)
     };
+    // The portable lock describes the entire stack, including remote Macs.
+    if let Some(pins) = pins {
+        pins.recheck(&options.config, &stack)?;
+    }
     let environment = cluster::restrict(stack, &ownership.local);
     let mut resources = desired_resources(&environment)?;
     append_input_resources(&environment, &options.config, &state_dir, &mut resources)?;
     append_remote_vms(&environment, &ownership.remote, &mut resources);
     let digest = desired_hash(&environment, &resources)?;
+    let digest = match pins {
+        Some(pins) => locked_generation(&digest, &pins.digest()?),
+        None => digest,
+    };
     Ok(Desired {
         environment,
         resources,

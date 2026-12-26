@@ -5,7 +5,8 @@ mod activity_tests;
 mod dns_tests;
 #[cfg(test)]
 mod http_tests;
-use activity::{skipped, validate_inventory, Activity};
+use activity::skipped;
+pub(crate) use activity::{validate_inventory, Activity};
 
 use crate::config::{
     config_path, validate_path, Environment, ObservabilityProbe, ProbeExpect, ValidationIssue,
@@ -13,6 +14,7 @@ use crate::config::{
 };
 use crate::events::{FramePoll, FrameReader};
 use crate::exit::{EXIT_CRITICAL, EXIT_DEGRADED, EXIT_INVALID_INPUT, EXIT_SUPERVISOR, EXIT_USAGE};
+use crate::failure::Failure;
 use crate::storage::Storage;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, BufReader, Write};
@@ -25,7 +27,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const API_VERSION: &str = "vzctl.dev/v1";
-const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// `stack.status` reads `vz_edge.services` and `ingress_bindings` from this RPC.
 const SUPERVISOR_HEALTH_METHOD: &str = "daemon.health";
 
@@ -749,44 +751,52 @@ fn run_declared_probe(
     socket_path: &Path,
     probe: &ObservabilityProbe,
 ) -> Value {
-    match (probe.expect, probe.from.as_str()) {
+    probe_with(environment, probe, |params| {
+        crate::vm::supervisor_rpc_deadline(socket_path, "vm.agent.network_probe", params, 4)
+            .map_err(|(code, message)| Failure::new(code, message))
+    })
+    .unwrap_or_else(|error| json!({"ok": false, "error": error.message}))
+}
+
+/// Keep the protocol and success criteria identical for status and wait.
+/// The caller controls the guest RPC budget, including any preceding DNS lookup.
+pub(crate) fn probe_with(
+    environment: &Environment,
+    probe: &ObservabilityProbe,
+    guest: impl FnOnce(Value) -> Result<Value, Failure>,
+) -> Result<Value, Failure> {
+    Ok(match (probe.expect, probe.from.as_str()) {
         (ProbeExpect::Tcp, "host") => host_tcp_probe(&probe.target),
-        (ProbeExpect::Http2xx, "host") => host_http_probe(&probe.target),
-        (ProbeExpect::Dns, "host") => host_dns_probe(&probe.target),
-        (ProbeExpect::Tcp | ProbeExpect::Dns, _) => {
-            guest_connect_probe(environment, socket_path, probe)
+        (ProbeExpect::Http2xx, "host") => {
+            host_http_probe(&probe.target, PROBE_TIMEOUT, Command::output)
         }
+        (ProbeExpect::Dns, "host") => host_dns_probe(&probe.target),
+        (ProbeExpect::Tcp | ProbeExpect::Dns, _) => guest_connect_probe(environment, probe, guest)?,
         (ProbeExpect::Http2xx, from) => {
             let params = json!({
                 "vm_id": format!("{}/{from}", environment.spec.project),
                 "url": probe.target,
                 "timeout_ms": PROBE_TIMEOUT.as_millis() as u64,
             });
-            match crate::vm::supervisor_rpc_deadline(
-                socket_path,
-                "vm.agent.network_probe",
-                params,
-                4,
-            ) {
-                Ok(mut result @ Value::Object(_)) => {
+            match guest(params)? {
+                mut result @ Value::Object(_) => {
                     result["ok"] = json!(
                         result["classification"] == "online"
                             && matches!(result["status_code"].as_u64(), Some(200..=299))
                     );
                     result
                 }
-                Ok(_) => json!({"ok": false, "error": "invalid guest HTTP probe result"}),
-                Err((_, message)) => json!({"ok": false, "error": message}),
+                _ => json!({"ok": false, "error": "invalid guest HTTP probe result"}),
             }
         }
-    }
+    })
 }
 
 fn guest_connect_probe(
     environment: &Environment,
-    socket_path: &Path,
     probe: &ObservabilityProbe,
-) -> Value {
+    guest: impl FnOnce(Value) -> Result<Value, Failure>,
+) -> Result<Value, Failure> {
     let dns_only = probe.expect == ProbeExpect::Dns;
     // The guest's connect RPC requires a port even for via=dns.
     let target = if probe.target.contains(':') {
@@ -802,7 +812,7 @@ fn guest_connect_probe(
     let literal = hostname.parse::<IpAddr>().is_ok();
     if dns_only && (literal || probe.target.parse::<IpAddr>().is_ok()) {
         // The guest echoes literal IPs in resolved_ips without a lookup.
-        return json!({"ok": false, "error": "guest DNS probe requires a hostname"});
+        return Ok(json!({"ok": false, "error": "guest DNS probe requires a hostname"}));
     }
     let mut params = json!({
         "vm_id": format!("{}/{}", environment.spec.project, probe.from),
@@ -819,8 +829,10 @@ fn guest_connect_probe(
             }
         }
     }
-    match crate::vm::supervisor_rpc_deadline(socket_path, "vm.agent.network_probe", params, 4) {
-        Ok(result) if dns_only => match guest_dns_addresses(&result) {
+    Ok(match guest(params)? {
+        result if result["status"] == "skipped" => result,
+        result if !result["status"].is_null() => json!({"status":"unknown","ok":false}),
+        result if dns_only => match guest_dns_addresses(&result) {
             Some(ips) => json!({"ok": true, "resolved_ips": ips}),
             None => {
                 let error = result["dns"]["error"]
@@ -830,14 +842,13 @@ fn guest_connect_probe(
                 json!({"ok": false, "error": error})
             }
         },
-        Ok(mut value @ Value::Object(_)) => {
+        mut value @ Value::Object(_) => {
             let ok = value["dns"]["ok"] == true || value["ip"]["ok"] == true;
             value["ok"] = json!(ok);
             value
         }
-        Ok(_) => json!({"ok": false, "error": "invalid guest TCP probe result"}),
-        Err((_, message)) => json!({ "ok": false, "error": message }),
-    }
+        _ => json!({"ok": false, "error": "invalid guest TCP probe result"}),
+    })
 }
 
 // The DNS leg's ok flag includes a TCP dial. Only the resolved addresses
@@ -860,7 +871,11 @@ fn guest_dns_addresses(result: &Value) -> Option<&[Value]> {
     .then_some(ips)
 }
 
-fn host_http_probe(url: &str) -> Value {
+pub(crate) fn host_http_probe(
+    url: &str,
+    timeout: Duration,
+    execute: impl FnOnce(&mut Command) -> io::Result<std::process::Output>,
+) -> Value {
     // One direct GET. Ignore curlrc, URL globbing and proxies so the probe
     // checks the declared endpoint, including its own redirect status.
     let mut curl = Command::new("/usr/bin/curl");
@@ -874,7 +889,7 @@ fn host_http_probe(url: &str) -> Value {
         "--proto",
         "=http,https",
         "--max-time",
-        &PROBE_TIMEOUT.as_secs_f64().to_string(),
+        &timeout.as_secs_f64().to_string(),
         "--output",
         "/dev/null",
         "--write-out",
@@ -891,7 +906,7 @@ fn host_http_probe(url: &str) -> Value {
     }
 
     let mut result = json!({"from": "host", "target": url, "ok": false});
-    match curl.arg("--url").arg(url).output() {
+    match execute(curl.arg("--url").arg(url)) {
         Ok(output) => {
             let status = String::from_utf8_lossy(&output.stdout)
                 .parse::<u16>()

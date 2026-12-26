@@ -22,6 +22,12 @@ Lease allein reicht nicht (SOL): parallele `apply`, Crash mitten im Step und Dri
 
 `vzctl diff` zeigt Desired↔Actual. Lockfile-Orphans → `adopt` oder kill nach Policy.
 
+Die optionale [Stack-Lockdatei](../specs/stack-lock-v1.md) ergänzt die
+YAML um Git-Commits und Image-Digests. Sie ist unabhängig von der lokalen
+Instanz-Map. Bei `apply --locked` enthält `payload.desired_hash` das Präfix
+`locked-v1:` und den gemeinsamen Hash von Sollzustand und Stack-Lockdatei.
+Ein Resume setzt denselben Prüfmodus und dieselben Eingaben voraus.
+
 ### Journal-Schema
 
 Jede apply-Op = eine Journal-Row (SQLite):

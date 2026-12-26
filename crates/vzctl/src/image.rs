@@ -26,7 +26,7 @@ pub(crate) use signature::{PullVerification, SignatureMode};
 pub(crate) use store::{
     already_baked, existing_tag_sealed_digest, mark_aliases_baked, mark_aliases_sealed,
     prepare_alias_for_bake, prepare_alias_for_seal, resolve_alias_for_vm, resolve_alias_pulled,
-    resolve_alias_tag, tagged_seal_ready, valid_image_tag, BakeResult,
+    resolve_alias_tag, stack_base, tagged_seal_ready, valid_image_tag, BakeResult,
 };
 use store::{is_safe_alias, safe_object_path, safe_relative_image_path, state_error};
 pub(crate) use upstream::{make_object_read_only, pulled_base_for_object, UpstreamBase};
