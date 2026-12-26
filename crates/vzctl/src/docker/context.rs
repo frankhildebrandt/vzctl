@@ -104,11 +104,8 @@ pub(super) fn ssh_config_path(state_dir: &Path, project: &str) -> PathBuf {
 
 /// Make `~/.ssh/config` include the project's ssh_config. An `Include` below a
 /// `Host` block only applies to that host, so `Match all` ends the block first.
-fn ensure_user_ssh_include(ssh_config: &Path) -> Result<(), String> {
-    let Some(home) = std::env::var_os("HOME") else {
-        return Ok(());
-    };
-    let ssh_dir = PathBuf::from(home).join(".ssh");
+fn ensure_user_ssh_include(home: &Path, ssh_config: &Path) -> Result<(), String> {
+    let ssh_dir = home.join(".ssh");
     fs::create_dir_all(&ssh_dir)
         .map_err(|error| format!("cannot create {}: {error}", ssh_dir.display()))?;
     let user_config = ssh_dir.join("config");
@@ -158,7 +155,9 @@ pub(crate) fn ensure_context(
         .stderr(Stdio::null())
         .status();
     // Docker Desktop often ignores DOCKER_SSH_COMMAND; Include makes IdentityFile visible.
-    ensure_user_ssh_include(&ssh_config)?;
+    if let Some(home) = std::env::var_os("HOME") {
+        ensure_user_ssh_include(Path::new(&home), &ssh_config)?;
+    }
     let ssh_command = ssh_command(state_dir, project);
 
     let docker = resolve_docker_bin()?;
@@ -309,7 +308,6 @@ mod tests {
 
     #[test]
     fn user_ssh_include_applies_after_an_existing_host_block() {
-        let _env = crate::test_env::lock();
         let home = tempfile::tempdir().unwrap();
         let user_config = home.path().join(".ssh/config");
         fs::create_dir_all(user_config.parent().unwrap()).unwrap();
@@ -320,15 +318,9 @@ mod tests {
             "Host docker.svc.demo.vz.test\n  HostName 10.123.0.10\n",
         )
         .unwrap();
-        let previous = std::env::var_os("HOME");
-        std::env::set_var("HOME", home.path());
-        let result = ensure_user_ssh_include(&project_config)
-            .and_then(|()| ensure_user_ssh_include(&project_config));
-        match previous {
-            Some(path) => std::env::set_var("HOME", path),
-            None => std::env::remove_var("HOME"),
+        for _ in 0..2 {
+            ensure_user_ssh_include(home.path(), &project_config).unwrap();
         }
-        result.unwrap();
 
         let output = Command::new("ssh")
             .args(["-G", "-F"])

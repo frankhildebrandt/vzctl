@@ -10,6 +10,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: vzctl docker default ensure|start|stop|status|maintain [--now] [--dry-run] [--format human|json]\n\
+\x20      vzctl docker default install-socket|uninstall-socket [--format human|json]\n\
 \x20      vzctl docker default config show|set <key> <value>|unset <key>|replace --stdin [--format human|json]";
 
 /// Runs `args` (everything after `docker default`).

@@ -5,6 +5,7 @@
 //! project.
 use crate::exit::{EXIT_INVALID_INPUT, EXIT_OPERATION};
 use crate::failure::Failure;
+use host::vm_id;
 use serde_json::Value;
 use settings::Settings;
 use std::path::Path;
@@ -19,11 +20,17 @@ mod lifecycle_cli;
 mod maintain;
 mod maintenance;
 mod parse;
+mod ports;
+mod relay;
+mod serve;
 mod settings;
+mod shares;
 mod sizing;
 mod state_file;
 mod status;
 mod store;
+mod system_socket;
+mod tunnel;
 
 #[cfg(test)]
 mod lifecycle_tests;

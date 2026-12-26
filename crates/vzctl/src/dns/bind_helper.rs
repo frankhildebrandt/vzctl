@@ -43,7 +43,7 @@ pub(super) fn install_bind_helper(explicit_uid: Option<u32>) -> Result<(PathBuf,
                 && fs::read(&binary).ok().as_deref() == fs::read(&source).ok().as_deref();
             let plist_same = read_existing(&plist)?.as_deref() == Some(desired_plist.as_str());
             if existing == desired_marker && binary_same && plist_same {
-                HelperJob::system().restart(&plist)?;
+                HelperJob::system(BIND_HELPER_LABEL).restart(&plist)?;
                 return Ok((plist, Change::Unchanged));
             }
             Change::Updated
@@ -67,7 +67,7 @@ pub(super) fn install_bind_helper(explicit_uid: Option<u32>) -> Result<(PathBuf,
     fs::set_permissions(&plist, fs::Permissions::from_mode(0o644))
         .map_err(|error| io_failure("set permissions on", &plist, error))?;
 
-    HelperJob::system().reload(&plist)?;
+    HelperJob::system(BIND_HELPER_LABEL).reload(&plist)?;
     Ok((plist, change))
 }
 
@@ -86,7 +86,7 @@ pub(super) fn uninstall_bind_helper() -> Result<(PathBuf, Change), Failure> {
         )),
         Some(existing) => {
             ensure_bind_helper_owned(&marker, &existing)?;
-            HelperJob::system().unload()?;
+            HelperJob::system(BIND_HELPER_LABEL).unload()?;
             let cleanup = std::process::Command::new(&binary)
                 .arg("cleanup")
                 .status()

@@ -3,6 +3,7 @@ use super::activity::Activity;
 use super::autosize;
 use super::lifecycle::Presence;
 use super::maintain::{self, Record};
+use super::ports;
 use super::settings::{Settings, Size};
 use super::sizing;
 use super::state_file;
@@ -17,6 +18,7 @@ pub(super) struct Inputs<'a> {
     pub(super) activity: &'a Activity,
     pub(super) maintenance: &'a Record,
     pub(super) sizing: &'a sizing::Record,
+    pub(super) ports: &'a ports::Record,
 }
 
 /// Status as JSON. `active` holds the sizes the VM was created or last
@@ -30,6 +32,7 @@ pub(super) fn document(inputs: &Inputs) -> Value {
         activity,
         maintenance,
         sizing,
+        ports,
     } = *inputs;
     let configured = settings.to_json();
     let active = manifest.and_then(autosize::active);
@@ -58,6 +61,8 @@ pub(super) fn document(inputs: &Inputs) -> Value {
         },
         "activity": activity,
         "maintenance": maintenance,
+        "shares": settings.shares,
+        "ports": ports.ports,
     })
 }
 
@@ -122,6 +127,23 @@ pub(super) fn print_human(status: &Value) {
             "  last run:   {}",
             maintain::message(&maintenance["lastRun"])
         );
+    }
+    for port in status["ports"].as_array().into_iter().flatten() {
+        print_port(port);
+    }
+}
+
+/// `127.0.0.1:8080 → web`, or why the Mac does not forward the port.
+fn print_port(port: &Value) {
+    let line = format!(
+        "127.0.0.1:{}/{} → {}",
+        text(&port["hostPort"]),
+        text(&port["protocol"]),
+        text(&port["container"])
+    );
+    match port["problem"].as_str() {
+        Some(problem) => println!("  port:       {line} (not forwarded: {problem})"),
+        None => println!("  port:       {line}"),
     }
 }
 

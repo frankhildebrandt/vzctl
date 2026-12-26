@@ -159,7 +159,7 @@ trim: afterPrune            # afterPrune | never`}</pre>
       <Callout tone="warning" title="Risiken">
         TRIM ist nicht offiziell dokumentiert; D0 hat es auf macOS 26 belegt. Nach OS-Updates erneut prüfen
         (Apples containerization hatte eine Regression). docker --context vzctl-default direkt kann eine gestoppte VM
-        nicht starten. Projekt „default“ lehnt die Validierung jetzt ab; doctor warnt vor fremden VMs unter default/.
+        nicht starten; docker.sock (vzctl docker default serve) kann es. Projekt „default“ lehnt die Validierung jetzt ab; doctor warnt vor fremden VMs unter default/.
       </Callout>
 
       <Divider />
