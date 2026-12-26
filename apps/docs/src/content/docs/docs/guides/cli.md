@@ -22,6 +22,34 @@ vzctl stack status -C ./examples/edge-dmz
 vzctl stack watch -C ./examples/edge-dmz --interval 5
 ```
 
+### In CI auf Dienste warten
+
+Im Beispiel deklariert der Stack `./lab` die Probe `api` unter
+`spec.observability.probes` und den Claim `app-db` unter `spec.serviceClaims`.
+Der nächste CI-Schritt läuft erst, wenn beide in derselben Prüfrunde bereit sind.
+
+```bash
+set -e
+vzctl up -C ./lab --progress off
+vzctl stack wait -C ./lab --probe api --claim app-db --timeout 120 \
+  --format json > readiness.json || {
+    code=$?
+    cat readiness.json >&2
+    exit "$code"
+  }
+```
+
+Wähle mindestens eine Probe oder einen Claim. Du kannst beide Optionen
+mehrfach angeben. Die Frist gilt für alle Abfragen zusammen und beträgt
+standardmäßig 120 Sekunden. `wait` startet keine VM. Eine übersprungene
+Prüfung bleibt offen.
+
+Bei Timeout (Exitcode 124) zeigt `targets[]` in `readiness.json` für jedes
+Ziel den letzten Zustand, die Ursache und den Zeitpunkt in Millisekunden
+seit dem Start. `Http503` weist auf den HTTP-Status hin, `vm_stopped` auf
+eine gestoppte VM. Eine ungültige Auswahl liefert 3, ein unerreichbarer
+Supervisor 10 und Strg-C 130.
+
 ### Unterbrochenen Auftrag prüfen
 
 Bei Exitcode 5 zeigt `vzctl plan -C <ordner> --format json` das offene
@@ -80,6 +108,26 @@ Tastatur und Maus. `vm display` öffnet das Fenster einer laufenden VM.
 Bei einer einzeln verwalteten VM ändert `vm modify <id> --graphics on|off`
 die Einstellung für den nächsten Start. Im Stack setzt du `graphics: true`
 oder `graphics: false` in der YAML-Datei.
+
+## Logs eines Stacks lesen
+
+```bash
+vzctl stack logs -C ./lab --tail 200
+vzctl stack logs -C ./lab --tail 50 --format json
+```
+
+Du erhältst die letzten Meldungen aller lokalen Stack-VMs zusammen. Jede Zeile
+zeigt die ursprüngliche Zeit, die VM-ID und die Quelle. So erkennst du auch
+bei gleichnamigen Diensten, welcher Gast die Meldung erzeugt hat. Das Limit
+gilt zusammen für serielle Logs, journald, iwatch und zugeordnete Container.
+Zeilen ohne Zeit stehen am Anfang und können bei knappem Limit entfallen.
+
+Gestoppte VMs bleiben aus. Vorhandene serielle Logs sind weiter lesbar.
+Für Container nutzt die CLI den vorhandenen SSH-Schlüssel des Projekts
+und prüft den Hostschlüssel der VM. Die SSH-Dateien und der Docker-Kontext
+bleiben unverändert. Fehlt ein Schlüssel, siehst du die anderen Logs trotzdem.
+Bei Ausfällen zeigt `sources` im JSON, welche Abfragen fehlgeschlagen sind.
+Prüfe die Ausgabe vor dem Weitergeben auf vertrauliche Daten.
 
 ## Images, DNS, Docker, Ports
 

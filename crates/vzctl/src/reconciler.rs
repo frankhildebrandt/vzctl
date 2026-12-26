@@ -48,6 +48,7 @@ use crate::progress::{
     self, parse_progress_flag, resolve_progress_mode, ProgressMessage, ProgressMode,
     ProgressReporter, APPLY_STEPS, DOWN_STEPS,
 };
+use crate::stack::lock;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -98,6 +99,7 @@ struct Options {
     mode: Mode,
     config: PathBuf,
     format: Format,
+    locked: bool,
     force: bool,
     resume: bool,
     abort: bool,
@@ -130,6 +132,7 @@ impl Options {
 struct StackSnapshot {
     stack_id: String,
     state: Value,
+    pins: Option<lock::Verified>,
     mode: Mode,
     purge: bool,
 }
@@ -153,6 +156,7 @@ struct PlanAction {
 
 #[derive(Debug)]
 struct Plan {
+    pins: Option<lock::Verified>,
     actions: Vec<PlanAction>,
     desired: Vec<Resource>,
     /// State recorded by the last successful run.
@@ -277,7 +281,7 @@ fn needs_confirmation(options: &Options, snapshot: &StackSnapshot) -> bool {
     }
     let plan = || -> Result<Plan, Failure> {
         let actual = actual_resources(&snapshot.state)?;
-        let desired = desired_state(options, snapshot.mode, &actual)?;
+        let desired = desired_state(options, snapshot.mode, &actual, None)?;
         Ok(build_plan(snapshot.mode, desired.resources, actual))
     };
     plan().is_ok_and(|plan| plan.actions.iter().any(|action| action.breaking))
@@ -285,6 +289,10 @@ fn needs_confirmation(options: &Options, snapshot: &StackSnapshot) -> bool {
 
 fn inspect_stack(options: &Options, socket_path: &Path) -> Result<StackSnapshot, Failure> {
     let config = load_config(&options.config)?;
+    let pins = options
+        .locked
+        .then(|| lock::check(&options.config, &config))
+        .transpose()?;
     // A resume first needs the journal's actual mode, which may be down.
     // Otherwise report unusable settings even with the supervisor offline.
     if !options.abort && !options.resume {
@@ -313,6 +321,7 @@ fn inspect_stack(options: &Options, socket_path: &Path) -> Result<StackSnapshot,
     Ok(StackSnapshot {
         stack_id,
         state,
+        pins,
         mode,
         purge,
     })
@@ -352,6 +361,7 @@ fn run(
     let StackSnapshot {
         stack_id,
         state,
+        pins,
         mode: effective_mode,
         purge: effective_purge,
     } = snapshot;
@@ -385,12 +395,15 @@ fn run(
     }
 
     let actual = actual_resources(&state)?;
-    let target = desired_state(options, effective_mode, &actual)?;
+    let target = desired_state(options, effective_mode, &actual, pins.as_ref())?;
     if self::stack_id(&target.environment) != stack_id {
         return Err(Failure::new(
             EXIT_INVALID_INPUT,
             "stack identity changed while inspecting the configuration; review the stack and retry",
         ));
+    }
+    if options.resume {
+        check_locked_resume(&state, &target.digest, options.locked)?;
     }
     let purge = if effective_mode == Mode::Down && effective_purge {
         let purge = PurgePlan::read(options, &target, &actual, socket_path)?;
@@ -428,6 +441,9 @@ fn run(
     // or creating any network. Force never authorizes touching a foreign owner.
     if effective_mode != Mode::Down && !environment.spec.networks.is_empty() {
         validate_network_ownership(&environment, &rpc(socket_path, "net.list", json!({}))?)?;
+        if let Some(pins) = &pins {
+            pins.check_files()?;
+        }
     }
 
     if matches!(options.mode, Mode::Plan | Mode::Diff) {
@@ -449,7 +465,10 @@ fn run(
             message = format!("{message}; {unapplied}");
         }
     }
-    let plan = build_plan(effective_mode, desired, actual.clone());
+    let plan = Plan {
+        pins,
+        ..build_plan(effective_mode, desired, actual.clone())
+    };
     let vm_ids = if effective_mode != Mode::Down {
         let vm_ids = dependency_order(&environment.spec.vms)?
             .into_iter()
@@ -621,7 +640,7 @@ fn run(
     };
     // Files are read again by subprocesses during apply. Refuse to commit an old
     // snapshot if a user edited the config or a referenced input in the meantime.
-    let current = desired_state(options, effective_mode, &actual)?;
+    let current = desired_state(options, effective_mode, &actual, plan.pins.as_ref())?;
     if current.digest != desired_digest {
         return Err(Failure::new(EXIT_INCOMPLETE_JOURNAL,
             "configuration or referenced inputs changed during apply; abort the journal and apply again"));
@@ -732,7 +751,10 @@ fn execute_step(
             progress,
         ),
         "ensure_dns" => ensure_dns(environment, &options.config, socket_path, progress),
-        "ensure_images" => ensure_images(environment, progress),
+        "ensure_images" => match &plan.pins {
+            Some(pins) => pins.check_files(),
+            None => ensure_images(environment, progress),
+        },
         "ensure_vms" => ensure_vms(environment, plan, &options.config, socket_path, progress),
         "attach_nets" => {
             preflight_replacements(
@@ -853,6 +875,7 @@ fn parse(mode: &str, mut args: impl Iterator<Item = String>) -> Result<Options, 
     };
     let mut config = PathBuf::from(".");
     let mut format = Format::Human;
+    let mut locked = false;
     let mut force = false;
     let mut resume = false;
     let mut abort = false;
@@ -886,6 +909,7 @@ fn parse(mode: &str, mut args: impl Iterator<Item = String>) -> Result<Options, 
                         .map_err(|message| Failure::new(EXIT_USAGE, message))?,
                 );
             }
+            "--locked" if matches!(mode, Mode::Plan | Mode::Apply) => locked = true,
             "--force" if matches!(mode, Mode::Apply | Mode::Up) => force = true,
             "--resume" if mode == Mode::Apply => resume = true,
             "--abort" if mode == Mode::Apply => abort = true,
@@ -951,6 +975,12 @@ fn parse(mode: &str, mut args: impl Iterator<Item = String>) -> Result<Options, 
     if dry_run && plan_id.is_some() {
         return Err(Failure::new(EXIT_USAGE, "choose --dry-run or --plan-id"));
     }
+    if abort && locked {
+        return Err(Failure::new(
+            EXIT_USAGE,
+            "--locked cannot be combined with --abort",
+        ));
+    }
     if journal_id.is_some() && !resume && !abort {
         return Err(Failure::new(
             EXIT_USAGE,
@@ -964,6 +994,7 @@ fn parse(mode: &str, mut args: impl Iterator<Item = String>) -> Result<Options, 
         mode,
         config,
         format,
+        locked,
         force,
         resume,
         abort,

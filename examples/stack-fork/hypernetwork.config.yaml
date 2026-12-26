@@ -1,0 +1,58 @@
+# From the repository root, preview, create and check a second stack.
+# vzctl stack fork -C examples/stack-fork --name feature-x --output ../feature-x --dry-run
+# vzctl stack fork -C examples/stack-fork --name feature-x --output ../feature-x
+# vzctl validate -C ../feature-x
+apiVersion: hypernetwork/v1
+kind: Environment
+metadata: { name: fork-lab }
+spec:
+  project: lab
+  domain: lab.vz.test
+  dns:
+    enabled: true
+    hostResolver: true
+    hostListen: 127.0.0.1:15353
+    forward: { enabled: true, upstream: system }
+  images:
+    base: { from: ubuntu-latest, role: base, tag: v1 }
+  networks:
+    lan: { cidr: 10.80.0.0/24, mode: shared }
+    dmz: { cidr: 10.80.2.0/25, mode: shared }
+  routes:
+    - { name: to-web, from: lan, to: dmz, via: router }
+  policies:
+    - name: allow-web
+      network: lan
+      via: router
+      forward: deny-all
+      allow: [{ to: dmz, proto: tcp, ports: [80] }]
+  ports: ["8080:web:80"]
+  ingress:
+    routes:
+      - { host: web.svc.lab.vz.test, to: "web:80", requires: [oidc] }
+      - { host: auth.svc.lab.vz.test, to: "oidc:5556" }
+  oidc:
+    mode: oidc-simple
+    issuer: https://auth.svc.lab.vz.test
+    listen: 127.0.0.1:5556
+    users: [{ username: demo, email: demo@example.test }]
+  observability:
+    probes:
+      - { name: app, from: host, target: "https://web.svc.lab.vz.test/health", expect: http_2xx }
+      - { name: ssh, from: host, target: "127.0.0.1:2222", expect: tcp }
+      - { name: dns, from: router, target: web.dmz.lab.vz.test, expect: dns }
+      - { name: direct, from: router, target: "10.80.2.10:80", expect: tcp }
+  vms:
+    router:
+      from: base
+      disk: 8G
+      roles: [router]
+      networks:
+        - { name: lan, ip: 10.80.0.2 }
+        - { name: dmz, ip: 10.80.2.2 }
+    web:
+      from: base
+      disk: 8G
+      dependsOn: [router]
+      networks: [{ name: dmz, ip: 10.80.2.10 }]
+      ports: ["127.0.0.1:2222:22"]

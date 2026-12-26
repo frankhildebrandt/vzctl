@@ -7,6 +7,12 @@ use serde_json::{json, Value};
 /// Log lines returned without `--tail`.
 const DEFAULT_TAIL: u32 = 500;
 
+pub(crate) fn log_args(id: &str, tail: u32) -> Vec<String> {
+    ["logs", "--timestamps", "--tail", &tail.to_string(), id]
+        .map(String::from)
+        .into()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ManageOp {
     RemoveContainer { id: String, force: bool },
@@ -77,16 +83,10 @@ impl ManageOp {
     }
 
     fn docker_args(&self) -> Vec<String> {
-        let tail;
         let (words, target): (&[&str], Option<&String>) = match self {
             Self::RemoveContainer { id, force: false } => (&["rm"], Some(id)),
             Self::RemoveContainer { id, force: true } => (&["rm", "--force"], Some(id)),
-            Self::Logs { id, tail: lines } => {
-                tail = lines.to_string();
-                return ["logs", "--timestamps", "--tail", &tail, id]
-                    .map(String::from)
-                    .into();
-            }
+            Self::Logs { id, tail } => return log_args(id, *tail),
             Self::Images | Self::Volumes => {
                 (&["system", "df", "--verbose", "--format", "json"], None)
             }

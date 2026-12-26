@@ -69,6 +69,15 @@ pub(crate) struct Storage {
 }
 
 impl Storage {
+    /// Fork checks placement without opening or repairing links to VM disks.
+    pub(crate) fn fork_placement(
+        state_dir: &Path,
+        project: &str,
+    ) -> Result<(bool, Location), Failure> {
+        let settings = Self::at(state_dir.to_path_buf()).settings()?;
+        Ok((settings.stacks.contains_key(project), settings.default))
+    }
+
     /// Storage of `state_dir`, with the links of remounted volumes repaired.
     pub(crate) fn open(state_dir: &Path) -> Self {
         let storage = Self::read_only(state_dir);

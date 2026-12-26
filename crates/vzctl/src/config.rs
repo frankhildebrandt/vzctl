@@ -11,11 +11,9 @@ mod sources;
 mod validation;
 mod writer;
 
-#[cfg(test)]
-pub(crate) use writer::serialize_environment_yaml;
 pub(crate) use writer::{
-    update_environment_file, update_file_locked, write_durable, write_environment_atomic,
-    ConfigLock,
+    lock_path, serialize_environment_yaml, update_environment_file, update_file_locked,
+    write_durable, write_environment_atomic, ConfigLock,
 };
 
 pub(crate) const CONFIG_FILE: &str = "hypernetwork.config.yaml";
@@ -60,8 +58,8 @@ pub(crate) use validation::validate_source;
 pub(crate) use validation::{
     checked_volume_path, collect_port_forwards, is_valid_systemd_unit,
     journald_units_for_runtime_vm, parse_port_forward, split_runtime_vm_id, unsupported_settings,
-    valid_volume_name, validate_ingress_host, validate_path, validate_source_with_base,
-    ValidationIssue, UNSUPPORTED_HOST_MODE,
+    valid_dns_label, valid_volume_name, validate_ingress_host, validate_path,
+    validate_source_with_base, ValidationIssue, UNSUPPORTED_HOST_MODE,
 };
 
 #[cfg(test)]

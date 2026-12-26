@@ -39,6 +39,7 @@ pub(super) fn desired_state(
     options: &Options,
     mode: Mode,
     actual: &[Resource],
+    pins: Option<&lock::Verified>,
 ) -> Result<Desired, Failure> {
     let state_dir = crate::state_dir();
     let (stack, revision) = load_config_with_revision(&options.config)?;
@@ -53,6 +54,10 @@ pub(super) fn desired_state(
     } else {
         cluster::warnings(&stack, &ownership)
     };
+    // The portable lock describes the entire stack, including remote Macs.
+    if let Some(pins) = pins {
+        pins.recheck(&options.config, &stack)?;
+    }
     // Include even newly declared remote VMs in a down report. They must
     // not become new entries in this Mac's recorded resources.
     let remote = stack
@@ -67,6 +72,10 @@ pub(super) fn desired_state(
     append_input_resources(&environment, &options.config, &state_dir, &mut resources)?;
     append_remote_vms(&environment, &ownership.remote, &mut resources);
     let digest = desired_hash(&environment, &resources)?;
+    let digest = match pins {
+        Some(pins) => locked_generation(&digest, &pins.digest()?),
+        None => digest,
+    };
     Ok(Desired {
         environment,
         resources,

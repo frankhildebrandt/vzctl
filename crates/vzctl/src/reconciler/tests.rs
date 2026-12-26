@@ -84,6 +84,7 @@ fn scoped_network_environment() -> Environment {
 
 fn no_plan() -> Plan {
     Plan {
+        pins: None,
         actions: vec![],
         desired: vec![],
         actual: vec![],
@@ -170,6 +171,7 @@ fn apply_delete_and_forced_recreate_respect_bundle_mutation_lock() {
     let held = crate::vm::lock_bundle(id).unwrap();
     for action in ["delete", "update"] {
         let plan = Plan {
+            pins: None,
             actions: vec![PlanAction {
                 action,
                 kind: "vm".into(),
@@ -380,7 +382,7 @@ fn purge_preserves_unconfirmed_vms_removed_from_the_config() {
             owned("remote_vm", "kube-lab/moved"),
         ];
         let options = purge_options();
-        let desired = desired_state(&options, Mode::Down, &actual).unwrap();
+        let desired = desired_state(&options, Mode::Down, &actual, None).unwrap();
         let folder = state.join("vms/kube-lab/retired");
         let disk = folder.join("root.raw");
         fs::create_dir_all(&folder).unwrap();
@@ -442,7 +444,7 @@ fn network_down_and_forced_recreate_only_address_scoped_owner() {
         .all(|r| r["params"]["project"] == "kube-lab"));
     let (result, requests) = drift::with_state_dir(|_| {
         let options = purge_options();
-        let desired = desired_state(&options, Mode::Down, &[]).unwrap();
+        let desired = desired_state(&options, Mode::Down, &[], None).unwrap();
         network_rpc_requests(snapshot, |path| {
             let plan = PurgePlan::read(&options, &desired, &[], path)?;
             plan.require(None)?;

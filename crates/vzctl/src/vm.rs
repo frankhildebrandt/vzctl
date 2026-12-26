@@ -3,7 +3,7 @@ mod args;
 mod guest;
 mod inventory;
 mod lifecycle;
-mod logs;
+pub(crate) mod logs;
 mod mounts;
 mod output;
 mod resources;

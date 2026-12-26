@@ -115,6 +115,8 @@ Resolver oder APFS-Empfehlungen bleiben WARN/Exit `0`, soweit
 | `25` | Host-Service-Lifecycle fehlgeschlagen | `services start|stop|restart` (Helper-Timeout, vz-net bootout, Socket nicht ready) |
 | `26` | Debug-Datenquelle oder Voraussetzung fehlgeschlagen | `debug doctor|postgres|mysql|nats` |
 | `27` | Externer Datenträger fehlt oder ist unbrauchbar, oder Umzug fehlgeschlagen | `storage default|move`, `vm create|start|delete`, `up`, `apply` |
+| `124` | Gesamtfrist abgelaufen | `stack wait` |
+| `130` | Abbruch mit Strg-C | `stack wait` |
 
 Exitcodes werden innerhalb von v1 nicht wiederverwendet. Ein Command darf nur
 Codes aus dieser Tabelle oder aus seiner commandspezifischen Erweiterung
@@ -141,9 +143,10 @@ Hints sind actionable (z. B. `vm agent upgrade`, Resolver installieren).
 ### `vzctl plan|diff|up|apply|down|adopt`
 
 ```bash
-vzctl plan|diff [-C <directory|config>] [--format human|json]
+vzctl plan [-C <directory|config>] [--locked] [--format human|json]
+vzctl diff [-C <directory|config>] [--format human|json]
 vzctl up [-C <directory|config>] [--force] [--progress plain|ui|off] [--format human|json]
-vzctl apply [-C <directory|config>] [--force] [--resume|--abort [--reason <text>]] [--journal-id <id>] [--progress plain|ui|off] [--format human|json]
+vzctl apply [-C <directory|config>] [--locked] [--force] [--resume|--abort [--reason <text>]] [--journal-id <id>] [--progress plain|ui|off] [--format human|json]
 vzctl down [-C <directory|config>] [--purge [--dry-run | --plan-id <id>]] [--progress plain|ui|off] [--format human|json]
 vzctl adopt [-C <directory|config>] [--format human|json]
 ```
@@ -294,6 +297,73 @@ Ein Helper mit `state=failed` beendet `await_agents` sofort; dessen
 `last_error` wird auf eine Zeile und 160 Zeichen begrenzt sowie um mögliche
 Secrets bereinigt ausgegeben.
 
+### `vzctl stack fork`
+
+Für einen Feature-Branch eine zweite Konfiguration anlegen. Das
+[YAML-Beispiel](../../examples/stack-fork/hypernetwork.config.yaml) braucht
+keine zusätzlichen Dateien. Alle drei Befehle im selben Verzeichnis ausführen.
+
+```bash
+vzctl stack fork -C ./examples/stack-fork --name feature-x --output ../feature-x --dry-run
+vzctl stack fork -C ./examples/stack-fork --name feature-x --output ../feature-x
+vzctl validate -C ../feature-x
+```
+
+`-C` oder `--config` wählt ein Verzeichnis oder eine YAML-Datei (Standard
+`.`). `--output` ist ein Verzeichnis relativ zum Arbeitsverzeichnis oder ein
+absoluter Pfad. `--name` muss ein freies, kleingeschriebenes DNS-Label sein.
+`default` bleibt reserviert. Der Name wird zu `metadata.name`, `spec.project`
+und zum ersten Teil von `<name>.vz.test`. VM- und Netzschlüssel bleiben
+erhalten. Damit zeigen auch Routen, Policies und `dependsOn` auf die VMs und
+Netze des neuen Projekts.
+
+`--dry-run` liest nur. `--format json` liefert `command: stack.fork` mit
+`dry_run`, `path`, `project`, `domain`, `registry_checked`, `notes` und
+`changes`. Jede Änderung nennt `path`, `from` und `to` als Text. Die Vorschau
+reserviert keine Ressourcen. Vor der Anlage prüft die CLI den Plan erneut.
+Bei geänderten Zuteilungen, unklaren Verweisen oder einer vorhandenen
+Zielkonfiguration bricht sie ab (Exit 3). Es gibt kein `--force`.
+
+**Belegung auf diesem Mac.** Die CLI prüft die Quelle, direkte Nachbarordner
+von Quelle und Ziel mit Stack-YAML, lokale Projektverzeichnisse, IPv4-Routen
+und sichtbare TCP-Listener. Sie liest über den Supervisor registrierte
+Verzeichnisse samt YAML sowie Netz-, Port- und VM-Inventar. Die Projekt-ID
+kommt aus der YAML, auch wenn der Anzeigename in der Registry abweicht.
+Ein frisches State-Verzeichnis ohne Registry erlaubt die lokale Prüfung
+(`registry_checked: false`). Eine vorhandene, unerreichbare Registry oder
+eine fehlgeschlagene Inventarabfrage führt zu Exit 10.
+
+- Die neuen Netze einschließlich Docker, Pod- und Service-CIDRs liegen in
+  privaten IPv4-Bereichen. Präfixlänge und Gast-Offsets bleiben erhalten.
+  Überlappungen in der Quelle müssen vor dem Fork aufgelöst werden.
+- Host-Forwards, Ingress samt Caddy-Ports und OIDC erhalten freie Ports.
+  Gast- und Containerports sowie der gemeinsame DNS-Listener bleiben gleich.
+  Der Fork schaltet kurze Ingress-Aliase wie `web.localhost` ab. Probes,
+  Dienstverweise, OIDC-Issuer und Weiterleitungen folgen den neuen Adressen.
+- Lokale Git-Quellen, Cloud-init, Compose, Build-Kontexte und Manifeste
+  müssen im Ziel-Checkout unter ihren relativen Pfaden bereitliegen.
+  Externe Volumes brauchen weiterhin die Host-Freigabe. Gemeinsame
+  Schreibmounts sind gesperrt. Mit `--volume data=./own-data` bei Vorschau
+  und Anlage wählst du ein eigenes, vorhandenes Verzeichnis unter dem Ziel.
+  Die Option lässt sich für mehrere Volumes wiederholen.
+- Geheimdateien im Checkout müssen separat bereitgestellt werden. Beim
+  OIDC-Uplink bleibt `clientSecretFile: host` ein Verweis. Relative Namen
+  beziehen sich auf das **neue** Projekt im Host-State. Dessen Secret vor
+  dem ersten Apply gesondert bereitstellen. Quell-Hooks, Container-`env`,
+  `command`, Build-Argumente und freie OIDC-Claims außer `role` können
+  Geheimnisse enthalten und werden mit Feldpfad abgewiesen.
+
+Geschrieben wird nur die frisch validierte `hypernetwork.config.yaml` mit
+der üblichen lokalen Schreibsperre. Kommentare, Git-Repos, Lockfiles der
+Quelle, Secrets, VM-Platten und Laufzeitdaten werden nicht kopiert. Ein
+Fork führt weder Registrierung noch Apply aus und startet keine VM.
+
+Ein vorhandenes [`hypernetwork.lock.json`](stack-lock-v1.md) bleibt im
+Quellprojekt unverändert. Auch eine bereits im Ziel vorhandene Lockdatei
+bleibt erhalten. Prüfe sie mit `vzctl stack lock --check -C ../feature-x`.
+Fehlt sie oder soll der neue Branch festgeschrieben werden, erzeuge sie
+nach Prüfung der Eingaben mit `vzctl stack lock -C ../feature-x`.
+
 ### `vzctl stack init|vm|net|volume|mount|container|compose`
 
 ```bash
@@ -401,6 +471,84 @@ beschränkt; das globale Runtime-Default-Netz wird dadurch nicht neu bewertet.
 `stack.watch` korreliert periodische Status-Ticks mit `events.subscribe` und
 schreibt NDJSON auf stdout. `--filter` ist eine Komma-Liste von Globs
 (`vm.*`, `probe.*`, `stack.status`). Ctrl-C beendet mit Exit `0`.
+
+### `vzctl stack wait`
+
+```bash
+vzctl stack wait [-C dir|config] (--probe NAME | --claim NAME)... [--timeout SEKUNDEN] [--format human|json]
+```
+
+`wait` liest die validierte Konfiguration beim Start wie `stack status` in der
+lokalen Sicht dieses Mac. Mindestens eine Auswahl ist Pflicht. `--probe`
+bezeichnet einen Namen aus `spec.observability.probes`, `--claim` einen Schlüssel
+aus `spec.serviceClaims`. Beide Optionen sind wiederholbar. Dieselbe Auswahl
+zählt einmal, in der Reihenfolge des ersten Auftretens. Automatische Peer-Probes
+und erst in Kubernetes entdeckte Claims sind keine auswählbaren YAML-Ziele.
+
+Die erste Prüfung beginnt sofort. Nach einer erfolglosen Runde wartet die CLI
+höchstens 500 ms. **Alle ausgewählten Ziele müssen in derselben Runde bereit
+sein.** Die monotone Gesamtfrist umfasst Validierung, Inventar, Einzelabfragen
+und Pausen. `--timeout` akzeptiert positive ganze Sekunden, Standard 120.
+Ein nach Fristablauf eintreffendes Ergebnis zählt nicht. Strg-C bricht auch
+eine laufende Abfrage ab.
+
+- Jede Runde liest `vm.list`. Für abhängige VMs muss der Zustand `running`
+  feststehen. Eine gestoppte oder im gültigen Inventar fehlende VM ergibt
+  `Skipped` mit `vm_stopped`. Andere Zustände wie `failed` oder unbekannte
+  Werte ergeben `Unknown` mit `vm_not_running`. Unabhängige Host-Probes
+  bleiben prüfbar.
+- Die Probe verwendet die Prüfungen von `stack status`. Eine HTTP-Probe kann
+  sich etwa von 503 auf 204 erholen. Eine fehlgeschlagene DNS-Prüfung bei
+  funktionierender direkter IP genügt für eine TCP-Probe nicht.
+- Für einen Claim liest die CLI den letzten lokalen Controller-Status und
+  vergleicht den Sollzustand wie `controller status`. Erforderlich sind
+  `state=Ready` und die eindeutige Bedingung `Ready=True`. Auch Provider-,
+  Backend- und Empfänger-VMs müssen laufen. Die CLI startet keine VMs,
+  registriert keinen Stack und löst keinen Abgleich aus.
+
+`--format json` schreibt genau ein v1-Dokument mit `command=stack.wait`.
+Nach erfolgreichem Parsen enthalten `summary.elapsed_ms` die Gesamtdauer und
+`summary.timeout_seconds` die Frist. `targets[]` liefert je Auswahl `kind`
+(`probe` oder `claim`), `name`, `state`, `reason` und `elapsed_ms` seit
+Aufruf bis zur letzten Beobachtung. Bei einer blockierenden VM kommen `vm` und
+`vm_state` hinzu. Bei einer unvollständigen Runde markiert
+`checked_in_last_round=false` ältere oder noch fehlende Ergebnisse. Ohne
+abgeschlossene Beobachtung gilt `Unknown` mit der Ursache und der bisherigen
+Gesamtdauer. Freie Fehlermeldungen der Provider und Bindings fehlen im Bericht.
+
+Erfolg liefert `ok/0`. Fehler liefern `fail` und den passenden Exitcode.
+
+| Code | Ergebnis |
+|---|---|
+| `2` | Unbekannte Option, fehlender Wert oder ungültiges Format |
+| `3` | Fehlende oder unbekannte Auswahl, ungültige Konfiguration oder Frist |
+| `10` | Supervisor nicht erreichbar oder Inventar unbrauchbar |
+| `24` | Signalbehandlung oder Abfrage konnte nicht eingerichtet werden |
+| `124` | Gesamtfrist erreicht, auch während einer einzelnen Abfrage |
+| `130` | Mit Strg-C abgebrochen |
+
+### `vzctl stack lock`
+
+```bash
+vzctl stack lock [-C <directory|config>] [--check] [--format human|json]
+vzctl plan --locked -C ./lab
+vzctl apply --locked -C ./lab
+```
+
+`stack lock` schreibt [hypernetwork.lock.json](stack-lock-v1.md) atomar
+neben die validierte YAML. `--check` prüft die vollständige Auflösung ohne
+Schreibzugriff und ohne Supervisor. Das JSON-Envelope hat `command=stack.lock`,
+`file`, `change=written|unchanged|verified` und das Dokument in `lock`.
+Ungültige Optionen liefern Exit `2`. Fehlende, nicht auflösbare oder
+abweichende Eingaben sowie ein unbekanntes Dateiformat liefern Exit `3`.
+`summary.message` nennt die betroffenen Schlüssel unter `sources` und `images`.
+
+`plan --locked` und `apply --locked` prüfen vor dem ersten Supervisor-Aufruf.
+`--force` umgeht die Prüfung nicht. Nur ein mit `--locked` begonnener Lauf
+kann mit `apply --locked --resume` fortgesetzt werden. Sein Journal trägt
+in der Planausgabe zusätzlich `locked: true`. `--abort` bleibt ohne Lock
+verfügbar und lässt sich nicht mit `--locked` kombinieren. Aufrufe ohne
+`--locked` lesen die Datei nicht.
 
 ### `vzctl stack sources`
 
@@ -679,6 +827,70 @@ nächsten Helper-Start. Läuft die VM, liefert das Envelope
 `restart_required: true` und `live: false` ohne Auto-Restart. Payload enthält
 `vm.resources`. Usage ohne Flags liefert `2`, ungültige IDs/Werte `3`,
 fehlendes/ungültiges Manifest `16`.
+
+### `vzctl stack logs`
+
+```bash
+vzctl stack logs [-C DIR|FILE] [--tail N] [--format human|json]
+```
+
+`stack.logs` liefert einmalig die letzten N Meldungen über alle Quellen
+zusammen (Standard 200, zulässig 1 bis 1000). `-C` oder `--config` wählt
+das Verzeichnis oder die YAML-Datei, ohne Angabe gilt das Arbeitsverzeichnis.
+Der Befehl berücksichtigt nur lokale VMs aus der geprüften Konfiguration.
+Er liest vorhandene serielle Logs auch nach einem Stop. Nur bei `running`
+fragt er die konfigurierten journald-Units, veröffentlichte iwatch-Dienste
+und zugehörige Container ab. Docker läuft mit `--no-start`, Projekt und
+VM-Schlüssel. Container müssen laut Konfiguration und Labels von dieser VM
+verwaltet werden oder zu einem ihrer deklarierten Compose-Projekte gehören.
+Auch beendete Container können noch Logs liefern.
+
+Für Container ermittelt die CLI bei jeder Abfrage die laufende Docker-VM
+und deren eindeutige Management-IP. Sie verbindet sich per SSH direkt mit
+dieser Adresse und liest den Docker-Socket im Gast. Der private Schlüssel
+`id_ed25519` und der passende Hostschlüssel in `known_hosts` müssen im
+Verzeichnis `projects/<projekt>/docker` des lokalen Zustands vorhanden sein.
+Die CLI legt keine Schlüssel an und ändert weder bekannte Hosts noch die
+SSH-Konfiguration oder Docker-Kontexte. Fehlt eine Voraussetzung, weicht sie
+auf keine andere VM aus. Die betroffene Quelle meldet einen Fehler.
+
+Jede Abfrage hat eine eigene Frist von 3 Sekunden. Pro Quelle werden höchstens
+N Zeilen berücksichtigt. Die CLI liest höchstens das letzte MiB der seriellen
+Datei und überspringt einen angeschnittenen Zeilenanfang. Sie begrenzt
+RPC-Antworten und jeden Docker-Ausgabestrom auf je 1 MiB. Es gelten zusätzlich
+die Grenzen der Gast-API. Zeilen mit erkennbaren Zugangsdaten und private
+Schlüsselblöcke ersetzt sie vor der Zusammenführung durch `[redacted]`.
+Text wird nach der Prüfung bei 4096 Byte UTF-8-sicher gekürzt. Diese Filter
+können nicht alle vertraulichen Inhalte erkennen.
+
+Das v1-Envelope enthält `stack.project` aus `spec.project` und `stack.name` aus
+`metadata.name`. `summary` nennt `tail`, die ausgegebenen `lines`, davon
+`redacted`, und die Zahl der Fehlschläge `failed_sources`.
+
+- `lines[]` enthält `vm_id` als `projekt/vm`, `source` (`serial`, `journald`,
+  `iwatch` oder `container`), gegebenenfalls `service` oder `container`, dazu
+  `timestamp`, `time_status` und `text`. Zeitstempel bleiben im Original.
+  RFC 3339 wird mit Zeitzone und Sekundenbruchteilen ausgewertet. Fehlende
+  Zeiten (`null`, `missing`) und nicht lesbare Gastzeiten (`invalid`) stehen
+  vor datierten Zeilen. Dann folgt die Zeit aufsteigend. Bei Gleichstand
+  entscheiden VM-ID, Quellenart, Name und die Reihenfolge innerhalb der Quelle.
+  Ohne lesbare Zeit kann eine Meldung deshalb aus dem gemeinsamen Auszug fallen.
+- `time_status` ist sonst `ok` oder `clock_skew`. Letzteres markiert einen
+  Zeitpunkt mehr als fünf Minuten nach Beginn der Abfrage auf dem Mac oder
+  einen Rücksprung um mehr als fünf Minuten innerhalb der Quelle. Es erfolgt
+  keine Zeitkorrektur.
+- `sources[]` nennt die gleiche Zuordnung, `status` (`ok`, `skipped`, `fail`),
+  `lines` vor der gemeinsamen Auswahl, `truncated` bei erkannter Begrenzung
+  und bei Bedarf `reason`. Die Quellen `vm`, `services` und `docker` melden
+  zusätzlich Probleme bei der Ermittlung des Zustands oder der Quellen.
+  `vm_stopped` ist neutral. Fehler laufender Gäste bleiben sichtbar.
+
+Leer oder vollständig übersprungen ergibt `ok` mit Exit 0. Bei Teilausfall
+bleiben die erfolgreichen Quellen erhalten (`warn`, Exit 0). Schlägt jede
+versuchte Logabfrage fehl, gilt `fail` mit Exit 26, auch bei `lines: []`.
+Ungültige Optionen liefern Exit 2, eine ungültige Stack-Auswahl Exit 3.
+Im Textformat steht je eine Meldung mit Zeit, VM-ID und Quelle auf stdout.
+Hinweise zu Ausfällen und übersprungenen Quellen gehen an stderr.
 
 ### `vzctl vm inspect|logs|exec|transfer|attach|services|ps|probe|health|stats`
 
@@ -1095,6 +1307,13 @@ Ohne `--project` gilt `spec.project` aus `./hypernetwork.config.yaml`, sonst das
 `--no-start` nutzt die Default-Docker-VM nur, wenn sie läuft (sonst Exit `24`),
 und zählt nicht als Nutzung für Idle-Stop; vor einem `--` wirkt es wie die
 anderen globalen Flags.
+
+`stack logs` nutzt intern `docker --project P --no-start --vm KEY -- …`
+für die laufende VM `P/KEY`. Dieser Modus erlaubt ausschließlich die feste
+Containerliste mit Zuordnungslabels und `logs --timestamps --tail N ID`
+mit hexadezimaler Container-ID. Ein explizites Projekt außer `default` und
+`--no-start` sind Pflicht. Andere Befehle und freie Optionen werden abgewiesen.
+
 `rm`, `logs`, `image …` und `volume …` sind nur mit `--format json` und genau in
 den oben genannten Formen strukturiert; sonst gehen dieselben Wörter unverändert
 an die Docker-CLI. Payloads: `logs` → `{id, logs}` (stdout und stderr nach Zeit

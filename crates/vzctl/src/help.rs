@@ -158,6 +158,8 @@ vzctl exit codes
   25  host service lifecycle failed
   26  debug data source exec or prerequisites failed
   27  external volume missing or unusable, or storage move failed
+  124 stack wait timed out
+  130 stack wait interrupted by Ctrl-C
 
 stdout is data; stderr is diagnostics. JSON uses apiVersion vzctl.dev/v1
 (except vm.create: vzctl.dev/v2). WARN stays exit 0 unless documented as hard-fail."
@@ -170,11 +172,15 @@ fn print_stack() {
 vzctl stack — write hypernetwork.config.yaml (source of truth)
 
   init [DIR] --name <project> [--cidr CIDR] [--force] [--no-register] [-C path]
+  fork [-C path] --name <project> --output DIR [--dry-run] [--volume NAME=PATH]…
   status [-C dir] [--format human|json] [--verbose]
   watch [-C dir] [--filter glob] [--interval sec]
+  wait [-C dir] (--probe NAME | --claim NAME)... [--timeout sec] [--format human|json]
   sources status|fetch|pull [name…] [-C path]
   sources branches|reset <name> [-C path]
   sources switch <name> (--branch <ref> | --return) [-C path]
+  lock [-C <directory|config>] [--check] [--format human|json]
+  logs [-C path] [--tail N] [--format human|json]
   vm add <name> [-C path] [--from image-key|pull-alias] [--network net] [--ip addr]
        [--disk SIZE] [--cpus N] [--memory SIZE] [--graphics] [--role router|docker] [--cloud-init path]
        [--host mac]
@@ -196,12 +202,28 @@ vzctl stack — write hypernetwork.config.yaml (source of truth)
 
 Mutations validate then write atomically. Default directory is `.`.
 `init --no-register` skips registration with the supervisor.
+
+Fork a parallel stack (no registration, apply, VM start or file copies):
+  vzctl stack fork -C ./lab --name feature-x --output ../feature-x --dry-run
+  vzctl stack fork -C ./lab --name feature-x --output ../feature-x
+  vzctl validate -C ../feature-x
+Prepare relative inputs in the target checkout. For shared writable volumes,
+repeat --volume NAME=PATH with separate existing target directories.
+Preview writes nothing. Creation never replaces an existing configuration.
+
 `container`/`compose` need a VM with the docker role; repeat -p/-e/-v/--build-arg,
 --profile and --env-file. `vzctl apply` builds, (re)creates and removes them.
 `status` aggregates VM/agent/DNS/route health (exit 0 ok, 1 degraded, 2 critical).
 `watch` emits NDJSON from status ticks plus event-like probe codes.
+`wait` checks all selected YAML probes and service claims together without starting VMs.
+Repeat --probe and --claim as needed. The total timeout defaults to 120 seconds.
+Exit 0 ready, 3 invalid selection, 10 supervisor unavailable, 124 timeout, 130 Ctrl-C.
 `sources` reports Git sources (spec.sources); `pull` only fast-forwards clean,
 non-diverged checkouts and never resets or forces.
+`lock` writes Git commit IDs and local base image digests to hypernetwork.lock.json.
+`lock --check` only verifies them (exit 3 on drift). URL sources use git ls-remote.
+Use `plan --locked` and `apply --locked` to require matching pins before changes.
+`logs` merges the last N messages across VMs, guest services and containers.
 `--format human|json` is accepted except on `watch`, which always emits NDJSON."
     );
 }
@@ -221,8 +243,9 @@ Draft 7 to stdout and cannot be combined with `-C` or `--format`."
 
 fn print_reconcile(mode: &str) {
     let extra = match mode {
+        "plan" => " [--locked]",
         "up" => " [--force] [--progress plain|ui|off]",
-        "apply" => " [--force] [--resume|--abort [--reason <text>]] [--journal-id <id>] [--progress plain|ui|off]",
+        "apply" => " [--locked] [--force] [--resume|--abort [--reason <text>]] [--journal-id <id>] [--progress plain|ui|off]",
         "down" => " [--purge [--dry-run | --plan-id <sha256>]] [--progress plain|ui|off]",
         _ => "",
     };
@@ -250,6 +273,9 @@ vzctl {mode} — stack reconcile
 
 {notes}"
     );
+    if matches!(mode, "plan" | "apply") {
+        println!("`--locked` verifies hypernetwork.lock.json from `vzctl stack lock` before contacting the supervisor.\nGit or image drift fails with exit 3. No fetch, image pull, bake or seal.");
+    }
 }
 
 fn print_image() {
@@ -305,6 +331,23 @@ one in `host`; every Mac applies the same config and manages only its own VMs.
 If a VM's `host` changes, its old Mac stops it and keeps the disk; the new Mac
 creates it with an empty one. Nothing is copied. `vzctl vm delete` removes the
 kept disk. Networks do not connect the Macs yet."
+    );
+}
+
+pub(crate) fn print_stack_logs() {
+    println!(
+        "\
+vzctl stack logs — recent messages from the local VMs of one stack
+
+  vzctl stack logs [-C DIR|FILE] [--tail N] [--format human|json]
+
+Merge serial, journald, iwatch and stack container logs. The last N messages
+across all sources are printed oldest first (default 200, range 1..1000).
+Undated messages sort first. Original times and suspected clock skew are shown.
+Each read has a 3s deadline. Stopped VMs stay off. Docker uses --no-start.
+Container logs use the project's SSH key and known_hosts directly. No Docker
+context or SSH files are changed. Missing or untrusted keys fail that source.
+Partial results include source failures. Exit 26 if all reads fail."
     );
 }
 
@@ -443,6 +486,7 @@ vzctl docker — Docker via SSH context vzctl-{{project}} (not TCP 2375)
   vzctl docker default config show|set <key> <value>|unset <key>|replace --stdin
 
 Structured verbs return a JSON envelope. Unknown args pass through to docker.
+The --vm selector is reserved for read-only queries from stack logs.
 VM needs roles: [docker]. Without --project: spec.project of ./hypernetwork.config.yaml,\nelse the default Docker VM default/docker, created and started on demand.\n--no-start uses it only when it runs and does not count as use for idle-stop."
     );
 }

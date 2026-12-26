@@ -92,7 +92,7 @@ fn now() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
-fn provider<'a>(
+pub(crate) fn provider<'a>(
     environment: &'a crate::config::Environment,
     claim: &ClaimConfig,
 ) -> ControllerResult<&'a ProviderConfig> {
@@ -318,26 +318,41 @@ fn previous_stack_changed(
         ))
 }
 
+/// Read just the selected YAML claim, including the same desired-state check
+/// for both `controller status` and `stack wait`.
+pub(crate) fn claim_status(
+    environment: &crate::config::Environment,
+    state: &Path,
+    name: &str,
+) -> ControllerResult<Value> {
+    let claim = &environment.spec.service_claims[name];
+    let directory = directory(state, &environment.spec.project);
+    let invalid = || ControllerError::new("InvalidState", "controller status is invalid");
+    let bytes = if directory.try_exists().map_err(|_| invalid())? {
+        storage::PrivateDirectory::open_existing(&directory)?
+            .read(&format!("{}.json", digest(name)))?
+    } else {
+        None
+    };
+    let Some(bytes) = bytes else {
+        return Ok(json!({"name":name,"kind":claim.kind,"state":"Pending","observedGeneration":0}));
+    };
+    let mut record: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    if record["name"] != name {
+        return Err(invalid());
+    }
+    if record["desiredHash"] != desired_hash(environment, claim)? {
+        record["state"] = json!("Pending");
+        record["conditions"] = json!([{"type":"Ready","status":"False","reason":"DesiredStateChanged","message":"configuration changed since last reconcile"}]);
+    }
+    Ok(record)
+}
+
 fn status(environment: &crate::config::Environment, state: &Path) -> ControllerResult<Value> {
     let directory = directory(state, &environment.spec.project);
     let mut claims = Vec::new();
-    for (name, claim) in &environment.spec.service_claims {
-        let path = directory.join(format!("{}.json", digest(name)));
-        if path.exists() {
-            let mut record =
-                serde_json::from_slice::<Value>(&read_private(&path)?).map_err(|_| {
-                    ControllerError::new("InvalidState", "controller status is invalid")
-                })?;
-            if record["desiredHash"] != desired_hash(environment, claim)? {
-                record["state"] = json!("Pending");
-                record["conditions"] = json!([{"type":"Ready","status":"False","reason":"DesiredStateChanged","message":"configuration changed since last reconcile"}]);
-            }
-            claims.push(record);
-        } else {
-            claims.push(
-                json!({"name":name,"kind":claim.kind,"state":"Pending","observedGeneration":0}),
-            );
-        }
+    for name in environment.spec.service_claims.keys() {
+        claims.push(claim_status(environment, state, name)?);
     }
     let snapshot_path = directory.join("snapshot.json");
     let previous: Value = if snapshot_path.exists() {

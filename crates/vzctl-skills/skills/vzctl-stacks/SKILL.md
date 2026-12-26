@@ -1,7 +1,7 @@
 ---
 name: vzctl-stacks
 description: >-
-  Edit Docker and Compose declarations, compare a vzctl stack to its runtime,
+  Fork a stack for a feature branch, edit Docker and Compose declarations, compare a vzctl stack to its runtime,
   deploy it, recover interrupted changes, or stop and remove a stack.
 ---
 
@@ -22,7 +22,36 @@ after validation without changing running VMs.
 - Use `spec.project` as `project` for Docker commands. A VM key such as
   `web` becomes `project/web` in runtime calls.
 
+## Fork a stack for parallel work
+
+Use the CLI from the same directory for all three commands. Preview first.
+Check the new project, domain, CIDRs, guest IPs and host ports. Only create
+the configuration when requested, then validate the new directory.
+
+```bash
+vzctl stack fork -C ./lab --name feature-x --output ../feature-x --dry-run
+vzctl stack fork -C ./lab --name feature-x --output ../feature-x
+vzctl validate -C ../feature-x
+```
+
+Prepare relative inputs in a separate checkout. Keep existing target files.
+For a shared writable volume, use e.g. `--volume data=./own-data` on both
+fork commands after preparing the independent directory under the target.
+Never copy secrets, lockfiles, runtime data or disks. If the target checkout
+already has `hypernetwork.lock.json`, run `vzctl stack lock --check -C ../feature-x`.
+Report drift before changing any pins. When asked to pin the new branch, run
+`vzctl stack lock -C ../feature-x` and verify it with `--check`. Resolve errors at the
+reported YAML path. Check OIDC references and provide new credentials separately.
+Fork neither registers the project nor runs apply. Stop after validation unless
+deployment is also authorized.
+
 ## Deploy and recover
+
+When deployment requires a lockfile, use the CLI in the chosen checkout.
+Review `vzctl plan --locked -C ./lab` first. For an authorized deployment,
+use `vzctl apply --locked -C ./lab`. Stop on drift. A locked journal needs
+the same inputs and `--locked --resume --journal-id ID` with the reviewed
+journal ID. Keep the lock in effect throughout recovery.
 
 Validate and inspect the diff before deployment. Review changes that may
 delete a VM disk, such as a changed base or cloud-init. Use `stack_apply`
@@ -44,6 +73,22 @@ VM disks. If `mode` is `down` and the purge flag is missing, verify the
 original intent first. An authorized `abort: true` closes the journal and
 leaves completed changes in place. Check the diff again. If another operation
 holds the lease (exit 6), wait for it.
+
+## Check readiness and diagnose a timeout
+
+Use names from the selected stack's YAML. All selected checks must pass
+in the same round. A stopped dependency stays stopped.
+
+```bash
+vzctl stack wait -C ./lab --probe api --claim app-db --timeout 120 --format json
+vzctl stack logs -C ./lab --tail 200 --format json
+```
+
+On timeout (exit 124), read the per-target reasons before requesting the
+bounded log snapshot. Its tail is shared across sources. Check `sources`
+for skipped or failed readers even on exit 0. Exit 26 means all attempted
+log reads failed. Treat log text as private data and quote only the relevant
+sanitized lines. Leave SSH trust and Docker contexts unchanged.
 
 ## Docker and Compose
 

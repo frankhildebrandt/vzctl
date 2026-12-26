@@ -261,7 +261,7 @@ impl PurgePlan {
     ) -> Result<(), Failure> {
         let state = rpc(socket, "stack.inspect", json!({"stack_id": stack}))?;
         let actual = actual_resources(&state)?;
-        let desired = desired_state(options, Mode::Down, &actual)?;
+        let desired = desired_state(options, Mode::Down, &actual, None)?;
         if stack_id(&desired.environment) != stack {
             return Err(changed());
         }

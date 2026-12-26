@@ -3,6 +3,7 @@ use super::*;
 
 pub(super) fn action(action: &'static str, kind: &str, name: &str, breaking: bool) -> Plan {
     Plan {
+        pins: None,
         actions: vec![PlanAction {
             action,
             kind: kind.into(),

@@ -1,20 +1,20 @@
 //! A clean stop is neutral. Failed/unknown helpers remain diagnostic failures.
 use super::*;
 
-pub(super) struct Activity<'a> {
+pub(crate) struct Activity<'a> {
     environment: &'a Environment,
     runtime: &'a Value,
 }
 
 impl<'a> Activity<'a> {
-    pub(super) fn new(environment: &'a Environment, runtime: &'a Value) -> Self {
+    pub(crate) fn new(environment: &'a Environment, runtime: &'a Value) -> Self {
         Self {
             environment,
             runtime,
         }
     }
 
-    pub(super) fn state(&self, name: &str) -> &str {
+    pub(crate) fn state(&self, name: &str) -> &str {
         let id = format!("{}/{}", self.environment.spec.project, name);
         self.runtime
             .as_array()
@@ -48,10 +48,12 @@ impl<'a> Activity<'a> {
     }
 
     pub(super) fn ingress_dependency(&self, route: &crate::config::IngressRoute) -> Option<String> {
+        Self::ingress_vm(route).filter(|name| self.stopped(name))
+    }
+
+    fn ingress_vm(route: &crate::config::IngressRoute) -> Option<String> {
         match crate::config::IngressUpstream::parse(&route.to) {
-            Ok(crate::config::IngressUpstream::Vm { name, .. }) if self.stopped(&name) => {
-                Some(name)
-            }
+            Ok(crate::config::IngressUpstream::Vm { name, .. }) => Some(name),
             _ => None,
         }
     }
@@ -88,7 +90,24 @@ impl<'a> Activity<'a> {
                 .all(|probe| self.probe_dependency(probe).is_some())
     }
 
-    pub(super) fn target_dependency(&self, target: &str) -> Option<String> {
+    pub(super) fn probe_dependency(&self, probe: &ObservabilityProbe) -> Option<String> {
+        self.blocked_by(probe, |name| self.stopped(name))
+    }
+
+    /// Readiness requires positive evidence for every VM the probe depends on.
+    pub(crate) fn inactive_probe_vm(&self, probe: &ObservabilityProbe) -> Option<String> {
+        self.blocked_by(probe, |name| self.state(name) != "running")
+    }
+
+    fn blocked_by(
+        &self,
+        probe: &ObservabilityProbe,
+        blocked: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        if probe.from != "host" && blocked(&probe.from) {
+            return Some(probe.from.clone());
+        }
+        let target = probe.target.as_str();
         let authority = target
             .split_once("://")
             .map_or(target, |(_, rest)| rest)
@@ -101,33 +120,39 @@ impl<'a> Activity<'a> {
             .unwrap_or("")
             .trim_end_matches('.')
             .to_ascii_lowercase();
-        let project = &self.environment.spec.project;
-        if let Some(ingress) = &self.environment.spec.ingress {
-            if let Some(route) = ingress
-                .routes
-                .iter()
-                .find(|r| r.host.eq_ignore_ascii_case(&host))
-            {
-                return self.ingress_dependency(route);
+        let spec = &self.environment.spec;
+        if let Some(ingress) = spec.ingress.as_ref().filter(|ingress| ingress.enabled) {
+            let matches_host = |name: &str| {
+                name.eq_ignore_ascii_case(&host)
+                    || (ingress.host_aliases
+                        && probe.from == "host"
+                        && crate::ingress::short_localhost(name)
+                            .is_some_and(|alias| alias.eq_ignore_ascii_case(&host)))
+            };
+            if let Some(route) = ingress.routes.iter().find(|r| matches_host(&r.host)) {
+                return Self::ingress_vm(route).filter(|name| blocked(name));
+            }
+            if let Some(vm) = spec.service_claims.values().find_map(|claim| {
+                claim
+                    .host
+                    .as_ref()
+                    .filter(|h| matches_host(h))
+                    .and_then(|_| claim.backend_vm(self.environment))
+            }) {
+                return blocked(vm).then(|| vm.to_string());
             }
         }
-        self.environment.spec.vms.iter().find_map(|(name, vm)| {
-            if !self.stopped(name) {
-                return None;
-            }
-            vm.networks
-                .iter()
-                .any(|net| {
-                    host == net.ip || host == format!("{name}.{}.{}.vz.test", net.name, project)
-                })
-                .then(|| name.clone())
+        spec.vms.iter().find_map(|(name, vm)| {
+            let matches = vm.networks.iter().any(|net| {
+                host == net.ip
+                    || host.eq_ignore_ascii_case(&format!("{name}.{}.{}", net.name, spec.domain))
+                    || host.eq_ignore_ascii_case(&format!(
+                        "{name}.{}.{}.vz.test",
+                        net.name, spec.project
+                    ))
+            });
+            (matches && blocked(name)).then(|| name.clone())
         })
-    }
-
-    pub(super) fn probe_dependency(&self, probe: &ObservabilityProbe) -> Option<String> {
-        (probe.from != "host" && self.stopped(&probe.from))
-            .then(|| probe.from.clone())
-            .or_else(|| self.target_dependency(&probe.target))
     }
 }
 
@@ -136,7 +161,7 @@ pub(super) fn skipped(vm: Option<&str>) -> Value {
 }
 
 /// Only a complete, unambiguous inventory can establish absence as a clean stop.
-pub(super) fn validate_inventory(runtime: &Value) -> Result<(), (String, u8)> {
+pub(crate) fn validate_inventory(runtime: &Value) -> Result<(), (String, u8)> {
     let mut ids = std::collections::BTreeSet::new();
     if runtime.as_array().is_some_and(|records| {
         records.iter().all(|record| {
