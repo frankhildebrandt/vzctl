@@ -31,6 +31,11 @@ func words(_ args: [String]) -> [String] {
 }
 
 let args = Array(CommandLine.arguments.dropFirst())
+// The supervisor keeps this one running and closes its stdin to end it.
+if args == ["docker", "default", "serve"] {
+    _ = try? FileHandle.standardInput.readToEnd()
+    exit(0)
+}
 let operation = words(args).prefix(2).joined(separator: " ")
 let projects = ["edge-dmz", "edge-alt"]
 
