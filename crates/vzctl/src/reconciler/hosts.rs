@@ -11,20 +11,21 @@ pub(super) const REMOTE_VM_KIND: &str = "remote_vm";
 
 /// Marks the bundle of a VM that moved away. Tells a kept disk from one that
 /// an interrupted apply has just created.
-const KEPT_MARKER: &str = "moved-away";
+pub(super) const KEPT_MARKER: &str = "moved-away";
 
 /// The config as this Mac sees it, its resources and their hash.
 pub(super) struct Desired {
     pub(super) environment: Environment,
     pub(super) resources: Vec<Resource>,
     pub(super) digest: String,
+    pub(super) revision: String,
     /// `None` for a stack without `spec.hosts`.
     pub(super) cluster: Option<ClusterReport>,
 }
 
 pub(super) struct ClusterReport {
     pub(super) host: Option<String>,
-    remote: BTreeMap<String, String>,
+    pub(super) remote: BTreeMap<String, String>,
     pub(super) warnings: Vec<String>,
 }
 
@@ -40,7 +41,7 @@ pub(super) fn desired_state(
     actual: &[Resource],
 ) -> Result<Desired, Failure> {
     let state_dir = crate::state_dir();
-    let stack = load_config(&options.config)?;
+    let (stack, revision) = load_config_with_revision(&options.config)?;
     let clustered = !stack.spec.hosts.is_empty();
     let ownership = if clustered && mode == Mode::Down {
         down_ownership(&stack, &state_dir, actual)
@@ -52,6 +53,15 @@ pub(super) fn desired_state(
     } else {
         cluster::warnings(&stack, &ownership)
     };
+    // Include even newly declared remote VMs in a down report. They must
+    // not become new entries in this Mac's recorded resources.
+    let remote = stack
+        .spec
+        .vms
+        .iter()
+        .filter(|(name, _)| !ownership.local.contains(*name))
+        .map(|(name, vm)| (name.clone(), vm.host.clone().unwrap_or_default()))
+        .collect();
     let environment = cluster::restrict(stack, &ownership.local);
     let mut resources = desired_resources(&environment)?;
     append_input_resources(&environment, &options.config, &state_dir, &mut resources)?;
@@ -61,9 +71,10 @@ pub(super) fn desired_state(
         environment,
         resources,
         digest,
+        revision,
         cluster: clustered.then_some(ClusterReport {
             host: ownership.host,
-            remote: ownership.remote,
+            remote,
             warnings,
         }),
     })

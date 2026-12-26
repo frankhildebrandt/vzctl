@@ -13,6 +13,7 @@ mod lease;
 mod mounts;
 mod network;
 mod plan;
+mod purge;
 mod services;
 mod vm;
 mod workloads;
@@ -32,6 +33,7 @@ use mounts::*;
 use network::*;
 pub(crate) use plan::stack_id;
 use plan::*;
+use purge::PurgePlan;
 use services::*;
 use vm::*;
 use workloads::*;
@@ -104,7 +106,24 @@ struct Options {
     /// Recorded as the aborted journal's error (`apply --abort --reason`).
     abort_reason: Option<String>,
     purge: bool,
+    dry_run: bool,
+    plan_id: Option<String>,
     progress: ProgressMode,
+}
+
+impl Options {
+    fn fail(&self, mut failure: Failure) -> ExitCode {
+        if self.plan_id.is_some()
+            && failure.code == EXIT_INVALID_INPUT
+            && !failure.message.contains("--dry-run")
+        {
+            failure
+                .message
+                .push_str(". Review a new preview with `vzctl down --purge --dry-run`");
+        }
+        emit_failure(self.format, self.mode.command(), &failure);
+        ExitCode::from(failure.code)
+    }
 }
 
 /// Confirmation, progress and execution must refer to the same inspected journal.
@@ -156,10 +175,7 @@ pub(crate) fn command(
     };
     let snapshot = match inspect_stack(&options, socket_path) {
         Ok(snapshot) => snapshot,
-        Err(failure) => {
-            emit_failure(options.format, mode, &failure);
-            return ExitCode::from(failure.code);
-        }
+        Err(failure) => return options.fail(failure),
     };
     let purge_warning = options.resume
         && snapshot.mode == Mode::Down
@@ -204,10 +220,7 @@ pub(crate) fn command(
             emit_success(&options, &output);
             ExitCode::SUCCESS
         }
-        Err(failure) => {
-            emit_failure(options.format, options.mode.command(), &failure);
-            ExitCode::from(failure.code)
-        }
+        Err(failure) => options.fail(failure),
     }
 }
 
@@ -252,8 +265,7 @@ fn run_with_ui(
         }
         (Ok(()), Err(_)) => Failure::new(EXIT_OPERATION, "apply worker stopped"),
     };
-    emit_failure(options.format, options.mode.command(), &failure);
-    ExitCode::from(failure.code)
+    options.fail(failure)
 }
 
 /// Whether `run` will ask before breaking changes. The dashboard owns the
@@ -373,18 +385,33 @@ fn run(
     }
 
     let actual = actual_resources(&state)?;
-    let Desired {
-        environment,
-        resources: desired,
-        digest: desired_digest,
-        cluster,
-    } = desired_state(options, effective_mode, &actual)?;
-    if self::stack_id(&environment) != stack_id {
+    let target = desired_state(options, effective_mode, &actual)?;
+    if self::stack_id(&target.environment) != stack_id {
         return Err(Failure::new(
             EXIT_INVALID_INPUT,
             "stack identity changed while inspecting the configuration; review the stack and retry",
         ));
     }
+    let purge = if effective_mode == Mode::Down && effective_purge {
+        let purge = PurgePlan::read(options, &target, &actual, socket_path)?;
+        if options.dry_run {
+            return Ok(purge.report(&stack_id, true));
+        }
+        purge.require(options.plan_id.as_deref())?;
+        if options.resume {
+            purge.check_journal(&state["journal"])?;
+        }
+        Some(purge)
+    } else {
+        None
+    };
+    let Desired {
+        environment,
+        resources: desired,
+        digest: desired_digest,
+        cluster,
+        ..
+    } = target;
     let resource_budget = crate::resource_budget::assess(&environment);
     if matches!(
         options.mode,
@@ -416,10 +443,6 @@ fn run(
     if options.mode == Mode::Adopt {
         return adopt_report(&stack_id, &desired, &actual, socket_path);
     }
-    if effective_mode == Mode::Down && effective_purge {
-        check_purge_inventory(&environment, &actual, socket_path)?;
-    }
-
     let mut message = format!("{} completed", effective_mode.command());
     if effective_mode == Mode::Up {
         if let Some(unapplied) = unapplied_vm_changes(&desired, &actual) {
@@ -451,6 +474,18 @@ fn run(
         "mode": options.mode.command(),
         "purge": options.purge,
     });
+    // Keep the entire deletion set locked across all steps. Do not start
+    // a journal if identity changed while waiting for a writer.
+    let _locks = if let Some(purge) = &purge {
+        let locks = purge.lock()?;
+        purge.recheck(options, socket_path, &stack_id)?;
+        if !options.resume {
+            begin["purge_plan"] = json!(purge.binding);
+        }
+        Some(locks)
+    } else {
+        None
+    };
     if options.resume {
         // Mode and purge came from this journal. A later one can have the same hash.
         let id = state["journal"]["id"]
@@ -487,6 +522,27 @@ fn run(
         &holder,
         Duration::from_secs(30),
     )?;
+    if let Some(purge) = &purge {
+        // A previous apply could have finished between inspection and
+        // stack.begin. No controller, VM or network may be changed yet.
+        if let Err(failure) = purge
+            .check_journal(&journal)
+            .and_then(|()| purge.recheck(options, socket_path, &stack_id))
+        {
+            heartbeat.stop()?;
+            if !options.resume {
+                rpc(
+                    socket_path,
+                    "stack.journal.abort",
+                    json!({
+                        "stack_id": stack_id, "holder": holder, "expected_journal_id": journal_id,
+                        "reason": failure.message,
+                    }),
+                )?;
+            }
+            return Err(failure);
+        }
+    }
     if let Err(failure) = authorize_breaking(options.force, &plan.actions, confirm_breaking) {
         let _ = rpc(
             socket_path,
@@ -528,6 +584,7 @@ fn run(
             &execution_options,
             &environment,
             &plan,
+            purge.as_ref(),
             socket_path,
             progress,
         ) {
@@ -582,6 +639,12 @@ fn run(
         }),
     )?;
     progress.finished(true, &message);
+    if let Some(purge) = &purge {
+        let mut output = purge.report(&stack_id, false);
+        output["journal"] = json!({"id": journal_id, "status": "done"});
+        output["resource_budget"] = json!(resource_budget);
+        return Ok(output);
+    }
     let mut output = json!({
         "message": message,
         "stack_id": stack_id,
@@ -655,6 +718,7 @@ fn execute_step(
     options: &Options,
     environment: &Environment,
     plan: &Plan,
+    purge: Option<&PurgePlan>,
     socket_path: &Path,
     progress: &mut ProgressReporter,
 ) -> Result<(), Failure> {
@@ -733,20 +797,32 @@ fn execute_step(
         .map_err(|error| Failure::new(EXIT_OPERATION, format!("Kubernetes reconcile: {error}"))),
         "ensure_ports" => ensure_ports(environment, socket_path),
         "apply_routes_policies" => apply_routes(environment, plan, socket_path),
-        "disable_service_controllers" => rpc(
-            socket_path,
-            "controller.unregister",
-            json!({"project":environment.spec.project}),
-        )
-        .map(|_| ()),
+        "disable_service_controllers" => {
+            // The first checkpoint crosses another process boundary. Recheck
+            // before the first change, even if a writer ignored the locks.
+            if let Some(purge) = purge {
+                purge.verify_files(options)?;
+            }
+            rpc(
+                socket_path,
+                "controller.unregister",
+                json!({"project":environment.spec.project}),
+            )
+            .map(|_| ())
+        }
         "purge_ingress" => purge_ingress(environment, socket_path),
         "purge_dns_records" => purge_dns_records(environment, socket_path),
         "purge_oidc" => purge_oidc(environment, socket_path),
-        "stop_helpers" => stop_helpers(environment, socket_path, options.purge),
-        "detach_nets" if options.purge => detach_networks(environment, socket_path),
-        "destroy_managed" if options.purge => purge_managed(environment, socket_path, progress),
+        "stop_helpers" => match purge {
+            Some(purge) => purge.stop(options, environment, socket_path),
+            None => stop_helpers(environment, socket_path),
+        },
+        "detach_nets" if let Some(purge) = purge => purge.detach(options, environment, socket_path),
+        "destroy_managed" if let Some(purge) = purge => {
+            purge.destroy(options, environment, socket_path)
+        }
         "purge_docker_context" if options.purge => purge_docker_context(environment),
-        "purge_ports" if options.purge => purge_ports(environment, socket_path),
+        "purge_ports" if let Some(purge) = purge => purge.remove_ports(environment, socket_path),
         "dns_cleanup" if options.purge && environment.spec.dns.host_resolver => {
             run_self_privileged(
                 &[
@@ -783,6 +859,8 @@ fn parse(mode: &str, mut args: impl Iterator<Item = String>) -> Result<Options, 
     let mut journal_id = None;
     let mut abort_reason = None;
     let mut purge = false;
+    let mut dry_run = false;
+    let mut plan_id = None;
     let mut progress_explicit: Option<ProgressMode> = None;
     while let Some(argument) = args.next() {
         match argument.as_str() {
@@ -829,6 +907,27 @@ fn parse(mode: &str, mut args: impl Iterator<Item = String>) -> Result<Options, 
                 );
             }
             "--purge" if mode == Mode::Down => purge = true,
+            "--dry-run" if mode == Mode::Down => dry_run = true,
+            "--plan-id" if mode == Mode::Down => {
+                if plan_id.is_some() {
+                    return Err(Failure::new(EXIT_USAGE, "duplicate --plan-id"));
+                }
+                plan_id = Some(
+                    args.next()
+                        .filter(|id| {
+                            id.len() == 64
+                                && id
+                                    .bytes()
+                                    .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+                        })
+                        .ok_or_else(|| {
+                            Failure::new(
+                                EXIT_USAGE,
+                                "--plan-id requires a lowercase SHA-256 digest",
+                            )
+                        })?,
+                );
+            }
             _ => {
                 return Err(Failure::new(
                     EXIT_USAGE,
@@ -842,6 +941,15 @@ fn parse(mode: &str, mut args: impl Iterator<Item = String>) -> Result<Options, 
             EXIT_INVALID_INPUT,
             "apply accepts only one of --resume or --abort",
         ));
+    }
+    if (dry_run || plan_id.is_some()) && !purge {
+        return Err(Failure::new(
+            EXIT_USAGE,
+            "--dry-run and --plan-id require down --purge",
+        ));
+    }
+    if dry_run && plan_id.is_some() {
+        return Err(Failure::new(EXIT_USAGE, "choose --dry-run or --plan-id"));
     }
     if journal_id.is_some() && !resume && !abort {
         return Err(Failure::new(
@@ -862,11 +970,18 @@ fn parse(mode: &str, mut args: impl Iterator<Item = String>) -> Result<Options, 
         journal_id,
         abort_reason,
         purge,
-        progress: resolve_progress_mode(
-            progress_explicit,
-            format == Format::Human,
-            matches!(mode, Mode::Up | Mode::Apply),
-        ),
+        dry_run,
+        plan_id,
+        // A preview never starts a dashboard, job, or event subscription.
+        progress: if dry_run {
+            ProgressMode::Off
+        } else {
+            resolve_progress_mode(
+                progress_explicit,
+                format == Format::Human,
+                matches!(mode, Mode::Up | Mode::Apply),
+            )
+        },
     })
 }
 
@@ -908,7 +1023,7 @@ fn holder() -> String {
 }
 
 fn emit_success(options: &Options, output: &Value) {
-    let envelope = json!({
+    let mut envelope = json!({
         "apiVersion": API_VERSION,
         "command": options.mode.command(),
         "status": "ok",
@@ -923,10 +1038,51 @@ fn emit_success(options: &Options, output: &Value) {
         "journal": output.get("journal").cloned().unwrap_or(Value::Null),
         "actions": output["actions"],
     });
+    if output.get("plan_id").is_some() {
+        for field in ["dry_run", "plan_id", "config_revision", "executable"] {
+            envelope[field] = output[field].clone();
+        }
+        if let Some(disks) = output.get("abandoned_disks") {
+            envelope["abandoned_disks"] = disks.clone();
+        }
+    }
     match options.format {
         Format::Json => println!("{envelope}"),
         Format::Human => {
             println!("{}", output["message"].as_str().unwrap_or("ok"));
+            if let Some(id) = output["plan_id"].as_str() {
+                println!("plan_id {id}");
+                for action in output["actions"].as_array().into_iter().flatten() {
+                    let mut details = String::new();
+                    for field in [
+                        "owner",
+                        "host",
+                        "vm_id",
+                        "instance_id",
+                        "state",
+                        "path",
+                        "cidr",
+                    ] {
+                        if let Some(value) = action[field].as_str() {
+                            details.push_str(&format!(" {field}={}", value.escape_debug()));
+                        }
+                    }
+                    for field in ["external", "read_only"] {
+                        if let Some(value) = action[field].as_bool() {
+                            details.push_str(&format!(" {field}={value}"));
+                        }
+                    }
+                    println!(
+                        "{} {} {}{} — {}",
+                        action["action"].as_str().unwrap_or("?"),
+                        action["kind"].as_str().unwrap_or("?"),
+                        action["name"].as_str().unwrap_or("?").escape_debug(),
+                        details,
+                        action["reason"].as_str().unwrap_or("?")
+                    );
+                }
+                return;
+            }
             if let Some(hint) = journal_hint(&output["journal"]) {
                 println!("{hint}");
             }

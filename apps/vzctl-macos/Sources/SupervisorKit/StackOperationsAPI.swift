@@ -7,7 +7,6 @@ public enum StackOperation: String, Decodable, Sendable {
 
     var route: String {
         switch self {
-        case .purge: "down"
         case .resume, .abort: "recover"
         case .sourcesUpdate: "sources/update"
         default: rawValue
@@ -18,6 +17,7 @@ public enum StackOperation: String, Decodable, Sendable {
     var jobKind: String {
         switch self {
         case .resume, .abort: "stack.apply"
+        case .purge: "stack.down"
         case .sourcesUpdate: "stack." + rawValue
         default: "stack." + route
         }
@@ -33,10 +33,9 @@ public enum StackOperation: String, Decodable, Sendable {
 
     var parameters: [String: Bool] {
         switch self {
-        case .purge: ["purge": true]
         case .resume: ["resume": true]
         case .abort: ["abort": true]
-        case .up, .apply, .down, .sourcesUpdate: [:]
+        case .up, .apply, .down, .purge, .sourcesUpdate: [:]
         }
     }
 }
@@ -162,7 +161,9 @@ public struct StackStatus: Decodable, Sendable {
 public protocol StackOperationsAPI: Sendable {
     func stackStatus(_ id: String) async throws -> StackStatus
     func stackPlan(_ id: String) async throws -> StackPlan
-    func startStackOperation(_ operation: StackOperation, projectID: String, force: Bool, journalID: String?) async throws -> String
+    func stackPurgePlan(_ id: String) async throws -> StackPurgePlan
+    func startStackOperation(_ operation: StackOperation, projectID: String, force: Bool, journalID: String?,
+                             purgePlan: StackPurgePlan?) async throws -> String
     func job(_ id: String) async throws -> SupervisorJob
     func cancelJob(_ id: String) async throws
 }
@@ -181,9 +182,22 @@ extension SupervisorClient: StackOperationsAPI {
         try await get("/v1/stacks/\(Self.segment(id))/diff", as: StackPlan.self)
     }
 
+    public func stackPurgePlan(_ id: String) async throws -> StackPurgePlan {
+        let response = try await get("/v1/stacks/\(Self.segment(id))/purge-plan", as: StackPurgePlan.Envelope.self)
+        return try StackPurgePlan(registryID: id, envelope: response)
+    }
+
     public func startStackOperation(_ operation: StackOperation, projectID: String, force: Bool = false,
-                                    journalID: String? = nil) async throws -> String {
+                                    journalID: String? = nil, purgePlan: StackPurgePlan? = nil) async throws -> String {
         var parameters: [String: Any] = operation.parameters
+        if operation == .purge {
+            guard let purgePlan, purgePlan.permitsRemoval(of: projectID), journalID == nil, !force else {
+                throw SupervisorProtocolError.unexpectedResponse
+            }
+            parameters["planId"] = purgePlan.planID
+        } else if purgePlan != nil {
+            throw SupervisorProtocolError.unexpectedResponse
+        }
         if operation == .resume || operation == .abort {
             guard let journalID, !journalID.isEmpty else { throw SupervisorProtocolError.unexpectedResponse }
             parameters["journalId"] = journalID

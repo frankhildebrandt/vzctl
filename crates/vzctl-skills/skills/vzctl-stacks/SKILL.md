@@ -65,7 +65,20 @@ can be undone by apply. It requires explicit `force: true` for running container
 
 `stack_down` (control) stops VMs gracefully and keeps disks. `stack_purge`
 (admin) hard-stops VMs and deletes managed resources including disks.
-Confirm the stack and data loss with the user before purging.
+For a reviewed deletion use the CLI from the stack directory:
+
+1. Run `vzctl down -C <dir> --purge --dry-run --format json`. Check the
+   envelope and `executable`. Inspect `actions[]` for `delete`, `keep` and
+   `unresolved`. Show the owner, full VM and instance IDs, disk paths,
+   networks and retained host volumes and read-only bases. A disconnected
+   external disk stays on its volume even if the local bundle is removed.
+2. Stop on any unresolved resource. Ask the user to confirm the listed
+   hard stops and permanent data loss. Cancellation needs no further command.
+3. Only after approval run `vzctl down -C <dir> --purge --plan-id <plan_id>`
+   with the exact ID returned by that preview. The MCP `stack_purge` tool
+   cannot carry this ID. If anything changes, review a fresh preview and ask
+   again. Never drop the ID or retry with force.
+
 If purge reports a previously managed VM missing from the YAML, inspect its
 full runtime ID and instance ID. Keep the inventory intact until the user
 has confirmed whether to restore the declaration or delete that instance.

@@ -157,6 +157,8 @@ SSE. stdout bleibt das JSON-Ergebnis.
 | `POST` | `/v1/stacks/{id}/apply` | Body `{force?,resume?,abort?,journalId?}` → Job |
 | `POST` | `/v1/stacks/{id}/recover` | Body `{journalId, resume:true, force?}` oder `{journalId, abort:true}` → Apply-Job |
 | `POST` | `/v1/stacks/{id}/down` | Body `{purge?}` → Job |
+| `GET` | `/v1/stacks/{id}/purge-plan` | Aktuelle, schreibfreie Löschvorschau ohne Job |
+| `POST` | `/v1/stacks/{id}/purge` | Body `{"planId":"<plan_id>"}` → bestätigter Job `stack.down` |
 | `GET` | `/v1/stacks/{id}/sources` | Git-Sources: Watcher-Snapshot + Host-Schalter (siehe unten) |
 | `POST` | `/v1/stacks/{id}/sources/fetch` | Fetch beim nächsten Watcher-Zyklus, auch pausiert/ohne `poll` → `204` |
 | `POST` | `/v1/stacks/{id}/sources/update` | Body `{confirm?,trustHooks?}` → Job `stack.sources.update` |
@@ -172,6 +174,27 @@ Verzeichnisnamen) zum Projekt und schreibt die geprüfte Datei atomar. Eine
 vorhandene Datei bleibt auch in schreibgeschützten Verzeichnissen unverändert.
 Scheitert das Anlegen, entfällt die Registrierung. Bei Erfolg liefert `201`
 den Registry-Eintrag.
+
+#### Stack mit Vorschau entfernen
+
+`GET /v1/stacks/{id}/purge-plan` verwendet die Registry-ID als ein kodiertes
+Pfadsegment. Die Antwort ist das unveränderte
+[CLI-Envelope](cli-contract-v1.md#löschvorschau) von
+`down --purge --dry-run --format json` (HTTP `200`, auch bei CLI-Fehlern).
+Es gibt keinen Statuscache, Job, Journal- oder Lease-Eintrag.
+Die App zeigt die Ressourcen einschließlich Besitzer, Instanzen und Pfaden an.
+Sie erlaubt die Bestätigung nur bei erfolgreicher Vorschau mit
+`executable: true` und ohne `unresolved`. Abbrechen sendet keinen Auftrag.
+
+`POST /v1/stacks/{id}/purge` akzeptiert ausschließlich die angezeigte
+`plan_id` als `planId` aus 64 kleinen Hex-Zeichen. Fehlt sie oder ist die
+Anfrage ungültig, folgt `400` vor dem Jobstart. `202` liefert die `jobId`
+für `stack.down` mit `operation: purge`. Der Worker prüft `--plan-id` erneut.
+Eine geänderte Auswahl lässt den Job vor dem ersten Eingriff scheitern
+(CLI-Exit `3`). Erneut anzeigen und bestätigen. Bei `404` auf älteren
+Supervisoren endet der Vorgang ohne Ersatzaufruf. `POST /down` bleibt für
+geordneten Stopp und ältere Clients mit `{"purge":true}` verfügbar. Es
+akzeptiert keine Vorschau- oder Planoptionen.
 
 Für einen bestätigten Auftrag verwenden App und MCP `recover` mit der
 `journalId` aus `status` oder `diff`. Der Worker bindet die Operation an
@@ -297,7 +320,7 @@ Für `stop-for-replacement` hält der Supervisor die Bundle-Sperre von der Manif
 
 Beim Löschen hält der Supervisor die Bundle- und Helper-Sperren bis zum Entfernen. Er prüft den tatsächlichen Bundle-Pfad, `managed-by=vzctl`, die VM-ID, `identity.instance_id` und den Stillstand des Helpers. Bei älteren Manifesten ohne `vm_id` gilt der vollständige Name auf dem Datenträger. Eine fehlende Instanz-ID verhindert den Ersatz.
 
-`200` bestätigt `command: vm.delete-for-replacement`, `vm.id`, `vm.deleted: true` und `identity.instance_id`. Eine fehlende oder leere Bedingung ergibt `400`. Eine belegte Sperre, ein unklarer Zustand oder eine abweichende Identität ergibt `409` vor der Bereinigung. Bei einem Fehler im Edge-Abgleich bleibt das Bundle für einen erneuten Versuch erhalten. Bereits bereinigte Netz- und Portzuordnungen können dann fehlen. Alte Supervisoren antworten auf die Unterroute mit `404`. Der native Client bricht dann ab. Ein vorheriger regulärer Stop und eine bereits gespeicherte Stack-Deklaration bleiben wirksam. Für normales Löschen und `down --purge` gilt weiter der separate DELETE-Vertrag.
+`200` bestätigt `command: vm.delete-for-replacement`, `vm.id`, `vm.deleted: true` und `identity.instance_id`. Eine fehlende oder leere Bedingung ergibt `400`. Eine belegte Sperre, ein unklarer Zustand oder eine abweichende Identität ergibt `409` vor der Bereinigung. Bei einem Fehler im Edge-Abgleich bleibt das Bundle für einen erneuten Versuch erhalten. Bereits bereinigte Netz- und Portzuordnungen können dann fehlen. Alte Supervisoren antworten auf die Unterroute mit `404`. Der native Client bricht dann ab. Ein vorheriger regulärer Stop und eine bereits gespeicherte Stack-Deklaration bleiben wirksam. Für einzelne VMs gilt der separate DELETE-Vertrag. Ganze Stacks haben eine [eigene Löschvorschau](#stack-mit-vorschau-entfernen).
 
 Die Sperre umfasst REST- und CLI-Worker, die lokale Apply-Bundleänderung und den Start-RPC einschließlich Netzwerk-Recovery. Supervisor und schreibende CLI müssen das gleiche Sperrprotokoll verwenden. Direkte Dateisystemeingriffe und ältere lokale CLI-Binaries liegen außerhalb dieser Garantie. Das Anlegen der Ersatzinstanz ist ein eigener Vorgang. Ein zwischenzeitlich belegter Name führt dort zum Fehler.
 

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Yams
 
@@ -11,6 +12,7 @@ public actor DemoProject: StackOperationsAPI, TopologyFiles {
     private var running: [String: Bool]
     private var appliedYAML: String?
     private var lastJob: SupervisorJob?
+    private let session = UUID().uuidString
 
     public init(yaml: String, diagram: String) throws {
         let declaration = try Self.parse(yaml)
@@ -76,8 +78,29 @@ public actor DemoProject: StackOperationsAPI, TopologyFiles {
         return StackPlan(actions: actions)
     }
 
+    public func stackPurgePlan(_ id: String) throws -> StackPurgePlan {
+        try checkProject(id)
+        func hash(_ text: String) -> String {
+            SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+        let revision = hash(yaml)
+        let generation = lastJob?.jobId ?? session
+        let actions: [StackPurgePlan.Item] = desired.union(running.keys).sorted().map { vm in
+            .init(action: running[vm] == nil ? .keep : .delete, kind: "vm", name: vm, owner: "Demo",
+                  reason: running[vm] == nil ? "Already absent" : "Simulated VM and disk",
+                  vm_id: vm, instance_id: running[vm] == nil ? nil : "demo-" + String(hash(generation + vm).prefix(12)),
+                  state: running[vm].map { $0 ? "running" : "stopped" }, host: nil, path: "/demo/" + vm,
+                  cidr: nil, external: nil, read_only: nil)
+        }
+        return try StackPurgePlan(registryID: id, envelope: .init(
+            apiVersion: "vzctl.dev/v1", command: "down", status: "ok", plan_id: hash(generation + revision),
+            stack_id: id + ":" + id, config_revision: revision, exit_code: 0, dry_run: true,
+            executable: !running.isEmpty, actions: actions, summary: .init(changed: false, actions: actions.count)
+        ))
+    }
+
     public func startStackOperation(_ operation: StackOperation, projectID: String, force: Bool,
-                                    journalID: String? = nil) throws -> String {
+                                    journalID: String? = nil, purgePlan: StackPurgePlan? = nil) throws -> String {
         try checkProject(projectID)
         switch operation {
         case .apply, .up:
@@ -86,6 +109,10 @@ public actor DemoProject: StackOperationsAPI, TopologyFiles {
         case .down:
             running = running.mapValues { _ in false }
         case .purge:
+            guard let purgePlan, purgePlan.permitsRemoval(of: projectID),
+                  purgePlan.planID == (try stackPurgePlan(projectID)).planID else {
+                throw NativeMessage("Löschvorschau erneut laden.", "Reload the purge preview.")
+            }
             running.removeAll()
             appliedYAML = nil
         case .abort, .resume:
@@ -94,7 +121,7 @@ public actor DemoProject: StackOperationsAPI, TopologyFiles {
             throw DemoIssue.noSources
         }
         let id = "demo-" + UUID().uuidString.lowercased()
-        lastJob = SupervisorJob(jobId: id, status: .succeeded, kind: "stack." + operation.rawValue,
+        lastJob = SupervisorJob(jobId: id, status: .succeeded, kind: operation.jobKind,
                                 progress: .init(percent: 100, label: "Demo"), log: ["Demo · \(operation.rawValue) · \(project.name)"],
                                 error: nil, result: nil)
         return id

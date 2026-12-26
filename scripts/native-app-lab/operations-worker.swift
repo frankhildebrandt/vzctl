@@ -117,6 +117,15 @@ struct OperationsWorker {
             params["error"] = "Lab-Worker unterbrochen"
             _ = try rpc(state, "stack.step", params)
             throw FixtureFailure("Lab-Worker unterbrochen")
+        case "down" where args.count == 7 && args[1] == "-C" && args.suffix(4) == ["--purge", "--dry-run", "--format", "json"]:
+            let digest = String(repeating: "a", count: 64)
+            let vm = "edge-dmz/fixture"
+            emit(["apiVersion": "vzctl.dev/v1", "command": "down", "status": "ok", "exit_code": 0,
+                  "dry_run": true, "summary": ["changed": false, "actions": 1], "executable": true,
+                  "stack_id": stackID, "plan_id": digest, "config_revision": digest,
+                  "actions": [["action": "delete", "kind": "vm", "name": vm, "owner": stackID,
+                               "reason": "Lab VM", "vm_id": vm, "instance_id": "lab-only",
+                               "path": state.appendingPathComponent("vms/" + vm).path]]])
         case "up", "down":
             try Data(args.joined(separator: " ").utf8).write(to: lab.appendingPathComponent("unexpected-call"))
             throw FixtureFailure("unexpected mutation: " + args.joined(separator: " "))
@@ -126,11 +135,16 @@ struct OperationsWorker {
 
     private static func lifecycle(_ args: [String], state: URL, lab: URL, cli: URL) throws {
         let project = lab.appendingPathComponent("project/cycle")
-        if let action = args.first, ["up", "down", "apply"].contains(action) {
+        let preview = ["down", "-C", project.path, "--purge", "--dry-run", "--format", "json"]
+        if args == preview {
+            // Read-only pass through to the real CLI, outside the mutation log.
+        } else if let action = args.first, ["up", "down", "apply"].contains(action) {
             // Record argv as received, including rejected requests and duplicates.
             try append(JSONEncoder().encode(args), to: lab.appendingPathComponent("lifecycle-argv.jsonl"))
             let common = [action, "-C", project.path, "--format", "json", "--progress", "plain"]
-            guard (action == "up" || action == "down") && (args == common || (action == "down" && args == common + ["--purge"])) else {
+            let confirmed = action == "down" && Array(args.dropLast()) == common + ["--purge", "--plan-id"]
+                && args.last?.count == 64 && args.last?.allSatisfy(\.isHexDigit) == true
+            guard (action == "up" || action == "down") && (args == common || confirmed) else {
                 throw FixtureFailure("unexpected lifecycle arguments: " + args.description)
             }
             if action == "up" {

@@ -33,9 +33,10 @@ private extension WindowUI {
         let expected = action == "purge" ? "Endgültig entfernen" : title
         let sheet = try confirmationSheet(title: title + " · cycle", runLabel: expected)
         try beforeConfirm()
-        let run = try sheet.control("stack.confirm.run")
-        guard read(run, kAXEnabledAttribute) as? Bool == true else {
-            throw Failure("Expected enabled confirmation " + expected)
+        let run = try waitFor("enabled confirmation " + expected) {
+            find(in: sheet.root) {
+                read($0, kAXIdentifierAttribute) as? String == "stack.confirm.run" && read($0, kAXEnabledAttribute) as? Bool == true
+            }
         }
         // A dismissing sheet may disappear before AXPress returns. Never retry a mutation.
         let result = AXUIElementPerformAction(run, kAXPressAction as CFString)
@@ -64,7 +65,7 @@ func checkLifecycle(_ ui: WindowUI?, lab: URL) throws {
     let originalProjects = try snapshot(projects)
     let originalVMs = try snapshot(bundles)
     for id in [vm, "edge-dmz/web", "cycle/unmanaged"] {
-        guard originalVMs[id + "/vm.json"] != nil, originalVMs[id + "/data.raw"] != nil else { throw Failure("Missing " + id) }
+        guard originalVMs[id + "/vm.json"] != nil, originalVMs[id + "/disk.raw"] != nil else { throw Failure("Missing " + id) }
     }
     func rest(_ path: String, body: String? = nil) throws -> [String: Any] {
         var args = ["-q", "-fsS", "--noproxy", "*", "--unix-socket", base.appendingPathComponent("state/api.sock").path, "--max-time", "10"]
@@ -115,11 +116,24 @@ func checkLifecycle(_ ui: WindowUI?, lab: URL) throws {
             standIn = process
             try String(process.processIdentifier).write(to: base.appendingPathComponent("stand-in.pid"), atomically: true, encoding: .utf8)
         }
+        var planID: String?
+        if action == "purge" {
+            let plan = try rest("stacks/cycle/purge-plan")
+            guard plan["dry_run"] as? Bool == true, plan["executable"] as? Bool == true,
+                  let id = plan["plan_id"] as? String, id.count == 64,
+                  let actions = plan["actions"] as? [[String: Any]],
+                  actions.contains(where: { $0["action"] as? String == "delete" && $0["kind"] as? String == "disk"
+                      && $0["vm_id"] as? String == vm && $0["instance_id"] as? String == "lab-" + vm }),
+                  try snapshot(projects) == originalProjects, try snapshot(bundles) == originalVMs,
+                  standIn?.isRunning == true else { throw Failure("Invalid or mutating preview: " + plan.description) }
+            planID = id
+            try verifyArguments()
+        }
         let jobID: String
         if let ui {
             jobID = try ui.confirmLifecycle(action, previousIDs: ids, beforeConfirm: verifyArguments)
         } else {
-            let response = try rest("stacks/cycle/" + route, body: action == "purge" ? "{\"purge\":true}" : "{}")
+            let response = try rest("stacks/cycle/" + action, body: planID.map { "{\"planId\":\"\($0)\"}" } ?? "{}")
             guard let id = response["jobId"] as? String, UUID(uuidString: id) != nil else { throw Failure("No job for " + action) }
             jobID = id
         }
@@ -159,7 +173,8 @@ func checkLifecycle(_ ui: WindowUI?, lab: URL) throws {
               try rest("stacks")["stacks"] as? [[String: String]] == registry else {
             throw Failure("Unexpected project, registry or bundle change after " + action)
         }
-        let argv = [route, "-C", project.path, "--format", "json", "--progress", "plain"] + (purged ? ["--purge"] : [])
+        let argv = [route, "-C", project.path, "--format", "json", "--progress", "plain"]
+            + (planID.map { ["--purge", "--plan-id", $0] } ?? [])
         expectedCalls.append(argv)
         try verifyArguments()
         print("lifecycle \(ui == nil ? "REST" : "AX") \(action) job=\(jobID) succeeded argv=\(argv) phase=\(phase) vm=\(vmState ?? "absent")\(signal) files=verified")

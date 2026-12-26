@@ -367,7 +367,8 @@ extension StackOperation {
         case .up: l("Fehlende Ressourcen anlegen und gestoppte VMs starten.", "Create missing resources and start stopped VMs.")
         case .apply: l("Den gewünschten Zustand aus hypernetwork.config.yaml anwenden.", "Apply the desired state from hypernetwork.config.yaml.")
         case .down: l("Die VMs des Stacks geordnet herunterfahren. Ihre Daten bleiben erhalten.", "Shut down the stack’s VMs gracefully and keep their data.")
-        case .purge: l("down --purge beendet die VMs sofort und löscht die verwalteten Ressourcen. VM-Daten gehen dabei verloren.", "down --purge immediately stops the VMs and deletes managed resources, including VM data.")
+        case .purge: l("down --purge stoppt die ausgewählten VMs sofort und löscht die markierten Festplatten samt Daten unwiderruflich.",
+                       "down --purge immediately stops the selected VMs and permanently deletes the marked disks and their data.")
         case .resume: l("Den unterbrochenen Vorgang mit dem gespeicherten Modus und seinen ursprünglichen Optionen fortsetzen.", "Resume the interrupted operation using its saved mode and original options.")
         case .abort: l("Das offene Journal verwerfen. Bereits ausgeführte Änderungen bleiben bestehen.", "Discard the open journal. Changes already applied will be kept.")
         case .sourcesUpdate: l("Neue Commits der Git-Quellen per Fast-Forward holen und den Stack anwenden.", "Fast-forward the Git sources to their new commits and apply the stack.")
@@ -425,6 +426,8 @@ struct ConfirmStackOperation: View {
     let onSubmit: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var force = false
+    @State private var confirmation = StackConfirmation()
+    @State private var attempt = 0
 
     var body: some View {
         let journal = request.journal
@@ -432,22 +435,32 @@ struct ConfirmStackOperation: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(request.action.label(l) + " · " + request.project.name).font(.title2.bold())
             Text(prompt.message).fixedSize(horizontal: false, vertical: true)
+            if request.action == .purge {
+                if let plan = confirmation.plan {
+                    StackPurgePreview(plan: plan)
+                } else if let error = confirmation.error {
+                    Text(error.text(l)).fixedSize(horizontal: false, vertical: true)
+                    Button(l("Vorschau erneut laden", "Reload preview")) { attempt += 1 }
+                } else {
+                    ProgressView(l("Löschvorschau wird geladen …", "Loading removal preview…"))
+                }
+            }
             if let journal { Text("Journal " + journal.id).font(.callout.monospaced()) }
             if prompt.offersForce {
                 Toggle(l("Auch destruktive Änderungen zulassen (--force)", "Allow destructive changes (--force)"), isOn: $force)
             }
             HStack {
                 Spacer()
-                Button(l("Abbrechen", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(l("Abbrechen", "Cancel")) { confirmation.cancel(); dismiss() }.keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("stack.confirm.cancel")
                 Button(prompt.button, role: prompt.destructive || force ? .destructive : nil) {
-                    guard request.allowed(by: model) else { return }
-                    model.submit(request.action, journalID: journal?.id, force: force)
-                    onSubmit()
+                    if confirmation.submit(request, model: model, force: force) { onSubmit() }
                 }
-                .disabled(!request.allowed(by: model)).accessibilityIdentifier("stack.confirm.run")
+                .disabled(!confirmation.allows(request, model: model)).accessibilityIdentifier("stack.confirm.run")
             }
-        }.padding(24).frame(width: 440)
+        }.padding(24).frame(width: request.action == .purge ? 640 : 440)
+            .task(id: attempt) { await confirmation.load(request, model: model) }
+            .onDisappear { confirmation.cancel() }
     }
 }
 

@@ -1,0 +1,191 @@
+{
+  "actions": [
+    {
+      "action": "keep",
+      "breaking": false,
+      "instance_id": "instance-db",
+      "kind": "image",
+      "name": "base",
+      "owner": "image library",
+      "path": "/tmp/lab/s/images/base.raw",
+      "read_only": true,
+      "reason": "shared read-only base image",
+      "vm_id": "shop/db"
+    },
+    {
+      "action": "delete",
+      "breaking": true,
+      "external": false,
+      "instance_id": "instance-db",
+      "kind": "disk",
+      "name": "dataDisk.raw",
+      "owner": "shop:front",
+      "path": "/tmp/lab/s/vms/shop/db/dataDisk.raw",
+      "reason": "managed local VM disk",
+      "vm_id": "shop/db"
+    },
+    {
+      "action": "delete",
+      "breaking": true,
+      "external": false,
+      "instance_id": "instance-db",
+      "kind": "disk",
+      "name": "disk.raw",
+      "owner": "shop:front",
+      "path": "/tmp/lab/s/vms/shop/db/disk.raw",
+      "reason": "managed local VM disk",
+      "vm_id": "shop/db"
+    },
+    {
+      "action": "delete",
+      "breaking": true,
+      "instance_id": "instance-db",
+      "kind": "vm",
+      "name": "shop/db",
+      "owner": "shop:front",
+      "path": "/tmp/lab/s/vms/shop/db",
+      "reason": "hard-stop the local helper and delete the managed bundle",
+      "state": "running",
+      "vm_id": "shop/db"
+    },
+    {
+      "action": "keep",
+      "breaking": false,
+      "instance_id": "instance-web",
+      "kind": "image",
+      "name": "base",
+      "owner": "image library",
+      "path": "/tmp/lab/s/images/base.raw",
+      "read_only": true,
+      "reason": "shared read-only base image",
+      "vm_id": "shop/web"
+    },
+    {
+      "action": "keep",
+      "breaking": false,
+      "external": true,
+      "instance_id": "instance-web",
+      "kind": "disk",
+      "name": "disk.raw",
+      "owner": "shop:front",
+      "path": "/tmp/lab/s/volumes/AB-CD/disks/shop/web-disk-0123abcf.raw",
+      "reason": "external volume is disconnected; disk stays on the volume",
+      "vm_id": "shop/web"
+    },
+    {
+      "action": "delete",
+      "breaking": true,
+      "instance_id": "instance-web",
+      "kind": "vm",
+      "name": "shop/web",
+      "owner": "shop:front",
+      "path": "/tmp/lab/s/vms/shop/web",
+      "reason": "hard-stop the local helper and delete the managed bundle",
+      "state": "running",
+      "vm_id": "shop/web"
+    },
+    {
+      "action": "keep",
+      "breaking": false,
+      "cidr": null,
+      "kind": "network",
+      "name": "lan",
+      "owner": "other:x",
+      "reason": "network belongs to another owner"
+    },
+    {
+      "action": "delete",
+      "breaking": true,
+      "cidr": "10.90.0.0/24",
+      "kind": "network",
+      "name": "shop/lan",
+      "owner": "shop:front",
+      "reason": "release the managed stack network"
+    },
+    {
+      "action": "delete",
+      "breaking": true,
+      "instance_id": "instance-db",
+      "kind": "attachment",
+      "name": "shop/lan",
+      "owner": "shop:front",
+      "reason": "detach this stack's network adapter",
+      "vm_id": "shop/db"
+    },
+    {
+      "action": "delete",
+      "breaking": true,
+      "instance_id": "instance-db",
+      "kind": "port",
+      "name": "127.0.0.1:5432",
+      "owner": "shop:front",
+      "reason": "remove the stack port forward",
+      "vm_id": "shop/db"
+    },
+    {
+      "action": "keep",
+      "breaking": false,
+      "kind": "volume",
+      "name": "share",
+      "owner": "host",
+      "path": "/tmp/lab/stack/./share",
+      "reason": "host directory shared with the guest"
+    },
+    {
+      "action": "delete",
+      "breaking": true,
+      "kind": "controller",
+      "name": "shop",
+      "owner": "shop:front",
+      "reason": "remove stack registrations if present"
+    },
+    {
+      "action": "delete",
+      "breaking": true,
+      "kind": "ingress",
+      "name": "shop",
+      "owner": "shop:front",
+      "reason": "remove stack registrations if present"
+    },
+    {
+      "action": "delete",
+      "breaking": true,
+      "kind": "dns",
+      "name": "shop",
+      "owner": "shop:front",
+      "reason": "remove stack registrations if present"
+    },
+    {
+      "action": "delete",
+      "breaking": true,
+      "kind": "resilience",
+      "name": "shop",
+      "owner": "shop:front",
+      "reason": "remove stack registrations if present"
+    },
+    {
+      "action": "delete",
+      "breaking": true,
+      "kind": "oidc",
+      "name": "shop",
+      "owner": "shop:front",
+      "reason": "remove stack registrations if present"
+    }
+  ],
+  "apiVersion": "vzctl.dev/v1",
+  "command": "down",
+  "config_revision": "9e7b9bfb1e3a704ef62e00d6ceed6c50bb43a8a7949ad6c884343e347be11b3d",
+  "dry_run": true,
+  "executable": true,
+  "exit_code": 0,
+  "journal": null,
+  "plan_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "stack_id": "shop:front",
+  "status": "ok",
+  "summary": {
+    "actions": 17,
+    "changed": false,
+    "message": "Purge preview. Review the resources before confirming with --plan-id.",
+    "resource_budget": null
+  }
+}

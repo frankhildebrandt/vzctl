@@ -79,6 +79,8 @@ extension RestRouter {
                 return try workerJSON(["validate", "-C", stack.path, "--format", "json"])
             case ("diff", "GET"):
                 return try workerJSON(["diff", "-C", stack.path, "--format", "json"])
+            case ("purge-plan", "GET"):
+                return try workerJSON(["down", "-C", stack.path, "--purge", "--dry-run", "--format", "json"])
             case ("status", "GET"):
                 let cached = try statusCache.get(
                     path: stack.path, config: try? Data(contentsOf: RestStackStore.configURL(for: stack.path))
@@ -99,8 +101,12 @@ extension RestRouter {
             // A distinct path makes a confirmed recovery fail closed there.
             case ("recover", "POST"):
                 return try startStackJob(kind: "apply", stack: stack, body: request.body, requireJournalID: true)
-            case ("down", "POST"):
-                return try startStackJob(kind: "down", stack: stack, body: request.body)
+            // A legacy /down route could ignore a plan ID or a dry-run flag.
+            case ("down", "POST"), ("purge", "POST"):
+                guard request.query.isEmpty else {
+                    throw RestRouteError(400, .badRequest, "expected options in the JSON body")
+                }
+                return try startStackJob(kind: "down", stack: stack, body: request.body, requirePlanID: rest[2] == "purge")
             default:
                 break
             }
@@ -294,7 +300,7 @@ extension RestRouter {
     }
 
     func startStackJob(kind: String, stack: StackRegistryRecord, body: Data,
-                       requireJournalID: Bool = false) throws -> RestHTTPResponse {
+                       requireJournalID: Bool = false, requirePlanID: Bool = false) throws -> RestHTTPResponse {
         // A malformed recovery request must never fall back to a plain apply.
         let obj: [String: JSONValue]
         if body.isEmpty {
@@ -321,7 +327,17 @@ extension RestRouter {
         }
         var args = [kind, "-C", stack.path, "--format", "json", "--progress", "plain"]
         var operation = kind
-        if kind == "down" {
+        if requirePlanID {
+            guard kind == "down", obj.count == 1, case let .string(id)? = obj["planId"],
+                  id.wholeMatch(of: /[0-9a-f]{64}/) != nil else {
+                throw RestRouteError(400, .badRequest, "purge requires exactly one valid planId")
+            }
+            args += ["--purge", "--plan-id", id]
+            operation = "purge"
+        } else if kind == "down" {
+            guard Set(obj.keys).isSubset(of: ["purge"]) else {
+                throw RestRouteError(400, .badRequest, "use GET purge-plan for preview or POST purge with planId")
+            }
             if optionalBool(obj["purge"]) == true { args.append("--purge"); operation = "purge" }
         } else {
             if optionalBool(obj["force"]) == true { args.append("--force") }

@@ -63,11 +63,27 @@ extension SupervisorServer {
                     throw ReconcileRPCError.invalid("expected_journal_id requires resume")
                 }
                 let purge = optionalBool("purge", from: params) ?? false
-                let payload = try jsonString([
+                var fields: [String: JSONValue] = [
                     "desired_hash": .string(desiredHash),
                     "mode": .string(mode),
                     "purge": .bool(purge),
-                ])
+                ]
+                if let plan = params["purge_plan"] {
+                    // Store only digests. A resume reuses the original payload.
+                    guard mode == "down", purge,
+                          case let .object(binding) = plan, binding.count == 2,
+                          case let .string(scope)? = binding["scope"],
+                          scope.wholeMatch(of: /[0-9a-f]{64}/) != nil,
+                          case let .array(targets)? = binding["targets"],
+                          targets.allSatisfy({ value in
+                              guard case let .string(id) = value else { return false }
+                              return id.wholeMatch(of: /[0-9a-f]{64}/) != nil
+                          }) else {
+                        throw ReconcileRPCError.invalid("invalid purge_plan")
+                    }
+                    fields["purge_plan"] = plan
+                }
+                let payload = try jsonString(fields)
                 let journal = try database.beginApply(
                     stackID: stackID,
                     holder: holder,

@@ -34,10 +34,15 @@ Use `vzctl validate --schema` without other options to list the fields.
 | `apply` | Reconcile changes. Review disk replacements before confirming. |
 | `stack status` | Health and probes. Exit 0 healthy, 1 degraded, 2 critical. |
 | `down` | Gracefully stop VMs and retain disks. |
-| `down --purge` | Hard-stop VMs and delete managed resources, including disks. |
+| `down --purge --dry-run --format json` | Read the exact removal plan, including external disks and retained resources. |
+| `down --purge --plan-id <plan_id>` | Recheck the approved plan, hard-stop VMs and delete managed disks. |
 | `adopt` | Report stale helper locks without reclaiming them. |
 
-If purge exits 3 with VM IDs missing from the current YAML, inspect each
+Review `actions[]` with the user before confirming data loss. Check the
+owner, VM and instance IDs, paths and retained volumes. Stop on
+`executable: false` or any `unresolved` item, even with exit 0.
+If the plan changes, obtain a new preview and confirmation. Never omit
+`--plan-id` to retry. If purge exits 3 with VM IDs missing from the current YAML, inspect each
 one with `vzctl vm inspect <project/vm> --format json`. A disk or runtime
 record still exists. Confirm ownership and intent before any cleanup.
 

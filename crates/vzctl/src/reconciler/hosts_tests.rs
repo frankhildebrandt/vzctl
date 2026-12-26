@@ -113,6 +113,8 @@ fn options(mode: Mode, config: PathBuf) -> Options {
         journal_id: None,
         abort_reason: None,
         purge: false,
+        dry_run: false,
+        plan_id: None,
         progress: ProgressMode::Off,
     }
 }
@@ -175,7 +177,15 @@ fn converge_vms_with(
                     || (include_vm_creation && **step == "ensure_vms")
             })
             .try_for_each(|step| {
-                execute_step(step, &options, environment, plan, socket, &mut progress)
+                execute_step(
+                    step,
+                    &options,
+                    environment,
+                    plan,
+                    None,
+                    socket,
+                    &mut progress,
+                )
             })
     });
     let calls = calls
