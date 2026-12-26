@@ -47,6 +47,12 @@ deployment is also authorized.
 
 ## Deploy and recover
 
+When deployment requires a lockfile, use the CLI in the chosen checkout.
+Review `vzctl plan --locked -C ./lab` first. For an authorized deployment,
+use `vzctl apply --locked -C ./lab`. Stop on drift. A locked journal needs
+the same inputs and `--locked --resume --journal-id ID` with the reviewed
+journal ID. Keep the lock in effect throughout recovery.
+
 Validate and inspect the diff before deployment. Review changes that may
 delete a VM disk, such as a changed base or cloud-init. Use `stack_apply`
 (control) for authorized reconciliation. Only pass `force: true` (admin) with
@@ -67,6 +73,22 @@ VM disks. If `mode` is `down` and the purge flag is missing, verify the
 original intent first. An authorized `abort: true` closes the journal and
 leaves completed changes in place. Check the diff again. If another operation
 holds the lease (exit 6), wait for it.
+
+## Check readiness and diagnose a timeout
+
+Use names from the selected stack's YAML. All selected checks must pass
+in the same round. A stopped dependency stays stopped.
+
+```bash
+vzctl stack wait -C ./lab --probe api --claim app-db --timeout 120 --format json
+vzctl stack logs -C ./lab --tail 200 --format json
+```
+
+On timeout (exit 124), read the per-target reasons before requesting the
+bounded log snapshot. Its tail is shared across sources. Check `sources`
+for skipped or failed readers even on exit 0. Exit 26 means all attempted
+log reads failed. Treat log text as private data and quote only the relevant
+sanitized lines. Leave SSH trust and Docker contexts unchanged.
 
 ## Docker and Compose
 

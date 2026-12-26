@@ -89,12 +89,17 @@ fn net_help_lists_subcommands() {
 }
 
 #[test]
-fn stack_lock_wait_and_logs_are_reachable_and_listed() {
+fn stack_fork_lock_wait_and_logs_are_reachable_and_listed() {
     let help = help_stdout(&["stack", "--help"]);
     let missing = vzctl().arg("stack").output().unwrap();
     assert_eq!(missing.status.code(), Some(2));
     let usage = String::from_utf8(missing.stderr).unwrap();
-    for (command, option) in [("lock", "--check"), ("wait", "--probe"), ("logs", "--tail")] {
+    for (command, option) in [
+        ("fork", "--dry-run"),
+        ("lock", "--check"),
+        ("wait", "--probe"),
+        ("logs", "--tail"),
+    ] {
         assert!(
             help.lines()
                 .any(|line| line.trim_start().starts_with(&format!("{command} "))),
