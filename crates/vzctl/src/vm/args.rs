@@ -71,12 +71,26 @@ pub(super) fn parse_delete(args: Vec<String>) -> Result<Options, Failure> {
     validate_vm_id(&id)?;
     let mut format = Format::Human;
     let mut force = false;
+    let mut expected_instance_id = None;
     let mut index = 1;
     while index < args.len() {
         match args[index].as_str() {
             "--force" => {
                 force = true;
                 index += 1;
+            }
+            "--instance-id" => {
+                if expected_instance_id.is_some() {
+                    return Err(usage("duplicate --instance-id"));
+                }
+                let value = args
+                    .get(index + 1)
+                    .filter(|id| {
+                        !id.is_empty() && !id.starts_with('-') && !id.contains(char::is_whitespace)
+                    })
+                    .ok_or_else(|| usage("--instance-id requires a non-empty ID"))?;
+                expected_instance_id = Some(value.clone());
+                index += 2;
             }
             "--format" => format = take_format(&args, &mut index)?,
             other if other.starts_with('-') => {
@@ -88,7 +102,11 @@ pub(super) fn parse_delete(args: Vec<String>) -> Result<Options, Failure> {
         }
     }
     Ok(Options {
-        operation: Operation::Delete { id, force },
+        operation: Operation::Delete {
+            id,
+            force,
+            expected_instance_id,
+        },
         format,
     })
 }

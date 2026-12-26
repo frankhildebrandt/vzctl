@@ -75,6 +75,17 @@ release_lease → done
 - Zweiter `apply` bei aktivem Lease → **Exit 6**.
 - Holder tot (PID weg) → `doctor`/`apply --resume` darf Lease stehlen nach Grace (z. B. 30s).
 - Journal incomplete ohne Lease → Lease wird bei resume neu acquired.
+- Bei `--resume` sendet die CLI die in `stack.inspect` gelesene Journal-ID als
+  `expected_journal_id` an `stack.journal.resume`. Der Supervisor prüft ID und
+  Desired-Hash in derselben Transaktion wie die Lease-Übernahme. Ein Resume legt
+  nie ein neues Journal an. Die CLI prüft die Antwort vor dem ersten Schritt.
+- `--abort --journal-id ID` verwendet `stack.journal.abort`. Die ID wird in
+  derselben SQLite-Transaktion vor der Lease geprüft. Ein gewechseltes Journal
+  bleibt unverändert. Die CLI meldet den Konflikt mit Exit 5.
+- Beide Journal-Methoden verlangen die ID. Ältere Supervisoren kennen diese
+  Methoden nicht, sodass sie die Bedingung auch nicht still übergehen können.
+  Es gibt keinen automatischen Rückfall auf `stack.begin` oder `stack.abort`.
+  Die bisherigen Methoden bleiben für alte Clients und normale Aufträge erhalten.
 - TTL: 300 Sekunden. Der CLI-Owner erneuert alle 30 Sekunden über `stack.heartbeat`
   (`id`, `stack_id`, `holder`), unabhängig von langen Pull-/Bake-/Guest-Schritten.
   Renewal ändert keinen Checkpoint. Fremde, abgelaufene oder einem anderen Journal
@@ -102,6 +113,11 @@ release_lease → done
 
 Löscht **nur** Ressourcen mit Label/Attribut `managed-by=vzctl` **und** `project=<id>`.
 Helper werden hart gestoppt (`SIGKILL` / `vm delete --force`); kein graceful Shutdown.
+
+Vor der Lease prüft Purge, ob früher lokal verwaltete VMs aus der YAML
+verschwunden sind. Verbleibende Bundles oder Laufzeiteinträge stoppen den
+Vorgang mit Exitcode 3. So bleiben die Einträge im Inventar, bis die
+Zuordnung geklärt ist. Allein der alte Name belegt keine Instanzidentität.
 
 | Ressource | Purge |
 |---|---|

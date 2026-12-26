@@ -5,7 +5,9 @@
 //! Sources live in `crates/vzctl-skills/skills/<name>/`.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 /// One file of a bundled skill.
@@ -55,20 +57,60 @@ pub fn skill_names() -> Vec<&'static str> {
 
 /// Writes every bundled skill below `root` as `<root>/<skill>/<path>`.
 ///
-/// Returns the written skill folders. Existing files are overwritten so the
-/// installed copy always matches the running binary.
+/// Returns all skill folders, including unchanged ones. Stage changed files
+/// before publication so a reader never sees a truncated skill or attachment.
 pub fn write_all(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut folders = Vec::new();
+    let mut staged = Vec::new();
     for file in FILES {
         let folder = root.join(file.skill);
         let target = folder.join(file.path);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(&target, file.body)?;
         if !folders.contains(&folder) {
-            folders.push(folder);
+            if folder.is_symlink() {
+                return Err(io::Error::other(format!(
+                    "refusing to install through symlink {}",
+                    folder.display()
+                )));
+            }
+            fs::create_dir_all(&folder)?;
+            folders.push(folder.clone());
         }
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        builder.permissions(fs::Permissions::from_mode(0o666));
+        match fs::symlink_metadata(&target) {
+            Ok(meta) if !meta.is_file() => {
+                return Err(io::Error::other(format!(
+                    "expected a regular skill file at {}",
+                    target.display()
+                )));
+            }
+            Ok(meta) => {
+                if meta.len() == file.body.len() as u64
+                    && fs::read(&target)? == file.body.as_bytes()
+                {
+                    continue;
+                }
+                if meta.permissions().readonly() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        target.display().to_string(),
+                    ));
+                }
+                #[cfg(unix)]
+                builder.permissions(fs::Permissions::from_mode(
+                    meta.permissions().mode() & 0o777,
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let mut temp = builder.tempfile_in(folder)?;
+        temp.write_all(file.body.as_bytes())?;
+        staged.push((temp, target));
+    }
+    for (temp, target) in staged {
+        temp.persist(target)?;
     }
     Ok(folders)
 }

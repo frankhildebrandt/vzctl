@@ -6,21 +6,24 @@ use serde_json::json;
 
 use super::params::StackIdParams;
 use crate::api::encode_id;
-use crate::util::{api_json, api_post_json};
+use crate::util::{api_json, api_post_json, api_worker_json};
 use crate::VzctlMcp;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct StackApplyParams {
     stack_id: String,
-    /// Re-run steps even when the journal says they are done.
+    /// Admin only. Allow destructive replacements shown by stack_diff, including VM disks.
     #[serde(default)]
     force: bool,
-    /// Resume an incomplete apply journal.
+    /// Admin only. Resume the saved operation, which can include a purge.
     #[serde(default)]
     resume: bool,
     /// Abort an incomplete apply journal.
     #[serde(default)]
     abort: bool,
+    /// Journal id from stack_diff. Pin the operation when resuming or aborting.
+    journal_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -86,7 +89,7 @@ impl VzctlMcp {
         &self,
         Parameters(StackIdParams { stack_id }): Parameters<StackIdParams>,
     ) -> Result<String, String> {
-        api_json(
+        api_worker_json(
             &self.api,
             &format!("/v1/stacks/{}/diff", encode_id(&stack_id)),
         )
@@ -112,7 +115,7 @@ impl VzctlMcp {
     }
 
     #[tool(
-        description = "Apply stack desired state (create/reconcile). Returns jobId — poll job_status.",
+        description = "Reconcile a stack after stack_validate and stack_diff. Force and resume require admin and can delete data. Returns jobId — poll job_status.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     fn stack_apply(
@@ -122,9 +125,22 @@ impl VzctlMcp {
             force,
             resume,
             abort,
+            journal_id,
         }): Parameters<StackApplyParams>,
     ) -> Result<String, String> {
-        let body = json!({ "force": force, "resume": resume, "abort": abort });
+        if resume && abort {
+            return Err("select either resume or abort".into());
+        }
+        let mut body = json!({ "force": force, "resume": resume, "abort": abort });
+        if let Some(id) = journal_id {
+            if !(resume || abort) || id.trim().is_empty() {
+                return Err("journal_id needs a nonempty id and either resume or abort".into());
+            }
+            body["journalId"] = json!(id);
+            // Older supervisors can ignore unknown /apply fields. Never
+            // downgrade a confirmed recovery to an unpinned request.
+            return self.stack_post(&stack_id, "recover", body);
+        }
         self.stack_post(&stack_id, "apply", body)
     }
 

@@ -22,9 +22,9 @@ pub(crate) enum Recovery {
     /// No incomplete journal: a plain apply.
     Fresh,
     /// Same desired config: continue where the journal stopped.
-    Resume,
+    Resume(String),
     /// Config changed since: close the stale journal, then apply anew.
-    Supersede,
+    Supersede(String),
     /// Needs a human (e.g. an unfinished `down`).
     Refuse(String),
 }
@@ -66,11 +66,11 @@ pub(crate) fn decide(journal: Option<&Journal>) -> Recovery {
     match journal {
         None => Recovery::Fresh,
         Some(journal) if journal.mode == "down" => Recovery::Refuse(format!(
-            "{}; it belongs to `vzctl down`: finish it with `vzctl apply --resume` or drop it with `vzctl apply --abort`",
+            "{}. It belongs to `vzctl down`. Check for disk deletion and use the recovery commands shown by `vzctl plan`",
             journal.describe()
         )),
-        Some(journal) if journal.resumable => Recovery::Resume,
-        Some(_) => Recovery::Supersede,
+        Some(journal) if journal.resumable => Recovery::Resume(journal.id.clone()),
+        Some(journal) => Recovery::Supersede(journal.id.clone()),
     }
 }
 
@@ -86,11 +86,18 @@ pub(crate) fn apply_commands(recovery: &Recovery, force: bool) -> Result<Vec<Vec
     };
     match recovery {
         Recovery::Fresh => Ok(vec![apply(&[])]),
-        Recovery::Resume => Ok(vec![apply(&["--resume"])]),
-        Recovery::Supersede => Ok(vec![
-            ["apply", "--abort", "--reason", SUPERSEDED]
-                .map(str::to_string)
-                .to_vec(),
+        Recovery::Resume(id) => Ok(vec![apply(&["--resume", "--journal-id", id])]),
+        Recovery::Supersede(id) => Ok(vec![
+            [
+                "apply",
+                "--abort",
+                "--journal-id",
+                id,
+                "--reason",
+                SUPERSEDED,
+            ]
+            .map(str::to_string)
+            .to_vec(),
             apply(&[]),
         ]),
         Recovery::Refuse(reason) => Err(reason.clone()),
@@ -98,18 +105,9 @@ pub(crate) fn apply_commands(recovery: &Recovery, force: bool) -> Result<Vec<Vec
 }
 
 /// Mark a failed postApply after a successful resume so the watcher can settle it.
-pub(super) fn post_apply_error(
-    recovery: &Recovery,
-    journal: Option<&Journal>,
-    error: String,
-) -> String {
-    match (recovery, journal) {
-        (Recovery::Resume, Some(journal)) => {
-            format!(
-                "vzctl apply --resume completed journal {}. {error}",
-                journal.id
-            )
-        }
+pub(super) fn post_apply_error(recovery: &Recovery, error: String) -> String {
+    match recovery {
+        Recovery::Resume(id) => format!("vzctl apply --resume completed journal {id}. {error}"),
         _ => error,
     }
 }
@@ -153,8 +151,14 @@ mod tests {
     #[test]
     fn same_config_resumes_and_changed_config_supersedes() {
         assert_eq!(decide(None), Recovery::Fresh);
-        assert_eq!(decide(Some(&journal("apply", true))), Recovery::Resume);
-        assert_eq!(decide(Some(&journal("up", false))), Recovery::Supersede);
+        assert_eq!(
+            decide(Some(&journal("apply", true))),
+            Recovery::Resume("433a912c".into())
+        );
+        assert_eq!(
+            decide(Some(&journal("up", false))),
+            Recovery::Supersede("433a912c".into())
+        );
     }
 
     #[test]
@@ -163,16 +167,29 @@ mod tests {
             panic!("down journal must be refused");
         };
         assert!(reason.contains("433a912c") && reason.contains("vzctl down"));
+        assert!(reason.contains("vzctl plan") && !reason.contains("apply --resume"));
     }
 
     #[test]
-    fn supersede_aborts_with_a_reason_before_applying() {
-        let commands = apply_commands(&Recovery::Supersede, true).unwrap();
-        assert_eq!(commands[0], ["apply", "--abort", "--reason", SUPERSEDED]);
-        assert_eq!(commands[1], ["apply", "--force"]);
+    fn recovery_only_resumes_or_supersedes_the_planned_journal() {
+        let supersede = decide(Some(&journal("up", false)));
+        let commands = apply_commands(&supersede, true).unwrap();
         assert_eq!(
-            apply_commands(&Recovery::Resume, false).unwrap(),
-            [["apply", "--resume"]]
+            commands[0],
+            [
+                "apply",
+                "--abort",
+                "--journal-id",
+                "433a912c",
+                "--reason",
+                SUPERSEDED
+            ]
+        );
+        assert_eq!(commands[1], ["apply", "--force"]);
+        let resume = decide(Some(&journal("apply", true)));
+        assert_eq!(
+            apply_commands(&resume, false).unwrap(),
+            [["apply", "--resume", "--journal-id", "433a912c"]]
         );
         assert!(apply_commands(&Recovery::Refuse("x".into()), true).is_err());
     }
@@ -180,14 +197,13 @@ mod tests {
     #[test]
     fn only_a_completed_resume_marks_the_post_apply_failure() {
         let hook = "hook postApply of self failed (exit 2): make restart";
-        let journal = journal("apply", true);
         assert_eq!(
-            post_apply_error(&Recovery::Resume, Some(&journal), hook.into()),
+            post_apply_error(&Recovery::Resume("433a912c".into()), hook.into()),
             format!("vzctl apply --resume completed journal 433a912c. {hook}")
         );
-        assert_eq!(post_apply_error(&Recovery::Fresh, None, hook.into()), hook);
+        assert_eq!(post_apply_error(&Recovery::Fresh, hook.into()), hook);
         assert_eq!(
-            post_apply_error(&Recovery::Supersede, Some(&journal), hook.into()),
+            post_apply_error(&Recovery::Supersede("433a912c".into()), hook.into()),
             hook
         );
     }

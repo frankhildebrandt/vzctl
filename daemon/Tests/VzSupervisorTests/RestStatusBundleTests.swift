@@ -5,6 +5,68 @@ import VzDaemonKit
 
 struct RestStatusBundleTests {
     @Test(arguments: [
+        "spec: {project: demo}",
+        "metadata:\n  name: display\nspec:\n  project: 'demo' # stack",
+        "metadata:\n  name: display\nspec: {}",
+    ])
+    func oidcOnlyUsesTheCanonicalProject(yaml: String) throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cli = dir.appendingPathComponent("fake-vzctl")
+        let known = yaml.contains("demo")
+        let status = known
+            ? #"{"stack":{"project":"demo","oidc":{"enabled":true}},"vms":[{"id":"demo/web","name":"web","state":"missing"}]}"#
+            : #"{"status":"fail"}"#
+        try """
+        #!/bin/sh
+        printf '%s\\n' "$*" >> "$VZCTL_STATE_DIR/calls"
+        if [ "$1" = stack ]; then
+          printf '%s' '\(status)'
+          exit 1
+        fi
+        printf '{"status":"ok"}'
+        """.write(to: cli, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cli.path)
+        try yaml.write(to: RestStackStore.configURL(for: dir.path), atomically: true, encoding: .utf8)
+        let result = try RestStatusBundle.build(
+            path: dir.path, jobs: RestJobRunner(stateDirectory: dir, vzctlPath: cli.path),
+            rpcVMs: { Issue.record("must not guess an identity"); return .array([]) }
+        )
+        let calls = try String(contentsOf: dir.appendingPathComponent("calls"), encoding: .utf8)
+            .components(separatedBy: "\n").filter { $0.hasPrefix("oidc ") }
+        #expect(calls == (known ? ["oidc status --format json --project demo"] : []))
+        let sections = result.objectFields?["sections"]?.objectFields
+        #expect(sections?["oidc"]?.objectFields?["ok"] == .bool(known))
+        let stack = sections?["stack"]?.objectFields?["data"]?.objectFields
+        if known {
+            guard case let .array(items)? = stack?["items"] else { Issue.record("missing items"); return }
+            #expect(items.first?.objectFields?["present"] == .bool(false))
+        } else {
+            #expect(stack?["phase"] == .string("unknown"))
+            #expect(stack?["project"] == .null)
+        }
+    }
+
+    @Test func fallbackInventoryDoesNotMatchAStandaloneVMWithTheSameName() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try "spec:\n  project: demo # comment\n  vms:\n    web:\n".write(
+            to: RestStackStore.configURL(for: dir.path), atomically: true, encoding: .utf8)
+        let result = try RestStatusBundle.build(path: dir.path,
+            jobs: RestJobRunner(stateDirectory: dir, vzctlPath: "/usr/bin/false"), rpcVMs: {
+                .array([.object(["vm_id": .string("web"), "state": .string("running")]),
+                        .object(["vm_id": .string("demo/web"), "state": .string("stopped")])])
+            })
+        let sections = result.objectFields?["sections"]?.objectFields
+        let stack = sections?["stack"]?.objectFields?["data"]?.objectFields
+        #expect(stack?["phase"] == .string("down"))
+        #expect(stack?["project"] == .string("demo"))
+        #expect(sections?["oidc"]?.objectFields?["data"] == .null)
+    }
+
+    @Test(arguments: [
         """
         spec:
           ingress:
@@ -96,6 +158,19 @@ struct RestStatusBundleTests {
 }
 
 struct RestApplyJournalProjectionTests {
+    @Test(arguments: ["true", "false", "null", "0"])
+    func reportsPurgeOnlyForKnownBooleanFlags(flag: String) throws {
+        let journal = JournalRecord(id: "j", stackID: "demo", generation: 1, step: "stop_vms",
+            status: "failed", payload: #"{"mode":"down","purge":\#(flag)}"#,
+            error: nil, createdAt: "created", updatedAt: "updated")
+        let section = RestStatusBundle.applySection(stackID: "demo") { _ in
+            StackStateRecord(resources: [], journal: journal, lease: nil)
+        }
+        let saved = section.objectFields?["data"]?.objectFields?["journal"]?.objectFields
+        #expect(saved?["mode"] == .string("down"))
+        #expect(saved?["purge"] == (Bool(flag).map(JSONValue.bool) ?? .null))
+    }
+
     @Test func persistedFailureUsesCanonicalStackAndNeverPublishesPayload() throws {
         let journal = JournalRecord(id: "7", stackID: "demo:stack", generation: 7,
             step: "ensure_containers", status: "failed",
@@ -152,7 +227,8 @@ struct RestApplyJournalProjectionTests {
 }
 
 struct RestPersistedApplyJournalTests {
-    @Test func statusRouteShowsFailedCLIJournalAfterReopeningDatabaseWithoutMutatingIt() throws {
+    @Test(arguments: ["legacy-cli", "unsupported-disk", "changed-identity"])
+    func statusRouteReadsOnlyTheCurrentJournalAfterReopeningDatabase(scenario: String) throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -166,13 +242,19 @@ struct RestPersistedApplyJournalTests {
             step: "ensure_containers", status: "failed", error: "container create failed")
         let before = try writer.stackState(stackID: "demo:stack").json
         let cli = dir.appendingPathComponent("fake-cli")
+        let identity = scenario == "legacy-cli" ? "" : #","stack_id":"demo:stack""#
+        let diffID = scenario == "changed-identity" ? "demo:other" : "demo:stack"
         try """
         #!/bin/sh
         printf '%s\\n' "$1" >> "$VZCTL_STATE_DIR/calls"
         if [ "$1" = stack ]; then
-          printf '%s' '{"status":"ok","summary":{"health":"ok"},"stack":{"project":"demo","oidc":{"enabled":false}},"vms":[]}'
+          printf '%s' '{"status":"ok","summary":{"health":"ok"},"stack":{"project":"demo"\(identity),"oidc":{"enabled":false}},"vms":[]}'
         elif [ "$1" = diff ]; then
-          printf '%s' '{"status":"ok","stack_id":"demo:stack","actions":[]}'
+          if [ "\(scenario)" = unsupported-disk ]; then
+            printf '%s' '{"status":"fail","summary":{"message":"unsupported disk 512M"}}'
+            exit 3
+          fi
+          printf '%s' '{"status":"ok","stack_id":"\(diffID)","actions":[]}'
         else
           printf '%s' '{"status":"ok"}'
         fi
@@ -187,6 +269,13 @@ struct RestPersistedApplyJournalTests {
             query: [:], headers: [:], body: Data()))
         #expect(response.status == 200)
         let body = try JSONDecoder().decode(JSONValue.self, from: response.body)
+        if scenario == "changed-identity" {
+            let sections = body.objectFields?["sections"]?.objectFields
+            #expect(sections?["apply"]?.objectFields?["ok"] == .bool(false))
+            #expect(sections?["stack"]?.objectFields?["data"]?.objectFields?["stack_id"] == .null)
+            #expect(try reopened.stackState(stackID: "demo:stack").json == before)
+            return
+        }
         guard case let .object(root) = body, case let .object(sections)? = root["sections"],
               case let .object(apply)? = sections["apply"], case let .object(data)? = apply["data"],
               case let .object(saved)? = data["journal"]

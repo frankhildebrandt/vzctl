@@ -19,7 +19,7 @@ extension SupervisorServer {
                 let vmID = try requiredReconcileString("vm_id", from: params)
                 let bundle = try requiredReconcileString("bundle", from: params)
                 let mutation = try lockVMBundle(vmID)
-                defer { withExtendedLifetime(mutation) {} }
+                defer { mutation.reversed().forEach(ScopedDirectory.unlock) }
                 let previous = stateLock.withLock { (helpers[vmID], helperProcesses[vmID]) }
                 let lockURL = HelperStartupGate.lockURL(vmID: vmID, stateDirectory: stateDirectory)
                 if let current = previous.0,

@@ -24,6 +24,7 @@ enum HelperAgentRequest {
         let path: String
         let headers: [String: String]
         let body: Data?
+        let mux: Bool
     }
 
     struct CAInjectParams: Equatable, Sendable {
@@ -222,7 +223,9 @@ enum HelperAgentRequest {
         } else {
             body = nil
         }
-        return ServicesHTTPParams(name: name, method: method, path: path, headers: headers, body: body)
+        return ServicesHTTPParams(
+            name: name, method: method, path: path, headers: headers, body: body, mux: params["mux"] == .bool(true)
+        )
     }
 
     struct SystemdListParams: Equatable, Sendable {

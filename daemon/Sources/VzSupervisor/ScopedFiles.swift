@@ -86,8 +86,17 @@ final class ScopedDirectory {
         return handle
     }
 
+    /// O_CLOEXEC takes effect at exec. A child between fork and exec can
+    /// otherwise retain the lock beyond the end of the editor's transaction.
+    static func unlock(_ handle: FileHandle) {
+        while flock(handle.fileDescriptor, LOCK_UN) < 0 && errno == EINTR {}
+        try? handle.close()
+    }
+
     func withLock<T>(_ name: String, _ operation: () throws -> T) throws -> T {
-        try withExtendedLifetime(lock(name), operation)
+        let held = try lock(name)
+        defer { Self.unlock(held) }
+        return try operation()
     }
 
     static func projectSecrets(state: URL, project: String, create: Bool) throws -> ScopedDirectory {
@@ -103,6 +112,7 @@ final class ScopedDirectory {
         guard file >= 0 else { throw Self.failure() }
         let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
         guard flock(file, LOCK_EX | LOCK_NB) == 0 else { throw SettingsError.busy }
+        defer { Self.unlock(handle) }
         var info = stat()
         guard fstat(file, &info) == 0, info.st_uid == geteuid(), info.st_nlink == 1,
               info.st_mode & (S_IFMT | 0o7777) == (S_IFREG | 0o600), info.st_size == 0 else {

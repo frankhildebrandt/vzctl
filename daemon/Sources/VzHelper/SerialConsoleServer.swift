@@ -5,7 +5,7 @@ import VzDaemonKit
 
 /// Shares the guest's serial console with `vzctl vm attach` clients over a Unix socket.
 final class SerialConsoleServer: @unchecked Sendable {
-    private let path: String
+    private let socketFile: UnixSocketFile
     private let listener: Int32
     private let onInput: @Sendable (Data) -> Void
     private let lock = NSLock()
@@ -13,9 +13,10 @@ final class SerialConsoleServer: @unchecked Sendable {
     private var stopped = false
 
     init(path: String, onInput: @escaping @Sendable (Data) -> Void) throws {
-        self.path = path
         self.onInput = onInput
-        listener = try Self.listen(path: path)
+        let bound = try UnixSocketFile.listen(path: path, backlog: 4)
+        listener = bound.fd
+        socketFile = bound.file
         DispatchQueue.global().async { [self] in acceptLoop() }
     }
 
@@ -35,9 +36,9 @@ final class SerialConsoleServer: @unchecked Sendable {
         lock.withLock {
             guard !stopped else { return }
             stopped = true
+            try? socketFile.unlinkIfCurrent()
             Darwin.shutdown(listener, SHUT_RDWR)
             Darwin.close(listener)
-            Darwin.unlink(path)
             for client in clients { Darwin.shutdown(client, SHUT_RDWR) }
             clients = []
         }
@@ -74,24 +75,5 @@ final class SerialConsoleServer: @unchecked Sendable {
         }
         lock.withLock { _ = clients.remove(client) }
         Darwin.close(client)
-    }
-
-    private static func listen(path: String) throws -> Int32 {
-        if Darwin.unlink(path) != 0, errno != ENOENT {
-            throw HelperError.system("unlink stale console socket", errno)
-        }
-        let descriptor = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard descriptor >= 0 else { throw HelperError.system("console socket", errno) }
-        guard let bound = SocketIO.withUnixAddress(path: path, { Darwin.bind(descriptor, $0, $1) }) else {
-            Darwin.close(descriptor)
-            throw HelperError.invalid("console socket path is too long")
-        }
-        guard bound == 0, chmod(path, 0o600) == 0, Darwin.listen(descriptor, 4) == 0 else {
-            let code = errno
-            Darwin.close(descriptor)
-            if bound == 0 { Darwin.unlink(path) }
-            throw HelperError.system("listen console socket", code)
-        }
-        return descriptor
     }
 }

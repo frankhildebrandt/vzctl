@@ -27,7 +27,11 @@ edge_plist_path="$launch_agents_dir/$edge_label.plist"
 supervisor_plist_path="$launch_agents_dir/$supervisor_label.plist"
 mcp_label=com.vzctl.mcp
 mcp_plist_path="$launch_agents_dir/$mcp_label.plist"
-domain="gui/$(id -u)"
+user_id=$(id -u)
+domain="gui/$user_id"
+state_dir=${VZCTL_STATE_DIR:-"$HOME/Library/Application Support/vzctl"}
+net_sock="$state_dir/net.sock"
+edge_sock="$state_dir/edge.sock"
 action=installed
 script_dir=$(CDPATH='' cd -- "$(dirname "$0")" && pwd -P)
 stop_helpers="$script_dir/stop-vz-helpers.sh"
@@ -140,6 +144,42 @@ write_agent_plist() {
   chmod 0644 "$plist"
 }
 
+agent_loaded() {
+  launchctl print "$domain/$1" >/dev/null 2>&1
+}
+
+. "$source_root/packaging/macos/installer-common.sh"
+
+# A manual vz-net can hold vmnet refs even without a socket or launchd job.
+# Only pgrep status 1 confirms that no process of this user matched.
+require_net_stopped() {
+  retries=$1
+  while :; do
+    if pgrep -U "$user_id" -x vz-net >/dev/null; then
+      if [ "$retries" -eq 0 ]; then
+        echo "error: vz-net still running for uid $user_id; stop it gracefully before installing" >&2
+        exit 5
+      fi
+      retries=$((retries - 1))
+      sleep 0.1
+    else
+      status=$?
+      [ "$status" -eq 1 ] && break
+      echo "error: cannot verify vz-net has stopped for uid $user_id (pgrep status $status)" >&2
+      exit 5
+    fi
+  done
+  if ! probe_socket "$net_sock" unused; then
+    echo "error: $net_sock is in use or cannot be checked; refusing install" >&2
+    exit 5
+  fi
+}
+
+# Refuse a manual instance before changing launchd preferences or stopping VMs.
+if [ "$(uname -s)" = Darwin ] && ! agent_loaded "$net_label"; then
+  require_net_stopped 0
+fi
+
 write_agent_plist "$net_plist_tmp" "$net_label" "$bindir/vz-net" serve net
 write_agent_plist "$edge_plist_tmp" "$edge_label" "$bindir/vz-edge" serve edge
 write_agent_plist "$supervisor_plist_tmp" "$supervisor_label" "$bindir/vz-supervisor" serve supervisor
@@ -148,7 +188,6 @@ if [ -n "$mcp_source" ]; then
   write_agent_plist "$mcp_plist_tmp" "$mcp_label" "$bindir/vzctl-mcp" http mcp
   plutil -insert EnvironmentVariables.VZCTL_BIN -string "$bindir/vzctl" "$mcp_plist_tmp"
   plutil -insert EnvironmentVariables.VZCTL_LOGS_DIR -string "$log_dir" "$mcp_plist_tmp"
-  . "$source_root/packaging/macos/installer-common.sh"
   if [ "$activate" = 1 ]; then
     mcp_enabled=$(prepare_mcp_agent "$domain" "$mcp_plist_path")
   elif mcp_default_disabled "$mcp_plist_path"; then
@@ -156,14 +195,7 @@ if [ -n "$mcp_source" ]; then
   fi
 fi
 
-state_dir=${VZCTL_STATE_DIR:-"$HOME/Library/Application Support/vzctl"}
-net_sock="$state_dir/net.sock"
-edge_sock="$state_dir/edge.sock"
 stopped_services=0
-
-agent_loaded() {
-  launchctl print "$domain/$1" >/dev/null 2>&1
-}
 
 wait_agent_gone() {
   label=$1
@@ -171,34 +203,6 @@ wait_agent_gone() {
   i=0
   while [ "$i" -lt "$timeout_tenths" ]; do
     if ! agent_loaded "$label"; then
-      return 0
-    fi
-    i=$((i + 1))
-    sleep 0.1
-  done
-  return 1
-}
-
-wait_path_gone() {
-  path=$1
-  timeout_tenths=$2
-  i=0
-  while [ "$i" -lt "$timeout_tenths" ]; do
-    if [ ! -e "$path" ]; then
-      return 0
-    fi
-    i=$((i + 1))
-    sleep 0.1
-  done
-  return 1
-}
-
-wait_sock() {
-  path=$1
-  timeout_tenths=$2
-  i=0
-  while [ "$i" -lt "$timeout_tenths" ]; do
-    if [ -S "$path" ]; then
       return 0
     fi
     i=$((i + 1))
@@ -253,21 +257,17 @@ if [ "$(uname -s)" = Darwin ]; then
       echo "error: vz-net did not exit cleanly after bootout; refusing SIGKILL (would orphan CIDRs until reboot)" >&2
       exit 5
     fi
-    if ! wait_path_gone "$net_sock" 50; then
-      echo "warn: $net_sock still present after vz-net exit; removing stale socket" >&2
-      rm -f "$net_sock"
-    fi
-    # Ensure no stray vz-net from a previous manual run holds refs.
-    if pgrep -x vz-net >/dev/null 2>&1; then
-      echo "error: vz-net process still running after launchd bootout; refuse install to avoid orphaned CIDRs" >&2
-      exit 5
-    fi
+    # The process can outlive its launchd registration during graceful shutdown.
+    require_net_stopped 50
     printf 'vz-net stopped cleanly\n'
     stopped_services=1
-  elif [ -S "$net_sock" ]; then
-    echo "warn: stale $net_sock without loaded $net_label; removing" >&2
-    rm -f "$net_sock"
+  else
+    # Recheck in case a manual instance started during helper shutdown.
+    require_net_stopped 0
   fi
+  for socket in edge.sock vz.sock api.sock; do
+    probe_socket "$state_dir/$socket" unused || fail "$state_dir/$socket in use or cannot be checked"
+  done
 fi
 
 mv -f "$stage_dir/vzctl" "$bindir/vzctl"
@@ -292,23 +292,23 @@ if [ "$activate" = 1 ]; then
     exit 4
   fi
   # Start order: vz-net → vz-edge → vz-supervisor. Never kickstart -k on vz-net.
+  # Only the server should reclaim stale sockets. An old path alone is not readiness.
   launchctl bootstrap "$domain" "$net_plist_path"
   launchctl kickstart "$domain/$net_label"
   launchctl print "$domain/$net_label" >/dev/null
-  if ! wait_sock "$net_sock" 100; then
-    echo "error: net.sock not ready after starting vz-net" >&2
-    exit 5
-  fi
+  probe_socket "$net_sock" listening || fail "net.sock not ready after starting vz-net"
   launchctl bootstrap "$domain" "$edge_plist_path"
   launchctl kickstart -k "$domain/$edge_label"
   launchctl print "$domain/$edge_label" >/dev/null
-  if ! wait_sock "$edge_sock" 100; then
-    echo "error: edge.sock not ready after starting vz-edge" >&2
-    exit 5
-  fi
+  probe_socket "$edge_sock" listening || fail "edge.sock not ready after starting vz-edge"
   launchctl bootstrap "$domain" "$supervisor_plist_path"
   launchctl kickstart -k "$domain/$supervisor_label"
   launchctl print "$domain/$supervisor_label" >/dev/null
+  probe_socket "$state_dir/vz.sock" listening || fail "vz.sock not ready after starting vz-supervisor"
+  # A non-default REST address can be configured in launchd's environment.
+  if [ -z "$(launchctl getenv VZCTL_API_LISTEN 2>/dev/null || true)" ]; then
+    probe_socket "$state_dir/api.sock" listening || fail "api.sock not ready after starting vz-supervisor"
+  fi
   if [ -n "$mcp_source" ] && [ "$mcp_enabled" = 1 ]; then
     launchctl bootstrap "$domain" "$mcp_plist_path"
     launchctl kickstart -k "$domain/$mcp_label"

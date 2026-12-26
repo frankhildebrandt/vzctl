@@ -49,9 +49,12 @@ fn resumed_apply_deploys_embedded_agent_without_go() {
             let method = request["method"].as_str().unwrap();
             let result = match method {
                 "stack.inspect" => {
-                    json!({"resources": [], "journal": {"payload": r#"{"mode":"apply"}"#}})
+                    json!({"resources": [], "journal": {"id": "fixture", "payload": r#"{"mode":"apply"}"#}})
                 }
-                "stack.begin" => json!({"id":"fixture","step":"ensure_guest_utils"}),
+                "stack.journal.resume" => {
+                    assert_eq!(params["expected_journal_id"], "fixture");
+                    json!({"id":"fixture","step":"ensure_guest_utils"})
+                }
                 "net.list" => json!({"networks":[],"attachments":[]}),
                 "vm.exec" => {
                     let script = params["cmd"]

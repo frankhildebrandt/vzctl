@@ -252,19 +252,19 @@ extension SupervisorClient: ProjectAPI {
             if let namespace, !id.hasPrefix(namespace + "/") { continue }
             rows[id] = ProjectVM(id: id, state: runtime.includesBundles ? "missing" : declared.state,
                                  name: declared.name, present: !runtime.includesBundles && declared.present,
-                                 graphics: declared.graphics)
+                                 graphics: declared.graphics, storage: declared.storage)
         }
         for vm in runtime.rows {
             let belongs = namespace.map { vm.id.hasPrefix($0 + "/") } ?? false
             if belongs || rows[vm.id] != nil {
                 rows[vm.id] = ProjectVM(id: vm.id, state: vm.state, name: rows[vm.id]?.name ?? vm.name,
-                                        present: vm.present, graphics: vm.graphics)
+                                        present: vm.present, graphics: vm.graphics, storage: vm.storage ?? rows[vm.id]?.storage)
             }
         }
         return rows.values.sorted { $0.id < $1.id }
     }
 
-    private func runtimeVMs() async throws -> (rows: [ProjectVM], includesBundles: Bool) {
+    func runtimeVMs() async throws -> (rows: [ProjectVM], includesBundles: Bool) {
         struct Inventory: Decodable { let vms: [ProjectVM] }
         guard case let .json(data) = try await request(path: "/v1/vms") else {
             throw SupervisorProtocolError.unexpectedResponse

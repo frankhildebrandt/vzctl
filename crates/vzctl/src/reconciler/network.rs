@@ -84,12 +84,14 @@ pub(super) fn ensure_networks(
     environment: &Environment,
     force: bool,
     plan: &Plan,
+    config_path: &Path,
     socket_path: &Path,
     progress: &mut ProgressReporter,
 ) -> Result<(), Failure> {
     let snapshot = rpc(socket_path, "net.list", json!({}))?;
     validate_network_ownership(environment, &snapshot)?;
     let current = snapshot["networks"].as_array().cloned().unwrap_or_default();
+    let mut checked_replacements = false;
     for (name, network) in &environment.spec.networks {
         let existing = current
             .iter()
@@ -104,6 +106,15 @@ pub(super) fn ensure_networks(
                         EXIT_INVALID_INPUT,
                         format!("network {name} requires recreate; use --force"),
                     ));
+                }
+                if !checked_replacements {
+                    preflight_replacements(
+                        environment,
+                        plan,
+                        config_path,
+                        ReplacementCheck::BeforeImages,
+                    )?;
+                    checked_replacements = true;
                 }
                 for attachment in network_attachments(&snapshot, existing) {
                     let vm_id = attachment["vm_id"].as_str().unwrap_or_default();

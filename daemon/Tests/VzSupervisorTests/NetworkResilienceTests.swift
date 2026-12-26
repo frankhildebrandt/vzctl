@@ -304,6 +304,27 @@ import VzDaemonKit
     ))
 }
 
+@Test func runtimeVerificationRequiresEachActiveNetworkAndItsOwnCIDR() throws {
+    let lan = NetworkRecord(name: "lan", id: "demo/lan", cidr: "10.80.0.0/24")
+    let dmz = NetworkRecord(name: "dmz", id: "demo/dmz", cidr: "10.90.0.0/24")
+    let verified = try VzNetVerification(json: .object([
+        "name": .string(lan.id), "cidr": .string(lan.cidr), "ref_ok": .bool(true),
+        "serialization_ok": .bool(true), "bridge_ok": .bool(true),
+    ]))
+    let missing = SupervisorServer.unverifiedNetworkIDs
+    #expect(missing([], []) == [])
+    #expect(missing([lan], []) == [lan.id])
+    #expect(missing([lan], [verified]) == [])
+    #expect(missing([lan, dmz], [verified]) == [dmz.id])
+    #expect(missing([lan], [verified, verified]) == [lan.id])
+    var changed = verified
+    changed.cidr = dmz.cidr
+    #expect(missing([lan], [changed]) == [lan.id])
+    changed = verified
+    changed.bridgeOK = false
+    #expect(missing([lan], [changed]) == [lan.id])
+}
+
 @Test func egressProbesPreferRunningGuestsOnTheirOwnNetwork() {
     let routerCore = NetworkAttachmentRecord(
         vmID: "neti/main-node", networkName: "core", networkID: "neti/core", ip: "10.90.0.2"

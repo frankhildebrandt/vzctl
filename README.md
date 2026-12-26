@@ -51,6 +51,11 @@ jeder Installation neu, ob vzctl auf Wechselmedien zugreifen darf. Ein anderes
 Zertifikat wählst du mit `VZCTL_LOCAL_SIGNING_IDENTITY=<Name oder SHA-1>`, mit
 `VZCTL_LOCAL_SIGNING_IDENTITY=-` wird ad hoc signiert.
 
+Mit `vzctl skill` liest du alle fünf gebündelten Agent-Skills. Für ein einzelnes
+Projekt schreibt `vzctl skill --install-local` sie unter `./.agents/skills/`.
+[Der MCP-Server](docs/specs/vzctl-mcp-v1.md) liefert dieselben Inhalte direkt.
+Über stdio hat ein Client die Rechte des lokalen Benutzers.
+
 Der lokale MCP-HTTP-Dienst ist bei Neuinstallationen aus. Schalte ihn in
 **Einstellungen → MCP** oder mit `vzctl services start mcp` ein.
 Für die [App-Diagnose und Logs](apps/docs/src/content/docs/docs/guides/mcp.md)
@@ -109,6 +114,8 @@ fehlendem OpenSSL nicht übersprungen.
 | Path | Role |
 |---|---|
 | `crates/vzctl` | Rust CLI (`doctor`, stacks, certs, oidc, …) |
+| `crates/vzctl-mcp`, `crates/vzctl-mcp-auth` | MCP-Server, Berechtigungen und Zugriffstoken |
+| `crates/vzctl-skills/skills` | Gemeinsame Agent-Anleitungen für CLI und MCP |
 | `daemon/` | Swift `vz-net`, `vz-edge`, `vz-supervisor` und `vz-helper` (ADR 0002) |
 | `daemon/Vendor/` | Gepinnte Caddy/Dex/qemu-img-Binaries (`make vendor`) |
 | `apps/vzctl-macos/` | Native SwiftUI-App für macOS 26 und neuer, Standard für `make package` |

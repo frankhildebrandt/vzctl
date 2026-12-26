@@ -15,7 +15,7 @@ struct VMListPage: View {
         VStack(alignment: .leading, spacing: 0) {
             PageHeader(title: model.selectedProject == nil ? l("Alle VMs", "All VMs") : l("Virtuelle Maschinen", "Virtual machines"),
                        symbol: WorkspaceSymbol.vm, detail: summary)
-            if model.vms.count > 5 {
+            if model.vms.count > 5 || !query.isEmpty {
                 WorkspaceSearchField(prompt: l("VMs filtern", "Filter VMs"), text: $query, identifier: "workspace.vm-filter")
                     .frame(maxWidth: 260)
                     .padding(.horizontal, 20).padding(.bottom, 12)

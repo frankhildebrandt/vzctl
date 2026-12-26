@@ -61,9 +61,12 @@ public extension TopologyDocument {
             }
             return ip
         }
-        for host in 10..<254 {
+        // The first free address is among the first used.count + 1 candidates.
+        // A subnet can be wider than /24, or have no free guest address at all.
+        for host in 10...(10 + used.count) {
+            guard host < Int(~cidr.mask) - 2 else { break }
             let ip = cidr.address(host)
-            if !used.contains(ip), cidr.contains(ip), !cidr.isReserved(ip) { return ip }
+            if !used.contains(ip) { return ip }
         }
         throw NativeMessage("Kein freier IP-Slot in \(name)", "No free IP slot in \(name)")
     }
@@ -127,9 +130,19 @@ public extension TopologyDocument {
 
     // MARK: VMs
 
+    private static func checkSizes(memory: String?, disk: String?) throws {
+        if let memory, !VMEditFields.acceptsMemory(memory) {
+            throw NativeMessage("Mindestens 256 MiB angeben, z. B. 2048MiB.", "Enter at least 256 MiB, e.g. 2048MiB.")
+        }
+        if let disk, !VMEditFields.acceptsDisk(disk) {
+            throw NativeMessage("Plattengröße in GiB oder TiB angeben, z. B. 20G.", "Enter a disk size in GiB or TiB, e.g. 20G.")
+        }
+    }
+
     mutating func createVM(_ name: String, network: String? = nil, roles: [String] = [], cpus: Int = 2,
                            memory: String = "2048MiB", disk: String = "20G", image: String? = nil) throws {
         let name = try Self.checkedName(name)
+        try Self.checkSizes(memory: memory, disk: disk)
         guard vm(name) == nil else { throw NativeMessage("VM \(name) existiert", "VM \(name) exists") }
         guard let target = network.flatMap({ self.network($0)?.name }) ?? networks.first?.name else {
             throw NativeMessage("Kein Netzwerk vorhanden — zuerst Netz anlegen", "No network — create a network first")
@@ -148,6 +161,8 @@ public extension TopologyDocument {
 
     mutating func updateVM(_ name: String, _ changes: VMChanges) throws {
         guard let old = vm(name) else { throw Self.vmMissing(name) }
+        try Self.checkSizes(memory: changes.memory == old.memory ? nil : changes.memory,
+                            disk: changes.disk == old.disk ? nil : changes.disk)
         let path: YAMLPath = ["spec", "vms", .key(name)]
         let diskKey = config.value(at: path)?["dataDisk"] == nil ? "disk" : "dataDisk"
         try edit {

@@ -1,4 +1,7 @@
 use super::*;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use sha2::{Digest, Sha256};
+use std::io::Read;
 
 pub(super) fn exec_vm(
     id: &str,
@@ -108,31 +111,31 @@ pub(super) fn transfer_vm(
 ) -> Result<Value, Failure> {
     match (src, dst) {
         (TransferPath::Host(host), TransferPath::Guest(guest)) => {
-            let bytes = fs::read(host).map_err(|error| {
-                Failure::new(
-                    EXIT_INVALID_INPUT,
-                    format!("read {}: {error}", host.display()),
-                )
-            })?;
+            let mut bytes = Vec::new();
+            File::open(host)
+                .and_then(|file| {
+                    file.take((TRANSFER_MAX_BYTES + 1) as u64)
+                        .read_to_end(&mut bytes)
+                })
+                .map_err(|error| {
+                    Failure::new(
+                        EXIT_INVALID_INPUT,
+                        format!("read {}: {error}", host.display()),
+                    )
+                })?;
             if bytes.len() > TRANSFER_MAX_BYTES {
-                return Err(Failure::new(
-                    EXIT_UNAVAILABLE,
-                    format!(
-                        "transfer exceeds {} KiB agent limit; use virtiofs for larger files",
-                        TRANSFER_MAX_BYTES / 1024
-                    ),
-                ));
+                return Err(transfer_too_large());
             }
-            let encoded =
-                base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
             let result = rpc(
                 socket_path,
                 "vm.exec",
                 json!({
                     "vm_id": id,
-                    "cmd": ["tee", guest],
+                    // The agent decodes stdin. Echoing binary data back through
+                    // a JSON string can exceed its frame limit even on success.
+                    "cmd": ["sh", "-c", r#"cat > "$1""#, "vzctl-transfer", guest],
                     "timeout_ms": 30_000,
-                    "stdin_b64": encoded,
+                    "stdin_b64": STANDARD.encode(&bytes),
                 }),
             )?;
             if result["exit"].as_u64().unwrap_or(1) != 0
@@ -155,44 +158,7 @@ pub(super) fn transfer_vm(
             ))
         }
         (TransferPath::Guest(guest), TransferPath::Host(host)) => {
-            let result = rpc(
-                socket_path,
-                "vm.exec",
-                json!({
-                    "vm_id": id,
-                    "cmd": ["base64", "-w0", guest],
-                    "timeout_ms": 30_000,
-                }),
-            )?;
-            if result["exit"].as_u64().unwrap_or(1) != 0 {
-                return Err(Failure::new(
-                    EXIT_GUEST,
-                    format!(
-                        "pull failed: {}",
-                        result["stderr"].as_str().unwrap_or("guest exec error")
-                    ),
-                ));
-            }
-            if result["truncated"].as_bool().unwrap_or(false) {
-                return Err(Failure::new(
-                    EXIT_UNAVAILABLE,
-                    "pull truncated by agent limits; use virtiofs for larger files",
-                ));
-            }
-            let encoded = result["stdout"].as_str().unwrap_or("").trim();
-            let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded)
-                .map_err(|error| {
-                    Failure::new(EXIT_GUEST, format!("invalid guest base64: {error}"))
-                })?;
-            if bytes.len() > TRANSFER_MAX_BYTES {
-                return Err(Failure::new(
-                    EXIT_UNAVAILABLE,
-                    format!(
-                        "transfer exceeds {} KiB agent limit; use virtiofs for larger files",
-                        TRANSFER_MAX_BYTES / 1024
-                    ),
-                ));
-            }
+            let bytes = pull_bytes(id, guest, socket_path)?;
             if let Some(parent) = host.parent() {
                 if !parent.as_os_str().is_empty() {
                     fs::create_dir_all(parent).map_err(|error| {
@@ -222,6 +188,91 @@ pub(super) fn transfer_vm(
             "vm transfer requires one host path and one <id>:<guest-path>",
         )),
     }
+}
+
+fn transfer_too_large() -> Failure {
+    Failure::new(
+        EXIT_UNAVAILABLE,
+        format!(
+            "transfer exceeds {} KiB agent limit; use virtiofs for larger files",
+            TRANSFER_MAX_BYTES / 1024
+        ),
+    )
+}
+
+// A base64-encoded 256 KiB file exceeds the agent's 256 KiB stdout cap.
+// Read one extra byte to distinguish an exact half from a longer file.
+// For a second read, compare the assembled bytes against the guest's complete
+// bounded read so changes between requests cannot splice two file versions.
+fn pull_bytes(id: &str, guest: &str, socket_path: &Path) -> Result<Vec<u8>, Failure> {
+    const HALF: usize = TRANSFER_MAX_BYTES / 2;
+    let read = |offset: usize| -> Result<String, Failure> {
+        // POSIX sh has no portable pipefail. Report upstream failures on
+        // stderr and reject them even if the last pipeline command succeeds.
+        let script = r#"
+file=$1 limit=$2
+prefix() { head -c "$limit" < "$file" || echo 'read failed' >&2; }
+if [ "$3" = 0 ]; then
+    prefix | base64
+else
+    prefix | sha256sum || exit 1
+    prefix | { tail -c "+$(($3 + 1))" || echo 'tail failed' >&2; } | base64
+fi"#;
+        let limit = offset + HALF + 1;
+        let mut result = rpc(
+            socket_path,
+            "vm.exec",
+            json!({
+                "vm_id": id,
+                "cmd": ["sh", "-c", script, "vzctl-transfer", guest, limit.to_string(), offset.to_string()],
+                "timeout_ms": 30_000,
+            }),
+        )?;
+        let stderr = result["stderr"].as_str().unwrap_or("guest exec error");
+        if result["exit"] != 0 || !stderr.is_empty() {
+            return Err(Failure::new(EXIT_GUEST, format!("pull failed: {stderr}")));
+        }
+        if result["truncated"] != false {
+            return Err(Failure::new(
+                EXIT_UNAVAILABLE,
+                "incomplete guest file response",
+            ));
+        }
+        match result["stdout"].take() {
+            Value::String(text) => Ok(text),
+            _ => Err(Failure::new(EXIT_GUEST, "missing guest file data")),
+        }
+    };
+    let decode = |text: &str| {
+        STANDARD
+            .decode(text.split_ascii_whitespace().collect::<String>())
+            .map_err(|error| Failure::new(EXIT_GUEST, format!("invalid guest base64: {error}")))
+    };
+    let mut bytes = decode(&read(0)?)?;
+    if bytes.len() <= HALF {
+        return Ok(bytes);
+    }
+    if bytes.len() != HALF + 1 {
+        return Err(Failure::new(EXIT_GUEST, "invalid guest file block size"));
+    }
+    let rest = read(HALF)?;
+    let (checksum, encoded) = rest
+        .split_once('\n')
+        .ok_or_else(|| Failure::new(EXIT_GUEST, "missing guest file checksum"))?;
+    let tail = decode(encoded)?;
+    if tail.len() > HALF {
+        return Err(transfer_too_large());
+    }
+    let extra = bytes.pop();
+    bytes.extend_from_slice(&tail);
+    let digest = hex::encode(Sha256::digest(&bytes));
+    if extra != tail.first().copied() || checksum.split_ascii_whitespace().next() != Some(&digest) {
+        return Err(Failure::new(
+            EXIT_GUEST,
+            "guest file changed during transfer",
+        ));
+    }
+    Ok(bytes)
 }
 
 pub(super) fn transfer_envelope(

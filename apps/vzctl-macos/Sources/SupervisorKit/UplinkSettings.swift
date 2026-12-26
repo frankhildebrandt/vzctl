@@ -128,7 +128,7 @@ public struct UplinkSettings: Sendable {
 
         let (dir, name) = try config(scope, create: true)
         let lock = try dir.lock("." + name + ".lock")
-        defer { try? lock.close() }
+        defer { ScopedDirectory.unlock(lock) }
         let latest = try dir.exists(name) ? dir.read(name) : ""
         guard latest.utf8.elementsEqual(original.source.utf8) else { throw SettingsError.changed }
         var (root, project) = try document(latest, scope: scope)

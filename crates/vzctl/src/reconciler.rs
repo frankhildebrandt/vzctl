@@ -30,6 +30,7 @@ use journal::*;
 use lease::*;
 use mounts::*;
 use network::*;
+pub(crate) use plan::stack_id;
 use plan::*;
 use services::*;
 use vm::*;
@@ -98,10 +99,20 @@ struct Options {
     force: bool,
     resume: bool,
     abort: bool,
+    /// Journal previously reviewed by the caller of --resume or --abort.
+    journal_id: Option<String>,
     /// Recorded as the aborted journal's error (`apply --abort --reason`).
     abort_reason: Option<String>,
     purge: bool,
     progress: ProgressMode,
+}
+
+/// Confirmation, progress and execution must refer to the same inspected journal.
+struct StackSnapshot {
+    stack_id: String,
+    state: Value,
+    mode: Mode,
+    purge: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -143,11 +154,26 @@ pub(crate) fn command(
             return ExitCode::from(failure.code);
         }
     };
+    let snapshot = match inspect_stack(&options, socket_path) {
+        Ok(snapshot) => snapshot,
+        Err(failure) => {
+            emit_failure(options.format, mode, &failure);
+            return ExitCode::from(failure.code);
+        }
+    };
+    let purge_warning = options.resume
+        && snapshot.mode == Mode::Down
+        && snapshot.purge
+        && options.format == Format::Human
+        && options.progress != ProgressMode::Off;
+    if purge_warning {
+        eprintln!("{RESUME_PURGE_WARNING}");
+    }
     let wants_ui = options.progress == ProgressMode::Ui;
     let asks_first =
-        wants_ui && progress::ui_available() && needs_confirmation(&options, socket_path);
+        wants_ui && progress::ui_available() && needs_confirmation(&options, &snapshot);
     if wants_ui && progress::ui_available() && !asks_first {
-        return run_with_ui(&options, socket_path);
+        return run_with_ui(&options, socket_path, snapshot, purge_warning);
     }
     let progress_mode = if wants_ui {
         eprintln!(
@@ -162,7 +188,7 @@ pub(crate) fn command(
     } else {
         options.progress
     };
-    let steps = progress_steps(&options, socket_path);
+    let steps = steps_for(snapshot.mode);
     let mut reporter = ProgressReporter::new(progress_mode, None, steps);
     let _listener = if reporter.enabled() {
         Some(progress::spawn_event_listener(
@@ -173,7 +199,7 @@ pub(crate) fn command(
     } else {
         None
     };
-    match run(&options, socket_path, &mut reporter) {
+    match run(&options, socket_path, &mut reporter, snapshot) {
         Ok(output) => {
             emit_success(&options, &output);
             ExitCode::SUCCESS
@@ -185,69 +211,99 @@ pub(crate) fn command(
     }
 }
 
-fn run_with_ui(options: &Options, socket_path: &Path) -> ExitCode {
+fn run_with_ui(
+    options: &Options,
+    socket_path: &Path,
+    snapshot: StackSnapshot,
+    purge_warning: bool,
+) -> ExitCode {
     let (tx, rx) = mpsc::channel();
     let (result_tx, result_rx) = mpsc::channel();
     let _listener = progress::spawn_event_listener(socket_path, Some(tx.clone()), None);
-    let steps = progress_steps(options, socket_path);
-    let title = format!("{} {}", options.mode.command(), options.config.display());
+    let steps = steps_for(snapshot.mode);
+    let title = if purge_warning {
+        format!(
+            "down --purge (resume) — deletes VMs and disks — {}",
+            options.config.display()
+        )
+    } else {
+        format!("{} {}", options.mode.command(), options.config.display())
+    };
     let apply_options = options.clone();
     let apply_socket = socket_path.to_path_buf();
     let ui_result = progress::run_ui_session(&title, rx, move || {
         let mut reporter = ProgressReporter::new(ProgressMode::Ui, Some(tx), steps);
-        let result = run(&apply_options, &apply_socket, &mut reporter);
-        let _ = result_tx.send(match &result {
-            Ok(output) => Ok(output.clone()),
-            Err(failure) => Err(Failure::new(failure.code, failure.message.clone())),
-        });
-        result.map(|_| ()).map_err(|failure| failure.message)
+        let result = run(&apply_options, &apply_socket, &mut reporter, snapshot);
+        let display = result
+            .as_ref()
+            .map(|_| ())
+            .map_err(|failure| failure.message.clone());
+        let _ = result_tx.send(result);
+        display
     });
-    let mode_command = options.mode.command();
-    let format = options.format;
-    match ui_result {
-        Ok(()) => match result_rx.recv() {
-            Ok(Ok(output)) => {
-                emit_success(options, &output);
-                ExitCode::SUCCESS
-            }
-            Ok(Err(failure)) => {
-                emit_failure(format, mode_command, &failure);
-                ExitCode::from(failure.code)
-            }
-            Err(_) => ExitCode::SUCCESS,
-        },
-        Err(message) => {
-            emit_failure(format, mode_command, &Failure::new(EXIT_OPERATION, message));
-            ExitCode::from(EXIT_OPERATION)
+    // The dashboard also returns worker errors as display text. Preserve the
+    // original CLI exit code (e.g. 5 for a stale journal) when available.
+    let failure = match (ui_result, result_rx.try_recv()) {
+        (_, Ok(Err(failure))) => failure,
+        (Err(message), _) => Failure::new(EXIT_OPERATION, message),
+        (Ok(()), Ok(Ok(output))) => {
+            emit_success(options, &output);
+            return ExitCode::SUCCESS;
         }
-    }
+        (Ok(()), Err(_)) => Failure::new(EXIT_OPERATION, "apply worker stopped"),
+    };
+    emit_failure(options.format, options.mode.command(), &failure);
+    ExitCode::from(failure.code)
 }
 
 /// Whether `run` will ask before breaking changes. The dashboard owns the
 /// keyboard, so the question only works in plain output. Errors are left for
 /// `run` to report.
-fn needs_confirmation(options: &Options, socket_path: &Path) -> bool {
+fn needs_confirmation(options: &Options, snapshot: &StackSnapshot) -> bool {
     if options.force || options.abort {
         return false;
     }
     let plan = || -> Result<Plan, Failure> {
-        let stack_id = stack_id(&load_config(&options.config)?);
-        let state = rpc(socket_path, "stack.inspect", json!({"stack_id": stack_id}))?;
-        let actual = actual_resources(&state)?;
-        let (mode, _) = effective_mode(options, &state)?;
-        let desired = desired_state(options, mode, &actual)?;
-        Ok(build_plan(mode, desired.resources, actual))
+        let actual = actual_resources(&snapshot.state)?;
+        let desired = desired_state(options, snapshot.mode, &actual)?;
+        Ok(build_plan(snapshot.mode, desired.resources, actual))
     };
     plan().is_ok_and(|plan| plan.actions.iter().any(|action| action.breaking))
 }
 
-/// Mode and purge flag to execute; a resume continues those of the journal.
-fn effective_mode(options: &Options, state: &Value) -> Result<(Mode, bool), Failure> {
-    if options.resume {
-        journal_context(state)
-    } else {
-        Ok((options.mode, options.purge))
+fn inspect_stack(options: &Options, socket_path: &Path) -> Result<StackSnapshot, Failure> {
+    let config = load_config(&options.config)?;
+    // A resume first needs the journal's actual mode, which may be down.
+    // Otherwise report unusable settings even with the supervisor offline.
+    if !options.abort && !options.resume {
+        require_supported(&config, options.mode)?;
     }
+    let stack_id = stack_id(&config);
+    let state = if options.abort && options.journal_id.is_none() {
+        // An unpinned abort is a single atomic RPC with no preceding lookup.
+        Value::Null
+    } else {
+        rpc(socket_path, "stack.inspect", json!({"stack_id": stack_id}))?
+    };
+    if let Some(expected) = &options.journal_id {
+        if state["journal"]["id"].as_str() != Some(expected) {
+            return Err(Failure::new(
+                EXIT_INCOMPLETE_JOURNAL,
+                "journal changed or closed. Inspect the current journal with `vzctl plan`",
+            ));
+        }
+    }
+    let (mode, purge) = if options.resume {
+        journal_context(&state)?
+    } else {
+        (options.mode, options.purge)
+    };
+    Ok(StackSnapshot {
+        stack_id,
+        state,
+        mode,
+        purge,
+    })
 }
 
 /// Lets breaking actions pass only with `--force` or an explicit confirmation.
@@ -279,16 +335,34 @@ fn run(
     options: &Options,
     socket_path: &Path,
     progress: &mut ProgressReporter,
+    snapshot: StackSnapshot,
 ) -> Result<Value, Failure> {
-    let stack_id = stack_id(&load_config(&options.config)?);
+    let StackSnapshot {
+        stack_id,
+        state,
+        mode: effective_mode,
+        purge: effective_purge,
+    } = snapshot;
 
     if options.abort {
-        let holder = holder();
-        let journal = rpc(
-            socket_path,
-            "stack.abort",
-            json!({"stack_id": stack_id, "holder": holder, "reason": options.abort_reason}),
-        )?;
+        let mut params =
+            json!({"stack_id": stack_id, "holder": holder(), "reason": options.abort_reason});
+        // A precondition sent to the legacy method could be silently ignored.
+        let method = if let Some(expected) = &options.journal_id {
+            params["expected_journal_id"] = json!(expected);
+            "stack.journal.abort"
+        } else {
+            "stack.abort"
+        };
+        let journal = rpc(socket_path, method, params)?;
+        if let Some(expected) = &options.journal_id {
+            if journal["id"].as_str() != Some(expected) {
+                return Err(Failure::new(
+                    EXIT_INCOMPLETE_JOURNAL,
+                    "supervisor reported a different journal after abort. Inspect the current journal with `vzctl plan`",
+                ));
+            }
+        }
         return Ok(json!({
             "message": "incomplete apply aborted; drift remains visible",
             "stack_id": stack_id,
@@ -298,15 +372,19 @@ fn run(
         }));
     }
 
-    let state = rpc(socket_path, "stack.inspect", json!({"stack_id": stack_id}))?;
     let actual = actual_resources(&state)?;
-    let (effective_mode, effective_purge) = effective_mode(options, &state)?;
     let Desired {
         environment,
         resources: desired,
         digest: desired_digest,
         cluster,
     } = desired_state(options, effective_mode, &actual)?;
+    if self::stack_id(&environment) != stack_id {
+        return Err(Failure::new(
+            EXIT_INVALID_INPUT,
+            "stack identity changed while inspecting the configuration; review the stack and retry",
+        ));
+    }
     let resource_budget = crate::resource_budget::assess(&environment);
     if matches!(
         options.mode,
@@ -338,6 +416,9 @@ fn run(
     if options.mode == Mode::Adopt {
         return adopt_report(&stack_id, &desired, &actual, socket_path);
     }
+    if effective_mode == Mode::Down && effective_purge {
+        check_purge_inventory(&environment, &actual, socket_path)?;
+    }
 
     let mut message = format!("{} completed", effective_mode.command());
     if effective_mode == Mode::Up {
@@ -362,30 +443,43 @@ fn run(
         Vec::new()
     };
 
+    let holder = holder();
+    let mut begin = json!({
+        "stack_id": stack_id,
+        "holder": holder,
+        "desired_hash": desired_digest,
+        "mode": options.mode.command(),
+        "purge": options.purge,
+    });
+    if options.resume {
+        // Mode and purge came from this journal. A later one can have the same hash.
+        let id = state["journal"]["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| Failure::new(EXIT_INCOMPLETE_JOURNAL, "incomplete journal has no ID"))?;
+        begin["mode"] = json!("resume");
+        begin["expected_journal_id"] = json!(id);
+    }
     if !effective_purge {
         crate::stack::registry::announce(&options.config, &environment, socket_path);
     }
-    let holder = holder();
-    let mode = if options.resume {
-        "resume"
+    let method = if options.resume {
+        "stack.journal.resume"
     } else {
-        options.mode.command()
+        "stack.begin"
     };
-    let journal = rpc(
-        socket_path,
-        "stack.begin",
-        json!({
-            "stack_id": stack_id,
-            "holder": holder,
-            "desired_hash": desired_digest,
-            "mode": mode,
-            "purge": options.purge,
-        }),
-    )?;
+    let journal = rpc(socket_path, method, begin)?;
     let journal_id = journal["id"]
         .as_str()
-        .ok_or_else(|| Failure::new(EXIT_SUPERVISOR, "invalid stack.begin response"))?
+        .ok_or_else(|| Failure::new(EXIT_SUPERVISOR, format!("invalid {method} response")))?
         .to_string();
+    // Verify that the supervisor actually acquired the requested journal.
+    if options.resume && state["journal"]["id"] != journal_id {
+        return Err(Failure::new(
+            EXIT_INCOMPLETE_JOURNAL,
+            "journal changed before resume. Inspect the current journal with `vzctl plan`",
+        ));
+    }
     let heartbeat = LeaseHeartbeat::start(
         socket_path,
         &journal_id,
@@ -397,7 +491,7 @@ fn run(
         let _ = rpc(
             socket_path,
             "stack.abort",
-            json!({"stack_id": stack_id, "holder": holder}),
+            json!({"stack_id": stack_id, "holder": holder, "expected_journal_id": journal_id}),
         );
         return Err(failure);
     }
@@ -537,28 +631,6 @@ fn resume_start_index(
     ))
 }
 
-/// Progress steps for the mode that will actually run: a resume continues the
-/// journal's mode, not the invoked command's (#87 F51).
-fn progress_steps(options: &Options, socket_path: &Path) -> &'static [&'static str] {
-    if !options.resume {
-        return steps_for(options.mode);
-    }
-    let resumed_mode = load_config(&options.config)
-        .ok()
-        .and_then(|environment| {
-            rpc(
-                socket_path,
-                "stack.inspect",
-                json!({"stack_id": stack_id(&environment)}),
-            )
-            .ok()
-        })
-        .and_then(|state| journal_context(&state).ok())
-        .map(|(mode, _)| mode)
-        .unwrap_or(options.mode);
-    steps_for(resumed_mode)
-}
-
 fn mark_resumed_vm_jobs(progress: &mut ProgressReporter, vm_ids: &[String], step: &str) {
     let suffix = match step {
         "ensure_vms" => Some("create"),
@@ -587,11 +659,24 @@ fn execute_step(
     progress: &mut ProgressReporter,
 ) -> Result<(), Failure> {
     match step {
-        "ensure_nets" => ensure_networks(environment, options.force, plan, socket_path, progress),
+        "ensure_nets" => ensure_networks(
+            environment,
+            options.force,
+            plan,
+            &options.config,
+            socket_path,
+            progress,
+        ),
         "ensure_dns" => ensure_dns(environment, &options.config, socket_path, progress),
         "ensure_images" => ensure_images(environment, progress),
         "ensure_vms" => ensure_vms(environment, plan, &options.config, socket_path, progress),
         "attach_nets" => {
+            preflight_replacements(
+                environment,
+                plan,
+                &options.config,
+                ReplacementCheck::BeforeAttachments,
+            )?;
             // Only a stopped VM can be detached.
             retain_moved_vms(plan, socket_path, progress)?;
             ensure_attachments(environment, options.mode, plan, socket_path, progress)?;
@@ -695,6 +780,7 @@ fn parse(mode: &str, mut args: impl Iterator<Item = String>) -> Result<Options, 
     let mut force = false;
     let mut resume = false;
     let mut abort = false;
+    let mut journal_id = None;
     let mut abort_reason = None;
     let mut purge = false;
     let mut progress_explicit: Option<ProgressMode> = None;
@@ -725,6 +811,17 @@ fn parse(mode: &str, mut args: impl Iterator<Item = String>) -> Result<Options, 
             "--force" if matches!(mode, Mode::Apply | Mode::Up) => force = true,
             "--resume" if mode == Mode::Apply => resume = true,
             "--abort" if mode == Mode::Apply => abort = true,
+            "--journal-id" if mode == Mode::Apply => {
+                if journal_id.is_some() {
+                    return Err(Failure::new(EXIT_USAGE, "duplicate --journal-id"));
+                }
+                let id = args.next().filter(|id| {
+                    !id.is_empty() && !id.starts_with('-') && !id.contains(char::is_whitespace)
+                });
+                journal_id = Some(id.ok_or_else(|| {
+                    Failure::new(EXIT_USAGE, "--journal-id requires a non-empty ID")
+                })?);
+            }
             "--reason" if mode == Mode::Apply => {
                 abort_reason = Some(
                     args.next()
@@ -746,6 +843,12 @@ fn parse(mode: &str, mut args: impl Iterator<Item = String>) -> Result<Options, 
             "apply accepts only one of --resume or --abort",
         ));
     }
+    if journal_id.is_some() && !resume && !abort {
+        return Err(Failure::new(
+            EXIT_USAGE,
+            "--journal-id requires --resume or --abort",
+        ));
+    }
     if abort_reason.is_some() && !abort {
         return Err(Failure::new(EXIT_USAGE, "--reason requires --abort"));
     }
@@ -756,6 +859,7 @@ fn parse(mode: &str, mut args: impl Iterator<Item = String>) -> Result<Options, 
         force,
         resume,
         abort,
+        journal_id,
         abort_reason,
         purge,
         progress: resolve_progress_mode(

@@ -9,7 +9,7 @@ struct ProjectOperationsView: View {
     var planRequest: PlanRequest?
     var openVM: ((ProjectVM) -> Void)?
     var navigate: ((WorkspacePage) -> Void)?
-    @State private var confirmation: Confirmation?
+    @State private var confirmation: StackRequest?
     @State private var plan: StackPlan?
     @State private var planError: NativeMessage?
     @State private var reading: PlanRead?
@@ -59,10 +59,7 @@ struct ProjectOperationsView: View {
             } catch { if !Task.isCancelled { planError = NativeMessage(error) } }
         }
         .sheet(item: $confirmation) { selected in
-            ConfirmStackOperation(action: selected.action, project: model.project.name,
-                                  journalID: selected.journalID,
-                                  allowed: model.allows(selected.action) && model.status?.recovery?.journal?.id == selected.journalID) { force in
-                model.submit(selected.action, journalID: selected.journalID, force: force)
+            ConfirmStackOperation(request: selected, model: model) {
                 confirmation = nil
             }
         }
@@ -284,7 +281,7 @@ struct ProjectOperationsView: View {
     }
 
     private func confirm(_ action: StackOperation) {
-        confirmation = Confirmation(action: action, journalID: model.status?.recovery?.journal?.id)
+        confirmation = StackRequest(action: action, project: model.project, journal: model.status?.recovery?.journal)
     }
 
     private func warning(_ message: String) -> some View {
@@ -297,11 +294,6 @@ struct ProjectOperationsView: View {
         let id = UUID()
         let details: Bool
         var title: String { details ? "Diff" : "Plan" }
-    }
-    private struct Confirmation: Identifiable {
-        let id = UUID()
-        let action: StackOperation
-        let journalID: String?
     }
 }
 
@@ -383,31 +375,77 @@ extension StackOperation {
     }
 }
 
+/// The project page and menu both confirm the snapshot that opened the sheet.
+struct StackRequest: Identifiable {
+    let id = UUID()
+    let action: StackOperation
+    let project: SupervisorProject
+    let journal: StackStatus.Recovery.Journal?
+
+    @MainActor func allowed(by model: ProjectOperations) -> Bool {
+        model.project.id == project.id && model.project.path == project.path &&
+            model.allows(action) && model.status?.recovery?.journal == journal
+    }
+}
+
+/// Shared by the stack and Git recovery sheets. A saved purge runs even without --force.
+struct StackOperationPrompt {
+    let message, button: String
+    let destructive, offersForce: Bool
+
+    init(_ action: StackOperation, mode: String?, purge: Bool?, language l: NativeLanguage) {
+        offersForce = action.allowsForce(mode: mode, purge: purge)
+        switch action {
+        case .resume where purge == true:
+            message = l("Beim Fortsetzen stoppt down --purge die verbleibenden VMs sofort und löscht sie samt virtuellen Festplatten und Daten unwiderruflich.",
+                        "Resuming down --purge immediately stops the remaining VMs and permanently deletes them, their virtual disks and all data on those disks.")
+            button = l("VMs und Festplatten löschen", "Delete VMs and disks")
+            destructive = true
+        case .resume where mode == "down" && purge == false:
+            message = StackOperation.down.explanation(l)
+            button = action.label(l)
+            destructive = false
+        case .resume where mode != "up" && mode != "apply":
+            message = l("Möglicherweise setzt du down --purge fort. Auch ohne --force können VMs samt ihren virtuellen Festplatten und Daten unwiderruflich gelöscht werden.",
+                        "This journal may resume down --purge. Even without --force, it may permanently delete VMs, their virtual disks and all data on those disks.")
+            button = l("Trotz Löschrisiko fortsetzen", "Resume despite risk of deletion")
+            destructive = true
+        default:
+            message = action.explanation(l)
+            button = action == .purge ? l("Endgültig entfernen", "Permanently remove") : action.label(l)
+            destructive = action == .purge || action == .abort
+        }
+    }
+}
+
 struct ConfirmStackOperation: View {
     @Environment(\.language) private var l
-    let action: StackOperation
-    let project: String
-    let journalID: String?
-    let allowed: Bool
-    let confirm: (Bool) -> Void
+    let request: StackRequest
+    let model: ProjectOperations
+    let onSubmit: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var force = false
 
     var body: some View {
+        let journal = request.journal
+        let prompt = StackOperationPrompt(request.action, mode: journal?.mode, purge: journal?.purge, language: l)
         VStack(alignment: .leading, spacing: 14) {
-            Text(action.label(l) + " · " + project).font(.title2.bold())
-            Text(action.explanation(l))
-            if let journalID { Text("Journal " + journalID).font(.callout.monospaced()) }
-            if [.up, .apply, .resume].contains(action) {
+            Text(request.action.label(l) + " · " + request.project.name).font(.title2.bold())
+            Text(prompt.message).fixedSize(horizontal: false, vertical: true)
+            if let journal { Text("Journal " + journal.id).font(.callout.monospaced()) }
+            if prompt.offersForce {
                 Toggle(l("Auch destruktive Änderungen zulassen (--force)", "Allow destructive changes (--force)"), isOn: $force)
             }
             HStack {
                 Spacer()
                 Button(l("Abbrechen", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("stack.confirm.cancel")
-                Button(action == .purge ? l("Endgültig entfernen", "Permanently remove") : action.label(l),
-                       role: action == .purge || action == .abort || force ? .destructive : nil) { confirm(force) }
-                    .disabled(!allowed).accessibilityIdentifier("stack.confirm.run")
+                Button(prompt.button, role: prompt.destructive || force ? .destructive : nil) {
+                    guard request.allowed(by: model) else { return }
+                    model.submit(request.action, journalID: journal?.id, force: force)
+                    onSubmit()
+                }
+                .disabled(!request.allowed(by: model)).accessibilityIdentifier("stack.confirm.run")
             }
         }.padding(24).frame(width: 440)
     }

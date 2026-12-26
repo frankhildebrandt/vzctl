@@ -452,7 +452,7 @@ pub(super) fn dependency_order(vms: &BTreeMap<String, VmConfig>) -> Result<Vec<S
     Ok(result)
 }
 
-pub(super) fn stack_id(environment: &Environment) -> String {
+pub(crate) fn stack_id(environment: &Environment) -> String {
     format!("{}:{}", environment.spec.project, environment.metadata.name)
 }
 

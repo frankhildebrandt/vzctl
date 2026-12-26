@@ -143,7 +143,7 @@ Hints sind actionable (z. B. `vm agent upgrade`, Resolver installieren).
 ```bash
 vzctl plan|diff [-C <directory|config>] [--format human|json]
 vzctl up [-C <directory|config>] [--force] [--progress plain|ui|off] [--format human|json]
-vzctl apply [-C <directory|config>] [--force|--resume|--abort [--reason <text>]] [--progress plain|ui|off] [--format human|json]
+vzctl apply [-C <directory|config>] [--force] [--resume|--abort [--reason <text>]] [--journal-id <id>] [--progress plain|ui|off] [--format human|json]
 vzctl down [-C <directory|config>] [--purge] [--progress plain|ui|off] [--format human|json]
 vzctl adopt [-C <directory|config>] [--format human|json]
 ```
@@ -172,6 +172,11 @@ Consumer mit unbekanntem beziehungsweise Compose-basiertem Altbestand bleiben
 VM-/Netz-/Diskänderungen werden dadurch nicht freigegeben.
 `down --purge` hart-killt Helper (`SIGKILL`), löscht ausschließlich Ressourcen mit
 `managed-by=vzctl` und passender Project-/Stack-Zuordnung (kein graceful Shutdown).
+Fehlt eine zuvor lokal verwaltete VM in der aktuellen YAML und gibt es noch
+ihr Bundle oder einen Eintrag in `vm.list`, bricht Purge vor dem ersten Eingriff
+mit Exitcode `3` ab. Die Meldung nennt die betroffenen IDs. Die VM nach Prüfung
+wieder deklarieren oder die bestätigte Instanz separat entfernen. Bereits
+vollständig entfernte VMs und als `remote_vm` geführte Einträge blockieren nicht.
 `adopt` ist report-only (kein Lease, kein
 Journal, kein Mutate): sichere stale Helper-Locks unter
 `$VZCTL_STATE_DIR/helpers/<id>.lock` werden als `actions[]` mit
@@ -188,7 +193,9 @@ mit `spec.hosts` nennt `cluster` den Namen dieses Macs (`host`), die VMs auf
 anderen Macs (`remote_vms`: VM → Mac) und `warnings`. Ein unveränderter Plan bzw.
 ein wiederholtes erfolgreiches `apply` liefert `actions=[]`, Exit `0`.
 Bei `plan`/`diff` ist `journal` das unvollständige Journal (`id`, `generation`,
-`step`, `status`, `error`, `mode`, `updated_at`, `resumable`) oder `null`.
+`step`, `status`, `error`, `mode`, `purge`, `updated_at`, `resumable`) oder `null`.
+Bei `mode: down` und `purge: true` setzt Resume das endgültige Löschen der VMs
+und ihrer Platten fort. Bei unbekanntem `purge` vorab den ursprünglichen Auftrag prüfen.
 `resumable` ist `true`, solange der Desired-Hash noch dem des Journals
 entspricht; sonst geht nur `--abort`. Human-Output nennt den nächsten Schritt.
 
@@ -211,8 +218,15 @@ aktuelle Version nicht kennt, wird bei `--resume` mit Exit `5` abgelehnt
 Ein incomplete Journal blockiert neue Operationen mit Exit `5`. Die Meldung
 beginnt stabil mit `incomplete journal <id> at <step>`, nennt Status und Fehler
 und ob Resume möglich ist (Config unverändert) oder nur `--abort`.
-`apply --resume` setzt beim gespeicherten Step und derselben Desired-Generation
-fort; `apply --abort` markiert die Operation als abgebrochen und gibt nur die
+`apply --resume` setzt dasselbe Journal beim gespeicherten Step und mit unveränderter
+Desired-Generation fort. Wurde das Journal seit dem Einlesen abgeschlossen, abgebrochen
+oder ersetzt, endet der Versuch mit Exit `5`. Das gilt auch bei identischem Desired-Hash.
+Mit `--journal-id <id>` bei `--resume` oder `--abort` gilt diese Prüfung schon ab
+der Auswahl des Journals in `plan` oder `diff`. Ein inzwischen ausgetauschtes
+Journal bleibt unberührt. Für `--resume` und für einen Abbruch mit ID muss
+der Supervisor die Journal-ID prüfen können. Fehlt diese Unterstützung,
+bricht die CLI mit Exit `10` ab. Den Supervisor gemeinsam mit der CLI aktualisieren.
+`apply --abort` markiert die Operation als abgebrochen und gibt nur die
 Lease frei. `--reason <text>` (nur mit `--abort`) speichert den Grund als
 `error` des Journals. Eine aktive Lease eines anderen Holders liefert Exit `6`. Fehler
 innerhalb eines Reconciler-Steps bleiben als `failed` resumierbar und liefern
@@ -243,7 +257,7 @@ Secrets bereinigt ausgegeben.
 ### `vzctl stack init|vm|net|volume|mount|container|compose`
 
 ```bash
-vzctl stack init [DIR] --name <project> [--cidr CIDR] [--force] [-C path] [--format human|json]
+vzctl stack init [DIR] --name <project> [--cidr CIDR] [--force] [--no-register] [-C path] [--format human|json]
 vzctl stack vm add <name> [-C path] [--from image-key|pull-alias] [--network net] [--ip addr] [--disk SIZE]
   [--cpus N] [--memory size] [--graphics] [--role router|docker] [--cloud-init path] [--host mac] [--format human|json]
 vzctl stack vm remove <name> [-C path] [--format human|json]
@@ -266,13 +280,15 @@ vzctl stack compose remove <vm> <file> [-C path] [--format human|json]
 `diagram.json`). `-C` / `--config` und das optionale `DIR`-Argument verweisen
 auf ein Stack-Verzeichnis; Default ist das aktuelle Verzeichnis. Vor dem
 Schreiben wird die volle `hypernetwork/v1`-Validierung ausgeführt; bei Fehler
-bleibt die Datei unverändert. `stack init` ohne `--force` scheitert, wenn die
-Config bereits existiert.
+bleibt die Datei unverändert. Ohne `--force` überschreibt `stack init` auch bei
+parallelen Aufrufen keine vorhandene Datei und keinen symbolischen Link.
+Genau ein Aufruf kann eine neue Config unter demselben Pfad anlegen.
 
 `stack init`, `up`, `apply` und `down` ohne `--purge` melden das Verzeichnis beim
 Supervisor an, damit der Stack in App, REST und MCP erscheint. Ist der Supervisor
-nicht erreichbar, läuft `stack init` ohne Fehler weiter. `plan`, `diff` und
-`status` registrieren nichts.
+nicht erreichbar, läuft `stack init` ohne Fehler weiter. `stack init --no-register`
+legt die Datei ohne Kontakt zum Supervisor an. `plan`, `diff` und `status`
+registrieren nichts.
 
 Mutationen laden die Config, ändern sie in-memory und schreiben atomisch nur bei
 validem Ergebnis. Geschrieben wird nur die Differenz: unveränderte Abschnitte,
@@ -280,8 +296,10 @@ Kommentare, Flow-Stil und unbekannte bzw. neuere Felder bleiben erhalten.
 Load → Mutate → Write läuft unter `flock` auf `.hypernetwork.config.yaml.lock`
 im Stack-Verzeichnis (Timeout 10 s); geschrieben wird über eine eindeutige
 Temp-Datei mit fsync auf Datei und Verzeichnis. Die Lock-Datei gehört nicht ins
-Repo (`.gitignore`-Eintrag `.hypernetwork.config.yaml.lock`). `stack vm add` vergibt ohne `--ip` die nächste freie Gast-IP
-(`.10+`, docker-backend `.2`) und lehnt `--memory` unter 256 MiB ab.
+Repo (`.gitignore`-Eintrag `.hypernetwork.config.yaml.lock`). `stack vm add` vergibt
+ohne `--ip` die nächste freie Gast-IP ab Netzadresse + 10 bis vor die beiden
+Mac-Adressen (Docker-Backend + 2). `--disk` erwartet ganze GiB oder TiB mit
+Einheit, etwa `4Gi` oder `1TiB`. `--memory` muss mindestens 256 MiB betragen.
 Volume-Pfade müssen existierende Verzeichnisse sein (relativ zur Config oder
 absolut).
 
@@ -311,10 +329,14 @@ vzctl stack watch [-C dir] [--filter glob] [--interval sec]
 vzctl status -C dir
 ```
 
-`stack.status` aggregiert VM-Laufzustand, Agent health/stats, Guest-DNS-Probe
+`stack.status` liefert die kanonische Stack-ID als
+`stack.stack_id` (`spec.project:metadata.name`). Die ID des einzelnen
+Vorgangs steht separat in `journal.id` von `plan` und `diff`.
+Der Bericht aggregiert VM-Laufzustand, Agent health/stats, Guest-DNS-Probe
 gegen Peer-FQDNs (`{vm}.{net}.{project}.vz.test:22`) und deklarative
 `spec.observability.probes`. JSON-Envelope `apiVersion: vzctl.dev/v1` mit
 `warnings[]` (stabile Codes: `DNS_GUEST_PROBE_FAIL`, `DNS_HOST_PROBE_FAIL`,
+`TCP_PROBE_FAIL`, `HTTP_PROBE_FAIL`,
 `AGENT_DEGRADED`, `AGENT_EXEC_TIMEOUT`, `VM_NOT_RUNNING`, `AGENT_NOT_READY`,
 `ROUTE_STATUS_AMBIGUOUS`, `INGRESS_UNREACHABLE`, `MOUNT_MISSING`,
 `VOLUME_UNAVAILABLE`) und
@@ -385,7 +407,7 @@ Branch wieder her. Der temporäre Checkout meldet `temporary_branch` und
 und nur wenn der Plan keine `breaking`-Actions hat und `hooks_hash` gleich
 `--trusted-hooks` ist. Vor dem ersten Hook prüft der Preflight die Agent-Version
 und das Staging im State-Verzeichnis. Die Recovery liest nach `preApply` das Journal aus
-`plan`: gleicher Desired-Hash → `apply --resume`; geänderte Config →
+`plan` und bindet die gewählte ID über `--journal-id`. Gleicher Desired-Hash → `apply --resume`; geänderte Config →
 `apply --abort --reason "superseded: …"`, dann `apply`; ein offenes `down`
 bleibt unangetastet und das Update scheitert mit Hinweis. Netze, VMs und CA
 werden dabei nicht neu erzeugt. `result`:
@@ -522,11 +544,15 @@ vzctl vm list [--format human|json]
 vzctl vm start <id> [--format human|json]
 vzctl vm stop <id> [--wait true|false] [--format human|json]
 vzctl vm restart <id> [--format human|json]
-vzctl vm delete <id> [--force] [--format human|json]
+vzctl vm delete <id> [--instance-id <ID>] [--force] [--format human|json]
 vzctl vm modify <id> [--cpus N] [--memory <SIZE>] [--graphics on|off] [--format human|json]
 vzctl vm display <id> [--format human|json]
 vzctl ps [--format human|json]
 ```
+
+Mit `--instance-id` prüft `vm delete` die erwartete `identity.instance_id`
+unter der Bundle-Sperre. Bei fehlender oder abweichender Identität bricht
+die CLI vor dem Stoppen und Löschen mit Exit 3 ab. Das gilt auch mit `--force`.
 
 Kanonische Commands sind `vm.list`, `vm.start`, `vm.stop`, `vm.restart`, `vm.delete`,
 `vm.modify` und `ps`. `vm.list` und `ps` mergen lokale Bundles unter `$VZCTL_STATE_DIR/vms/*/vm.json`
@@ -556,6 +582,8 @@ Bundles mit `managed-by=vzctl`. Primär ruft es Supervisor-`vm.purge` auf
 Bundle; fehlt das Bundle (Orphan nur noch in `vm.list`/DB), räumt `--force`
 Runtime/DB trotzdem auf und liefert `purged_bundle: false` sowie
 `purged_runtime: true` wenn `vm.purge` greift.
+Ein vorhandener Ordner ohne `vm.json` ist kein verwaister Laufzeiteintrag.
+Selbst mit `--force` bleiben Projektordner und unvollständige Bundles erhalten.
 
 Usage liefert `2`, ungültige IDs oder fehlende/unmanaged Bundles `3`
 (ohne `--force` bei fehlendem Bundle),
@@ -670,13 +698,20 @@ Sie wiederholt nur den Agent-Fehler `not_found: service not found` im Abstand
 von fünf Sekunden, solange der Agent laut `health.uptime_ms` vor höchstens
 zwei Minuten gestartet ist. Standard ist 0 Sekunden. HTTP- und
 Verbindungsfehler werden sofort gemeldet.
-Mit `-f` danach Follow. JSON-Snapshot: `source` plus `lines[]` im iwatch-
+Bei `-f` für iwatch-Quellen führen HTTP-Fehler beim Öffnen zu Exit `18`.
+Mit einem aktuellen Helper prüft die CLI auch den Abschlussstatus des Streams.
+Bei älteren Helpern bleibt ein einfaches Stream-Ende mehrdeutig.
+JSON-Snapshot: `source` plus `lines[]` im iwatch-
 `LineEvent`-Format. Follow+JSON bleibt Exit `3`.
 
 `exec` proxied über Supervisor `vm.exec`
 zum Helper-Guest-Agent; der CLI-Exitcode ist der Guest-`exit` (0–255).
-`transfer` kopiert Dateien host↔guest (`<id>:<guest-path>` vs. Host-Pfad) über
-`exec` + base64/`tee` und ist auf 256 KiB begrenzt (darüber Exit `12`).
+`transfer` kopiert Dateien zwischen Host und Gast über `vm.exec`. Der Gastpfad
+hat die Form `<id>:<guest-path>`. Das Limit beträgt 256 KiB Nutzdaten pro Datei
+in beide Richtungen (darüber Exit `12`). Beim Lesen aus dem Gast nutzt die CLI
+für Dateien über 128 KiB zwei begrenzte Blöcke und prüft das Ergebnis mit
+`sha256sum` im Gast. Bei abweichendem Inhalt bleibt die Zieldatei unverändert
+(Exit `18`).
 Bei systemd läuft der Guest-Agent mit `PrivateTmp=yes`: Dateien unter `/tmp`
 und `/var/tmp` sind nur in seinem Mount-Namespace sichtbar. Ein über
 `systemd-run` gestarteter Dienst sieht diese Dateien nicht automatisch.
@@ -948,11 +983,14 @@ Agent-Skills (`vzctl`, `vzctl-services`, `vzctl-stacks`, `vzctl-vm-debug`,
 `vzctl-images`) inklusive Anhänge, jeweils mit einem Header
 `===== <skill>/<datei> =====`. `--install-local` schreibt bzw. aktualisiert
 `./.agents/skills/<skill>/`, `--install-global` schreibt
-`~/.agents/skills/<skill>/` (`HOME`). Dieselben Dateien liefert `vzctl-mcp`
+`~/.agents/skills/<skill>/` (`HOME`). Gleiche Dateien bleiben unverändert.
+Änderungen werden pro Datei atomar veröffentlicht. Verknüpfungen als
+Skill-Ordner oder Zieldatei werden abgelehnt. Dieselben Dateien liefert `vzctl-mcp`
 über die MCP-Skills-Extension aus. Beide
 Install-Flags zusammen oder unbekannte Optionen liefern Exit `2`.
 `--help` druckt die Usage nach stdout, Exit `0`.
-Fehlendes `HOME` oder Schreibfehler beim Install liefern Exit `3`.
+Ein fehlendes, leeres oder relatives `HOME` bei `--install-global` sowie
+Schreibfehler beim Installieren liefern Exit `3`.
 JSON-Format gibt es nicht; stdout bleibt Klartext.
 
 ### `vzctl help` und `vzctl <command> help`

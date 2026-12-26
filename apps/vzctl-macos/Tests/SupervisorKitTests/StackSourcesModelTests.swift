@@ -78,7 +78,7 @@ private final class FakeSources: StackSourcesAPI, @unchecked Sendable {
         lock.withLock { journalReads += 1; return journal }
     }
 
-    func recoverStackJournal(_ stackID: String, _ operation: StackOperation) async throws -> String {
+    func recoverStackJournal(_ stackID: String, _ operation: StackOperation, journalID: String) async throws -> String {
         lock.withLock { recoveries.append(operation); return "job-r\(recoveries.count)" }
     }
 }
@@ -106,23 +106,25 @@ private func journal(resumable: Bool) -> StackPlan.Journal {
         #expect(model.journal == nil)
     }
 
-    @Test func resumeNeedsAResumableJournalButDiscardAlwaysWorks() async {
+    @Test func resumeNeedsAResumableJournalButDiscardAlwaysWorks() async throws {
         let api = FakeSources(snapshot(state: "up_to_date", pending: failed))
         api.journal = journal(resumable: false)
         let model = StackSourcesModel(stackID: "s1", api: api)
         await model.refresh()
-        await model.recoverJournal(.resume)
+        let current = try #require(model.journal)
+        await model.recoverJournal(.resume, confirmed: current)
         #expect(api.recoveries.isEmpty)
-        await model.recoverJournal(.abort)
+        await model.recoverJournal(.abort, confirmed: current)
         #expect(api.recoveries == [.abort])
     }
 
-    @Test func aResumableJournalCanBeResumed() async {
+    @Test func aResumableJournalCanBeResumed() async throws {
         let api = FakeSources(snapshot(state: "up_to_date", pending: failed))
         api.journal = journal(resumable: true)
         let model = StackSourcesModel(stackID: "s1", api: api)
         await model.refresh()
-        await model.recoverJournal(.resume)
+        let current = try #require(model.journal)
+        await model.recoverJournal(.resume, confirmed: current)
         #expect(api.recoveries == [.resume])
     }
 

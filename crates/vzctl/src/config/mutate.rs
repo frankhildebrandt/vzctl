@@ -143,10 +143,10 @@ pub(crate) fn next_free_ip(
         }
         return Ok(ip.to_string());
     }
-    for offset in 10..254 {
-        let ip = offset_ip(cidr, offset)?;
-        if cidr.contains(&ip) && !crate::network::is_host_reserved(cidr, ip) && !used.contains(&ip)
-        {
+    let first = u32::from(cidr.network()).saturating_add(crate::network::FIRST_GUEST_OFFSET);
+    let end = u32::from(crate::network::host_service_address(cidr));
+    for ip in (first..end).map(Ipv4Addr::from) {
+        if !used.contains(&ip) {
             return Ok(ip.to_string());
         }
     }

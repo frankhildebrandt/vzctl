@@ -50,14 +50,18 @@ func projectInventoryMergesDeclaredAndRuntimeVMs(rpcArray: Bool) async throws {
     let project = SupervisorProject(id: "registry-id", path: "/p", name: "Display")
     let rows = rpcArray
         ? #"[{"vm_id":"scope/a","state":"running","graphics":true},{"vm_id":"scope/extra","state":"stopped"},{"vm_id":"scope2/a","state":"running"}]"#
-        : #"{"vms":[{"id":"scope/a","state":"running","graphics":true},{"id":"scope/extra","state":"stopped"},{"id":"scope2/a","state":"running"}]}"#
+        : #"""
+          {"vms":[{"id":"scope/a","state":"running","graphics":true,"storage":{"location":"internal","state":"available"}},
+                  {"id":"scope/extra","state":"stopped","storage":{"location":"AAAA","volume":"SSD","state":"missing"}},
+                  {"id":"scope2/a","state":"running"}]}
+          """#
     let fixture = try WireFixture { request, _ in
         switch request.path {
         case "/v1/vms": .http(200, rows)
         case "/v1/stacks/registry-id/status":
             .http(200, """
             {"sections":{"stack":{"data":{"project":"scope","items":[
-              {"id":"scope/a","name":"A","state":"stopped"},
+              {"id":"scope/a","name":"A","state":"stopped","storage":{"location":"AAAA","volume":"SSD","state":"missing"}},
               {"id":"scope/waiting","state":"missing","present":false},
               {"id":"scope/down","state":"stopped","present":true}
             ]}}}}
@@ -72,6 +76,9 @@ func projectInventoryMergesDeclaredAndRuntimeVMs(rpcArray: Bool) async throws {
     let scoped = try await client.listVMs(project: project)
     #expect(scoped.map(\.id) == ["scope/a", "scope/down", "scope/extra", "scope/waiting"])
     #expect(scoped.first?.state == "running" && scoped.first?.name == "A")
+    let missing = StoragePlace(location: "AAAA", volume: "SSD", state: .missing)
+    #expect(scoped.first?.storage == (rpcArray ? missing : StoragePlace(location: "internal")))
+    #expect(scoped.first { $0.id == "scope/extra" }?.storage == (rpcArray ? nil : missing))
     #expect(scoped.filter(\.graphics).map(\.id) == ["scope/a"])
     #expect(scoped.last?.present == false)
     #expect(scoped.first { $0.id == "scope/down" }?.present == rpcArray)

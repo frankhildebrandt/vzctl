@@ -56,6 +56,11 @@ fn vm_disk_alias_matches_the_exported_schema_and_serializes_as_disk() {
     for (fields, valid) in [
         (json!({"disk": "4G"}), true),
         (json!({"dataDisk": "4G"}), true),
+        (json!({"disk": "4Gi"}), true),
+        (json!({"dataDisk": "2Ti"}), true),
+        (json!({"dataDisk": "1tB"}), true),
+        (json!({"disk": "512M"}), false),
+        (json!({"dataDisk": "1PiB"}), false),
         (json!({"disk": "4G", "dataDisk": "4G"}), false),
         (json!({}), false),
         (json!({"dataDisk": "0G"}), false),
@@ -69,7 +74,9 @@ fn vm_disk_alias_matches_the_exported_schema_and_serializes_as_disk() {
         assert_eq!(validator.is_valid(&document), valid, "{fields}");
         let result = validate_source(&document.to_string());
         assert_eq!(
-            result.is_ok(),
+            result
+                .as_ref()
+                .is_ok_and(|env| unsupported_settings(env).is_empty()),
             valid,
             "{fields}: {:?}",
             result.as_ref().err()
@@ -77,7 +84,10 @@ fn vm_disk_alias_matches_the_exported_schema_and_serializes_as_disk() {
         if valid {
             let environment = result.unwrap();
             let router = serde_json::to_value(&environment.spec.vms["router"]).unwrap();
-            assert_eq!(router["disk"], "4G");
+            assert_eq!(
+                &router["disk"],
+                fields.get("disk").unwrap_or(&fields["dataDisk"])
+            );
             assert!(router.get("dataDisk").is_none());
         }
     }
@@ -1251,6 +1261,37 @@ fn next_free_ip_skips_used_addresses() {
     )
     .unwrap();
     assert_eq!(next_free_ip(&environment, "lan").unwrap(), "10.80.0.11");
+}
+
+#[test]
+fn guest_allocation_uses_the_real_subnet_bounds() {
+    let mut environment = validate_source(include_str!(
+        "../../tests/fixtures/validate/valid-full.yaml"
+    ))
+    .unwrap();
+    let mut vm = environment.spec.vms["web"].clone();
+    environment.spec.vms.clear();
+    for offset in 10..=252 {
+        vm.networks[0].ip = format!("10.80.0.{offset}");
+        environment
+            .spec
+            .vms
+            .insert(format!("vm{offset}"), vm.clone());
+    }
+    let cidr = |environment: &mut Environment, value: &str| {
+        environment.spec.networks.get_mut("dmz").unwrap().cidr = value.to_string();
+    };
+    assert!(next_free_ip(&environment, "dmz").is_err());
+    cidr(&mut environment, "10.80.0.0/23");
+    assert_eq!(next_free_ip(&environment, "dmz").unwrap(), "10.80.0.253");
+    vm.networks[0].ip = "10.80.0.253".to_string();
+    environment.spec.vms.insert("vm253".to_string(), vm);
+    assert_eq!(next_free_ip(&environment, "dmz").unwrap(), "10.80.0.254");
+    environment.spec.vms.clear();
+    cidr(&mut environment, "10.80.0.0/29");
+    assert!(next_free_ip(&environment, "dmz")
+        .unwrap_err()
+        .contains("no free IP"));
 }
 
 #[test]

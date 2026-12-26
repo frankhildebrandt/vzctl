@@ -80,6 +80,13 @@ struct RemoteVzNetBackend: NetworkRuntimeBackend {
         do {
             try client.release(name: name)
         } catch let error as VzNetClientError {
+            // A previous release may have succeeded but lost its reply. The
+            // RPC code is also used for conflicts, so confirm absence first.
+            if case .rpc(-32031, _) = error,
+               let reservations = try? client.list(),
+               !reservations.contains(where: { $0.name == name }) {
+                return
+            }
             throw NetworkRegistryError.runtime(error.description)
         } catch {
             throw NetworkRegistryError.runtime(String(describing: error))
@@ -473,13 +480,21 @@ final class NetworkRegistry: @unchecked Sendable {
                     "network \(name) still has attached VMs: \(VMs)"
                 )
             }
+            // Keep the reservation addressable until vz-net confirms release.
+            // Otherwise a transient RPC failure leaves a CIDR with no owner.
+            if let handle = handles[network.id] {
+                try backend.release(name: network.id, handle: handle)
+                handles.removeValue(forKey: network.id)
+            }
             do {
                 try database.deleteNetwork(name: network.id)
             } catch {
+                if !network.isDockerBackend {
+                    try? database.updateNetworkRuntime(
+                        name: network.id, state: "orphaned", error: String(describing: error)
+                    )
+                }
                 throw NetworkRegistryError.conflict("cannot delete network \(name): \(error)")
-            }
-            if let handle = handles.removeValue(forKey: network.id) {
-                try backend.release(name: network.id, handle: handle)
             }
         }
     }
@@ -502,11 +517,12 @@ final class NetworkRegistry: @unchecked Sendable {
             guard !record.isDockerBackend else {
                 throw NetworkRegistryError.invalid("docker backend has no vmnet runtime")
             }
-            guard let current = handles.removeValue(forKey: record.id) else {
+            guard let current = handles[record.id] else {
                 throw NetworkRegistryError.runtime("network \(name) has no live handle")
             }
             do {
                 try backend.release(name: record.id, handle: current)
+                handles.removeValue(forKey: record.id)
                 let replacement = try backend.reserve(record)
                 handles[record.id] = replacement
                 try database.updateNetworkRuntime(name: record.id, state: "active", error: nil)

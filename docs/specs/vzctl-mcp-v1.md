@@ -1,8 +1,8 @@
 # vzctl MCP Server v1
 
 Model Context Protocol für AI-Agents auf der lokalen vzctl Control-Plane.
-Über MCP ist alles steuerbar, was die CLI kann: typisierte Tools für die
-häufigen Aktionen, `vzctl_run` für den Rest.
+Der Server bietet typisierte Tools für häufige Aktionen. Für weitere
+zeitlich begrenzte CLI-Aufrufe ohne stdin und TTY gibt es `vzctl_run`.
 
 ## Binary und Transports
 
@@ -62,7 +62,12 @@ Tool-Annotations ab (eine Quelle der Wahrheit):
 | `destructiveHint = false` | `control` |
 | sonst (auch fehlende Annotations) | `admin` — fail closed |
 
-Ausnahme-Liste für nicht destruktive Host-Eingriffe: `services_start` → `admin`.
+Für den Host-Eingriff `services_start` ist `admin` erforderlich.
+Bei `stack_apply` genügt für reguläre Änderungen und `abort` der Scope `control`.
+Die Optionen `force: true` und `resume: true` verlangen `admin`. Ein Force
+kann VM-Platten ersetzen, ein Resume auch ein `down --purge` fortführen.
+Der Katalog blendet beide Optionen bei `control` aus. Bei `admin` kennzeichnet
+er das Tool als potenziell destruktiv. Jeder Aufruf prüft die Optionen erneut.
 `tools/list` liefert nur erlaubte Tools (`cacheScope: private`);
 `tools/call` oberhalb des Scopes → JSON-RPC-Fehler `-32600`.
 
@@ -107,6 +112,16 @@ Fehlende Teilabfragen, etwa bei älteren Supervisoren ohne Jobliste, ergeben
 Journal gibt. Das Journal überlebt einen Supervisor-Neustart. Die letzten 32
 Jobs liegen im Speicher. Ein offenes Journal und `lastFailedJob` können von
 verschiedenen Vorgängen stammen. Vergleiche Zeitstempel und Operationen.
+Für weitere Aufrufe gilt die Registry-ID aus `stack_list`. Die interne
+`stack.stack_id` dient der Zuordnung des Journals. Prüfe bei einer
+Unterbrechung zusätzlich `stack_diff.journal` auf `mode`, `purge` und
+`resumable`. Übergib bei Resume oder Abort die geprüfte `id` als `journal_id`.
+`stack_apply` lehnt unbekannte Felder wie das REST-Feld `journalId` ab.
+Mit ID verwendet MCP ausschließlich `POST /v1/stacks/{id}/recover`.
+Bei einer älteren Installation den Supervisor aktualisieren und die ID neu prüfen.
+Bei `vm_delete` bindet das optionale `instance_id` die Löschung über
+`/instance` an die in `vm_inspect.identity.instance_id` bestätigte Instanz.
+Scheitert die Bedingung, darf der Client sie beim nächsten Versuch nicht weglassen.
 
 Die drei Logtools liefern `lines` in zeitlicher Reihenfolge, `redacted` als Anzahl
 der maskierten Zeilen und `truncated` bei Kürzungen durch den MCP. `tail` erlaubt
@@ -152,6 +167,9 @@ durch. `source` kennzeichnet `stack`, `compose` oder `manual`. Compose-Labels
 liefern `composeProject` und `service`, das Build-Label liefert `builtFrom`.
 
 `container_remove` löscht einen laufenden Container nur mit `force: true`.
+Bei abgelehnten Änderungen, fehlgeschlagenem `stack_diff` oder fehlgeschlagenen
+Docker-Abfragen meldet MCP `isError: true` und erhält das CLI-Envelope auch bei
+HTTP 200. Diagnoseberichte wie `doctor` bleiben bei Warnungen als Daten lesbar.
 `docker_volume_remove` löscht ein Volume samt Daten; Docker lehnt das ab, solange
 ein Container es nutzt. `docker_image_list` und `docker_volume_list` nennen
 unter `containers`, wie viele Container das Objekt nutzen.
@@ -191,8 +209,10 @@ Rückgabe.
 
 Capability `extensions["io.modelcontextprotocol/skills"]` mit
 `directoryRead`. Die Skills sind im Binary gebündelt (Crate
-`crates/vzctl-skills`, Quellen unter `crates/vzctl-skills/skills/`), werden
-beim Start nach `$VZCTL_STATE_DIR/mcp/skills/` geschrieben und als
+`crates/vzctl-skills`, Quellen unter `crates/vzctl-skills/skills/`). Jeder
+Prozess liest beim Start die gebündelten Dateien aus einem privaten temporären
+Verzeichnis in den Speicher. Frühere Kopien im State bleiben unberührt.
+Die Einstiegsdateien werden als
 `skill://<name>/SKILL.md` ausgeliefert (`skills/list`, `skills/get`,
 `resources/read`, `resources/directory/read`). Skills sind für jeden
 gültigen Token sichtbar (keine Geheimnisse).
@@ -203,17 +223,18 @@ gültigen Token sichtbar (keine Geheimnisse).
 | `vzctl-services` | Systemdienste diagnostizieren und steuern |
 | `vzctl-stacks` | validate → diff → apply → job; down vs purge |
 | `vzctl-vm-debug` | VM- und Workload-Debugging von außen nach innen |
-| `vzctl-images` | pull → bake → seal, Tags pinnen |
+| `vzctl-images` | Direkt geklonte Images und versiegelte Tags vorbereiten |
 
-`vzctl skill --install-local|--install-global` schreibt dieselben Dateien nach
-`.agents/skills/<name>/`.
+`vzctl skill` gibt alle Texte und Beispiele aus. `--install-local` schreibt
+sie nach `./.agents/skills/<name>/`, `--install-global` nach
+`$HOME/.agents/skills/<name>/`.
 
 ## Konfiguration
 
 | Env | Default | Beschreibung |
 |---|---|---|
 | `VZCTL_API_LISTEN` | `unix:$VZCTL_STATE_DIR/api.sock` | Supervisor REST |
-| `VZCTL_STATE_DIR` | `~/Library/Application Support/vzctl` | State, Token-Store, Skills |
+| `VZCTL_STATE_DIR` | `~/Library/Application Support/vzctl` | State, Token-Store und lokale App-Freigabe |
 | `VZCTL_LOGS_DIR` | `~/Library/Logs/vzctl` | LaunchAgent- und serielle VM-Logs |
 | `VZCTL_BIN` | `vzctl` | CLI für Docker-Konfiguration im Stack, Services, Exec, Logs, Diagnose und `vzctl_run` |
 | `VZCTL_MCP_LISTEN` | `127.0.0.1:7319` | HTTP-Listen-Adresse (nur Loopback) |

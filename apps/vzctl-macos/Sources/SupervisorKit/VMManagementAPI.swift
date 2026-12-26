@@ -17,6 +17,8 @@ public struct VMDeclaration: Decodable, Sendable {
 public struct VMConfiguration: Decodable, Sendable {
     public let project: String
     public let images, networks: [String]
+    /// Includes Docker bridges, which are excluded from the single-NIC editor.
+    public let declaredNetworks: [String]?
     public let volumes: [String: String]
     public let vms: [String: VMDeclaration]
 }
@@ -61,6 +63,57 @@ public struct VMEditFields: Encodable, Sendable {
     public var readOnly: Bool?
     public var graphics: Bool?
     public init() {}
+
+    /// Stack disks are whole GiB or TiB and must fit a signed file offset.
+    public static func acceptsDisk(_ text: String) -> Bool {
+        guard let match = text.wholeMatch(of: /([1-9][0-9]*)([GTgt])[Ii]?[Bb]?/),
+              let size = UInt64(match.1) else { return false }
+        let shift = match.2.lowercased() == "t" ? 40 : 30
+        return size <= UInt64(Int64.max) >> shift
+    }
+
+    /// Stack spelling and CLI size limits. A bare integer is in MiB.
+    public static func acceptsMemory(_ text: String) -> Bool {
+        guard let match = text.wholeMatch(of: /([1-9][0-9]*)([MGT]i?B?|[mgt]i?b?)?/),
+              let size = UInt64(match.1) else { return false }
+        let unit = match.2?.lowercased().first
+        let shift = unit == "t" ? 20 : unit == "g" ? 10 : 0
+        return size <= UInt64.max >> shift && size << shift >= 256
+    }
+}
+
+/// Polling continues while the sheet is open. Capture the original declaration
+/// and instance here so a later refresh cannot change what the user confirms.
+public struct VMRemovalConfirmation: Identifiable, Sendable {
+    public enum Action: Sendable { case delete, unmount(tag: String, target: String) }
+
+    public let id = UUID()
+    public let action: Action
+    public let vmID: String
+    private let stack: VMStack?
+    private let present: Bool
+    private let instanceID: String?
+
+    public init(action: Action, stack: VMStack?, inspection: VMInspection) {
+        self.action = action
+        self.stack = stack
+        vmID = inspection.vm.id
+        present = inspection.vm.present
+        instanceID = inspection.instanceID
+    }
+
+    public func submit(using client: SupervisorClient) async throws -> NativeMessage {
+        var fields = VMEditFields()
+        let edit: VMEditAction
+        switch action {
+        case .delete: edit = .delete
+        case .unmount(let tag, let target):
+            edit = .unmount
+            fields.tag = tag
+            fields.target = target
+        }
+        return try await client.editVM(edit, id: vmID, stack: stack, fields: fields, present: present, expectedInstanceID: instanceID)
+    }
 }
 
 extension SupervisorClient {
@@ -166,10 +219,18 @@ extension SupervisorClient {
         let namespace = parts.count == 2 ? parts[0] : nil
         guard stack == nil || stack?.config.project == namespace else { throw SupervisorProtocolError.unexpectedResponse }
         let declaration = stack?.config.vms[key]
+        let removal = action == .delete || action == .unmount
+        if removal && !present && declaration == nil { throw SupervisorProtocolError.unexpectedResponse }
         var payload = try JSONSerialization.jsonObject(with: JSONEncoder().encode(fields)) as? [String: Any] ?? [:]
         let path = Self.vmPath(id)
         var saved = false
         if let stack, declaration != nil || action == .create {
+            // Check before touching the declaration. Its revision protects
+            // the YAML, but does not identify a bundle recreated under the same ID.
+            if removal {
+                try await checkRemovalTarget(id: id, present: present, instanceID: expectedInstanceID)
+                if present, action == .unmount { _ = try await matchingMount(id: id, fields: fields) }
+            }
             var edit = payload
             edit["action"] = action.rawValue
             edit["revision"] = declaration?.revision
@@ -208,6 +269,8 @@ extension SupervisorClient {
         }
 
         do {
+            // A config edit or ownership lookup may have taken time.
+            if removal { try await checkRemovalTarget(id: id, present: present, instanceID: expectedInstanceID) }
             switch action {
             case .create, .replace:
                 if action == .replace {
@@ -231,7 +294,10 @@ extension SupervisorClient {
                                         "The old bundle was removed. Check the state of the new VM.").appending(NativeMessage(error))
                 }
             case .delete:
-                _ = try await request(.delete, path: path)
+                // Older supervisors ignore new query parameters on the ordinary
+                // DELETE route. A separate route makes them fail closed.
+                guard let expectedInstanceID else { throw SupervisorProtocolError.unexpectedResponse }
+                _ = try await request(.delete, path: path + "/instance?instance_id=" + Self.segment(expectedInstanceID))
             case .resources:
                 let reply = try await request(.patch, path: path, body: JSONSerialization.data(withJSONObject: payload))
                 if case let .json(data) = reply,
@@ -241,21 +307,37 @@ extension SupervisorClient {
             case .mount:
                 _ = try await request(.post, path: path + "/mounts", body: JSONSerialization.data(withJSONObject: payload))
             case .unmount:
-                guard let tag = fields.tag else { throw SupervisorProtocolError.unexpectedResponse }
-                // Desired and live mounts may have drifted. Do not remove a
-                // different binding with the same tag.
-                if saved {
-                    guard let live = try await mounts(id: id).first(where: { $0.name == tag }) else {
-                        return NativeMessage("Mount aus hypernetwork.config.yaml entfernt.", "Mount removed from hypernetwork.config.yaml.")
-                    }
-                    guard live.target == fields.target else { throw NativeMessage("Der aktive Mount hat ein anderes Ziel.", "The active mount has a different target.") }
+                guard let live = try await matchingMount(id: id, fields: fields) else {
+                    if saved { return NativeMessage("Mount aus hypernetwork.config.yaml entfernt.", "Mount removed from hypernetwork.config.yaml.") }
+                    throw NativeMessage("Der Mount ist nicht mehr vorhanden.", "The mount no longer exists.")
                 }
-                _ = try await request(.delete, path: path + "/mounts/" + Self.segment(tag))
+                _ = try await request(.delete, path: path + "/mounts/" + Self.segment(live.name))
             }
         } catch where saved {
             throw NativeMessage("hypernetwork.config.yaml wurde gespeichert. Laufzeitänderung fehlgeschlagen.", "hypernetwork.config.yaml was saved. The runtime change failed.").appending(NativeMessage(error))
         }
         return saved ? NativeMessage("Konfiguration und VM aktualisiert.", "Configuration and VM updated.") : NativeMessage("VM aktualisiert.", "VM updated.")
+    }
+
+    private func checkRemovalTarget(id: String, present: Bool, instanceID: String?) async throws {
+        let changed = NativeMessage("Die bestätigte VM-Instanz lässt sich nicht mehr zuordnen. Bitte neu laden.",
+                                    "Could not verify the confirmed VM instance. Reload and try again.")
+        if present {
+            guard let instanceID, !instanceID.isEmpty, !instanceID.hasPrefix("-"),
+                  !instanceID.contains(where: \.isWhitespace), !instanceID.contains("\0"),
+                  try await inspectVM(id).instanceID == instanceID else { throw changed }
+        } else {
+            // The RPC fallback omits stopped bundles and cannot prove absence.
+            let inventory = try await runtimeVMs()
+            guard inventory.includesBundles, !inventory.rows.contains(where: { $0.id == id }) else { throw changed }
+        }
+    }
+
+    private func matchingMount(id: String, fields: VMEditFields) async throws -> VMMount? {
+        guard let tag = fields.tag, let target = fields.target else { throw SupervisorProtocolError.unexpectedResponse }
+        guard let live = try await mounts(id: id).first(where: { $0.name == tag }) else { return nil }
+        guard live.target == target else { throw NativeMessage("Der aktive Mount hat ein anderes Ziel.", "The active mount has a different target.") }
+        return live
     }
 
     public static func validVMName(_ name: String) -> Bool {

@@ -98,3 +98,16 @@ fn existing_stacks_with_host_mode_can_be_inspected_and_removed() {
         assert!(output.status.success(), "{args:?}: {output:?}");
     }
 }
+
+#[test]
+fn down_accepts_legacy_disk_and_network_settings() {
+    let stack = stack();
+    let legacy = CONFIG
+        .replace("mode: host", "mode: shared")
+        .replace("10.91.0.0/24", "10.0.0.0/7")
+        .replace("disk: 8G", "dataDisk: 512M")
+        .replace("10.90.0.10", "10.90.0.4");
+    fs::write(stack.path().join("hypernetwork.config.yaml"), legacy).unwrap();
+    let output = vzctl(stack.path(), &["down"]);
+    assert!(output.status.success(), "{output:?}");
+}

@@ -168,7 +168,8 @@ fn parse_lifecycle_commands() {
         delete.operation,
         Operation::Delete {
             id: "web".into(),
-            force: true
+            force: true,
+            expected_instance_id: None,
         }
     );
 
@@ -432,6 +433,20 @@ fn list_merges_disk_and_runtime() {
 }
 
 #[test]
+fn delete_rejects_missing_or_ambiguous_instance_conditions() {
+    for args in [
+        vec!["web", "--instance-id"],
+        vec!["web", "--instance-id", ""],
+        vec!["web", "--instance-id", " "],
+        vec!["web", "--instance-id", "--force"],
+        vec!["web", "--instance-id", "old", "--instance-id", "new"],
+    ] {
+        let failure = parse_delete(args.into_iter().map(String::from).collect()).unwrap_err();
+        assert_eq!(failure.code, EXIT_USAGE);
+    }
+}
+
+#[test]
 fn start_stop_delete_roundtrip_with_mock_supervisor() {
     let _guard = crate::test_env::lock();
     let state = temp_state();
@@ -519,7 +534,7 @@ fn start_stop_delete_roundtrip_with_mock_supervisor() {
     let stopped = stop_vm("web", true, &socket).unwrap();
     assert_eq!(stopped["vm"]["state"], "stopped");
 
-    let deleted = delete_vm("web", false, &socket).unwrap();
+    let deleted = delete_vm("web", false, None, &socket).unwrap();
     assert_eq!(deleted["vm"]["deleted"], true);
     assert_eq!(deleted["vm"]["detached_networks"], json!(["lan"]));
     assert_eq!(deleted["vm"]["purged_runtime"], true);
@@ -564,10 +579,10 @@ fn force_delete_cleans_orphan_without_bundle() {
 
     std::env::set_var("VZCTL_STATE_DIR", &state);
     assert!(!state.join("vms/mos").exists());
-    let missing = delete_vm("mos", false, &socket).unwrap_err();
+    let missing = delete_vm("mos", false, None, &socket).unwrap_err();
     assert_eq!(missing.code, EXIT_INVALID_INPUT);
 
-    let deleted = delete_vm("mos", true, &socket).unwrap();
+    let deleted = delete_vm("mos", true, None, &socket).unwrap();
     assert_eq!(deleted["vm"]["deleted"], true);
     assert_eq!(deleted["vm"]["purged_bundle"], false);
     assert_eq!(deleted["vm"]["purged_runtime"], true);

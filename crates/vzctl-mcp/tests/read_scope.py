@@ -65,6 +65,35 @@ def check_read_scope(mcp, cli, env):
             assert post(url, secret, "vm_exec", vm_id="lab/web", command=["id"])["error"]["code"] == -32600
             token("revoke", issued["id"])
             assert post(url, secret, "job_logs", job_id="update") == 401
+            for scope in ("control", "admin"):
+                key = token("create", "--name", scope, "--scope", scope)["secret"]
+                tools = {item["name"]: item for item in post(url, key)["result"]["tools"]}
+                apply = tools["stack_apply"]
+                fields = apply["inputSchema"]["properties"]
+                assert apply["annotations"]["destructiveHint"] == (scope == "admin")
+                for flag in ("force", "resume"):
+                    assert (flag in fields) == (scope == "admin")
+                    response = post(url, key, "stack_apply", stack_id="demo", **{flag: True})
+                    if scope == "control":
+                        assert response["error"]["code"] == -32600, response
+                    else:
+                        assert json.loads(response["result"]["content"][0]["text"])["args"][flag] is True
+                ordinary = post(url, key, "stack_apply", stack_id="demo", force=False)["result"]
+                submitted = json.loads(ordinary["content"][0]["text"])
+                assert submitted["jobId"] == "fixture" and "journalId" not in submitted["args"]
+                assert submitted["route"] == "/v1/stacks/demo/apply"
+                action = "abort" if scope == "control" else "resume"
+                pinned = post(url, key, "stack_apply", stack_id="demo", journal_id="first", **{action: True})
+                guarded = json.loads(pinned["result"]["content"][0]["text"])
+                assert guarded["route"] == "/v1/stacks/demo/recover"
+                args = guarded["args"]
+                assert args["journalId"] == "first" and args[action] is True, args
+                legacy = post(url, key, "stack_apply", stack_id="legacy", journal_id="first", **{action: True})
+                assert legacy["result"]["isError"], "no fallback to /apply if /recover is missing"
+                invalid = post(url, key, "stack_apply", stack_id="demo", journal_id="first")
+                assert invalid["result"]["isError"]
+                typo = post(url, key, "stack_apply", stack_id="demo", journalId="first", **{action: True})
+                assert typo.get("error", {}).get("code") == -32602 or typo.get("result", {}).get("isError"), typo
         finally:
             server.terminate()
             server.wait(timeout=5)

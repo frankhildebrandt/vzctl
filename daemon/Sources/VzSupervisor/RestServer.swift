@@ -17,8 +17,7 @@ final class RestServer: @unchecked Sendable {
     private let limits: Limits
     private let lock = NSLock()
     private var listenerFD: Int32 = -1
-    private var ownsUnixSocket = false
-    private var unixPath: String?
+    private var socketFile: UnixSocketFile?
     private var activeClients: Set<Int32> = []
     /// TCP mode only: bearer token + Host/Origin checks (UDS keeps peer-UID auth).
     let tcpAuth: RestTCPAuth?
@@ -59,24 +58,17 @@ final class RestServer: @unchecked Sendable {
     }
 
     func stop() {
-        let state = lock.withLock { () -> (Int32, Bool, String?, [Int32]) in
-            let fd = listenerFD
-            let unlink = ownsUnixSocket
-            let path = unixPath
-            listenerFD = -1
-            ownsUnixSocket = false
-            unixPath = nil
-            return (fd, unlink, path, Array(activeClients))
+        lock.withLock {
+            if listenerFD >= 0 {
+                try? socketFile?.unlinkIfCurrent()
+                socketFile = nil
+                Darwin.shutdown(listenerFD, SHUT_RDWR)
+                Darwin.close(listenerFD)
+                listenerFD = -1
+            }
+            // Wake SSE streams / blocked reads before workers can close and reuse the descriptors.
+            for client in activeClients { Darwin.shutdown(client, SHUT_RDWR) }
         }
-        if state.0 >= 0 {
-            Darwin.shutdown(state.0, SHUT_RDWR)
-            Darwin.close(state.0)
-        }
-        if state.1, let path = state.2 {
-            Darwin.unlink(path)
-        }
-        // Wake SSE streams / blocked reads; their workers close the descriptors.
-        for client in state.3 { Darwin.shutdown(client, SHUT_RDWR) }
     }
 
     /// Every connection gets its own thread: event and log streams block while the
@@ -171,35 +163,19 @@ final class RestServer: @unchecked Sendable {
     }
 
     private func listenUnix(path: String) throws {
-        if FileManager.default.fileExists(atPath: path) {
-            Darwin.unlink(path)
-        }
-        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw SupervisorError.system("rest unix socket", errno) }
-        guard let bindResult = SocketIO.withUnixAddress(path: path, {
-            Darwin.bind(fd, $0, $1)
-        }) else {
-            Darwin.close(fd)
+        do {
+            try lock.withLock {
+                guard listenerFD < 0 else { throw SupervisorError.socketInUse(path) }
+                let bound = try UnixSocketFile.listen(path: path, backlog: 32)
+                listenerFD = bound.fd
+                socketFile = bound.file
+            }
+        } catch UDSJSONRPCServerError.socketInUse {
+            throw SupervisorError.socketInUse(path)
+        } catch UDSJSONRPCServerError.socketPathTooLong {
             throw SupervisorError.socketPathTooLong
-        }
-        guard bindResult == 0 else {
-            Darwin.close(fd)
-            throw SupervisorError.system("rest unix bind", errno)
-        }
-        guard chmod(path, 0o600) == 0 else {
-            Darwin.close(fd)
-            Darwin.unlink(path)
-            throw SupervisorError.system("rest unix chmod", errno)
-        }
-        guard Darwin.listen(fd, 32) == 0 else {
-            Darwin.close(fd)
-            Darwin.unlink(path)
-            throw SupervisorError.system("rest unix listen", errno)
-        }
-        lock.withLock {
-            listenerFD = fd
-            ownsUnixSocket = true
-            unixPath = path
+        } catch let UDSJSONRPCServerError.system(operation, code) {
+            throw SupervisorError.system("rest unix \(operation)", code)
         }
     }
 

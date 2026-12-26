@@ -95,14 +95,46 @@ fn cloud_init_inputs_name_the_vms_they_seed() {
     assert_eq!(resources[0].labels["cloud_init_of"], VM);
 }
 
-/// Runs `ensure_vms` for a confirmed recreate of a bundle with matching
-/// hardware; returns the result, the RPC methods and whether the VM survived.
-fn recreate(fingerprint: Option<String>) -> (Result<(), Failure>, Vec<String>, bool) {
+fn sealed_image(state: &Path, bytes: u64) -> PathBuf {
+    let images = state.join("images");
+    fs::create_dir_all(images.join("sealed")).unwrap();
+    fs::create_dir_all(images.join("aliases")).unwrap();
+    let relative = "sealed/ubuntu-latest@v1.raw";
+    let raw = images.join(relative);
+    fs::File::create(&raw).unwrap().set_len(bytes).unwrap();
+    let source_path = fs::canonicalize(raw).unwrap();
+    let marker = crate::image_cli::seal_marker_path(&images, &source_path);
+    crate::image_cli::write_seal_marker_and_lock(&crate::ImageSealResult {
+        name: "ubuntu-latest".into(),
+        source_path,
+        image_format: "raw".into(),
+        marker_path: marker.clone(),
+        already_sealed: false,
+    })
+    .unwrap();
+    let alias = json!({
+        "apiVersion":"vzctl.dev/image-alias/v1",
+        "tags":{"v1":{"sealed":true, "sealed_image":{"path":relative, "marker":marker}}}
+    });
+    fs::write(images.join("aliases/ubuntu-latest.json"), alias.to_string()).unwrap();
+    marker
+}
+
+/// Simulate a running VM and its replacement, without invoking a real create.
+fn replacement(
+    action_name: &'static str,
+    fingerprint: Option<&str>,
+    prepare: impl FnOnce(&Path, &mut VmConfig),
+) -> (Result<(), Failure>, Vec<String>, bool) {
     let mut environment = scoped_network_environment();
     environment.spec.vms.retain(|name, _| name == "kube-server");
     with_state_dir(|state| {
-        let manifest = state.join("vms").join(VM).join("vm.json");
-        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        prepare(state, environment.spec.vms.get_mut("kube-server").unwrap());
+        let directory = state.join("vms").join(VM);
+        let manifest = directory.join("vm.json");
+        let disk = directory.join("root.raw");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(&disk, b"old data").unwrap();
         let bundle = json!({
             "managed-by": "vzctl",
             "disks": {"root": {"size_gib": 20}},
@@ -111,26 +143,104 @@ fn recreate(fingerprint: Option<String>) -> (Result<(), Failure>, Vec<String>, b
         });
         fs::write(&manifest, bundle.to_string()).unwrap();
         if let Some(fingerprint) = fingerprint {
-            record_creation(VM, &fingerprint).unwrap();
+            record_creation(VM, fingerprint).unwrap();
         }
-        let (result, calls) = network_rpc_requests(json!({}), |socket| {
+        let original = fs::read(&manifest).unwrap();
+        let mut created = false;
+        let (result, calls) = network_rpc_requests(json!({"running":[VM]}), |socket| {
             let mut progress = ProgressReporter::new(ProgressMode::Off, None, &[]);
-            let plan = action("recreate", "vm", VM, true);
-            ensure_vms(&environment, &plan, state, socket, &mut progress)
+            let plan = action(action_name, "vm", VM, true);
+            ensure_vms_with(
+                &environment,
+                &plan,
+                state,
+                socket,
+                &mut progress,
+                &state.join("images"),
+                |args, _| {
+                    assert_eq!(&args[..3], ["vm", "create", VM]);
+                    let _mutation = crate::vm::lock_bundle(VM).unwrap();
+                    assert!(!directory.exists());
+                    fs::create_dir_all(&directory).unwrap();
+                    fs::write(&manifest, bundle.to_string()).unwrap();
+                    created = true;
+                    Ok(json!({}))
+                },
+            )
         });
+        if created {
+            let vm = &environment.spec.vms["kube-server"];
+            let expected = creation_fingerprint(vm, state).unwrap();
+            assert!(created_from(&directory, &expected).unwrap());
+        } else {
+            assert_eq!(fs::read(&disk).unwrap(), b"old data");
+            if result.is_err() {
+                assert_eq!(fs::read(&manifest).unwrap(), original);
+            }
+        }
         let methods = methods(&calls).into_iter().map(String::from).collect();
-        (result, methods, manifest.is_file())
+        (result, methods, created)
     })
+}
+
+fn assert_rejected(
+    action_name: &'static str,
+    message: &str,
+    prepare: impl FnOnce(&Path, &mut VmConfig),
+) {
+    let (result, methods, created) = replacement(action_name, None, prepare);
+    let error = result.unwrap_err();
+    assert!(error.message.contains(message), "{}", error.message);
+    assert!(methods.is_empty(), "{methods:?}");
+    assert!(!created);
+}
+
+#[test]
+fn rejected_image_or_disk_size_keeps_the_running_vm_and_disk() {
+    assert_rejected("recreate", "missing after ensure_images", |_, _| {});
+    assert_rejected("recreate", "invalid seal marker", |state, _| {
+        fs::write(sealed_image(state, 512), b"invalid").unwrap();
+    });
+    assert_rejected("update", "at least 2 GiB", |state, vm| {
+        vm.disk = "1G".into();
+        sealed_image(state, (1 << 30) + 1);
+    });
+}
+
+#[test]
+fn missing_or_invalid_cloud_init_keeps_the_running_vm_and_disk() {
+    for (contents, error) in [
+        (None, "cannot read cloud-init"),
+        (
+            Some("#cloud-config\npackages: ["),
+            "invalid cloud-init YAML",
+        ),
+    ] {
+        assert_rejected("recreate", error, |state, vm| {
+            sealed_image(state, 512);
+            vm.cloud_init = Some("user-data.yaml".into());
+            if let Some(contents) = contents {
+                fs::write(state.join("user-data.yaml"), contents).unwrap();
+            }
+        });
+    }
 }
 
 #[test]
 fn confirmed_recreate_replaces_a_bundle_of_unknown_or_other_origin() {
-    for fingerprint in [None, Some("outdated".to_string())] {
-        let (result, methods, survived) = recreate(fingerprint);
-        assert!(!survived);
+    for fingerprint in [None, Some("outdated")] {
+        let (result, methods, created) = replacement("recreate", fingerprint, |state, vm| {
+            sealed_image(state, 512);
+            vm.cloud_init = Some("user-data.yaml".into());
+            fs::write(
+                state.join("user-data.yaml"),
+                "#cloud-config\npackages: [git]",
+            )
+            .unwrap();
+        });
+        result.unwrap();
+        assert!(created);
         assert_eq!(methods, ["vm.stop", "vm.list"]);
-        // The state directory holds no image, so creating the VM anew stops there.
-        assert!(result.unwrap_err().message.contains("image"));
     }
 }
 
@@ -138,8 +248,8 @@ fn confirmed_recreate_replaces_a_bundle_of_unknown_or_other_origin() {
 fn retried_recreate_keeps_the_vm_that_was_already_replaced() {
     let vm = &scoped_network_environment().spec.vms["kube-server"];
     let fingerprint = creation_fingerprint(vm, Path::new("/")).unwrap();
-    let (result, methods, survived) = recreate(Some(fingerprint));
+    let (result, methods, created) = replacement("recreate", Some(&fingerprint), |_, _| {});
     result.unwrap();
-    assert!(survived);
+    assert!(!created);
     assert!(methods.is_empty(), "{methods:?}");
 }

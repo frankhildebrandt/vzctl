@@ -1,4 +1,4 @@
-//! Generic `vzctl` passthrough so every CLI command is reachable over MCP.
+//! Bounded, noninteractive CLI fallback.
 
 use rmcp::{handler::server::wrapper::Parameters, schemars, tool, tool_router};
 use serde::Deserialize;
@@ -14,7 +14,7 @@ const INTERACTIVE: &[&str] = &["attach", "-it", "-ti", "--interactive", "--tty"]
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct VzctlRunParams {
-    /// Arguments after `vzctl`, e.g. ["dns","install-resolver","--format","json"]. Add `--format json` where the command supports it.
+    /// Arguments after `vzctl`, e.g. ["validate","-C","/work/lab","--format","json"].
     args: Vec<String>,
     /// Timeout in seconds (default 120, max 900).
     timeout_s: Option<u64>,
@@ -36,7 +36,7 @@ fn check_args(args: &[String]) -> Result<(), String> {
 #[tool_router(router = generic_router, vis = "pub(crate)")]
 impl VzctlMcp {
     #[tool(
-        description = "Run any vzctl CLI command (no stdin/TTY) and return exit code, stdout (parsed JSON when possible) and stderr. Use typed tools first; this covers everything else, e.g. `vzctl help`, dns, certs, net, route, stack scaffolding.",
+        description = "Run a finite, noninteractive vzctl command without stdin or a TTY. Prefer typed tools. Returns exit code, stdout (JSON when possible), stderr and timeout/truncation flags.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,

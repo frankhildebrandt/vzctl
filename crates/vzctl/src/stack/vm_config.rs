@@ -93,6 +93,7 @@ fn projection(env: &Environment, path: &Path) -> Result<Value, Vec<ValidationIss
         "vms": vms,
         "images": env.spec.images.keys().collect::<Vec<_>>(),
         "networks": networks,
+        "declaredNetworks": env.spec.networks.keys().collect::<Vec<_>>(),
         "volumes": volumes
     }))
 }

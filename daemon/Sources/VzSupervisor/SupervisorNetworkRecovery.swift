@@ -56,9 +56,10 @@ extension SupervisorServer {
                 timeoutSeconds: 5
             )
             let verifications = try client.verify()
-            if verifications.contains(where: { !$0.ok }) {
+            let failures = Self.unverifiedNetworkIDs(activeNetworks, verifications: verifications)
+            if !failures.isEmpty {
                 internalOK = false
-                errors.append("vz-net verification failed")
+                errors.append("vz-net verification failed for \(failures.joined(separator: ", "))")
             }
         } catch {
             internalOK = false
@@ -159,6 +160,22 @@ extension SupervisorServer {
             conflicts: conflicts,
             error: errors.isEmpty ? nil : errors.joined(separator: "; ")
         )
+    }
+
+    /// After a vz-net restart even a successful verify can return an empty list.
+    /// Every active vmnet must still have a matching, healthy reservation.
+    static func unverifiedNetworkIDs(
+        _ activeNetworks: [NetworkRecord], verifications: [VzNetVerification]
+    ) -> [String] {
+        let byName = Dictionary(grouping: verifications, by: \.name)
+        var failures = Set(verifications.filter { !$0.ok }.map(\.name))
+        for network in activeNetworks {
+            if let matches = byName[network.id], matches.count == 1, matches[0].cidr == network.cidr {
+                continue
+            }
+            failures.insert(network.id)
+        }
+        return failures.sorted()
     }
 
     /// The agent uses its default route. Prefer a VM attached only to the

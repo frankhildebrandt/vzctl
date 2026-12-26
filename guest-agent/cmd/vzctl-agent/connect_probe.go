@@ -7,6 +7,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -106,13 +107,25 @@ func runConnectProbe(parent context.Context, params networkProbeParams, io conne
 	defer cancel()
 
 	result := connectProbeResult{Target: fmt.Sprintf("%s:%d", host, port), Via: via}
-	if via == "dns" || via == "both" {
+	runDNS := func() {
 		leg := probeViaDNS(ctx, io, host, port)
 		result.DNS = &leg
 	}
-	if via == "ip" || via == "both" {
+	runIP := func() {
 		leg := probeViaIP(ctx, io, host, port, params.ConnectIP)
 		result.IP = &leg
+	}
+	switch via {
+	case "dns":
+		runDNS()
+	case "ip":
+		runIP()
+	case "both":
+		// Share one deadline without letting a slow DNS lookup starve the IP dial.
+		var probes sync.WaitGroup
+		probes.Go(runDNS)
+		runIP()
+		probes.Wait()
 	}
 	promoteConnectProbe(&result)
 	return result

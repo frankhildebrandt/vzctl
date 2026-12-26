@@ -5,6 +5,18 @@ import VzDaemonKit
 @testable import VzHelper
 
 struct SerialConsoleServerTests {
+    @Test func aSecondConsoleCannotDisplaceAnActiveListener() throws {
+        let path = "/tmp/vzc-\(UUID().uuidString.prefix(8)).sock"
+        let server = try SerialConsoleServer(path: path) { _ in }
+        defer { server.stop() }
+        #expect(throws: UDSJSONRPCServerError.socketInUse(path)) {
+            try SerialConsoleServer(path: path) { _ in }
+        }
+        let client = try connect(path)
+        defer { Darwin.close(client) }
+        try waitForFirstByte(of: server, on: client)
+    }
+
     @Test func stalledClientNeitherBlocksOutputNorStop() throws {
         let path = "/tmp/vzc-\(UUID().uuidString.prefix(8)).sock"
         let server = try SerialConsoleServer(path: path) { _ in }

@@ -1,28 +1,25 @@
 //! Serves the bundled vzctl skills through the MCP skills extension (SEP-2640).
 
 use rmcp::handler::server::skill_catalog::SkillCatalog;
-use std::path::PathBuf;
 
-use crate::api::vzctl_state_dir;
-
-/// Directory the bundled skills are materialised into for the catalog.
-fn skills_dir() -> PathBuf {
-    vzctl_state_dir().join("mcp").join("skills")
+/// rmcp snapshots every file in the catalog tree. Use a private, fresh tree
+/// so parallel servers and files left by older versions cannot mix bundles.
+/// The snapshot owns its bytes after the temporary directory is dropped.
+fn bundled_catalog() -> Result<SkillCatalog, Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    vzctl_skills::write_all(dir.path())?;
+    Ok(SkillCatalog::from_dir(dir.path())?)
 }
 
-/// Writes the bundled skills to disk and opens them as a catalog.
+/// Opens the skills bundled with this binary.
 ///
 /// Skills are optional: on failure the server keeps running without them and
 /// logs the reason to stderr (stdout belongs to the stdio transport).
 pub(crate) fn load_catalog() -> Option<SkillCatalog> {
-    let dir = skills_dir();
-    let result = vzctl_skills::write_all(&dir)
-        .map_err(|error| error.to_string())
-        .and_then(|_| SkillCatalog::from_dir(&dir).map_err(|error| error.to_string()));
-    match result {
+    match bundled_catalog() {
         Ok(catalog) => Some(catalog),
         Err(error) => {
-            eprintln!("vzctl-mcp: skills unavailable ({}): {error}", dir.display());
+            eprintln!("vzctl-mcp: skills unavailable: {error}");
             None
         }
     }

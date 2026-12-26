@@ -29,6 +29,47 @@ private func difference(_ old: String, _ new: String) -> (removed: [String], add
 }
 
 @Suite struct TopologyDocumentTests {
+    @Test func sizesMatchTheCLIAndFailedEditsPreserveYAML() throws {
+        for value in ["8G", "8gb", "8Gi", "1T", "2tIb", "8589934591G"] {
+            #expect(VMEditFields.acceptsDisk(value))
+        }
+        for value in ["", "8", "08G", "0GiB", "512M", "2P", "8G\n", "8589934592G", "8388608T"] {
+            #expect(!VMEditFields.acceptsDisk(value))
+        }
+        for value in ["256", "256MiB", "512m", "1GiB", "2gib", "3Gi", "1T"] {
+            #expect(VMEditFields.acceptsMemory(value))
+        }
+        for value in ["255", "1K", "0M", "2P", "0256", "0256MiB", "2GIB", "2Gib", "2giB", "18446744073709551615T"] {
+            #expect(!VMEditFields.acceptsMemory(value))
+        }
+        var document = try edgeDMZ()
+        let before = document.yaml
+        #expect(throws: NativeMessage.self) { try document.updateVM("host", .init(cpus: 3, disk: "512M")) }
+        #expect(throws: NativeMessage.self) { try document.createVM("tiny", memory: "128MiB") }
+        #expect(throws: NativeMessage.self) { try document.updateVM("host", .init(memory: "0256MiB")) }
+        #expect(throws: NativeMessage.self) { try document.createVM("invalid", memory: "2GIB") }
+        #expect(document.yaml == before)
+    }
+
+    @Test func allocationUsesTheFullSubnet() throws {
+        let guests = (10...255).map {
+            "  vm\($0): {from: b, disk: 8G, networks: [{name: lan, ip: 10.1.0.\($0)}]}"
+        }.joined(separator: "\n")
+        let document = try small("networks: {lan: {cidr: 10.1.0.0/23}}\nvms:\n" + guests)
+        #expect(try document.nextIP(on: "lan") == "10.1.1.0")
+    }
+
+    @Test func checksLocalPrefixesAndHostOffsets() throws {
+        let document = try small("""
+        networks: { a: {cidr: 10.0.0.0/7}, b: {cidr: 10.100.0.0/30}, c: {cidr: 192.168.10.128/25} }
+        vms:
+          web: {from: b, disk: 8G, networks: [{name: c, ip: 192.168.10.137}]}
+        """)
+        let codes = document.validate().map(\.code)
+        #expect(codes.filter { $0 == "CIDR_INVALID" }.count == 2)
+        #expect(codes.contains("IP_RESERVED"))
+    }
+
     @Test func extendsFlowStyleProjects() throws {
         let fixture = examples.appendingPathComponent("../crates/vzctl/tests/fixtures/validate/valid-data-sources-loopback.yaml")
         let text = try String(contentsOf: fixture, encoding: .utf8)

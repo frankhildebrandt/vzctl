@@ -54,6 +54,12 @@ public extension TopologyDocument {
                     "Network \(name): invalid CIDR \(network.cidr)")
                 continue
             }
+            if cidr.description != network.cidr || cidr.prefix < 8 || (!network.isDocker && cidr.prefix > 29) {
+                let hint = network.isDocker ? "/8–/32" : "/8–/29"
+                add("CIDR_INVALID", .error, .network(name), name,
+                    "Netz \(name) braucht eine Netzadresse mit Präfix \(hint).",
+                    "Network \(name) requires a network address with prefix \(hint).")
+            }
             for other in networks.dropFirst(index + 1) {
                 guard let otherCIDR = TopologyCIDR(other.cidr), cidr.overlaps(otherCIDR) else { continue }
                 add("CIDR_OVERLAP", .error, .network(name), name + "/" + other.name, "CIDR von \(name) und \(other.name) überlappen",
@@ -111,7 +117,10 @@ public extension TopologyDocument {
                     add("IP_OUT_OF_CIDR", .error, element, key, "VM \(name): IP \(nic.ip) nicht in \(network.cidr)",
                         "VM \(name): IP \(nic.ip) not in \(network.cidr)")
                 }
-                if cidr?.isReserved(nic.ip) == true {
+                if !network.isDocker, let offset = cidr?.offset(nic.ip), (3...9).contains(offset) {
+                    add("IP_RESERVED", .error, element, key, "VM \(name) braucht einen Host-Offset von 2 oder mindestens 10.",
+                        "VM \(name) requires host offset 2 or at least 10.")
+                } else if cidr?.isReserved(nic.ip) == true {
                     add("IP_RESERVED", .error, element, key, "VM \(name): IP \(nic.ip) ist reserviert (.0/.1 oder Mac-Adresse am Netzende)",
                         "VM \(name): IP \(nic.ip) is reserved (.0/.1 or Mac address at the end of the network)")
                 }

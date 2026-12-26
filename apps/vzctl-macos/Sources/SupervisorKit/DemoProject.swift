@@ -76,7 +76,8 @@ public actor DemoProject: StackOperationsAPI, TopologyFiles {
         return StackPlan(actions: actions)
     }
 
-    public func startStackOperation(_ operation: StackOperation, projectID: String, force: Bool) throws -> String {
+    public func startStackOperation(_ operation: StackOperation, projectID: String, force: Bool,
+                                    journalID: String? = nil) throws -> String {
         try checkProject(projectID)
         switch operation {
         case .apply, .up:

@@ -102,7 +102,17 @@ pub(super) fn rpc_call(socket_path: &Path, method: &str, params: Value) -> Resul
 }
 
 pub(super) fn rpc(socket_path: &Path, method: &str, params: Value) -> Result<Value, Failure> {
-    rpc_call(socket_path, method, params).map_err(rpc_failure)
+    rpc_call(socket_path, method, params).map_err(|error| {
+        if method.starts_with("stack.journal.")
+            && error.remote().and_then(|remote| remote.code) == Some(-32601)
+        {
+            return Failure::new(
+                EXIT_SUPERVISOR,
+                "supervisor cannot verify the journal ID. Update vz-supervisor before retrying",
+            );
+        }
+        rpc_failure(error)
+    })
 }
 
 pub(super) fn rpc_timeout_secs(method: &str, params: &Value) -> u64 {

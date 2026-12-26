@@ -214,6 +214,104 @@ fn vm_start_stop_delete_roundtrip() {
 }
 
 #[test]
+fn forced_delete_does_not_treat_a_project_or_partial_directory_as_a_vm() {
+    let state = state_directory();
+    write_bundle(&state, "lab/web", &[]);
+    let partial = state.join("vms/partial");
+    fs::create_dir(&partial).unwrap();
+    fs::write(partial.join("root.raw"), b"keep").unwrap();
+    for id in ["lab", "partial"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_vzctl"))
+            .args(["vm", "delete", id, "--force", "--format", "json"])
+            .env("VZCTL_STATE_DIR", &state)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        assert!(state.join("vms/lab/web/vm.json").is_file());
+        assert_eq!(fs::read(partial.join("root.raw")).unwrap(), b"keep");
+    }
+    fs::remove_dir_all(state).unwrap();
+}
+
+#[test]
+fn vm_delete_verifies_the_confirmed_instance_before_purge_and_external_disk_removal() {
+    let state = state_directory();
+    let id = "lab/web";
+    let bundle = state.join("vms").join(id);
+    let manifest = bundle.join("vm.json");
+    let disk = state.join("volumes/AB-CD/disks/web.raw");
+    let socket = UnixListener::bind(state.join("vz.sock")).unwrap();
+    socket.set_nonblocking(true).unwrap();
+    let delete = |instance: &str, force: bool, code: i32| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_vzctl"));
+        command.args([
+            "vm",
+            "delete",
+            id,
+            "--format",
+            "json",
+            "--instance-id",
+            instance,
+        ]);
+        if force {
+            command.arg("--force");
+        }
+        let output = command.env("VZCTL_STATE_DIR", &state).output().unwrap();
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["command"], "vm.delete");
+        assert_eq!(reply["exit_code"], code);
+    };
+
+    delete("old", true, 3); // --force cannot bypass a missing bundle.
+    write_bundle(&state, id, &[]);
+    delete("old", true, 3); // Older bundle without identity.
+    std::os::unix::fs::symlink(&disk, bundle.join("disk.raw")).unwrap();
+    let mut current = json!({
+        "managed-by": "vzctl", "vm_id": id, "identity": {"instance_id": "new"}
+    });
+    fs::write(&manifest, current.to_string()).unwrap();
+    let lock = fs::File::open(state.join("vm-locks/lab%2Fweb.lock")).unwrap();
+    lock.try_lock().unwrap();
+    delete("old", false, 16); // Even a stale confirmation must first acquire the lock.
+    lock.unlock().unwrap();
+    delete("old", false, 3); // Check the instance before probing a missing volume.
+    delete("new", false, 27);
+    fs::create_dir_all(disk.parent().unwrap()).unwrap();
+    fs::write(&disk, "replacement").unwrap();
+    delete("old", true, 3);
+    assert_eq!(fs::read_to_string(&disk).unwrap(), "replacement");
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), current.to_string());
+    current["vm_id"] = json!("other/web");
+    fs::write(&manifest, current.to_string()).unwrap();
+    delete("new", true, 3);
+    assert_eq!(
+        socket.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    // Older manifests can omit vm_id. Their instance must still match.
+    current.as_object_mut().unwrap().remove("vm_id");
+    fs::write(&manifest, current.to_string()).unwrap();
+    socket.set_nonblocking(false).unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = socket.accept().unwrap();
+        let mut request = String::new();
+        BufReader::new(&stream).read_line(&mut request).unwrap();
+        let request: Value = serde_json::from_str(&request).unwrap();
+        assert_eq!(request["method"], "vm.purge");
+        assert_eq!(request["params"]["vm_id"], id);
+        let reply = json!({"jsonrpc": "2.0", "id": request["id"], "result": {"purged": true}});
+        writeln!(stream, "{reply}").unwrap();
+    });
+    delete("new", false, 0);
+    server.join().unwrap();
+    assert!(!bundle.exists());
+    assert!(!disk.exists());
+    fs::remove_dir_all(&state).unwrap();
+}
+
+#[test]
 fn live_mount_uses_guest_exec_only_for_legacy_helpers() {
     let vm = "lab/host";
     for legacy in [false, true] {
@@ -432,84 +530,137 @@ fn vm_exec_inspect_services_and_guest_ps() {
     fs::remove_dir_all(&state).unwrap();
 }
 
+// Execute the actual guest argv in an isolated folder and model the v1
+// agent's per-stream cap and JSON frame limit. No helper or VM is needed.
+fn transfer_exec(listener: &UnixListener, guest: &Path) {
+    use base64::Engine;
+    use std::io::Seek;
+
+    let (mut stream, _) = listener.accept().unwrap();
+    let mut line = String::new();
+    BufReader::new(&stream).read_line(&mut line).unwrap();
+    let request: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(request["method"], "vm.exec");
+    let params = &request["params"];
+    let cmd: Vec<String> = serde_json::from_value(params["cmd"].clone()).unwrap();
+    let mut stdin = tempfile::tempfile().unwrap();
+    if let Some(input) = params["stdin_b64"].as_str() {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(input)
+            .unwrap();
+        assert!(bytes.len() <= 256 * 1024);
+        stdin.write_all(&bytes).unwrap();
+        stdin.rewind().unwrap();
+    }
+    let output = Command::new(&cmd[0])
+        .args(&cmd[1..])
+        .current_dir(guest)
+        .stdin(stdin)
+        .output()
+        .unwrap();
+    let mut result = json!({
+        "exit": output.status.code(),
+        "stdout": String::from_utf8_lossy(&output.stdout),
+        "stderr": String::from_utf8_lossy(&output.stderr),
+        "truncated": false,
+    });
+    if output.stdout.len() > 256 * 1024 || serde_json::to_vec(&result).unwrap().len() > 1_048_576 {
+        result["stdout"] = json!("");
+        result["truncated"] = json!(true);
+    }
+    let reply = json!({"jsonrpc": "2.0", "result": result, "id": request["id"]});
+    writeln!(stream, "{reply}").unwrap();
+}
+
+fn transfer(state: &Path, src: &str, dst: &str, exit: i32) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_vzctl"))
+        .args(["vm", "transfer", "web", src, dst, "--format", "json"])
+        .env("VZCTL_STATE_DIR", state)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(exit), "{output:?}");
+    let payload: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(payload["command"], "vm.transfer");
+    payload
+}
+
 #[test]
 fn vm_transfer_push_and_pull() {
     let state = state_directory();
     write_bundle(&state, "web", &[]);
-    let host_src = state.join("hello.txt");
-    fs::write(&host_src, b"hello-guest").unwrap();
-    let host_dst = state.join("pulled.txt");
-    let socket = state.join("vz.sock");
-    let listener = UnixListener::bind(&socket).unwrap();
+    let guest = state.join("guest");
+    fs::create_dir(&guest).unwrap();
+    let name = "-file '$(touch unwanted)' $HOME";
+    let remote = format!("web:{name}");
+    let src = state.join("source");
+    let dst = state.join("destination");
+    let listener = UnixListener::bind(state.join("vz.sock")).unwrap();
+    let sizes = [
+        0,
+        11,
+        128 * 1024,
+        128 * 1024 + 1,
+        192 * 1024,
+        192 * 1024 + 1,
+        256 * 1024,
+    ];
+    let guest_dir = guest.clone();
     let server = thread::spawn(move || {
-        for _ in 0..2 {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut request = String::new();
-            BufReader::new(stream.try_clone().unwrap())
-                .read_line(&mut request)
-                .unwrap();
-            let request: Value = serde_json::from_str(&request).unwrap();
-            assert_eq!(request["method"], "vm.exec");
-            let cmd0 = request["params"]["cmd"][0].as_str().unwrap();
-            let body = if cmd0 == "tee" {
-                assert!(request["params"]["stdin_b64"].as_str().is_some());
-                json!({
-                    "jsonrpc": "2.0",
-                    "result": {"exit": 0, "stdout": "", "stderr": "", "truncated": false},
-                    "id": request["id"],
-                })
-            } else {
-                assert_eq!(cmd0, "base64");
-                json!({
-                    "jsonrpc": "2.0",
-                    "result": {
-                        "exit": 0,
-                        "stdout": "aGVsbG8tZ3Vlc3Q=",
-                        "stderr": "",
-                        "truncated": false,
-                    },
-                    "id": request["id"],
-                })
-            };
-            writeln!(stream, "{body}").unwrap();
+        for size in sizes {
+            transfer_exec(&listener, &guest_dir);
+            transfer_exec(&listener, &guest_dir);
+            if size > 128 * 1024 {
+                transfer_exec(&listener, &guest_dir);
+            }
         }
     });
+    for size in sizes {
+        let mut bytes = vec![0u8; size];
+        for (i, byte) in bytes.iter_mut().step_by(8).enumerate() {
+            *byte = i as u8;
+        }
+        fs::write(&src, &bytes).unwrap();
+        let push = transfer(&state, src.to_str().unwrap(), &remote, 0);
+        assert_eq!(push["transfer"]["direction"], "push");
+        assert_eq!(push["transfer"]["bytes"], size);
+        assert_eq!(fs::read(guest.join(name)).unwrap(), bytes);
+        let pull = transfer(&state, &remote, dst.to_str().unwrap(), 0);
+        assert_eq!(pull["transfer"]["direction"], "pull");
+        assert_eq!(pull["transfer"]["bytes"], size);
+        assert_eq!(fs::read(&dst).unwrap(), bytes);
+    }
+    assert!(!guest.join("unwanted").exists());
+    server.join().unwrap();
+    fs::remove_dir_all(&state).unwrap();
+}
 
-    let push = Command::new(env!("CARGO_BIN_EXE_vzctl"))
-        .args([
-            "vm",
-            "transfer",
-            "web",
-            host_src.to_str().unwrap(),
-            "web:/tmp/hello.txt",
-            "--format",
-            "json",
-        ])
-        .env("VZCTL_STATE_DIR", &state)
-        .output()
-        .unwrap();
-    assert!(push.status.success(), "{push:?}");
-    let push_env: Value = serde_json::from_slice(&push.stdout).unwrap();
-    assert_eq!(push_env["command"], "vm.transfer");
-    assert_eq!(push_env["transfer"]["direction"], "push");
-    assert_eq!(push_env["transfer"]["bytes"], 11);
-
-    let pull = Command::new(env!("CARGO_BIN_EXE_vzctl"))
-        .args([
-            "vm",
-            "transfer",
-            "web",
-            "web:/tmp/hello.txt",
-            host_dst.to_str().unwrap(),
-            "--format",
-            "json",
-        ])
-        .env("VZCTL_STATE_DIR", &state)
-        .output()
-        .unwrap();
-    assert!(pull.status.success(), "{pull:?}");
-    assert_eq!(fs::read_to_string(&host_dst).unwrap(), "hello-guest");
-
+#[test]
+fn vm_transfer_refuses_oversized_missing_and_changing_files() {
+    let state = state_directory();
+    let src = state.join("source");
+    let dst = state.join("destination");
+    fs::write(&src, vec![1; 256 * 1024 + 1]).unwrap();
+    fs::write(&dst, "keep").unwrap();
+    // Reject oversized pushes before contacting the guest.
+    transfer(&state, src.to_str().unwrap(), "web:target", 12);
+    let listener = UnixListener::bind(state.join("vz.sock")).unwrap();
+    let guest = state.clone();
+    let server = thread::spawn(move || {
+        transfer_exec(&listener, &guest); // Missing.
+        transfer_exec(&listener, &guest); // Oversized.
+        transfer_exec(&listener, &guest);
+        let mut bytes = vec![1; 256 * 1024];
+        fs::write(guest.join("changing"), &bytes).unwrap();
+        transfer_exec(&listener, &guest);
+        // Same length and identical overlap. Only the digest identifies the new version.
+        bytes[0] = 2;
+        fs::write(guest.join("changing"), &bytes).unwrap();
+        transfer_exec(&listener, &guest);
+    });
+    transfer(&state, "web:missing", dst.to_str().unwrap(), 18);
+    transfer(&state, "web:source", dst.to_str().unwrap(), 12);
+    transfer(&state, "web:changing", dst.to_str().unwrap(), 18);
+    assert_eq!(fs::read(&dst).unwrap(), b"keep");
     server.join().unwrap();
     fs::remove_dir_all(&state).unwrap();
 }

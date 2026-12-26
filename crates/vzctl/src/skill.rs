@@ -80,8 +80,11 @@ fn local_skill_dir() -> PathBuf {
 }
 
 fn global_skill_dir() -> Result<PathBuf, String> {
-    let home = env::var_os("HOME").ok_or("HOME is not set")?;
-    Ok(PathBuf::from(home).join(".agents").join("skills"))
+    let home = env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or("HOME must be set to an absolute path for --install-global")?;
+    Ok(home.join(".agents").join("skills"))
 }
 
 /// Write every bundled skill below `root` as `<root>/<skill>/...`.

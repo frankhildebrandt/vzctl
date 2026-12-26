@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import SupervisorKit
@@ -39,6 +40,20 @@ private struct SettingsFixture {
     }
 
     func close() { try? FileManager.default.removeItem(at: root) }
+}
+
+@Test func finishingAnEditReleasesTheLockEvenIfAChildInheritedTheDescriptor() throws {
+    let f = try SettingsFixture()
+    defer { f.close() }
+    let dir = try ScopedDirectory(root: f.folder)
+    let name = ".hypernetwork.config.yaml.lock"
+    let edit = try dir.lock(name)
+    let inherited = dup(edit.fileDescriptor)
+    try #require(inherited >= 0)
+    defer { close(inherited) }
+    #expect(throws: SettingsError.busy) { try dir.withLock(name) {} }
+    ScopedDirectory.unlock(edit)
+    try dir.withLock(name) {}
 }
 
 @Test func hostAndProjectUplinksUseSeparateFilesAndPrivateSecrets() async throws {

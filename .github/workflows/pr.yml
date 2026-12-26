@@ -85,6 +85,8 @@ jobs:
           changed package "${pipeline[@]}" \
             .github/workflows/_package.yml .github/workflows/release.yml Makefile \
             apps/vzctl-macos/build-app.sh apps/vzctl-macos/Info.plist \
+            apps/vzctl-macos/Package.swift apps/vzctl-macos/Package.resolved \
+            apps/vzctl-macos/Licenses \
             packaging/macos \
             ':(glob)scripts/*package*' scripts/sign-macos.sh scripts/third-party-licenses.py \
             ':(glob)scripts/fetch-*.sh'

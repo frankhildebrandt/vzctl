@@ -72,13 +72,46 @@ resolve_console_user() {
   domain="gui/$console_uid"
 }
 
-wait_sock() {
-  socket_path=$1
-  attempts=0
-  while [ "$attempts" -lt 100 ]; do
-    [ ! -S "$socket_path" ] || return 0
-    sleep 0.1
-    attempts=$((attempts + 1))
+# Never perform per-user writes or probes with Installer's root privileges.
+user_run() { sudo -u "$console_user" -- "$@"; }
+
+# Check as the daemon user. Darwin can refuse a STREAM connection even on a
+# live listener with a full queue. As in UnixSocketFile, a DGRAM probe instead
+# gets EPROTOTYPE on a bound stream and ECONNREFUSED only on a stale entry.
+# System Perl includes Socket, so a package install needs no developer tools.
+probe_socket() {
+  "${3:-command}" perl -MSocket -e '
+    my ($path, $state) = @ARGV;
+    exit 1 if length($path) >= 104;
+    $SIG{ALRM} = sub { exit 1 };
+    alarm 10;
+    if ($state eq "unused") {
+      lstat($path) or exit($!{ENOENT} ? 0 : 1);
+      -S _ && -o _ or exit 1;
+      socket(my $probe, AF_UNIX, SOCK_DGRAM, 0) or exit 1;
+      connect($probe, sockaddr_un($path)) and exit 1;
+      exit($!{ECONNREFUSED} || $!{ENOENT} ? 0 : 1);
+    }
+    while (1) {
+      if (lstat($path)) {
+        -S _ && -o _ or exit 1;
+        socket(my $probe, AF_UNIX, SOCK_STREAM, 0) or exit 1;
+        connect($probe, sockaddr_un($path)) and exit 0;
+        $!{ECONNREFUSED} || $!{ENOENT} or exit 1;
+      } else {
+        $!{ENOENT} or exit 1;
+      }
+      select undef, undef, undef, 0.1;
+    }
+  ' -- "$1" "$2"
+}
+
+require_control_sockets_unused() {
+  for socket in net.sock edge.sock vz.sock api.sock; do
+    probe_socket "$1/$socket" unused user_run || fail "$1/$socket in use or cannot be checked"
   done
-  fail "$socket_path not ready"
+}
+
+wait_sock() {
+  probe_socket "$1" listening user_run || fail "$1 not ready"
 }

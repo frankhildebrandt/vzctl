@@ -86,16 +86,6 @@ enum RestStackStore {
         }
     }
 
-    static func createScaffold(_ yaml: String, at url: URL) throws {
-        // Registering an existing project also works in a read-only directory.
-        guard !FileManager.default.fileExists(atPath: url.path) else { return }
-        try withFileLock(at: url) { target in
-            if !FileManager.default.fileExists(atPath: target.path) {
-                try Data(yaml.utf8).write(to: target, options: .atomic)
-            }
-        }
-    }
-
     /// The directory name, or with a suffix of the path when another stack has it.
     static func freeStackID(for path: String, taken: Set<String>) -> String {
         let name = URL(fileURLWithPath: path).lastPathComponent

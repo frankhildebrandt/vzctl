@@ -169,7 +169,7 @@ fn print_stack() {
         "\
 vzctl stack — write hypernetwork.config.yaml (source of truth)
 
-  init [DIR] --name <project> [--cidr CIDR] [--force] [-C path]
+  init [DIR] --name <project> [--cidr CIDR] [--force] [--no-register] [-C path]
   status [-C dir] [--format human|json] [--verbose]
   watch [-C dir] [--filter glob] [--interval sec]
   sources status|fetch|pull [name…] [-C path]
@@ -195,6 +195,7 @@ vzctl stack — write hypernetwork.config.yaml (source of truth)
   compose remove <vm> <file> [-C path]
 
 Mutations validate then write atomically. Default directory is `.`.
+`init --no-register` skips registration with the supervisor.
 `container`/`compose` need a VM with the docker role; repeat -p/-e/-v/--build-arg,
 --profile and --env-file. `vzctl apply` builds, (re)creates and removes them.
 `status` aggregates VM/agent/DNS/route health (exit 0 ok, 1 degraded, 2 critical).
@@ -221,7 +222,7 @@ Draft 7 to stdout and cannot be combined with `-C` or `--format`."
 fn print_reconcile(mode: &str) {
     let extra = match mode {
         "up" => " [--force] [--progress plain|ui|off]",
-        "apply" => " [--force|--resume|--abort [--reason <text>]] [--progress plain|ui|off]",
+        "apply" => " [--force] [--resume|--abort [--reason <text>]] [--journal-id <id>] [--progress plain|ui|off]",
         "down" => " [--purge] [--progress plain|ui|off]",
         _ => "",
     };
@@ -233,7 +234,7 @@ fn print_reconcile(mode: &str) {
             "Create missing resources and start stopped VMs. Does not delete. `--force` skips confirmations."
         }
         "apply" => {
-            "Reconcile drift. Breaking VM/net recreate needs confirm or `--force`.\nIncomplete journal: `--resume` (config unchanged, see `plan`) or `--abort` (exit 5). Lease held: exit 6.\nStep timeout (exit 24): `VZCTL_STEP_TIMEOUT[_<STEP>]=<seconds>`, 0 disables."
+            "Reconcile drift. Breaking VM/net recreate needs confirm or `--force`.\nIncomplete journal: `--resume` (config unchanged, see `plan`) or `--abort` (exit 5). Lease held: exit 6.\nWith `--resume` or `--abort`, `--journal-id <id>` requires the journal from `plan` (exit 5 if changed or closed).\nStep timeout (exit 24): `VZCTL_STEP_TIMEOUT[_<STEP>]=<seconds>`, 0 disables."
         }
         "down" => {
             "Graceful stop in reverse dependsOn order. `--purge` SIGKILLs helpers and deletes managed resources."
@@ -268,8 +269,8 @@ fedora-latest, rocky-latest, alma-latest, arch-latest, opensuse-latest,
 coreos-latest, flatcar-latest, photon-latest, opensuse-microos-latest,
 talos-latest.
 
-Workflow: pull → bake --tag → seal --tag. Stack YAML pins `spec.images.*.tag`.
-Apply skips bake/seal when that tag is already sealed."
+For clone_safe aliases, omit `spec.images.*.tag` to clone the pulled image directly.
+For tagged images: pull → bake --tag → seal --tag. Apply reuses sealed tags."
     );
 }
 
@@ -559,9 +560,9 @@ stdout is one JSON object per line. Filter is a comma-separated glob list."
 fn print_skill() {
     println!(
         "\
-vzctl skill — agent skill for hypercontainers
+vzctl skill — bundled agent skills for vzctl
 
-  (no flags)          Print SKILL.md and attachments to stdout
+  (no flags)          Print all bundled skills and attachments to stdout
   --install-local     Write/update ./.agents/skills/<skill> for every bundled skill
   --install-global    Write/update ~/.agents/skills/<skill> for every bundled skill"
     );

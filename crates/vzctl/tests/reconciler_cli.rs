@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
@@ -384,6 +384,287 @@ fn plan_rejects_foreign_network_overlap_without_mutating_rpc() {
         .as_str()
         .unwrap()
         .contains("overlaps"));
+}
+
+#[test]
+fn resume_rejects_a_different_journal_in_the_supervisor_response() {
+    let state = state_directory();
+    let listener = UnixListener::bind(state.join("vz.sock")).unwrap();
+    let server = thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            let method = request["method"].as_str().unwrap();
+            let result = match method {
+                "stack.inspect" => json!({"resources": [], "journal": {
+                    "id": "original", "payload": r#"{"mode":"down","purge":true}"#
+                }}),
+                "stack.journal.resume" => {
+                    assert_eq!(request["params"]["expected_journal_id"], "original");
+                    json!({"id": "replacement", "step": "validate"})
+                }
+                other => panic!("unexpected RPC {other}"),
+            };
+            writeln!(stream, "{}", json!({"id":request["id"], "result":result})).unwrap();
+            if method == "stack.journal.resume" {
+                break;
+            }
+        }
+    });
+    let output = Command::new(env!("CARGO_BIN_EXE_vzctl"))
+        .args(["apply", "--resume", "--format", "json", "-C"])
+        .arg(fixture())
+        .env("VZCTL_STATE_DIR", &state)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(5), "{output:?}");
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(envelope["summary"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("journal changed before resume"));
+    server.join().unwrap();
+    fs::remove_dir_all(state).unwrap();
+}
+
+fn run_recovery(
+    args: &[&str],
+    respond: impl FnMut(&Value) -> Value + Send + 'static,
+) -> std::process::Output {
+    run_recovery_with_format("json", args, respond)
+}
+
+fn run_recovery_with_format(
+    format: &str,
+    args: &[&str],
+    mut respond: impl FnMut(&Value) -> Value + Send + 'static,
+) -> std::process::Output {
+    let state = state_directory();
+    let socket = state.join("vz.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let server = thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut line = String::new();
+            if BufReader::new(&stream).read_line(&mut line).unwrap() == 0 {
+                break;
+            }
+            let request: Value = serde_json::from_str(&line).unwrap();
+            if request["method"] == "events.subscribe" {
+                continue;
+            }
+            let mut response = respond(&request);
+            response["id"] = request["id"].clone();
+            writeln!(stream, "{response}").unwrap();
+        }
+    });
+    let output = Command::new(env!("CARGO_BIN_EXE_vzctl"))
+        .arg("apply")
+        .args(args)
+        .args(["--format", format, "-C"])
+        .arg(fixture())
+        .env("VZCTL_STATE_DIR", &state)
+        .output()
+        .unwrap();
+    // Close the fixture after the last RPC, including early exits.
+    drop(UnixStream::connect(socket));
+    server.join().unwrap();
+    fs::remove_dir_all(state).unwrap();
+    output
+}
+
+#[test]
+fn resumed_purge_reports_undeclared_local_vms_before_acquiring_a_lease() {
+    let output = run_recovery(
+        &["--resume", "--journal-id", "original"],
+        |request| match request["method"].as_str().unwrap() {
+            "stack.inspect" => json!({"result":{"resources":[{
+                "kind":"vm","name":"edge-dmz/retired","state":"running","labels":{
+                    "managed-by":"vzctl","project":"edge-dmz","stack_id":"edge-dmz:edge-dmz"
+                }
+            }],"journal":{"id":"original","payload":r#"{"mode":"down","purge":true}"#}}}),
+            "vm.list" => json!({"result":[{"vm_id":"edge-dmz/retired","state":"running"}]}),
+            _ => panic!("unexpected RPC before the missing VM is resolved: {request}"),
+        },
+    );
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(envelope["summary"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("edge-dmz/retired"));
+}
+
+#[test]
+fn resume_progress_and_begin_share_the_first_unpinned_inspection() {
+    for (format, progress, purge, warn) in [
+        ("human", "plain", true, true),
+        ("human", "plain", false, false),
+        ("human", "off", true, false),
+        ("json", "plain", true, false),
+        ("json", "off", true, false),
+    ] {
+        let mut inspected = false;
+        let output = run_recovery_with_format(
+            format,
+            &["--resume", "--progress", progress],
+            move |request| {
+                if request["method"] == "stack.inspect" {
+                    assert!(!inspected, "progress must not re-select the journal");
+                    inspected = true;
+                    return json!({"result":{"resources": [], "journal":{
+                        "id":"first", "payload":json!({"mode":"down","purge":purge}).to_string()
+                    }}});
+                }
+                assert_eq!(request["method"], "stack.journal.resume");
+                assert_eq!(request["params"]["expected_journal_id"], "first");
+                json!({"error":{"code":5,"message":"journal replaced before begin"}})
+            },
+        );
+        assert_eq!(output.status.code(), Some(5), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            stderr.contains("down --purge permanently deletes VMs and their disks"),
+            warn,
+            "{output:?}"
+        );
+        if format == "json" {
+            let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(envelope["exit_code"], 5);
+        }
+    }
+}
+
+#[test]
+fn stale_recovery_rejects_replaced_or_closed_journals_before_mutating() {
+    for operation in ["--resume", "--abort"] {
+        for journal in [
+            json!({"id":"replacement", "payload":r#"{"mode":"down","purge":true}"#}),
+            Value::Null,
+        ] {
+            let output = run_recovery(&[operation, "--journal-id", "original"], move |request| {
+                assert_eq!(request["method"], "stack.inspect");
+                json!({"result":{"resources": [], "journal": journal}})
+            });
+            assert_eq!(output.status.code(), Some(5), "{output:?}");
+            let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(envelope["exit_code"], 5);
+            assert!(envelope["summary"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("journal changed"));
+        }
+    }
+}
+
+#[test]
+fn older_supervisors_cannot_silently_drop_journal_preconditions() {
+    for (flag, method) in [
+        ("--resume", "stack.journal.resume"),
+        ("--abort", "stack.journal.abort"),
+    ] {
+        let output = run_recovery(&[flag, "--journal-id", "original"], move |request| {
+            if request["method"] == "stack.inspect" {
+                return json!({"result":{"resources": [], "journal":{
+                    "id":"original", "payload":r#"{"mode":"down","purge":true}"#
+                }}});
+            }
+            assert_eq!(
+                request["method"], method,
+                "must never fall back to an unguarded operation"
+            );
+            json!({"error":{"code":-32601,"message":"Method not found"}})
+        });
+        assert_eq!(output.status.code(), Some(10), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("Update vz-supervisor"));
+    }
+}
+
+#[test]
+fn pinned_recovery_passes_the_id_and_propagates_a_late_conflict() {
+    for (flag, method) in [
+        ("--resume", "stack.journal.resume"),
+        ("--abort", "stack.journal.abort"),
+    ] {
+        let output = run_recovery(&[flag, "--journal-id", "original"], move |request| {
+            if request["method"] == "stack.inspect" {
+                return json!({"result":{"resources": [], "journal":{
+                    "id":"original", "payload":r#"{"mode":"down","purge":true}"#
+                }}});
+            }
+            assert_eq!(request["method"], method);
+            assert_eq!(request["params"]["expected_journal_id"], "original");
+            json!({"error":{"code":5, "message":"changed at transaction"}})
+        });
+        assert_eq!(output.status.code(), Some(5), "{output:?}");
+        let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(envelope["summary"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("changed at transaction"));
+    }
+}
+
+#[test]
+fn pinned_abort_checks_the_supervisor_response_before_reporting_success() {
+    for (returned, code) in [("original", 0), ("replacement", 5)] {
+        let output = run_recovery(
+            &[
+                "--abort",
+                "--journal-id",
+                "original",
+                "--reason",
+                "superseded",
+            ],
+            move |request| {
+                if request["method"] == "stack.inspect" {
+                    return json!({"result":{"journal":{"id":"original"}}});
+                }
+                assert_eq!(request["method"], "stack.journal.abort");
+                assert_eq!(request["params"]["expected_journal_id"], "original");
+                assert_eq!(request["params"]["reason"], "superseded");
+                json!({"result":{"id":returned, "status":"aborted"}})
+            },
+        );
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+    }
+}
+
+#[test]
+fn declined_breaking_changes_only_abort_the_just_opened_journal() {
+    let (sender, received) = std::sync::mpsc::channel();
+    let output = run_recovery(&[], move |request| {
+        match request["method"].as_str().unwrap() {
+            "stack.inspect" => json!({"result":{"resources":[
+            {"kind":"network", "name":"obsolete", "state":"active", "labels":{}}
+        ], "journal":null}}),
+            "net.list" => json!({"result":{"networks":[], "attachments":[]}}),
+            "stack.begin" => json!({"result":{"id":"just-opened","step":"validate"}}),
+            "stack.heartbeat" => json!({"result":{"renewed":true}}),
+            "stack.abort" => {
+                sender
+                    .send(request["params"]["expected_journal_id"].clone())
+                    .unwrap();
+                json!({"result":{"id":"just-opened","status":"aborted"}})
+            }
+            other => panic!("unexpected RPC {other}"),
+        }
+    });
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(received.try_recv().unwrap(), "just-opened");
+}
+
+#[test]
+fn legacy_abort_omits_the_optional_id() {
+    let output = run_recovery(&["--abort", "--reason", "superseded"], |request| {
+        assert_eq!(request["method"], "stack.abort");
+        assert!(request["params"].get("expected_journal_id").is_none());
+        assert_eq!(request["params"]["reason"], "superseded");
+        json!({"result":{"id":"original", "status":"aborted"}})
+    });
+    assert!(output.status.success(), "{output:?}");
 }
 
 #[test]

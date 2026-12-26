@@ -35,7 +35,7 @@ enum HelperGuestServiceBridge {
         DispatchQueue.global().async {
             defer { client.close() }
             guard let opener = socket.acceptOnce() else { return }
-            forward(guest: client, to: opener)
+            forward(guest: client, to: opener, mux: params.mux)
             Darwin.close(opener)
         }
         var result: [String: JSONValue] = [
@@ -43,6 +43,9 @@ enum HelperGuestServiceBridge {
             "session_id": .string(socket.sessionID),
             "upgraded": .bool(true),
         ]
+        // Raw HTTP bytes remain the default. Only clients that negotiate mux
+        // can distinguish a clean exit from an interrupted stream.
+        if params.mux { result["mux"] = .bool(true) }
         if let status = meta["status"] as? Int {
             result["status"] = .number(Double(status))
         }
@@ -52,22 +55,20 @@ enum HelperGuestServiceBridge {
         return .object(result)
     }
 
-    /// Copies guest output until the stream ends or the opener hangs up. The
-    /// hangup is watched separately because a quiet guest never causes a write.
-    static func forward(guest: GuestAgentClient, to opener: Int32) {
-        let hangup = DispatchGroup()
-        DispatchQueue.global().async(group: hangup) {
-            var byte: UInt8 = 0
-            var count: Int
-            repeat { count = Darwin.read(opener, &byte, 1) } while count > 0 || (count < 0 && errno == EINTR)
-            guest.interruptIO()
-        }
+    /// Poll the opener alongside the guest so either side can end a quiet stream.
+    static func forward(guest: GuestAgentClient, to opener: Int32, mux: Bool = false) {
         defer {
             Darwin.shutdown(opener, SHUT_RDWR)
-            hangup.wait()
+            guest.interruptIO()
         }
-        while let (type, payload) = try? guest.readMux(timeout: 3600), type != .exit {
-            if type == .stdout, !SocketIO.writeAll(payload, to: opener) { return }
+        while let (type, payload) = try? guest.readMux(timeout: 3600, watchingOpener: opener) {
+            if mux {
+                guard let frame = try? GuestAgentMux.encode(type: type, payload: payload),
+                      SocketIO.writeAll(frame, to: opener) else { return }
+            } else if type == .stdout, !SocketIO.writeAll(payload, to: opener) {
+                return
+            }
+            if type == .exit { return }
         }
     }
 }

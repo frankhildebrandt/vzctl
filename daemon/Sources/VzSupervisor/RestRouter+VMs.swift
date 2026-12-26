@@ -25,18 +25,31 @@ extension RestRouter {
         guard rest.count >= 2 else { throw RestRouteError(404, .notFound, "vm route") }
         let vmId = rest[1]
 
+        if method == "DELETE", rest.count == 2 || (rest.count == 3 && rest[2] == "instance") {
+            var args = ["vm", "delete", vmId, "--format", "json"]
+            if rest.count == 3 {
+                guard let instanceID = request.query["instance_id"], !instanceID.isEmpty,
+                      !instanceID.hasPrefix("-"), !instanceID.contains(where: \.isWhitespace),
+                      !instanceID.contains("\0") else {
+                    throw RestRouteError(400, .badRequest, "valid instance_id required")
+                }
+                args += ["--instance-id", instanceID]
+            } else if request.query["instance_id"] != nil {
+                // Never silently downgrade a conditional delete to a name-only purge.
+                throw RestRouteError(400, .badRequest, "instance_id requires the /instance route")
+            }
+            if request.query["force"] == "1" || request.query["force"] == "true" {
+                args.append("--force")
+            }
+            return try workerJSON(args)
+        }
+
         if rest.count == 2 {
             switch method {
             case "GET":
                 return try workerJSON(["vm", "inspect", vmId, "--format", "json"])
             case "PATCH":
                 return try modifyVM(vmId: vmId, request: request)
-            case "DELETE":
-                var args = ["vm", "delete", vmId, "--format", "json"]
-                if request.query["force"] == "1" || request.query["force"] == "true" {
-                    args.append("--force")
-                }
-                return try workerJSON(args)
             default:
                 break
             }

@@ -17,7 +17,7 @@ pub(crate) struct StackIdParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub(crate) struct ProjectParams {
-    /// Project name (stack `metadata.name`).
+    /// Runtime project (stack `spec.project` or `default`).
     pub project: String,
 }
 

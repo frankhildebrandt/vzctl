@@ -63,7 +63,14 @@ pub(super) fn network_rpc_requests(
 
 fn force_networks(environment: &Environment, socket: &Path) -> Result<(), Failure> {
     let mut progress = ProgressReporter::new(ProgressMode::Off, None, &[]);
-    ensure_networks(environment, true, &no_plan(), socket, &mut progress)
+    ensure_networks(
+        environment,
+        true,
+        &no_plan(),
+        Path::new("."),
+        socket,
+        &mut progress,
+    )
 }
 
 fn scoped_network_environment() -> Environment {
@@ -352,6 +359,36 @@ fn network_overlap_gate_rejects_foreign_cidr_before_any_forced_mutation() {
     );
     assert!(result.unwrap_err().message.contains("overlaps"));
     assert_eq!(requests.len(), 1);
+}
+
+#[test]
+fn purge_preserves_unconfirmed_vms_removed_from_the_config() {
+    let environment = scoped_network_environment();
+    drift::with_state_dir(|state| {
+        let stale = resource("vm", "kube-lab/retired", "{}", "running");
+        let live = resource("vm", "kube-lab/kube-server", "{}", "running");
+        let moved = resource("remote_vm", "kube-lab/moved", "{}", "remote");
+        let actual = [stale, live, moved];
+        let folder = state.join("vms/kube-lab/retired");
+        let disk = folder.join("root.raw");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(&disk, b"still owned").unwrap();
+        let check = |running: &[&str]| {
+            let (result, calls) = network_rpc_requests(json!({"running":running}), |path| {
+                check_purge_inventory(&environment, &actual, path)
+            });
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0]["method"], "vm.list");
+            result
+        };
+        let failure = check(&[]).unwrap_err();
+        assert_eq!(failure.code, EXIT_INVALID_INPUT);
+        assert!(failure.message.contains("kube-lab/retired"));
+        assert_eq!(fs::read(&disk).unwrap(), b"still owned");
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(check(&["kube-lab/retired"]).is_err());
+        check(&["kube-lab/kube-server", "other/retired"]).unwrap();
+    });
 }
 
 #[test]
@@ -940,9 +977,57 @@ fn apply_marks_vm_and_network_updates_breaking() {
 
 #[test]
 fn parses_gib_and_tib() {
-    assert_eq!(disk_gib("4G").unwrap(), 4);
-    assert_eq!(disk_gib("2TiB").unwrap(), 2048);
-    assert!(disk_gib("512M").is_err());
+    for text in ["4G", "4Gi", "4GB", "4GiB", "4gib"] {
+        assert_eq!(disk_gib(text).unwrap(), 4, "{text}");
+    }
+    for text in ["2T", "2Ti", "2TB", "2TiB", "2tib"] {
+        assert_eq!(disk_gib(text).unwrap(), 2048, "{text}");
+    }
+    for invalid in ["0G", "512M", "4", "8589934592G", "18446744073709551615T"] {
+        assert!(disk_gib(invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn retry_requires_all_vmnet_nics_but_keeps_automatic_and_logical_networks() {
+    let mut environment = config::validate_source(include_str!(
+        "../../tests/fixtures/validate/valid-full.yaml"
+    ))
+    .unwrap();
+    let bundle = tempfile::tempdir().unwrap();
+    let mut vm = environment.spec.vms["router"].clone();
+    let write = |nics: Value| {
+        fs::write(
+            bundle.path().join("vm.json"),
+            json!({
+                "managed-by": "vzctl", "roles": ["router"],
+                "disks": {"root": {"size_gib": 4}}, "identity": {"nics": nics}
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    let matches =
+        |env: &Environment, vm: &VmConfig| bundle_matches_vm(bundle.path(), env, vm).unwrap();
+    write(json!([{"network":"dmz","address":"10.80.0.2"}]));
+    assert!(!matches(&environment, &vm), "missing second NIC");
+    write(json!([{"network":"lan","address":"10.90.0.2"},{"network":"dmz","address":"10.80.0.2"}]));
+    assert!(matches(&environment, &vm));
+    environment.spec.networks.get_mut("lan").unwrap().backend = config::NetworkBackend::Docker;
+    write(json!([{"network":"dmz","address":"10.80.0.2"}]));
+    assert!(matches(&environment, &vm), "docker0 has no vmnet NIC");
+    write(json!([{"network":"wrong","address":"10.80.0.2"}]));
+    assert!(!matches(&environment, &vm));
+    vm.networks.clear();
+    assert!(
+        !matches(&environment, &vm),
+        "explicit and automatic are distinct"
+    );
+    write(json!([{"network":"shared","automatic":true,"address":"10.30.0.10"}]));
+    assert!(
+        matches(&environment, &vm),
+        "the assigned default address is not drift"
+    );
 }
 
 #[test]
@@ -972,7 +1057,7 @@ fn bundle_match_rejects_stale_root_capacity() {
     )
     .unwrap();
 
-    assert!(!bundle_matches_vm(&bundle, vm).unwrap());
+    assert!(!bundle_matches_vm(&bundle, &environment, vm).unwrap());
     fs::remove_dir_all(bundle).unwrap();
 }
 
@@ -980,10 +1065,21 @@ fn bundle_match_rejects_stale_root_capacity() {
 fn resume_keeps_original_down_purge_context() {
     let state = json!({
         "journal": {
+            "id": "j-7",
             "payload": r#"{"desired_hash":"abc","mode":"down","purge":true}"#
         }
     });
     assert_eq!(journal_context(&state).unwrap(), (Mode::Down, true));
+    let summary = journal_summary(&state, "abc");
+    assert_eq!(summary["purge"], true);
+    let hint = journal_hint(&summary).unwrap();
+    assert!(hint.contains(RESUME_PURGE_WARNING));
+    assert!(hint.contains("apply --resume --journal-id j-7"));
+    assert!(hint.contains("apply --abort --journal-id j-7"));
+    let legacy = json!({"journal":{"payload":r#"{"mode":"down","desired_hash":"abc"}"#}});
+    let summary = journal_summary(&legacy, "abc");
+    assert!(summary["purge"].is_null());
+    assert!(journal_hint(&summary).unwrap().contains("unknown purge"));
 }
 
 #[test]
@@ -996,6 +1092,7 @@ fn plan_reports_whether_an_incomplete_journal_is_resumable() {
     let same = journal_summary(&state, "abc");
     assert_eq!(same["resumable"], true);
     assert_eq!(same["mode"], "apply");
+    assert_eq!(same["purge"], false);
     assert!(journal_hint(&same).unwrap().contains("apply --resume"));
 
     let changed = journal_summary(&state, "def");
@@ -1003,9 +1100,32 @@ fn plan_reports_whether_an_incomplete_journal_is_resumable() {
     let hint = journal_hint(&changed).unwrap();
     assert!(hint.contains("433a912c at ensure_ca_rollout (failed): No space left"));
     assert!(hint.contains("resume is not possible"));
+    assert!(hint.contains("apply --abort --journal-id 433a912c"));
+    assert!(!hint.contains("--resume"));
+    let unsafe_id = json!({"id":"bad;id", "resumable":true});
+    assert!(!journal_hint(&unsafe_id).unwrap().contains("vzctl apply"));
 
     assert!(journal_summary(&json!({"journal": null}), "abc").is_null());
     assert!(journal_hint(&json!({"id": "x", "status": "done"})).is_none());
+}
+
+#[test]
+fn journal_id_requires_a_single_valid_recovery_target() {
+    let apply = |args: &[&str]| parse("apply", args.iter().map(|arg| arg.to_string()));
+    for args in [
+        &["--journal-id", "j1"][..],
+        &["--abort", "--journal-id"],
+        &["--resume", "--journal-id", ""],
+        &["--abort", "--journal-id", "  "],
+        &["--resume", "--journal-id", "--force"],
+        &["--resume", "--journal-id", "j1", "--journal-id", "j2"],
+    ] {
+        assert_eq!(apply(args).unwrap_err().code, EXIT_USAGE, "{args:?}");
+    }
+    let pinned = apply(&["--journal-id", "j1", "--resume", "--force"]).unwrap();
+    assert_eq!(pinned.journal_id.as_deref(), Some("j1"));
+    let legacy = apply(&["--abort"]).unwrap();
+    assert!(legacy.journal_id.is_none());
 }
 
 #[test]

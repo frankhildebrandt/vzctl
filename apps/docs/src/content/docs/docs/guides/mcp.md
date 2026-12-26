@@ -3,11 +3,10 @@ title: KI-Agents (MCP)
 description: Den lokalen MCP-Server einschalten, Lesetoken einrichten und Fehler aus der App mit Stack-, Job- und VM-Logs untersuchen.
 ---
 
-vzctl bringt mit `vzctl-mcp` einen MCP-Server mit. Darüber steuern KI-Agents
-alles, was auch die CLI kann: Systemdienste, VMs, Stacks, Images, Gast-Befehle,
-systemd, Docker und Debug-Quellen. Der Server spricht die aktuelle
-MCP-Version **2026-07-28** und handelt mit älteren Clients die jeweils
-passende Version aus.
+Mit `vzctl-mcp` können KI-Agents deine lokalen Stacks prüfen, Logs lesen
+und je nach Berechtigung VMs, Docker und Systemdienste steuern. Für die
+Fehlersuche genügt meist ein HTTP-Token mit Leserechten. Der Server unterstützt
+MCP **2026-07-28** und handelt mit älteren Clients die passende Version aus.
 
 ## Zwei Wege
 
@@ -61,7 +60,19 @@ Widerruf gilt ab der nächsten Anfrage.
 |---|---|
 | `read` | Status, Inspect, Logs, Listen, Diff, Validate, lesende Debug-Abfragen |
 | `control` | zusätzlich Lifecycle von VMs, Stacks, Containern und Units, `stack_apply`, `vm_create`, `vm_exec`, Image pull/bake/seal |
-| `admin` | zusätzlich Systemdienste starten/stoppen/neu starten, `vm_delete`, `stack_purge`, `vzctl_run` |
+| `admin` | zusätzlich Systemdienste ändern, Apply erzwingen oder fortsetzen, `vm_delete`, `stack_purge`, `vzctl_run` |
+
+Ein Token gilt für alle lokalen Projekte. Nutze bei `stack_apply` die Optionen
+`force: true` und `resume: true` nur mit `admin` und nach Prüfung des Auftrags.
+Bei einem unterbrochenen Vorgang zeigen `stack_debug` und `stack_diff` das
+Journal. Steht dort `mode: down` und `purge: true`, löscht eine Fortsetzung
+die VMs und ihre Platten. Übergib die geprüfte Journal-ID als `journal_id`.
+Bei einer älteren Installation kann die dazugehörige Route fehlen. Aktualisiere
+in diesem Fall den Supervisor und prüfe das Journal erneut. Behalte die Prüfung
+der ID bei.
+Bei einer bestätigten VM-Löschung übergibst du an `vm_delete` die vollständige
+`vm_id` und zusätzlich den Wert `identity.instance_id` aus `vm_inspect` als
+`instance_id`. Eine inzwischen ersetzte VM bleibt dadurch erhalten.
 
 Tools oberhalb des Token-Scopes tauchen in `tools/list` nicht auf und werden
 beim Aufruf abgelehnt. Mit `admin` kann ein Client über `vzctl_run` auch
@@ -160,6 +171,9 @@ Zum Entfernen dienen `stack_container_remove` und `stack_compose_remove`
 mit Scope `admin`. Die Änderungen stehen zunächst in `hypernetwork.config.yaml`.
 Mit `stack_diff` prüfst du sie, mit `stack_apply` übernimmst du sie.
 `docker_ps` zeigt anschließend die Herkunft jedes Containers in `source`.
+Mit `container_remove` löschst du dagegen eine Laufzeitinstanz. Docker lehnt
+das bei laufenden Containern ab, solange du kein `force: true` übergibst.
+Ein späteres Apply kann einen weiterhin deklarierten Container neu anlegen.
 
 ## Systemdienste per MCP
 
@@ -171,14 +185,16 @@ stoppt vorher alle laufenden VMs geordnet.
 
 ## Skills
 
-Der Server liefert passende Agent-Skills über die MCP-Skills-Extension aus
-(`skill://vzctl/SKILL.md` usw.):
+Der Server liefert fünf Agent-Skills über `skills/list` aus. Über
+`resources/read` sind auch die Anhänge verfügbar, etwa `skill://vzctl/example.yaml`.
 
 - `vzctl` – Überblick, YAML, CLI, MCP-Referenz
 - `vzctl-services` – Systemdienste prüfen und steuern
 - `vzctl-stacks` – Stacks validieren, diffen, anwenden, stoppen, entfernen
 - `vzctl-vm-debug` – VMs und Dienste darin untersuchen
-- `vzctl-images` – Images pullen, baken, versiegeln
+- `vzctl-images` – direkt klonbare Images auswählen und versiegelte Tags vorbereiten
 
-Für Clients ohne Skills-Extension installiert `vzctl skill --install-global`
-dieselben Dateien nach `~/.agents/skills/`.
+Mit `vzctl skill` kannst du alle Anleitungen ohne Installation lesen.
+Für Clients ohne Skills-Extension schreibt `vzctl skill --install-local` die
+Dateien ins aktuelle Projekt unter `./.agents/skills/`. Mit
+`vzctl skill --install-global` stehen sie unter `~/.agents/skills/` zur Verfügung.

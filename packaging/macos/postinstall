@@ -17,9 +17,9 @@ log_dir="$console_home/Library/Logs/vzctl"
 user_apps="$console_home/Applications"
 state_dir="$console_home/Library/Application Support/vzctl"
 agent_path="${bindir}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-# User-controlled runtime paths must never turn symlinks into privileged writes.
-# The package payload is installed by Installer; per-user files use the user's UID.
-user_run() { sudo -u "$console_user" -- "$@"; }
+# A listener may have appeared since preinstall. Only the server may reclaim
+# a stale entry. Never remove a control socket in an installer hook.
+require_control_sockets_unused "$state_dir"
 
 for binary in vzctl vzctl-mcp vzctl-oidc-simple vz-net vz-edge vz-supervisor vz-helper vz-dns-bind; do
   [ -x "$bindir/$binary" ] || fail "missing installed executable $binary"
@@ -62,10 +62,6 @@ for service in net edge supervisor; do write_agent_plist "$service" "vz-$service
 mcp_enabled=$(prepare_mcp_agent "$domain" "$launch_agents_dir/com.vzctl.mcp.plist" user_run)
 write_agent_plist mcp vzctl-mcp http
 
-# Preinstall proved all old owners stopped; remove only leftover socket entries.
-for socket in net.sock edge.sock vz.sock api.sock; do
-  if [ -S "$state_dir/$socket" ]; then user_run rm -f "$state_dir/$socket"; fi
-done
 for service in net edge supervisor; do
   label="com.vzctl.$service"
   launchctl bootstrap "$domain" "$launch_agents_dir/$label.plist"

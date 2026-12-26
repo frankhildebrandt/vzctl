@@ -92,15 +92,21 @@ struct OperationsWorker {
             try append(Data(mode.utf8), to: lab.appendingPathComponent("calls"))
             let holder = "lab:\(getpid())"
             var params: [String: Any] = ["stack_id": stackID, "holder": holder]
+            if mode != "apply" {
+                guard let flag = args.firstIndex(of: "--journal-id"), flag + 1 < args.count else {
+                    throw FixtureFailure("expected the confirmed journal ID")
+                }
+                params["expected_journal_id"] = args[flag + 1]
+            }
             if mode == "abort" {
-                _ = try rpc(state, "stack.abort", params)
+                _ = try rpc(state, "stack.journal.abort", params)
                 emit(["status": "ok"])
                 return
             }
             params["mode"] = mode
             // Resume receives the real supervisor's changed-configuration error.
             params["desired_hash"] = mode == "resume" ? "changed" : "initial"
-            let journal = try rpc(state, "stack.begin", params)
+            let journal = try rpc(state, mode == "resume" ? "stack.journal.resume" : "stack.begin", params)
             params["id"] = journal["id"]
             FileHandle.standardError.write(Data("Lab-Worker gestartet\nLab-Phase 25%\n".utf8))
             for _ in 0..<600 where !FileManager.default.fileExists(atPath: checkpoint.path) {

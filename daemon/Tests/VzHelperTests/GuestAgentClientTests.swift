@@ -271,7 +271,28 @@ func execBridgeReleasesIdleGuestOnDetachAndDeliversExitAfterStdinEOF(detach: Boo
     #expect(finished.wait(timeout: .now() + 60) == .success)
 }
 
-@Test func guestServiceBridgeReleasesQuietGuestWhenTheOpenerLeaves() throws {
+@Test(arguments: [false, true])
+func guestServiceBridgeOnlyForwardsExitWhenMuxWasRequested(mux: Bool) throws {
+    let params = try HelperAgentRequest.parseServicesHTTP(.object([
+        "name": .string("app"), "path": .string("/api/logs/sse"), "mux": .bool(mux),
+    ]))
+    let opener = try SocketPair()
+    let agent = try SocketPair()
+    let guest = GuestAgentClient(fileDescriptor: agent.client, ownsFileDescriptor: false)
+    let payload = Data("line".utf8)
+    let bytes = try GuestAgentMux.encode(type: .stdout, payload: payload)
+        + GuestAgentMux.encode(type: .exit, payload: Data([1, 0, 0, 0]))
+    try writeAll(bytes, to: agent.server)
+    Darwin.shutdown(agent.server, SHUT_WR)
+    HelperGuestServiceBridge.forward(guest: guest, to: opener.server, mux: params.mux)
+    let expected = mux ? bytes : payload
+    #expect(try readExactly(expected.count, from: opener.client) == expected)
+    var extra: UInt8 = 0
+    #expect(Darwin.read(opener.client, &extra, 1) == 0)
+}
+
+@Test(arguments: [0, 3, 7])
+func guestServiceBridgeReleasesQuietGuestWhenTheOpenerLeaves(partialBytes: Int) throws {
     let opener = try SocketPair()
     let agent = try SocketPair()
     let guest = GuestAgentClient(fileDescriptor: agent.client, ownsFileDescriptor: false)
@@ -281,10 +302,12 @@ func execBridgeReleasesIdleGuestOnDetachAndDeliversExitAfterStdinEOF(detach: Boo
         finished.signal()
     }
     defer { Darwin.shutdown(agent.server, SHUT_RDWR) }
-    try writeAll(try GuestAgentMux.encode(type: .stdout, payload: Data("line".utf8)), to: agent.server)
+    let frame = try GuestAgentMux.encode(type: .stdout, payload: Data("line".utf8))
+    // Disconnect before a new frame, halfway through its header, or in its body.
+    try writeAll(frame + frame.prefix(partialBytes), to: agent.server)
     #expect(try readExactly(4, from: opener.client) == Data("line".utf8))
     Darwin.shutdown(opener.client, SHUT_RDWR)
-    #expect(finished.wait(timeout: .now() + 60) == .success)
+    #expect(finished.wait(timeout: .now() + 5) == .success)
 }
 
 @Test func sessionSocketIsRetiredWhenNobodyConnects() throws {
@@ -294,6 +317,17 @@ func execBridgeReleasesIdleGuestOnDetachAndDeliversExitAfterStdinEOF(detach: Boo
     #expect(FileManager.default.fileExists(atPath: socket.path))
     #expect(socket.acceptOnce(timeoutMilliseconds: 10) == nil)
     #expect(!FileManager.default.fileExists(atPath: socket.path))
+}
+
+@Test func aRetiredSessionLeavesAReplacementAtItsOldPathIntact() throws {
+    let state = URL(fileURLWithPath: "/tmp/vzs-\(UUID().uuidString.prefix(8))", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: state) }
+    let session = try HelperSessionSocket(prefix: "s", vmID: "demo/web", stateDirectory: state)
+    let path = URL(fileURLWithPath: session.path)
+    try FileManager.default.removeItem(at: path)
+    try Data("keep".utf8).write(to: path)
+    #expect(session.acceptOnce(timeoutMilliseconds: 10) == nil)
+    #expect(try Data(contentsOf: path) == Data("keep".utf8))
 }
 
 /// Runs `handler` on a dedicated thread that is parked in `read` before the client starts.

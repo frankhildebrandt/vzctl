@@ -89,6 +89,9 @@ Params: `{ "name": "dmz" }`
 Result: `{ "released": true, "name": "dmz" }`
 
 `not found` is an error (`-32031`).
+The supervisor keeps the registry entry and runtime handle until release
+succeeds. After a lost reply it accepts `-32031` only when a fresh
+`net.list` also confirms that the named reservation is absent.
 
 ### `net.list`
 
@@ -133,6 +136,9 @@ The blob is only valid while `vz-net` still holds the original ref.
 Params: none or `{}`. Die Methode mutiert nichts. Sie prüft pro Live-Netz den
 vorhandenen Ref, eine frische `vmnet_network_copy_serialization` und die
 Bridge-Adresse `.254`.
+Der Supervisor gleicht zusätzlich die IDs und CIDRs aller aktiven vmnet-Netze
+ab. Eine fehlende oder doppelte Reservierung gilt als Fehler. Docker-Bridges
+brauchen keinen vmnet-Eintrag.
 
 ```json
 {"networks":[{"name":"dmz","cidr":"10.80.0.0/24","ref_ok":true,"serialization_ok":true,"bridge_ok":true,"error":null}]}

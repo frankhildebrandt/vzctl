@@ -20,11 +20,16 @@ extension StateDatabase {
         holder: String,
         desiredHash: String,
         payload: String,
-        resume: Bool
+        resume: Bool,
+        expectedJournalID: String? = nil
     ) throws -> JournalRecord {
         try reconcileLock.withLock {
             return try withTransaction {
                 if let current = try incompleteJournal(stackID: stackID) {
+                    // A replacement may have the same config but a different mode or purge flag.
+                    if resume, let expectedJournalID, current.id != expectedJournalID {
+                        throw ReconcileDatabaseError.journalChanged
+                    }
                     if let currentLease = try lease(stackID: stackID),
                        leaseBlocks(currentLease, for: holder)
                     {
@@ -47,6 +52,7 @@ extension StateDatabase {
                     )
                     return try journal(id: current.id)!
                 }
+                guard !resume else { throw ReconcileDatabaseError.noIncomplete }
                 if let currentLease = try lease(stackID: stackID),
                    leaseBlocks(currentLease, for: holder)
                 {
@@ -162,11 +168,16 @@ extension StateDatabase {
 
     /// Closes the incomplete journal as `aborted`; `reason` (e.g. superseded by
     /// a config change) is kept as its error so the history explains why.
-    func abortApply(stackID: String, holder: String, reason: String? = nil) throws -> JournalRecord {
+    func abortApply(
+        stackID: String, holder: String, reason: String? = nil, expectedJournalID: String? = nil
+    ) throws -> JournalRecord {
         try reconcileLock.withLock {
             try withTransaction {
                 guard let current = try incompleteJournal(stackID: stackID) else {
                     throw ReconcileDatabaseError.noIncomplete
+                }
+                if let expectedJournalID, current.id != expectedJournalID {
+                    throw ReconcileDatabaseError.journalChanged
                 }
                 if let currentLease = try lease(stackID: stackID),
                    leaseBlocks(currentLease, for: holder)
@@ -344,6 +355,7 @@ enum ReconcileDatabaseError: Error {
     /// `resumable`: the caller's desired hash still matches the journal's.
     case incomplete(JournalRecord, resumable: Bool)
     case leaseHeld(LeaseRecord)
+    case journalChanged
     case generationChanged
     case noIncomplete
     case leaseLost
@@ -363,6 +375,10 @@ struct StackResourceRecord: Codable {
 }
 
 struct JournalRecord {
+    static func isValidID(_ value: String) -> Bool {
+        !value.isEmpty && !value.hasPrefix("-") && !value.contains(where: \.isWhitespace) && !value.utf8.contains(0)
+    }
+
     let id: String
     let stackID: String
     let generation: Int
@@ -379,6 +395,14 @@ struct JournalRecord {
 
     var operationMode: String? {
         payloadValue("mode") as? String
+    }
+
+    var purge: Bool? {
+        // JSONSerialization bridges both numbers and booleans to NSNumber.
+        // Only accept an actual boolean from the persisted operation.
+        guard let value = payloadValue("purge") as? NSNumber,
+              CFGetTypeID(value) == CFBooleanGetTypeID() else { return nil }
+        return value.boolValue
     }
 
     private func payloadValue(_ key: String) -> Any? {

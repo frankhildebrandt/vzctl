@@ -233,6 +233,7 @@ pub(super) fn retain_moved_vms(
 pub(super) fn reuse_kept_bundle(
     runtime_id: &str,
     bundle: &Path,
+    environment: &Environment,
     vm: &VmConfig,
     fingerprint: &str,
 ) -> Result<(), Failure> {
@@ -240,7 +241,7 @@ pub(super) fn reuse_kept_bundle(
     if !marker.exists() {
         return Ok(());
     }
-    if !bundle_matches_vm(bundle, vm)? || created_differently(bundle, fingerprint)? {
+    if !bundle_matches_vm(bundle, environment, vm)? || created_differently(bundle, fingerprint)? {
         return Err(Failure::new(
             EXIT_INVALID_INPUT,
             format!(

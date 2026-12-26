@@ -1,35 +1,36 @@
 ---
 name: vzctl-images
 description: >-
-  Prepare vzctl base images: list, pull ARM64 cloud images, bake and seal
-  tagged artefacts used for linked-clone VMs. Use when apply or vm create
-  reports a missing image, when the user wants a new distro, or a new
-  image tag for a stack.
+  Choose a vzctl base image, resolve missing VM images, or prepare a tagged
+  base for linked clones with the CLI or MCP.
 ---
 
 # vzctl base images
 
-Pipeline: **pull → bake `tag` → seal `tag`**. VMs clone the sealed artefact
-(`sealed/<alias>@<tag>.raw`); the base is never opened writable.
+Use ARM64 cloud/server disks. Check `image_list` or
+`vzctl image list --format json` for the alias, its `clone_safe` flag and
+local artifacts. Installer ISOs cannot serve as cloud disks.
 
-```
-- [ ] image_list — what exists already (pulled / baked / sealed tags)
-- [ ] image_pull(alias) → jobId → job_status
-- [ ] image_bake(alias, tag) → jobId → job_status
-- [ ] image_seal(alias, tag) → jobId → job_status
-- [ ] Pin the tag in hypernetwork.config.yaml: spec.images.<key>.tag
-```
+## Choose the base
 
-- Aliases: `ubuntu`, `debian`, `alpine`, `arch`, `fedora`, `rocky`, `alma`,
-  `opensuse`, `coreos`, `flatcar`, `photon`, `opensuse-microos`,
-  `talos-latest`. ARM64 cloud/server disks only — no installer ISOs.
-- `stack_apply` bakes and seals a pinned tag automatically when it is not
-  sealed yet; manual bake/seal is for new tags or standalone VMs.
-- `force: true` rebuilds an existing tag. Only when the user asks — running
-  VMs keep their clone, new VMs get the new base.
-- Bake/seal take minutes. Poll `job_status` calmly; on failure read the job
-  log lines before retrying.
-- Guest utils (agent, helpers) update live via apply or
-  `vzctl vm agent upgrade`; re-bake only for a new base image.
+| Stack declaration | Behavior on apply |
+|---|---|
+| `from: ubuntu-latest`, `role: base`, no `tag` | For a `clone_safe` alias, pull if missing and clone directly. The first boot installs the agent via NoCloud. |
+| Same fields plus `tag: v1` | Reuse the registered sealed tag. If missing, pull as needed, bake and seal it. Required for aliases without clone support, such as `arch-latest`. |
 
-All image mutations need scope `control`; `image_list` needs `read`.
+VM `from` names the image key in `spec.images`. Keep existing pins unless
+asked to change them. Review `stack_diff` before applying an image change
+because it can replace the VM and its disk. A guest utility update only
+needs `vzctl vm agent upgrade <id>` or the regular apply step.
+
+## Prepare images separately
+
+For an explicit pull use `image_pull` with `alias`. To prepare a sealed
+base manually, follow with `image_bake` and `image_seal`, passing the same
+`alias` and `tag` to both. The CLI equivalents are `vzctl image pull <alias>`,
+`vzctl image bake <alias> --tag <tag>` and `vzctl image seal <alias> --tag <tag>`.
+
+MCP image changes require `control`. Pass each returned `jobId` as `job_id`
+to `job_status`. Wait for `succeeded` before starting the next step. On
+`failed`, inspect `job_logs`. Rebuild an existing tag only when requested.
+Never open a shared base writable.

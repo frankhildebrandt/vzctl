@@ -312,7 +312,8 @@ Zwei Parameter-Modi (genau einer Pflicht):
   `connect_ip` setzen (vom Host-Resolver aufgelöst), damit Guest-DNS-Ausfälle
   den TCP-Pfad nicht blockieren. Antwort enthält `resolved_ips`, `chosen_ip`,
   `connect_ms`, `error_stage` (`dns`|`tcp`|`timeout`) und bei `both` die Legs
-  `dns`/`ip` mit `ok`.
+  `dns`/`ip` mit `ok`. Seit Agent 0.1.10 laufen beide Wege parallel
+  unter demselben Zeitlimit.
 
 Fehlt die Capability bei einem alten Agent, gilt das Ergebnis als `unknown`
 und degradiert das interne Netz nicht.

@@ -3,6 +3,23 @@ import Testing
 import VzDaemonKit
 @testable import VzEdge
 
+@Test func edgeRefusesBusySocketWithoutRequiringAHealthReply() throws {
+    let root = URL(fileURLWithPath: "/tmp/vze-\(UUID().uuidString.prefix(8))", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let edge = try EdgeServer(stateDirectory: root)
+    defer { edge.stop() }
+    let owner = UDSJSONRPCServer(socketPath: edge.socketPath) { _, _ in .close }
+    try owner.start()
+    defer { owner.stop() }
+    let finished = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async {
+        defer { finished.signal() }
+        #expect(throws: EdgeServerError.self) { try edge.run() }
+    }
+    #expect(finished.wait(timeout: .now() + 5) == .success)
+    #expect(FileManager.default.fileExists(atPath: edge.socketPath))
+}
+
 @Test func edgePersistsAndRestoresLastKnownGoodManifest() throws {
     let root = FileManager.default.temporaryDirectory
         .appendingPathComponent("vzctl-edge-test-\(UUID().uuidString)", isDirectory: true)

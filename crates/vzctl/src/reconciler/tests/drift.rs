@@ -63,7 +63,14 @@ fn confirmed_network_change_recreates_without_force() {
     let run = |plan: &Plan| {
         network_rpc_requests(live_lan("10.89.0.0/24"), |path| {
             let mut progress = ProgressReporter::new(ProgressMode::Off, None, &[]);
-            ensure_networks(&environment, false, plan, path, &mut progress)
+            ensure_networks(
+                &environment,
+                false,
+                plan,
+                Path::new("."),
+                path,
+                &mut progress,
+            )
         })
     };
     let (result, calls) = run(&action("update", "network", "lan", true));

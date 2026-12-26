@@ -397,13 +397,6 @@ private struct ProjectWindow: View {
         var plan: PlanRequest?
     }
 
-    private struct StackRequest: Identifiable {
-        let id = UUID()
-        let action: StackOperation
-        let project: SupervisorProject
-        let journalID: String?
-    }
-
     private enum Step { case visit, back, forward }
 
     /// Waits until the user discards the topology draft.
@@ -484,7 +477,7 @@ private struct ProjectWindow: View {
             navigate(project.map { .projectVMs($0.id) } ?? .inventory, model: model, project: project, vm: vm)
         case .stack(let action, let project):
             let operations = host.operations.operations(for: project, client: client)
-            stackRequest = StackRequest(action: action, project: project, journalID: operations.status?.recovery?.journal?.id)
+            stackRequest = StackRequest(action: action, project: project, journal: operations.status?.recovery?.journal)
         case .vm(let action, let vm, _): power.request(action, vm: vm)
         case .createProject: creatingProject = true
         case .openFolder: selectingFolder = true
@@ -495,10 +488,7 @@ private struct ProjectWindow: View {
 
     private func stackConfirmation(_ request: StackRequest, model: ProjectWindowModel) -> some View {
         let operations = host.operations.operations(for: request.project, client: client)
-        return ConfirmStackOperation(action: request.action, project: request.project.name, journalID: request.journalID,
-                                     allowed: operations.allows(request.action)
-                                        && operations.status?.recovery?.journal?.id == request.journalID) { force in
-            operations.submit(request.action, journalID: request.journalID, force: force)
+        return ConfirmStackOperation(request: request, model: operations) {
             stackRequest = nil
             // The job's progress belongs in front of whoever started it.
             navigate(.project(request.project.id), model: model, project: request.project)
