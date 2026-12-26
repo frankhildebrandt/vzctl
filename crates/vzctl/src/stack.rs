@@ -1,3 +1,4 @@
+pub(crate) mod lock;
 pub(crate) mod registry;
 mod sources;
 mod vm_config;
@@ -51,6 +52,7 @@ pub(crate) fn command(args: impl Iterator<Item = String>, socket_path: &Path) ->
         Some("volume") => volume_command(&args[1..], requested_format),
         Some("mount") => mount_command(&args[1..], requested_format),
         Some("sources") => sources::command(&args[1..], requested_format),
+        Some("lock") => lock::command(&args[1..], requested_format),
         Some("status") => crate::observability::stack_status_command(&args[1..], socket_path),
         Some("watch") => crate::observability::stack_watch_command(&args[1..], socket_path),
         Some("wait") => wait::command(&args[1..], requested_format, socket_path),
@@ -1186,7 +1188,7 @@ fn emit_failure(format: Format, command: &str, failure: &Failure) {
 }
 
 fn usage() -> &'static str {
-    "usage: vzctl stack init|status|watch|wait|sources|vm|net|volume|mount|container|compose …"
+    "usage: vzctl stack init|status|watch|wait|sources|lock|vm|net|volume|mount|container|compose …"
 }
 
 fn vm_usage() -> &'static str {

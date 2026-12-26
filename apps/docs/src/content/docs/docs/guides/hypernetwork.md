@@ -81,6 +81,49 @@ Topology- und Projekt-Edits in der UI schreiben immer diese Config — sie ist S
 
 Vollständige Spec: `docs/specs/hypernetwork-v1.md` im Repository.
 
+## Git-Stände und Basisimages im Team festschreiben
+
+Bereite die Git-Checkouts und Images auf einem Mac vor. Mit dem folgenden
+Befehl schreibst du die geprüften Commit-IDs und Image-Prüfsummen neben die
+YAML. Nimm `hypernetwork.lock.json` ins Repository auf.
+
+```bash
+vzctl stack lock -C ./lab
+```
+
+Bei einer Quelle mit `path` zählt der lokale Commit. Bei `url` fragt vzctl den
+Branch mit `git ls-remote` ab. Ein vorhandener verwalteter Klon muss auf
+demselben Stand sein. Committe Änderungen an getrackten Dateien zuerst.
+Wenn das Stack-Repo selbst eine Quelle ist, committe die Lockdatei separat.
+So bleibt der Commit des übrigen Projekts der festgeschriebene Stand.
+
+Auf einem zweiten Mac brauchst du dieselben Git-Stände und lokalen
+Image-Dateien. Bei einem Image mit `tag` zählt auch die Prüfsumme der
+versiegelten Datei. Ein neuer Bake mit gleichem Tag kann andere Bytes liefern.
+
+```bash
+vzctl stack lock --check -C ./lab
+vzctl plan --locked -C ./lab
+vzctl apply --locked -C ./lab
+```
+
+Nur der erste Befehl funktioniert auch ohne Supervisor. Bei einer Abweichung
+nennt vzctl die betroffene Quelle oder das Image und endet mit Code `3`.
+Prüfe den Unterschied. Stelle die vorgesehenen Eingaben bereit oder schreibe
+die Lockdatei mit `vzctl stack lock` bewusst neu und prüfe den Git-Diff.
+Ohne `--locked` bleiben Plan und Apply unabhängig von der Datei.
+
+### Beispiel für die CI
+
+Auf einem vorbereiteten Mac mit den Checkouts und dem lokalen Image-Store
+genügt ein prüfender Schritt. Für ein als Quelle eingetragenes Stack-Repo
+muss der Checkout auch den Commit vor den reinen Lockdatei-Commits enthalten.
+
+```yaml
+- name: Git-Stände und Basisimages prüfen
+  run: vzctl stack lock --check -C ./lab --format json
+```
+
 ## Linux mit grafischer Oberfläche
 
 Im Verzeichnis `examples/linux-desktop` liegt ein vollständiges Beispiel mit

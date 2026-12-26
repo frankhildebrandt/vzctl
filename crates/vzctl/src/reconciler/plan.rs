@@ -292,6 +292,7 @@ pub(super) fn build_plan(mode: Mode, desired: Vec<Resource>, actual: Vec<Resourc
         (&left.kind, &left.name, left.action).cmp(&(&right.kind, &right.name, right.action))
     });
     Plan {
+        pins: None,
         actions,
         desired,
         actual,

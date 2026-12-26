@@ -178,6 +178,7 @@ vzctl stack — write hypernetwork.config.yaml (source of truth)
   sources status|fetch|pull [name…] [-C path]
   sources branches|reset <name> [-C path]
   sources switch <name> (--branch <ref> | --return) [-C path]
+  lock [-C <directory|config>] [--check] [--format human|json]
   vm add <name> [-C path] [--from image-key|pull-alias] [--network net] [--ip addr]
        [--disk SIZE] [--cpus N] [--memory SIZE] [--graphics] [--role router|docker] [--cloud-init path]
        [--host mac]
@@ -208,6 +209,9 @@ Repeat --probe and --claim as needed. The total timeout defaults to 120 seconds.
 Exit 0 ready, 3 invalid selection, 10 supervisor unavailable, 124 timeout, 130 Ctrl-C.
 `sources` reports Git sources (spec.sources); `pull` only fast-forwards clean,
 non-diverged checkouts and never resets or forces.
+`lock` writes Git commit IDs and local base image digests to hypernetwork.lock.json.
+`lock --check` only verifies them (exit 3 on drift). URL sources use git ls-remote.
+Use `plan --locked` and `apply --locked` to require matching pins before changes.
 `--format human|json` is accepted except on `watch`, which always emits NDJSON."
     );
 }
@@ -227,8 +231,9 @@ Draft 7 to stdout and cannot be combined with `-C` or `--format`."
 
 fn print_reconcile(mode: &str) {
     let extra = match mode {
+        "plan" => " [--locked]",
         "up" => " [--force] [--progress plain|ui|off]",
-        "apply" => " [--force] [--resume|--abort [--reason <text>]] [--journal-id <id>] [--progress plain|ui|off]",
+        "apply" => " [--locked] [--force] [--resume|--abort [--reason <text>]] [--journal-id <id>] [--progress plain|ui|off]",
         "down" => " [--purge] [--progress plain|ui|off]",
         _ => "",
     };
@@ -256,6 +261,9 @@ vzctl {mode} — stack reconcile
 
 {notes}"
     );
+    if matches!(mode, "plan" | "apply") {
+        println!("`--locked` verifies hypernetwork.lock.json from `vzctl stack lock` before contacting the supervisor.\nGit or image drift fails with exit 3. No fetch, image pull, bake or seal.");
+    }
 }
 
 fn print_image() {

@@ -13,6 +13,8 @@ pub(crate) struct Journal {
     pub(crate) step: String,
     pub(crate) mode: String,
     pub(crate) error: Option<String>,
+    /// Only an explicit locked resume can continue this journal.
+    pub(crate) locked: bool,
     /// The desired config still has the hash the journal started with.
     pub(crate) resumable: bool,
 }
@@ -37,6 +39,7 @@ impl Journal {
             step: journal["step"].as_str().unwrap_or("?").to_string(),
             mode: journal["mode"].as_str().unwrap_or("apply").to_string(),
             error: journal["error"].as_str().map(str::to_string),
+            locked: journal["locked"] == true,
             resumable: journal["resumable"].as_bool()?,
         })
     }
@@ -65,6 +68,10 @@ impl Journal {
 pub(crate) fn decide(journal: Option<&Journal>) -> Recovery {
     match journal {
         None => Recovery::Fresh,
+        Some(journal) if journal.locked => Recovery::Refuse(format!(
+            "journal {} belongs to a locked apply. Check it with `vzctl plan --locked` before updating",
+            journal.id
+        )),
         Some(journal) if journal.mode == "down" => Recovery::Refuse(format!(
             "{}. It belongs to `vzctl down`. Check for disk deletion and use the recovery commands shown by `vzctl plan`",
             journal.describe()
@@ -123,6 +130,7 @@ mod tests {
             step: "ensure_ca_rollout".into(),
             mode: mode.into(),
             error: Some("No space left on device".into()),
+            locked: false,
             resumable,
         }
     }
@@ -140,12 +148,24 @@ mod tests {
                 step: "ensure_ca_rollout".into(),
                 mode: "apply".into(),
                 error: Some("disk full".into()),
+                locked: false,
                 resumable: true,
             })
         );
         assert_eq!(Journal::from_plan(&json!({"journal": null})), None);
         // An older vzctl without `resumable` must not be guessed at.
         assert_eq!(Journal::from_plan(&json!({"journal": {"id": "j1"}})), None);
+    }
+
+    #[test]
+    fn update_never_resumes_or_supersedes_a_locked_apply() {
+        for resumable in [true, false] {
+            let plan = json!({"journal":{"id":"j1", "locked":true, "resumable":resumable}});
+            assert!(matches!(
+                decide(Journal::from_plan(&plan).as_ref()),
+                Recovery::Refuse(_)
+            ));
+        }
     }
 
     #[test]

@@ -90,6 +90,11 @@ pub(super) fn ensure_networks(
 ) -> Result<(), Failure> {
     let snapshot = rpc(socket_path, "net.list", json!({}))?;
     validate_network_ownership(environment, &snapshot)?;
+    // Taking the lease and waiting for confirmation can take a while. Check
+    // the complete stack again before stopping a VM or changing a network.
+    if let Some(pins) = &plan.pins {
+        pins.recheck(config_path, &load_config(config_path)?)?;
+    }
     let current = snapshot["networks"].as_array().cloned().unwrap_or_default();
     let mut checked_replacements = false;
     for (name, network) in &environment.spec.networks {

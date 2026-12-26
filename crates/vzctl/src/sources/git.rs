@@ -29,13 +29,13 @@ pub(super) fn git_global(args: &[&str], timeout: Duration) -> Result<String, Str
     text(run(command, timeout)?)
 }
 
-fn text(stdout: Vec<u8>) -> Result<String, String> {
+pub(super) fn text(stdout: Vec<u8>) -> Result<String, String> {
     String::from_utf8(stdout)
         .map(|text| text.trim_end().to_string())
         .map_err(|_| "git returned non-UTF-8 text".into())
 }
 
-fn run(mut command: Command, timeout: Duration) -> Result<Vec<u8>, String> {
+pub(super) fn run(mut command: Command, timeout: Duration) -> Result<Vec<u8>, String> {
     non_interactive(&mut command);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let finished = process::run(&mut command, timeout)?;

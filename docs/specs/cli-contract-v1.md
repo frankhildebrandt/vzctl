@@ -143,9 +143,10 @@ Hints sind actionable (z. B. `vm agent upgrade`, Resolver installieren).
 ### `vzctl plan|diff|up|apply|down|adopt`
 
 ```bash
-vzctl plan|diff [-C <directory|config>] [--format human|json]
+vzctl plan [-C <directory|config>] [--locked] [--format human|json]
+vzctl diff [-C <directory|config>] [--format human|json]
 vzctl up [-C <directory|config>] [--force] [--progress plain|ui|off] [--format human|json]
-vzctl apply [-C <directory|config>] [--force] [--resume|--abort [--reason <text>]] [--journal-id <id>] [--progress plain|ui|off] [--format human|json]
+vzctl apply [-C <directory|config>] [--locked] [--force] [--resume|--abort [--reason <text>]] [--journal-id <id>] [--progress plain|ui|off] [--format human|json]
 vzctl down [-C <directory|config>] [--purge] [--progress plain|ui|off] [--format human|json]
 vzctl adopt [-C <directory|config>] [--format human|json]
 ```
@@ -418,6 +419,29 @@ Erfolg liefert `ok/0`. Fehler liefern `fail` und den passenden Exitcode.
 | `24` | Signalbehandlung oder Abfrage konnte nicht eingerichtet werden |
 | `124` | Gesamtfrist erreicht, auch während einer einzelnen Abfrage |
 | `130` | Mit Strg-C abgebrochen |
+
+### `vzctl stack lock`
+
+```bash
+vzctl stack lock [-C <directory|config>] [--check] [--format human|json]
+vzctl plan --locked -C ./lab
+vzctl apply --locked -C ./lab
+```
+
+`stack lock` schreibt [hypernetwork.lock.json](stack-lock-v1.md) atomar
+neben die validierte YAML. `--check` prüft die vollständige Auflösung ohne
+Schreibzugriff und ohne Supervisor. Das JSON-Envelope hat `command=stack.lock`,
+`file`, `change=written|unchanged|verified` und das Dokument in `lock`.
+Ungültige Optionen liefern Exit `2`. Fehlende, nicht auflösbare oder
+abweichende Eingaben sowie ein unbekanntes Dateiformat liefern Exit `3`.
+`summary.message` nennt die betroffenen Schlüssel unter `sources` und `images`.
+
+`plan --locked` und `apply --locked` prüfen vor dem ersten Supervisor-Aufruf.
+`--force` umgeht die Prüfung nicht. Nur ein mit `--locked` begonnener Lauf
+kann mit `apply --locked --resume` fortgesetzt werden. Sein Journal trägt
+in der Planausgabe zusätzlich `locked: true`. `--abort` bleibt ohne Lock
+verfügbar und lässt sich nicht mit `--locked` kombinieren. Aufrufe ohne
+`--locked` lesen die Datei nicht.
 
 ### `vzctl stack sources`
 

@@ -1,5 +1,35 @@
 use super::*;
 
+// The supervisor stores and compares the generation as an opaque string.
+// Distinguish locked runs so old workflows cannot silently supersede them.
+const LOCKED_PREFIX: &str = "locked-v1:";
+
+pub(super) fn locked_generation(desired: &str, lock: &str) -> String {
+    let combined = Sha256::digest(format!("{desired}:{lock}"));
+    format!("{LOCKED_PREFIX}{}", hex::encode(combined))
+}
+
+pub(super) fn check_locked_resume(
+    state: &Value,
+    desired: &str,
+    locked: bool,
+) -> Result<(), Failure> {
+    let journal = journal_summary(state, desired);
+    if locked != (journal["locked"] == true) {
+        return Err(Failure::new(
+            EXIT_INCOMPLETE_JOURNAL,
+            "resume requires the same --locked setting as the original apply",
+        ));
+    }
+    if locked && journal["resumable"] != true {
+        return Err(Failure::new(
+            EXIT_INCOMPLETE_JOURNAL,
+            "configuration or lock changed since apply. Inspect the journal with vzctl plan --locked",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) const RESUME_PURGE_WARNING: &str =
     "WARNING: resuming down --purge permanently deletes VMs and their disks";
 
@@ -15,7 +45,8 @@ pub(super) fn journal_summary(state: &Value, desired_digest: &str) -> Value {
         .as_str()
         .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         .unwrap_or(Value::Null);
-    json!({
+    let recorded = payload["desired_hash"].as_str();
+    let mut summary = json!({
         "id": journal["id"],
         "generation": journal["generation"],
         "step": journal["step"],
@@ -24,8 +55,12 @@ pub(super) fn journal_summary(state: &Value, desired_digest: &str) -> Value {
         "mode": payload["mode"],
         "purge": payload["purge"].as_bool(),
         "updated_at": journal["updated_at"],
-        "resumable": payload["desired_hash"].as_str() == Some(desired_digest),
-    })
+        "resumable": recorded == Some(desired_digest),
+    });
+    if recorded.is_some_and(|digest| digest.starts_with(LOCKED_PREFIX)) {
+        summary["locked"] = json!(true);
+    }
+    summary
 }
 
 /// Human hint for an incomplete journal in a `plan` summary; `None` when the
@@ -60,7 +95,13 @@ pub(super) fn journal_hint(journal: &Value) -> Option<String> {
         hint.push_str("\n  invalid journal ID. Inspect the current journal with `vzctl plan`");
         return Some(hint);
     };
-    if resumable {
+    if journal["locked"] == true {
+        if resumable {
+            hint.push_str(&format!("\n  resume with `vzctl apply --locked --resume --journal-id {id}`, or abort with `vzctl apply --abort --journal-id {id}`"));
+        } else {
+            hint.push_str("\n  locked journal. Check the original inputs and run `vzctl plan --locked` before recovery");
+        }
+    } else if resumable {
         hint.push_str(&format!(
             "\n  config unchanged: `vzctl apply --resume --journal-id {id}` continues it, `vzctl apply --abort --journal-id {id}` drops it"
         ));
