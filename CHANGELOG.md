@@ -7,6 +7,54 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 
 ## [Unreleased]
 
+### Schutz vor Datenverlust
+
+- `vm delete --force` konnte einen Projektordner samt aller enthaltenen VMs
+  löschen, wenn als ID nur der Projektname angegeben war. Vorhandene Ordner
+  ohne VM-Manifest bleiben jetzt erhalten. Verwaiste Laufzeiteinträge ohne
+  Ordner lassen sich weiterhin aufräumen.
+- `down --purge` meldet früher verwaltete VMs, die in der YAML fehlen und
+  noch lokal vorhanden sind. Bis zur Klärung bleiben alle VMs und das
+  Inventar unverändert.
+- Die Mac-App bindet das Löschen an die bestätigte VM-Instanz. CLI und MCP
+  können mit `--instance-id` bzw. `instance_id` dieselbe Prüfung verlangen.
+- Ein erneuter Versuch mit `apply --resume` bleibt an das gelesene Journal
+  gebunden. Mit `--journal-id` lässt sich auch die Bestätigung aus einer
+  früheren Abfrage übernehmen. Das gilt ebenso für `--abort`. Vor dem
+  Fortsetzen von `down --purge` warnen App und CLI vor dem Verlust der Platten.
+  Eigene Aufrufe für bestätigte Journale verhindern, dass ältere Supervisoren
+  die ID stillschweigend übergehen.
+- Vor einem VM-Ersatz prüft `apply` die verfügbaren Images, Mindestgröße der
+  Platte, Cloud-init und benötigte Gastdateien. Ein fehlender Netzwerkadapter
+  wird beim Fortsetzen erkannt, eine automatisch zugeteilte IP bleibt gültig.
+
+### Diagnose und Betrieb
+
+- HTTP-Probes prüfen den tatsächlichen HTTP-Status. DNS-Probes im Gast
+  bewerten die Auflösung unabhängig vom offenen Port. Guest-Agent 0.1.10
+  prüft DNS und direkte IP bei `via: both` parallel.
+- Binäre VM-Transfers nutzen die vollen 256 KiB. `vm logs -f` meldet
+  fehlgeschlagene Streams, und der Helper beendet auch stille Verbindungen.
+- CLI und Supervisor verwenden dieselbe Vorlage für neue Stacks. Parallele
+  Aufrufe von `stack init` überschreiben keine vorhandene Konfiguration.
+  Pro CLI-Prozess wird das eingebaute Prüfschema nur einmal kompiliert.
+- App und Supervisor geben Dateisperren für OIDC-Einstellungen und
+  VM-Änderungen auch bei einem parallelen Prozessstart sofort wieder frei.
+- Installer prüfen die Erreichbarkeit lokaler Dienste und melden Kopierfehler.
+  Laufende Dienste behalten ihre Sockets. Scheitert die Freigabe eines
+  vmnet-Netzes, bleibt der Eintrag für den nächsten Versuch erhalten.
+
+### KI-Clients
+
+- Die fünf Skills verwenden geprüfte CLI-Beispiele. Lokale und globale
+  Installationen aktualisieren geänderte Dateien einzeln und atomar.
+  MCP lädt nur die mitgelieferten Skills der laufenden Version.
+- `stack_apply` erfordert für `force: true` und `resume: true` den Scope
+  `admin`. `container_remove` erzwingt die Löschung nur auf ausdrückliche
+  Anforderung. Fehlgeschlagene CLI-Aufrufe werden auch bei HTTP 200 erkannt.
+- App, CLI, Supervisor und MCP gemeinsam aktualisieren. Die neue App verlangt
+  für das Löschen einer bestätigten Instanz die neue Supervisor-Route.
+
 ### Netzwerk
 
 - **Neue Adressen des Mac in jedem Netz:** Gateway und DNS liegen jetzt auf

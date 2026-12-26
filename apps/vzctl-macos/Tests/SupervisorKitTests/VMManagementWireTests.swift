@@ -91,7 +91,7 @@ func runtimeVMActionsKeepOneEncodedProjectID(project: String) async throws {
         case ("GET", path): vmReply("vm.inspect", id, ["state": "stopped", "pid": NSNull()])
         case ("POST", path + "/delete-for-replacement"): vmReply("vm.delete-for-replacement", id, ["deleted": true])
         case ("POST", "/v1/vms"): vmReply("vm.create", id)
-        case ("DELETE", path), ("POST", path + "/start"), ("POST", path + "/stop"), ("POST", path + "/restart"),
+        case ("DELETE", path + "/instance?instance_id=old"), ("POST", path + "/start"), ("POST", path + "/stop"), ("POST", path + "/restart"),
              ("POST", path + "/mounts"), ("DELETE", path + "/mounts/log%20tag"), ("PATCH", path),
              ("POST", unitPath + "/start"), ("POST", unitPath + "/stop"), ("POST", unitPath + "/restart"): .http(200, "{}")
         default: .http(404, "{}")
@@ -117,7 +117,7 @@ func runtimeVMActionsKeepOneEncodedProjectID(project: String) async throws {
     fields = VMEditFields(); fields.source = "/data"; fields.target = "/mnt"; fields.tag = "log tag"; fields.readOnly = true
     _ = try await api.editVM(.mount, id: id, stack: nil, fields: fields, present: true)
     #expect(try await api.mounts(id: id).first?.readOnly == true)
-    _ = try await api.editVM(.unmount, id: id, stack: nil, fields: fields, present: true)
+    _ = try await api.editVM(.unmount, id: id, stack: nil, fields: fields, present: true, expectedInstanceID: "old")
     #expect(try await api.systemdAvailable(id: id))
     #expect(try await api.units(id: id, type: "service").first?.name == unit)
     #expect(try await api.unit(id: id, name: unit).description == nil)
@@ -132,6 +132,7 @@ func declarationWritesUseTheRegistryKeyAndExactVMRevision(project: String) async
     let fixture = try WireFixture { req, _ in
         switch (req.method, req.path) {
         case ("GET", route): .http(200, config(project))
+        case ("GET", "/v1/vms"): .http(200, #"{"vms":[]}"#)
         case ("PATCH", route + "/" + project + "%2Fhost"): .http(200, config(project, command: "stack.vm.edit"))
         default: .http(404, "{}")
         }
@@ -148,7 +149,138 @@ func declarationWritesUseTheRegistryKeyAndExactVMRevision(project: String) async
     await #expect(throws: (any Error).self) {
         _ = try await api.editVM(.delete, id: "elsewhere/host", stack: stack, fields: VMEditFields(), present: true)
     }
-    #expect(fixture.requests.count == 6)
+    #expect(fixture.requests.filter { $0.method == "GET" }.map(\.path) == [route, "/v1/vms", "/v1/vms"])
+}
+
+private let removals: [VMRemovalConfirmation.Action] = [.delete, .unmount(tag: "share", target: "/mnt")]
+
+@Test(arguments: [404, 200])
+func deletionNeverFallsBackToTheNameAfterAnUnsupportedRouteOrChangedInstance(status: Int) async throws {
+    let vm = "/v1/vms/lab%2Fhost"
+    let instance = "old+id/&force=1"
+    let guarded = vm + "/instance?instance_id=old%2Bid%2F%26force%3D1"
+    let fixture = try WireFixture { request, _ in
+        switch (request.method, request.path) {
+        case ("GET", "/v1/stacks"): .http(200, #"{"stacks":[]}"#)
+        case ("GET", vm): vmReply("vm.inspect", "lab/host", ["state": "stopped"], instance: instance)
+        case ("DELETE", guarded):
+            .http(status, status == 404 ? "{}" : #"{"command":"vm.delete","status":"fail","exit_code":3}"#)
+        default: .http(500, "{}")
+        }
+    }
+    defer { fixture.close() }
+    let confirmation = VMRemovalConfirmation(action: .delete, stack: nil, inspection: VMInspection(
+        vm: ProjectVM(id: "lab/host", state: "stopped"), instanceID: instance))
+    let error = await #expect(throws: SupervisorAPIError.self) { try await confirmation.submit(using: client(fixture)) }
+    #expect(error?.status == status)
+    #expect(fixture.requests.filter { $0.method == "DELETE" }.map(\.path) == [guarded])
+}
+
+@Test(arguments: [nil, "", " ", "--force", "old\0new"] as [String?])
+func deletionWithoutAValidInstanceIDKeepsTheDeclarationAndBundle(instance: String?) async throws {
+    let fixture = try WireFixture { _, _ in .http(200, config("lab")) }
+    defer { fixture.close() }
+    let api = try client(fixture)
+    let stack = try await api.vmConfiguration(SupervisorProject(id: "reg", path: "/p", name: "lab"))
+    let inspection = VMInspection(vm: ProjectVM(id: "lab/host", state: "stopped"), instanceID: instance)
+    let confirmation = VMRemovalConfirmation(action: .delete, stack: stack, inspection: inspection)
+    await #expect(throws: NativeMessage.self) { try await confirmation.submit(using: api) }
+    #expect(fixture.requests.map(\.method) == ["GET"])
+}
+
+@Test(arguments: removals)
+func removalKeepsTheOriginalRevisionWhileTheSheetIsOpen(action: VMRemovalConfirmation.Action) async throws {
+    let registry = SupervisorProject(id: "reg", path: "/p", name: "lab")
+    let route = "/v1/stacks/reg/vm-config"
+    let fixture = try WireFixture { request, read in
+        switch (request.method, request.path) {
+        case ("GET", route): .http(200, config("lab").replacingOccurrences(of: "r1", with: "r\(read)"))
+        case ("GET", "/v1/vms"): .http(200, #"{"vms":[]}"#)
+        case ("PATCH", route + "/lab%2Fhost"): .http(409, #"{"error":{"code":"conflict"}}"#)
+        default: .http(404, "{}")
+        }
+    }
+    defer { fixture.close() }
+    let api = try client(fixture)
+    var stack = try await api.vmConfiguration(registry)
+    let inspection = VMInspection(vm: ProjectVM(id: "lab/host", state: "missing", present: false))
+    let confirmation = VMRemovalConfirmation(action: action, stack: stack, inspection: inspection)
+    stack = try await api.vmConfiguration(registry)
+    #expect(stack.config.vms["host"]?.revision == "r2")
+    let error = await #expect(throws: SupervisorAPIError.self) { try await confirmation.submit(using: api) }
+    #expect(error?.status == 409)
+    let writes = fixture.requests.filter { $0.method != "GET" }
+    #expect(writes.map(\.method) == ["PATCH"])
+    let patch = try body(#require(writes.first))
+    #expect(patch["revision"] as? String == "r1")
+}
+
+@Test(arguments: removals, [false, true])
+func removalChecksTheConfirmedInstanceBeforeAndAfterEditingTheDeclaration(action: VMRemovalConfirmation.Action, changedAfterWrite: Bool) async throws {
+    let vm = "/v1/vms/lab%2Fhost"
+    let route = "/v1/stacks/reg/vm-config"
+    let fixture = try WireFixture { request, read in
+        switch (request.method, request.path) {
+        case ("GET", route): .http(200, config("lab"))
+        case ("GET", vm):
+            vmReply("vm.inspect", "lab/host", ["state": "stopped"], instance: changedAfterWrite && read == 1 ? "old" : "new")
+        case ("GET", vm + "/mounts"):
+            .http(200, #"{"mounts":[{"name":"share","source":"/data","target":"/mnt","read_only":true}]}"#)
+        case ("PATCH", route + "/lab%2Fhost"): .http(200, config("lab", command: "stack.vm.edit"))
+        default: .http(404, "{}")
+        }
+    }
+    defer { fixture.close() }
+    let api = try client(fixture)
+    let stack = try await api.vmConfiguration(SupervisorProject(id: "reg", path: "/p", name: "lab"))
+    let inspection = VMInspection(vm: ProjectVM(id: "lab/host", state: "stopped"), instanceID: "old")
+    let confirmation = VMRemovalConfirmation(action: action, stack: stack, inspection: inspection)
+    await #expect(throws: NativeMessage.self) { try await confirmation.submit(using: api) }
+    let writes = fixture.requests.filter { $0.method != "GET" }
+    #expect(writes.map(\.method) == (changedAfterWrite ? ["PATCH"] : []))
+    for write in writes { #expect(try body(write)["revision"] as? String == "r1") }
+}
+
+@Test(arguments: [#"{"vms":[{"id":"lab/host","state":"stopped"}]}"#, "[]"])
+func declarationOnlyRemovalNeedsProofTheBundleIsStillAbsent(inventory: String) async throws {
+    let fixture = try WireFixture { request, _ in
+        switch request.path {
+        case "/v1/stacks/reg/vm-config": .http(200, config("lab"))
+        case "/v1/vms": .http(200, inventory)
+        default: .http(404, "{}")
+        }
+    }
+    defer { fixture.close() }
+    let api = try client(fixture)
+    let stack = try await api.vmConfiguration(SupervisorProject(id: "reg", path: "/p", name: "lab"))
+    await #expect(throws: NativeMessage.self) {
+        _ = try await api.editVM(.delete, id: "lab/host", stack: stack, fields: VMEditFields(), present: false)
+    }
+    #expect(fixture.requests.allSatisfy { $0.method == "GET" })
+}
+
+@Test(arguments: [false, true])
+func unmountRefusesARetargetedTagBeforeAnyWrite(declared: Bool) async throws {
+    let id = declared ? "lab/host" : "host"
+    let vm = "/v1/vms/" + SupervisorClient.segment(id)
+    let fixture = try WireFixture { request, _ in
+        switch request.path {
+        case "/v1/stacks/reg/vm-config": .http(200, config("lab"))
+        case vm: vmReply("vm.inspect", id, ["state": "running"])
+        case vm + "/mounts": .http(200, #"{"mounts":[{"name":"share","source":"/data","target":"/other","read_only":true}]}"#)
+        default: .http(404, "{}")
+        }
+    }
+    defer { fixture.close() }
+    let api = try client(fixture)
+    let stack = declared ? try await api.vmConfiguration(SupervisorProject(id: "reg", path: "/p", name: "lab")) : nil
+    var fields = VMEditFields()
+    fields.tag = "share"; fields.target = "/mnt"
+    await #expect(throws: NativeMessage.self) {
+        _ = try await api.editVM(.unmount, id: id, stack: stack, fields: fields, present: true, expectedInstanceID: "old")
+    }
+    #expect(fixture.requests.last?.path == vm + "/mounts")
+    #expect(fixture.requests.allSatisfy { $0.method == "GET" })
 }
 
 @Test func failedPreflightOrWriteNeverDeletesTheExistingVM() async throws {

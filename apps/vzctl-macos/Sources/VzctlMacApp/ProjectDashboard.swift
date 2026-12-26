@@ -296,7 +296,8 @@ struct CreateProjectView: View {
             Text(l("Projekt anlegen", "Create project")).font(.title2.bold())
             TextField(l("Projektname", "Project name"), text: $name)
                 .accessibilityIdentifier("project.name")
-            Text(l("1–63 Kleinbuchstaben, Ziffern oder Bindestriche. Anfang und Ende müssen Buchstaben oder Ziffern sein.", "Use 1–63 lowercase letters, digits or hyphens. Start and end with a letter or digit."))
+            Text(l("1–63 Kleinbuchstaben, Ziffern oder Bindestriche. Anfang und Ende müssen Buchstaben oder Ziffern sein. „default“ ist reserviert.",
+                   "Use 1–63 lowercase letters, digits or hyphens. Start and end with a letter or digit. “default” is reserved."))
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 TextField(l("Übergeordneter Ordner", "Parent folder"), text: $parentPath)

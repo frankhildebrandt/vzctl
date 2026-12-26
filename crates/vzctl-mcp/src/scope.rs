@@ -6,6 +6,39 @@ pub(crate) use vzctl_mcp_auth::Scope;
 /// Non-destructive tools that still act on the host and therefore need `admin`.
 const ADMIN_OVERRIDES: &[&str] = &["services_start"];
 
+/// A forced apply can replace disks. Resume inherits the journal's operation,
+/// including a previously approved purge, even if the request omits force.
+pub(crate) fn admin_options(tool: &str) -> &'static [&'static str] {
+    match tool {
+        "stack_apply" => &["force", "resume"],
+        _ => &[],
+    }
+}
+
+/// Describe only the options this token can use. Authorization is enforced
+/// separately on every call, including calls made without tools/list.
+pub(crate) fn scoped_tool(mut tool: Tool, scope: Scope) -> Option<Tool> {
+    if !scope.allows(required_scope(&tool)) {
+        return None;
+    }
+    let restricted = admin_options(&tool.name);
+    if !restricted.is_empty() {
+        if scope == Scope::Admin {
+            if let Some(annotations) = &mut tool.annotations {
+                annotations.destructive_hint = Some(true);
+            }
+        } else if let Some(properties) = std::sync::Arc::make_mut(&mut tool.input_schema)
+            .get_mut("properties")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            for key in restricted {
+                properties.remove(*key);
+            }
+        }
+    }
+    Some(tool)
+}
+
 /// Scope a caller needs for `tool`, derived from its annotations.
 ///
 /// `read_only_hint = true` → read; `destructive_hint = false` → control;

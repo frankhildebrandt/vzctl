@@ -5,20 +5,29 @@ use serde::Deserialize;
 
 use super::params::ProjectParams;
 use crate::api::encode_id;
-use crate::util::{api_delete_json, api_json, api_post_json, json_pretty};
+use crate::util::{api_delete_json, api_post_json, api_worker_json, json_pretty};
 use crate::VzctlMcp;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct ContainerParams {
-    /// Project name (stack `metadata.name`).
+    /// Runtime project (stack `spec.project` or `default`).
     project: String,
     /// Container id or name from `docker_ps`.
     container: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct ContainerRemoveParams {
+    #[serde(flatten)]
+    target: ContainerParams,
+    /// Also stop and remove a running container. Defaults to false.
+    #[serde(default)]
+    force: bool,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct ContainerLogsParams {
-    /// Project name (stack `metadata.name`).
+    /// Runtime project (stack `spec.project` or `default`).
     project: String,
     /// Container id or name from `docker_ps`.
     container: String,
@@ -28,7 +37,7 @@ struct ContainerLogsParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct DockerImageParams {
-    /// Project name (stack `metadata.name`).
+    /// Runtime project (stack `spec.project` or `default`).
     project: String,
     /// `reference` from `docker_image_list`.
     image: String,
@@ -36,7 +45,7 @@ struct DockerImageParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct DockerVolumeParams {
-    /// Project name (stack `metadata.name`).
+    /// Runtime project (stack `spec.project` or `default`).
     project: String,
     /// Volume name from `docker_volume_list`.
     volume: String,
@@ -80,7 +89,7 @@ impl VzctlMcp {
         &self,
         Parameters(ProjectParams { project }): Parameters<ProjectParams>,
     ) -> Result<String, String> {
-        api_json(
+        api_worker_json(
             &self.api,
             &format!("/v1/projects/{}/containers", encode_id(&project)),
         )
@@ -94,7 +103,7 @@ impl VzctlMcp {
         &self,
         Parameters(params): Parameters<ContainerParams>,
     ) -> Result<String, String> {
-        api_json(
+        api_worker_json(
             &self.api,
             &Self::container_path(&params.project, &params.container),
         )
@@ -151,19 +160,22 @@ impl VzctlMcp {
     ) -> Result<String, String> {
         let path = Self::container_path(&params.project, &params.container);
         let tail = params.tail.unwrap_or(500);
-        api_json(&self.api, &format!("{path}/logs?tail={tail}"))
+        api_worker_json(&self.api, &format!("{path}/logs?tail={tail}"))
     }
 
     #[tool(
-        description = "Remove a Docker container, also a running one. Volumes stay. A container declared in the stack returns with the next apply.",
+        description = "Remove a Docker container. Running containers require explicit force. Volumes stay. A declared container returns with the next apply.",
         annotations(read_only_hint = false, destructive_hint = true)
     )]
     fn container_remove(
         &self,
-        Parameters(params): Parameters<ContainerParams>,
+        Parameters(ContainerRemoveParams { target, force }): Parameters<ContainerRemoveParams>,
     ) -> Result<String, String> {
-        let path = Self::container_path(&params.project, &params.container);
-        api_delete_json(&self.api, &format!("{path}?force=true"))
+        let mut path = Self::container_path(&target.project, &target.container);
+        if force {
+            path.push_str("?force=true");
+        }
+        api_delete_json(&self.api, &path)
     }
 
     #[tool(
@@ -174,7 +186,7 @@ impl VzctlMcp {
         &self,
         Parameters(ProjectParams { project }): Parameters<ProjectParams>,
     ) -> Result<String, String> {
-        api_json(
+        api_worker_json(
             &self.api,
             &format!("/v1/projects/{}/images", encode_id(&project)),
         )
@@ -204,7 +216,7 @@ impl VzctlMcp {
         &self,
         Parameters(ProjectParams { project }): Parameters<ProjectParams>,
     ) -> Result<String, String> {
-        api_json(
+        api_worker_json(
             &self.api,
             &format!("/v1/projects/{}/volumes", encode_id(&project)),
         )

@@ -93,11 +93,10 @@ fn ensure_sealed(
 }
 
 /// Base file for `vm create --from`: the sealed tag or the upstream object.
-fn image_base_path(image: &ImageConfig) -> Result<PathBuf, Failure> {
-    let images_dir = crate::image_cli::images_dir();
+fn image_base_path(image: &ImageConfig, images_dir: &Path) -> Result<PathBuf, Failure> {
     let resolved = match image.tag.as_deref() {
-        Some(tag) => crate::image::resolve_alias_tag(&images_dir, &image.from, tag),
-        None => crate::image::resolve_alias_pulled(&images_dir, &image.from),
+        Some(tag) => crate::image::resolve_alias_tag(images_dir, &image.from, tag),
+        None => crate::image::resolve_alias_pulled(images_dir, &image.from),
     };
     resolved
         .map_err(|error| Failure::new(EXIT_OPERATION, error))?
@@ -124,6 +123,26 @@ pub(super) fn ensure_vms(
     socket_path: &Path,
     progress: &mut ProgressReporter,
 ) -> Result<(), Failure> {
+    ensure_vms_with(
+        environment,
+        plan,
+        config_path,
+        socket_path,
+        progress,
+        &crate::image_cli::images_dir(),
+        run_self,
+    )
+}
+
+pub(super) fn ensure_vms_with(
+    environment: &Environment,
+    plan: &Plan,
+    config_path: &Path,
+    socket_path: &Path,
+    progress: &mut ProgressReporter,
+    images_dir: &Path,
+    mut create: impl FnMut(&[&str], &mut ProgressReporter) -> Result<Value, Failure>,
+) -> Result<(), Failure> {
     for action in plan.actions.iter().filter(|action| action.deletes_vm()) {
         let _mutation = crate::vm::lock_bundle(&action.name)?;
         stop_one(&action.name, socket_path)?;
@@ -140,28 +159,20 @@ pub(super) fn ensure_vms(
             .actions
             .iter()
             .find(|action| action.kind == "vm" && action.name == runtime_id);
-        let changed = action.is_some_and(PlanAction::replaces_vm);
+        let replacement = action.filter(|action| action.replaces_vm());
         let fingerprint = creation_fingerprint(vm, &config_dir)?;
-        if changed {
-            let _mutation = crate::vm::lock_bundle(&runtime_id)?;
-            let bundle = crate::state_dir().join("vms").join(&runtime_id);
-            // After a failed later step, stack resources stay stale and plan keeps
-            // asking for a breaking update. Don't wipe a bundle that already matches.
-            let outdated = action.is_some_and(|action| action.action == "recreate")
-                && bundle.join("vm.json").is_file()
-                && !created_from(&bundle, &fingerprint)?;
-            if outdated || !bundle_matches_vm(&bundle, vm)? {
-                stop_one(&runtime_id, socket_path)?;
-                wait_stopped(&runtime_id, socket_path)?;
-                remove_managed_vm(&runtime_id)?;
-            }
-        }
         let bundle = crate::state_dir().join("vms").join(&runtime_id);
-        if bundle.join("vm.json").is_file() {
-            reuse_kept_bundle(&runtime_id, &bundle, vm, &fingerprint)?;
+        let replacement_lock = if let Some(action) = replacement {
+            let mutation = crate::vm::lock_bundle(&runtime_id)?;
+            needs_replacement(action, environment, vm, &bundle, &fingerprint)?.then_some(mutation)
+        } else {
+            None
+        };
+        if replacement_lock.is_none() && bundle.join("vm.json").is_file() {
+            reuse_kept_bundle(&runtime_id, &bundle, environment, vm, &fingerprint)?;
             // A disk kept from an earlier move still has the sizing of then.
             let returned = action.is_some_and(PlanAction::brings_vm_here);
-            let sizing = if changed || returned {
+            let sizing = if replacement.is_some() || returned {
                 Some(vm_sizing(vm)?)
             } else {
                 None
@@ -175,71 +186,19 @@ pub(super) fn ensure_vms(
             progress.job_skip(&create_job, "bereits vorhanden");
             continue;
         }
-        let image_cfg = &environment.spec.images[&vm.from];
-        let base_path = image_base_path(image_cfg)?;
-        let size = disk_gib(&vm.disk)?;
-        let mut owned = vec![
-            "vm".to_string(),
-            "create".to_string(),
-            runtime_id.clone(),
-            "--from".to_string(),
-            base_path.to_string_lossy().into_owned(),
-            "--disk".to_string(),
-            size.to_string(),
-            "--project".to_string(),
-            environment.spec.project.clone(),
-        ];
-        if let Some(cpus) = vm.cpus {
-            owned.extend(["--cpus".to_string(), cpus.to_string()]);
+        let owned = vm_create_args(environment, &name, config_path, images_dir)?;
+        if let Some(_mutation) = replacement_lock {
+            // Validate the exact create arguments before discarding the old disk.
+            // Release the bundle lock here so the child can acquire it for create.
+            crate::vm_create::check_replacement_inputs(owned[2..].iter().cloned(), images_dir)?;
+            stop_one(&runtime_id, socket_path)?;
+            wait_stopped(&runtime_id, socket_path)?;
+            remove_managed_vm(&runtime_id)?;
         }
-        if let Some(memory) = &vm.memory {
-            let mib = memory_mib(memory)?;
-            owned.extend(["--memory".to_string(), format!("{mib}MiB")]);
-        }
-        if vm.graphics {
-            owned.push("--graphics".into());
-        }
-        if let Some(network) = vm.networks.first() {
-            owned.extend(["--network".to_string(), network.name.clone()]);
-        }
-        for role in &vm.roles {
-            if role == "router" || role == "docker" {
-                owned.extend(["--role".to_string(), role.clone()]);
-            }
-        }
-        if let Some(cloud_init) = &vm.cloud_init {
-            let path = if Path::new(cloud_init).is_absolute() {
-                PathBuf::from(cloud_init)
-            } else {
-                config_dir.join(cloud_init)
-            };
-            owned.extend([
-                "--cloud-init".to_string(),
-                path.to_string_lossy().into_owned(),
-            ]);
-        }
-        for mount in declared_mounts(environment, &name, &config_dir)? {
-            owned.extend(["--mount".to_string(), mount.to_flag()]);
-        }
-        if vm.roles.iter().any(|role| role == "docker") {
-            let project_dir = crate::mounts::resolve_project_dir(config_path)
-                .map_err(|message| Failure::new(EXIT_INVALID_INPUT, message))?;
-            let project_target = project_dir.to_string_lossy().into_owned();
-            let has_project = vm.mounts.iter().any(|mount| {
-                mount.source == crate::mounts::DOCKER_PROJECT_MOUNT_TAG
-                    || mount.target == project_target
-            });
-            if !has_project {
-                let flag = crate::mounts::docker_project_mount_flag(&project_dir)
-                    .map_err(|message| Failure::new(EXIT_INVALID_INPUT, message))?;
-                owned.extend(["--mount".to_string(), flag]);
-            }
-        }
-        owned.extend(["--format".to_string(), "json".to_string()]);
         let refs = owned.iter().map(String::as_str).collect::<Vec<_>>();
         progress.log(format!("create vm {runtime_id}"));
         progress.job_start(&create_job);
-        match run_self(&refs, progress) {
+        match create(&refs, progress) {
             Ok(result) => {
                 record_creation(&runtime_id, &fingerprint)?;
                 add_cloud_init_summary_details(
@@ -256,6 +215,147 @@ pub(super) fn ensure_vms(
         }
     }
     Ok(())
+}
+
+/// A failed later step can leave the plan asking to replace a VM that
+/// already matches. Such bundles need neither an image nor a new seed.
+fn needs_replacement(
+    action: &PlanAction,
+    environment: &Environment,
+    vm: &VmConfig,
+    bundle: &Path,
+    fingerprint: &str,
+) -> Result<bool, Failure> {
+    let outdated = action.action == "recreate"
+        && bundle.join("vm.json").is_file()
+        && !created_from(bundle, fingerprint)?;
+    Ok(outdated || !bundle_matches_vm(bundle, environment, vm)?)
+}
+
+pub(super) enum ReplacementCheck {
+    BeforeImages,
+    BeforeAttachments,
+}
+
+/// A network change can stop VMs well before ensure_vms. Check replacement
+/// inputs before that happens, and again under the lock before disk removal.
+pub(super) fn preflight_replacements(
+    environment: &Environment,
+    plan: &Plan,
+    config_path: &Path,
+    phase: ReplacementCheck,
+) -> Result<(), Failure> {
+    if !plan.actions.iter().any(PlanAction::replaces_vm) {
+        return Ok(());
+    }
+    let config_dir = config::config_dir(config_path);
+    let images_dir = crate::image_cli::images_dir();
+    for (name, vm) in &environment.spec.vms {
+        let id = vm_runtime_id(environment, name);
+        let Some(action) = plan
+            .actions
+            .iter()
+            .find(|action| action.name == id && action.replaces_vm())
+        else {
+            continue;
+        };
+        let bundle = crate::state_dir().join("vms").join(&id);
+        let fingerprint = creation_fingerprint(vm, &config_dir)?;
+        if !needs_replacement(action, environment, vm, &bundle, &fingerprint)? {
+            continue;
+        }
+        if matches!(phase, ReplacementCheck::BeforeImages) {
+            // ensure_nets precedes ensure_images. A new base may still need
+            // pulling or sealing, but its local seed inputs must already work.
+            let image = &environment.spec.images[&vm.from];
+            let cached = match &image.tag {
+                Some(tag) => crate::image::tagged_seal_ready(&images_dir, &image.from, tag),
+                None => crate::image::resolve_alias_pulled(&images_dir, &image.from)
+                    .map(|p| p.is_some()),
+            }
+            .map_err(|error| Failure::new(EXIT_OPERATION, error))?;
+            if !cached {
+                crate::storage::Storage::open(&crate::state_dir()).require_for_create(&id)?;
+                let cloud_init = vm.cloud_init.as_ref().map(|file| config_dir.join(file));
+                crate::vm_create::check_replacement_seed(
+                    cloud_init.as_deref(),
+                    image.tag.is_none(),
+                )?;
+                continue;
+            }
+        }
+        let args = vm_create_args(environment, name, config_path, &images_dir)?;
+        crate::vm_create::check_replacement_inputs(args.into_iter().skip(2), &images_dir)?;
+    }
+    Ok(())
+}
+
+fn vm_create_args(
+    environment: &Environment,
+    name: &str,
+    config_path: &Path,
+    images_dir: &Path,
+) -> Result<Vec<String>, Failure> {
+    let vm = &environment.spec.vms[name];
+    let config_dir = config::config_dir(config_path);
+    let image_cfg = &environment.spec.images[&vm.from];
+    let base_path = image_base_path(image_cfg, images_dir)?;
+    let size = disk_gib(&vm.disk)?;
+    let mut owned = vec![
+        "vm".to_string(),
+        "create".to_string(),
+        vm_runtime_id(environment, name),
+        "--from".to_string(),
+        base_path.to_string_lossy().into_owned(),
+        "--disk".to_string(),
+        size.to_string(),
+        "--project".to_string(),
+        environment.spec.project.clone(),
+    ];
+    if let Some(cpus) = vm.cpus {
+        owned.extend(["--cpus".to_string(), cpus.to_string()]);
+    }
+    if let Some(memory) = &vm.memory {
+        let mib = memory_mib(memory)?;
+        owned.extend(["--memory".to_string(), format!("{mib}MiB")]);
+    }
+    if vm.graphics {
+        owned.push("--graphics".into());
+    }
+    if let Some(network) = vm.networks.first() {
+        owned.extend(["--network".to_string(), network.name.clone()]);
+    }
+    for role in &vm.roles {
+        if role == "router" || role == "docker" {
+            owned.extend(["--role".to_string(), role.clone()]);
+        }
+    }
+    if let Some(cloud_init) = &vm.cloud_init {
+        let path = config_dir.join(cloud_init);
+        owned.extend([
+            "--cloud-init".to_string(),
+            path.to_string_lossy().into_owned(),
+        ]);
+    }
+    for mount in declared_mounts(environment, name, &config_dir)? {
+        owned.extend(["--mount".to_string(), mount.to_flag()]);
+    }
+    if vm.roles.iter().any(|role| role == "docker") {
+        let project_dir = crate::mounts::resolve_project_dir(config_path)
+            .map_err(|message| Failure::new(EXIT_INVALID_INPUT, message))?;
+        let project_target = project_dir.to_string_lossy().into_owned();
+        let has_project = vm.mounts.iter().any(|mount| {
+            mount.source == crate::mounts::DOCKER_PROJECT_MOUNT_TAG
+                || mount.target == project_target
+        });
+        if !has_project {
+            let flag = crate::mounts::docker_project_mount_flag(&project_dir)
+                .map_err(|message| Failure::new(EXIT_INVALID_INPUT, message))?;
+            owned.extend(["--mount".to_string(), flag]);
+        }
+    }
+    owned.extend(["--format".to_string(), "json".to_string()]);
+    Ok(owned)
 }
 
 /// CPUs and memory (MiB) the config asks for, with the `vm create` defaults.
@@ -482,6 +582,67 @@ pub(super) fn stop_for_network_change(
     wait_stopped(vm_id, socket_path)
 }
 
+/// Purge clears the recorded resources at stack.finish. A VM removed from
+/// YAML since the last apply is no longer in the confirmed deletion set.
+/// Never erase its history while the disk or a live runtime is still there.
+pub(super) fn check_purge_inventory(
+    environment: &Environment,
+    actual: &[Resource],
+    socket_path: &Path,
+) -> Result<(), Failure> {
+    let mut missing = BTreeSet::new();
+    for vm in actual.iter().filter(|resource| resource.kind == "vm") {
+        let (_, key) = vm
+            .name
+            .split_once('/')
+            .filter(|(project, key)| {
+                *project == environment.spec.project && crate::vm_create::valid_vm_id_segment(key)
+            })
+            .ok_or_else(|| {
+                Failure::new(
+                    EXIT_INVALID_INPUT,
+                    format!("recorded VM {} does not match the project", vm.name),
+                )
+            })?;
+        if !environment.spec.vms.contains_key(key) {
+            missing.insert(vm.name.as_str());
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    // Already removed through the app or a prior manual cleanup is fine.
+    let runtime = rpc(socket_path, "vm.list", json!({}))?;
+    let active = runtime
+        .as_array()
+        .and_then(|entries| {
+            entries
+                .iter()
+                .map(|vm| vm["vm_id"].as_str())
+                .collect::<Option<BTreeSet<_>>>()
+        })
+        .ok_or_else(|| Failure::new(EXIT_SUPERVISOR, "cannot verify VM inventory before purge"))?;
+    let bundles = crate::state_dir().join("vms");
+    let unresolved = missing
+        .into_iter()
+        .filter(|id| {
+            !fs::symlink_metadata(bundles.join(id))
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                || active.contains(id)
+        })
+        .collect::<Vec<_>>();
+    if unresolved.is_empty() {
+        return Ok(());
+    }
+    Err(Failure::new(
+        EXIT_INVALID_INPUT,
+        format!(
+            "cannot purge: recorded VMs are missing from the current configuration: {}. Inspect these IDs and restore their declarations or remove the confirmed instances first",
+            unresolved.join(", ")
+        ),
+    ))
+}
+
 pub(super) fn purge_managed(
     environment: &Environment,
     socket_path: &Path,
@@ -489,20 +650,12 @@ pub(super) fn purge_managed(
 ) -> Result<(), Failure> {
     for name in environment.spec.vms.keys() {
         let runtime_id = vm_runtime_id(environment, name);
-        // Hard delete: SIGKILL via vm.purge + wipe managed bundle (no graceful stop).
-        match run_self(
+        // vm delete --force already supports runtime-only orphans. Propagate
+        // errors for an unverified directory instead of forgetting ownership.
+        run_self(
             &["vm", "delete", &runtime_id, "--force", "--format", "json"],
             progress,
-        ) {
-            Ok(_) => {}
-            Err(failure) => {
-                // Already gone after a partial purge is fine.
-                let bundle = crate::state_dir().join("vms").join(&runtime_id);
-                if bundle.join("vm.json").is_file() {
-                    return Err(failure);
-                }
-            }
-        }
+        )?;
     }
     let snapshot = rpc(socket_path, "net.list", json!({}))?;
     for network in snapshot["networks"].as_array().into_iter().flatten() {
@@ -555,7 +708,11 @@ pub(super) fn remove_managed_vm(vm_id: &str) -> Result<(), Failure> {
 /// True when an existing bundle already reflects the desired root capacity,
 /// roles and vmnet NIC addresses (docker-backend nets are logical and not in
 /// identity).
-pub(super) fn bundle_matches_vm(bundle: &Path, vm: &VmConfig) -> Result<bool, Failure> {
+pub(super) fn bundle_matches_vm(
+    bundle: &Path,
+    environment: &Environment,
+    vm: &VmConfig,
+) -> Result<bool, Failure> {
     let manifest = bundle.join("vm.json");
     if !manifest.is_file() {
         return Ok(false);
@@ -587,45 +744,48 @@ pub(super) fn bundle_matches_vm(bundle: &Path, vm: &VmConfig) -> Result<bool, Fa
     if actual_roles != desired_roles {
         return Ok(false);
     }
-    let actual_ips = value["identity"]["nics"]
+    let nics = value["identity"]["nics"]
         .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|nic| nic["address"].as_str().map(str::to_string))
-        .collect::<BTreeSet<_>>();
-    let desired_ips = vm
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if vm.networks.is_empty() {
+        // The supervisor chooses the address when no network is declared.
+        // A retry must not replace the freshly created disk for having one.
+        return Ok(nics.is_empty() || (nics.len() == 1 && nics[0]["automatic"] == true));
+    }
+    let mut expected = vm
         .networks
         .iter()
-        .map(|attachment| attachment.ip.clone())
-        .collect::<BTreeSet<_>>();
-    // Identity only lists vmnet NICs; require them to be a subset of desired IPs.
-    if !actual_ips.is_subset(&desired_ips) {
-        return Ok(false);
+        .filter(|nic| {
+            !environment
+                .spec
+                .networks
+                .get(&nic.name)
+                .is_some_and(|network| network.backend == config::NetworkBackend::Docker)
+        })
+        .map(|nic| (nic.ip.as_str(), nic.name.as_str()))
+        .collect::<BTreeMap<_, _>>();
+    for nic in nics {
+        let Some(address) = nic["address"].as_str() else {
+            return Ok(false);
+        };
+        let Some(name) = expected.remove(address) else {
+            return Ok(false);
+        };
+        // Older bundles recorded addresses only.
+        if nic["network"]
+            .as_str()
+            .is_some_and(|network| network != name)
+        {
+            return Ok(false);
+        }
     }
-    if !vm.networks.is_empty() && actual_ips.is_empty() {
-        return Ok(false);
-    }
-    Ok(true)
+    Ok(expected.is_empty())
 }
 
 pub(super) fn disk_gib(value: &str) -> Result<u64, Failure> {
-    let split = value
-        .find(|character: char| !character.is_ascii_digit())
-        .ok_or_else(|| Failure::new(EXIT_INVALID_INPUT, format!("invalid disk: {value}")))?;
-    let number = value[..split]
-        .parse::<u64>()
-        .map_err(|_| Failure::new(EXIT_INVALID_INPUT, format!("invalid disk: {value}")))?;
-    let unit = value[split..].to_ascii_lowercase();
-    match unit.as_str() {
-        "g" | "gb" | "gib" => Ok(number),
-        "t" | "tb" | "tib" => number
-            .checked_mul(1024)
-            .ok_or_else(|| Failure::new(EXIT_INVALID_INPUT, "disk is too large")),
-        _ => Err(Failure::new(
-            EXIT_INVALID_INPUT,
-            format!("disk must use GiB/TiB for VM creation: {value}"),
-        )),
-    }
+    crate::units::parse_vm_disk_gib(value)
+        .map_err(|message| Failure::new(EXIT_INVALID_INPUT, message))
 }
 
 pub(super) fn memory_mib(value: &str) -> Result<u64, Failure> {

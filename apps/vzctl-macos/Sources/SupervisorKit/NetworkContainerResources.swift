@@ -226,7 +226,7 @@ extension SupervisorClient {
             for stack in stacks {
                 group.addTask {
                     guard let config = try? await self.vmConfiguration(stack).config else { return nil }
-                    return (config.project, stack, Set(config.networks))
+                    return (config.project, stack, Set(config.declaredNetworks ?? config.networks))
                 }
             }
             var result: [String: (registry: SupervisorProject, networks: Set<String>)] = [:]

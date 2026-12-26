@@ -2701,6 +2701,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "vzctl-mcp-auth",
  "vzctl-skills",
@@ -2739,6 +2740,9 @@ dependencies = [
 [[package]]
 name = "vzctl-skills"
 version = "0.3.0-alpha5"
+dependencies = [
+ "tempfile",
+]
 
 [[package]]
 name = "wasi"

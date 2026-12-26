@@ -92,17 +92,22 @@ impl<'a> Activity<'a> {
         let authority = target
             .split_once("://")
             .map_or(target, |(_, rest)| rest)
-            .split('/')
+            .split(['/', '?', '#'])
             .next()
             .unwrap_or("");
         let host = authority
             .split(':')
             .next()
             .unwrap_or("")
-            .trim_end_matches('.');
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
         let project = &self.environment.spec.project;
         if let Some(ingress) = &self.environment.spec.ingress {
-            if let Some(route) = ingress.routes.iter().find(|r| r.host == host) {
+            if let Some(route) = ingress
+                .routes
+                .iter()
+                .find(|r| r.host.eq_ignore_ascii_case(&host))
+            {
                 return self.ingress_dependency(route);
             }
         }

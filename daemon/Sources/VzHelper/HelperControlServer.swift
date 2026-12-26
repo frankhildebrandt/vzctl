@@ -43,8 +43,7 @@ final class HelperControlServer: @unchecked Sendable {
                 readTimeout: 30,
                 maxConnections: 64,
                 singleRequest: true,
-                listenBacklog: 16,
-                probeExistingSocket: false
+                listenBacklog: 16
             )
         ) { [weak self] line, connection in
             guard let self else { return .close }

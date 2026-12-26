@@ -87,14 +87,14 @@ check-third-party-licenses: ## Lizenz-Metadaten aller ausgelieferten Dependencie
 install-vendor: ## Vendor-Binaries nach Application Support/vzctl kopieren
 	@mkdir -p "$(RUNTIME_BIN)"
 	@if [ -x "$(CADDY_VENDOR)" ]; then \
-		install -m 755 "$(CADDY_VENDOR)" "$(RUNTIME_BIN)/caddy"; \
+		install -m 755 "$(CADDY_VENDOR)" "$(RUNTIME_BIN)/caddy" && \
 		echo "installed: $(RUNTIME_BIN)/caddy"; \
 	else \
 		echo "missing $(CADDY_VENDOR) — run: make vendor-caddy" >&2; \
 		exit 3; \
 	fi
 	@if [ -x "$(DEX_VENDOR)" ]; then \
-		install -m 755 "$(DEX_VENDOR)" "$(RUNTIME_BIN)/dex"; \
+		install -m 755 "$(DEX_VENDOR)" "$(RUNTIME_BIN)/dex" && \
 		echo "installed: $(RUNTIME_BIN)/dex"; \
 	else \
 		echo "missing $(DEX_VENDOR) — run: make vendor-dex" >&2; \
@@ -125,7 +125,7 @@ install: release package-ui ## CLI, Daemons und native App installieren/aktualis
 		daemon/.build/release/vz-dns-bind
 	@mkdir -p "$(RUNTIME_BIN)"
 	@if [ -x "$(CARGO_RELEASE_BIN)/vzctl-oidc-simple" ]; then \
-		install -m 755 "$(CARGO_RELEASE_BIN)/vzctl-oidc-simple" "$(RUNTIME_BIN)/vzctl-oidc-simple"; \
+		install -m 755 "$(CARGO_RELEASE_BIN)/vzctl-oidc-simple" "$(RUNTIME_BIN)/vzctl-oidc-simple" && \
 		echo "installed: $(RUNTIME_BIN)/vzctl-oidc-simple"; \
 	fi
 	@if [ -x "$(CADDY_VENDOR)" ] && [ -x "$(DEX_VENDOR)" ]; then \
@@ -146,11 +146,14 @@ test: test-cli test-daemon test-native test-agent test-packaging ## Alle Tests a
 
 test-cli: build-cli ## Rust-Tests und MCP-CLI-Vertrag ausführen
 	$(CARGO) test --workspace
+	python3 -B crates/vzctl-mcp/tests/skills.py "$(CARGO_DEBUG_BIN)/vzctl-mcp" "$(VZCTL_TEST_CLI)"
 	python3 -B crates/vzctl-mcp/tests/stack_workloads.py "$(CARGO_DEBUG_BIN)/vzctl-mcp" "$(VZCTL_TEST_CLI)"
 	python3 -B crates/vzctl-mcp/tests/diagnostics.py "$(CARGO_DEBUG_BIN)/vzctl-mcp" "$(VZCTL_TEST_CLI)"
 
 test-daemon: build-cli ## Swift- und Daemon-Script-Tests mit echtem CLI-Vertrag ausführen
-	VZCTL_TEST_CLI="$(VZCTL_TEST_CLI)" $(SWIFT) test $(SWIFT_FLAGS) --disable-xctest --enable-swift-testing --package-path daemon
+	# Match CI so blocking socket fixtures leave dispatch workers available.
+	LIBDISPATCH_COOPERATIVE_POOL_STRICT="$${LIBDISPATCH_COOPERATIVE_POOL_STRICT:-1}" \
+		VZCTL_TEST_CLI="$(VZCTL_TEST_CLI)" $(SWIFT) test $(SWIFT_FLAGS) --disable-xctest --enable-swift-testing --package-path daemon
 	daemon/scripts/test-stop-vz-helpers.sh
 
 test-native: ## SwiftUI-App und Supervisor-Client testen

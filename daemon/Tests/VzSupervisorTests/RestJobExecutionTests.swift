@@ -4,6 +4,40 @@ import VzDaemonKit
 @testable import VzSupervisor
 
 struct RestJobExecutionTests {
+    @Test func largeInputAndBothOutputPipesMakeProgressTogether() throws {
+        let payload = String(repeating: "abcdefghijk\n", count: 50_000)
+        // Bound the fixture itself in case the runner ever blocks before its deadline again.
+        let result = try JobProcessRunner.run(
+            executable: "/usr/bin/perl",
+            arguments: ["-e", #"alarm 8; print "\0" x 200000; print STDERR "\0" x 300000; print while <STDIN>"#],
+            environment: [:], timeout: 5, stderrLimit: 256, stdin: Data(payload.utf8)
+        )
+        #expect(result.exitCode == 0)
+        #expect(result.stdout.utf8.count == 200_000 + payload.utf8.count)
+        #expect(result.stdout.hasSuffix(payload))
+        #expect(result.stderr == "[earlier stderr truncated]\n" + String(repeating: "\0", count: 256))
+    }
+
+    @Test func earlyInputClosePreservesWorkerResponse() throws {
+        let result = try makeRunner().runSync(
+            arguments: ["-c", "exec 0<&-; printf rejected >&2; /bin/sleep 0.1; exit 7"],
+            stdin: Data(repeating: 65, count: 1_048_576)
+        )
+        #expect(result.exitCode == 7)
+        #expect(result.stderr == "rejected")
+    }
+
+    @Test func timeoutAppliesWhileWorkerDoesNotReadInput() throws {
+        let start = ContinuousClock.now
+        do {
+            _ = try makeRunner(syncTimeout: 0.2).runSync(
+                arguments: ["-c", "exec /bin/sleep 5"], stdin: Data(repeating: 65, count: 1_048_576)
+            )
+            Issue.record("a full stdin pipe must not bypass the job timeout")
+        } catch JobProcessError.timedOut {}
+        #expect(start.duration(to: .now) < .seconds(4))
+    }
+
     @Test func syncDrainsBothPipesPastCapacity() throws {
         let runner = makeRunner()
         let result = try runner.runSync(arguments: [

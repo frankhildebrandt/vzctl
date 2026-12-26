@@ -24,7 +24,7 @@
 //!   directory. `load → mutate → write` runs under an exclusive `flock` on a
 //!   sibling lock file (`.hypernetwork.config.yaml.lock`).
 
-use super::{validate_source_with_base, Environment, ValidationIssue};
+use super::{unsupported_settings, validate_source_with_base, Environment, ValidationIssue};
 use serde_json::Value as JsonValue;
 use serde_yaml::{Mapping, Value as YamlValue};
 use std::fs::{self, File, OpenOptions};
@@ -32,7 +32,8 @@ use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
+use tempfile::{NamedTempFile, TempPath};
 
 /// How long a writer waits for a concurrent `stack …` mutation to finish.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -93,15 +94,42 @@ pub(crate) fn render_updated_yaml(
     })
 }
 
-/// Write a brand-new environment (no merge base), validated, atomically.
+/// Write a brand-new environment. Without `force`, return `None` if a directory
+/// entry already exists, even if it appeared while this writer was waiting.
 pub(crate) fn write_environment_atomic(
     path: &Path,
     environment: &Environment,
-) -> Result<Environment, Vec<ValidationIssue>> {
-    let target = resolve_target(path);
+    force: bool,
+) -> Result<Option<Environment>, Vec<ValidationIssue>> {
+    let target = if force {
+        resolve_target(path)
+    } else {
+        path.to_owned()
+    };
     let _lock = ConfigLock::acquire(&target).map_err(io_issue)?;
+    if !force && fs::symlink_metadata(&target).is_ok() {
+        return Ok(None);
+    }
     let yaml = serialize_environment_yaml(environment);
-    validate_and_write(&target, &yaml)
+    let validated = validate_for_write(&target, &yaml, None)?;
+    if force {
+        write_durable(&target, yaml.as_bytes()).map_err(io_issue)?;
+        return Ok(Some(validated));
+    }
+    // The lock serializes vzctl writers. Publish without replacing a file
+    // created by another program, which may not take that lock.
+    let staged = stage_durable(&target, yaml.as_bytes()).map_err(io_issue)?;
+    match staged.persist_noclobber(&target) {
+        Ok(()) => {
+            sync_parent(&target);
+            Ok(Some(validated))
+        }
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
+        Err(error) => Err(io_issue(format!(
+            "cannot create {}: {error}",
+            target.display()
+        ))),
+    }
 }
 
 /// `load → mutate → write` under an exclusive lock. Only fields that `mutate`
@@ -121,7 +149,9 @@ where
     let mut updated = original.clone();
     mutate(&mut updated)?;
     let yaml = render_updated_yaml(&source, &original, &updated);
-    validate_and_write(&target, &yaml)
+    let validated = validate_for_write(&target, &yaml, Some(&original))?;
+    write_durable(&target, yaml.as_bytes()).map_err(io_issue)?;
+    Ok(validated)
 }
 
 /// `read → change → write` of any small host file under the same exclusive
@@ -143,10 +173,23 @@ pub(crate) fn update_file_locked<T, E: From<String>>(
     Ok(result)
 }
 
-fn validate_and_write(target: &Path, yaml: &str) -> Result<Environment, Vec<ValidationIssue>> {
+/// Allow incremental repairs of legacy settings but never introduce a new one.
+fn validate_for_write(
+    target: &Path,
+    yaml: &str,
+    original: Option<&Environment>,
+) -> Result<Environment, Vec<ValidationIssue>> {
     let validated = validate_source_with_base(yaml, target.parent())?;
-    write_durable(target, yaml.as_bytes()).map_err(io_issue)?;
-    Ok(validated)
+    let mut issues = unsupported_settings(&validated);
+    if let Some(original) = original.filter(|_| !issues.is_empty()) {
+        let existing = unsupported_settings(original);
+        issues.retain(|issue| !existing.contains(issue));
+    }
+    if issues.is_empty() {
+        Ok(validated)
+    } else {
+        Err(issues)
+    }
 }
 
 fn io_issue(message: String) -> Vec<ValidationIssue> {
@@ -212,52 +255,54 @@ impl ConfigLock {
 
 /// Unique temp file → write → fsync → rename → fsync(dir).
 pub(crate) fn write_durable(target: &Path, contents: &[u8]) -> Result<(), String> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    let tmp_path = sibling(target, ".", &format!(".tmp-{}-{nanos}", std::process::id()));
+    let staged = stage_durable(target, contents)?;
+    staged.persist(target).map_err(|error| {
+        format!(
+            "cannot rename {} to {}: {error}",
+            error.path.display(),
+            target.display()
+        )
+    })?;
+    sync_parent(target);
+    Ok(())
+}
+
+fn parent_dir(target: &Path) -> &Path {
+    target
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+/// Prepare the same complete, fsynced file for creation and replacement.
+fn stage_durable(target: &Path, contents: &[u8]) -> Result<TempPath, String> {
+    let mut file = NamedTempFile::new_in(parent_dir(target)).map_err(|error| {
+        format!(
+            "cannot create temporary file for {}: {error}",
+            target.display()
+        )
+    })?;
     let mode = fs::metadata(target)
         .map(|metadata| metadata.permissions().mode() & 0o7777)
         .unwrap_or(0o644);
-    let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
-            .open(&tmp_path)
-            .map_err(|error| format!("cannot create {}: {error}", tmp_path.display()))?;
-        // `mode` on create is filtered by the umask; restore the original bits.
-        file.set_permissions(fs::Permissions::from_mode(mode))
-            .map_err(|error| format!("cannot chmod {}: {error}", tmp_path.display()))?;
-        file.write_all(contents)
-            .map_err(|error| format!("cannot write {}: {error}", tmp_path.display()))?;
-        file.sync_all()
-            .map_err(|error| format!("cannot fsync {}: {error}", tmp_path.display()))?;
-        drop(file);
-        fs::rename(&tmp_path, target).map_err(|error| {
-            format!(
-                "cannot rename {} to {}: {error}",
-                tmp_path.display(),
-                target.display()
-            )
-        })
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp_path);
-        return result;
-    }
-    let dir = target
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+    file.write_all(contents)
+        .map_err(|error| format!("cannot write {}: {error}", file.path().display()))?;
+    file.as_file()
+        .set_permissions(fs::Permissions::from_mode(mode))
+        .map_err(|error| format!("cannot chmod {}: {error}", file.path().display()))?;
+    file.as_file()
+        .sync_all()
+        .map_err(|error| format!("cannot fsync {}: {error}", file.path().display()))?;
+    Ok(file.into_temp_path())
+}
+
+fn sync_parent(target: &Path) {
     // The new content is already durable and in place; a directory fsync
     // failure (e.g. unsupported on network filesystems) must not report the
     // write as failed.
-    if let Ok(dir) = File::open(dir) {
+    if let Ok(dir) = File::open(parent_dir(target)) {
         let _ = dir.sync_all();
     }
-    Ok(())
 }
 
 /// One `key:` block of the source text (key line through the line before the
@@ -714,6 +759,7 @@ mod tests {
         AddNetworkOptions, NetworkBackend, NetworkMode,
     };
     use std::collections::BTreeSet;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn manifest_dir() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -977,7 +1023,9 @@ mod tests {
         let dir = temp_stack("update");
         let path = dir.join("hypernetwork.config.yaml");
         let environment = scaffold_environment("durable", "10.80.0.0/24").unwrap();
-        write_environment_atomic(&path, &environment).unwrap();
+        write_environment_atomic(&path, &environment, false)
+            .unwrap()
+            .unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
 
         update_environment_file(&path, |environment| add_volume(environment, "data", ".")).unwrap();
@@ -1007,7 +1055,9 @@ mod tests {
         let dir = temp_stack("concurrent");
         let path = dir.join("hypernetwork.config.yaml");
         let environment = scaffold_environment("race", "10.80.0.0/24").unwrap();
-        write_environment_atomic(&path, &environment).unwrap();
+        write_environment_atomic(&path, &environment, false)
+            .unwrap()
+            .unwrap();
         let workers: Vec<_> = (0..8)
             .map(|index| {
                 let path = path.clone();
@@ -1034,7 +1084,9 @@ mod tests {
         let real = dir.join("real.yaml");
         let link = dir.join("hypernetwork.config.yaml");
         let environment = scaffold_environment("link", "10.80.0.0/24").unwrap();
-        write_environment_atomic(&real, &environment).unwrap();
+        write_environment_atomic(&real, &environment, false)
+            .unwrap()
+            .unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
         update_environment_file(&link, |environment| add_volume(environment, "data", ".")).unwrap();
         assert!(fs::symlink_metadata(&link)

@@ -135,6 +135,25 @@ fn skill_install_global_uses_home_agents() {
 }
 
 #[test]
+fn global_install_never_falls_back_to_the_current_directory() {
+    let root = tempfile::tempdir().unwrap();
+    for home in [None, Some(""), Some("relative")] {
+        let mut command = vzctl();
+        command.current_dir(root.path()).env_remove("HOME");
+        if let Some(home) = home {
+            command.env("HOME", home);
+        }
+        let output = command
+            .args(["skill", "--install-global"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(3));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("HOME"));
+        assert!(root.path().read_dir().unwrap().next().is_none());
+    }
+}
+
+#[test]
 fn top_level_help_lists_skill() {
     let output = vzctl().arg("help").output().unwrap();
     assert!(output.status.success());

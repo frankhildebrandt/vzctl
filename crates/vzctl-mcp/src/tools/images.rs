@@ -10,13 +10,13 @@ use crate::VzctlMcp;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct ImageAliasParams {
-    /// Image alias, e.g. `ubuntu`, `debian`, `alpine` (see `image_list`).
+    /// Alias from `image_list`, e.g. `ubuntu-latest`.
     alias: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct ImageTagParams {
-    /// Image alias, e.g. `ubuntu`.
+    /// Image alias, e.g. `ubuntu-latest`.
     alias: String,
     /// Artefact tag pinned by `spec.images.*.tag`, e.g. `v1`.
     tag: String,

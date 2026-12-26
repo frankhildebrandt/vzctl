@@ -11,6 +11,15 @@ fn vzctl() -> Command {
     command
 }
 
+fn run_json(root: &std::path::Path, args: &[&str]) -> std::process::Output {
+    vzctl()
+        .args(args)
+        .args(["--format", "json", "-C"])
+        .arg(root)
+        .output()
+        .unwrap()
+}
+
 #[test]
 fn stack_init_announces_the_directory_to_the_supervisor() {
     let state = tempfile::tempdir_in("/private/tmp").unwrap();
@@ -38,6 +47,30 @@ fn stack_init_announces_the_directory_to_the_supervisor() {
     let request = supervisor.join().unwrap();
     assert_eq!(request["method"], "stack.register");
     assert_eq!(request["params"], json!({"path": stack, "name": "lab"}));
+}
+
+#[test]
+fn stack_init_without_registration_never_contacts_the_supervisor() {
+    let state = tempfile::tempdir_in("/private/tmp").unwrap();
+    let listener = UnixListener::bind(state.path().join("vz.sock")).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let stack = state.path().join("infra");
+    let output = vzctl()
+        .env("VZCTL_STATE_DIR", state.path())
+        .args(["stack", "init", "--no-register", "--name", "My Lab", "-C"])
+        .arg(&stack)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(envelope["project"], "my-lab");
+    let validated = run_json(&stack, &["validate"]);
+    assert!(validated.status.success(), "{validated:?}");
 }
 
 #[test]
@@ -86,6 +119,165 @@ fn stack_init_rejects_existing_config_without_force() {
         .output()
         .unwrap();
     assert_eq!(second.status.code(), Some(3));
+}
+
+#[test]
+fn concurrent_stack_init_publishes_only_one_project_without_force() {
+    use std::process::Stdio;
+
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("hypernetwork.config.yaml");
+    let writers = ["blue", "green", "red"].map(|project| {
+        vzctl()
+            .args(["stack", "init", "--name", project, "--format", "json"])
+            .arg(root.path())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    });
+    let mut winners = Vec::new();
+    for writer in writers {
+        let output = writer.wait_with_output().unwrap();
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        if output.status.success() {
+            winners.push(result["project"].clone());
+        } else {
+            assert_eq!(output.status.code(), Some(3), "{output:?}");
+            assert!(result["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("--force"));
+        }
+    }
+    let document: Value = serde_yaml::from_slice(&fs::read(&config).unwrap()).unwrap();
+    assert_eq!(winners, [document["spec"]["project"].clone()]);
+    let forced = vzctl()
+        .args(["stack", "init", "--name", "replacement", "--force"])
+        .arg(root.path())
+        .output()
+        .unwrap();
+    assert!(forced.status.success(), "{forced:?}");
+    let document: Value = serde_yaml::from_slice(&fs::read(config).unwrap()).unwrap();
+    assert_eq!(document["spec"]["project"], "replacement");
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2); // config and lock
+}
+
+#[test]
+fn stack_init_does_not_replace_a_dangling_symlink() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("hypernetwork.config.yaml");
+    std::os::unix::fs::symlink("missing.yaml", &config).unwrap();
+    let output = vzctl()
+        .args(["stack", "init", "--name", "lab"])
+        .arg(root.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(
+        fs::read_link(config).unwrap(),
+        std::path::Path::new("missing.yaml")
+    );
+}
+
+#[test]
+fn stack_mutations_reject_unsupported_sizes_and_addresses_before_writing() {
+    let root = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| run_json(root.path(), args);
+    let initial = run(&["stack", "init", "--name", "lab", "--cidr", "10.80.0.128/25"]);
+    assert!(initial.status.success(), "{initial:?}");
+    let config = root.path().join("hypernetwork.config.yaml");
+    let before = fs::read(&config).unwrap();
+    let reject = |args: &[&str], path: &str| {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(3), "{args:?} {output:?}");
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["errors"][0]["path"], path, "{result}");
+        assert_eq!(before, fs::read(&config).unwrap());
+    };
+    reject(
+        &[
+            "stack",
+            "init",
+            "--force",
+            "--name",
+            "lab",
+            "--cidr",
+            "10.0.0.0/7",
+        ],
+        "$.spec.networks.lan.cidr",
+    );
+    for (flag, value, field) in [
+        ("--disk", "512M", "disk"),
+        ("--disk", "18446744073709551615T", "disk"),
+        ("--ip", "10.80.0.131", "networks[0].ip"),
+        ("--ip", "10.80.0.137", "networks[0].ip"),
+    ] {
+        reject(
+            &["stack", "vm", "add", "web", flag, value],
+            &format!("$.spec.vms.web.{field}"),
+        );
+    }
+    let router = run(&[
+        "stack",
+        "vm",
+        "add",
+        "router",
+        "--ip",
+        "10.80.0.130",
+        "--role",
+        "router",
+    ]);
+    assert!(router.status.success(), "{router:?}");
+    let guest = run(&["stack", "vm", "add", "web", "--disk", "4Gi"]);
+    assert!(guest.status.success(), "{guest:?}");
+    let result: Value = serde_json::from_slice(&guest.stdout).unwrap();
+    assert_eq!(result["ip"], "10.80.0.138");
+}
+
+#[test]
+fn docker_bridge_is_declared_but_unavailable_for_single_nic_creation() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/edge-dmz");
+    let output = run_json(&root, &["stack", "vm", "config"]);
+    assert!(output.status.success(), "{output:?}");
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["networks"], json!(["dmz", "lan"]));
+    assert_eq!(
+        result["declaredNetworks"],
+        json!(["containers", "dmz", "lan"])
+    );
+}
+
+#[test]
+fn unsupported_legacy_settings_are_reported_offline_and_can_be_repaired() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("hypernetwork.config.yaml");
+    let legacy = include_str!("fixtures/validate/valid-full.yaml")
+        .replace("disk: 40G", "dataDisk: 512M")
+        .replace("10.80.0.50", "10.80.0.4");
+    fs::write(&config, &legacy).unwrap();
+    let run = |args: &[&str]| run_json(root.path(), args);
+    for args in [
+        &["validate"][..],
+        &["plan"],
+        &["diff"],
+        &["up"],
+        &["apply", "--force"],
+    ] {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(3), "{args:?} {output:?}");
+        let result = String::from_utf8(output.stdout).unwrap();
+        assert!(result.contains("$.spec.vms.web.disk"), "{result}");
+        assert!(
+            result.contains("$.spec.vms.docker.networks[0].ip"),
+            "{result}"
+        );
+        assert_eq!(legacy, fs::read_to_string(&config).unwrap());
+    }
+    assert!(run(&["stack", "vm", "config"]).status.success());
+    assert!(run(&["stack", "vm", "remove", "web"]).status.success());
+    assert!(run(&["stack", "vm", "remove", "docker"]).status.success());
+    assert!(run(&["validate"]).status.success());
 }
 
 #[test]

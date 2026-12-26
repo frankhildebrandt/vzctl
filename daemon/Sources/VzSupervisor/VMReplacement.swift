@@ -12,12 +12,14 @@ extension SupervisorServer {
             throw RestRouteError(400, .badRequest, "invalid VM ID")
         }
         let locks = try ScopedDirectory(root: stateDirectory).directory("vm-locks", create: true)
+        var held: [FileHandle] = []
         do {
-            var held: [FileHandle] = []
             if parts.count == 2 { held.append(try locks.lock(parts[0] + ".lock", shared: true)) }
             held.append(try locks.lock(parts.joined(separator: "%2F") + ".lock"))
             return held
-        } catch SettingsError.busy {
+        } catch {
+            held.reversed().forEach(ScopedDirectory.unlock)
+            guard error as? SettingsError == .busy else { throw error }
             throw RestRouteError(409, .conflict, "VM bundle mutation in progress for \(id)")
         }
     }
@@ -84,7 +86,7 @@ extension SupervisorServer {
 
     func stopForReplacement(vmID: String, instanceID: String, helper: ProcessIdentity) throws -> RestHTTPResponse {
         let mutation = try lockVMBundle(vmID)
-        defer { withExtendedLifetime(mutation) {} }
+        defer { mutation.reversed().forEach(ScopedDirectory.unlock) }
         let bundle = try replacementBundle(vmID: vmID, instanceID: instanceID)
         let bundlePath = try canonicalPath(bundle)
         let lockURL = HelperStartupGate.lockURL(vmID: vmID, stateDirectory: stateDirectory)
@@ -109,7 +111,7 @@ extension SupervisorServer {
 
     func deleteForReplacement(vmID: String, instanceID: String) throws -> RestHTTPResponse {
         let mutation = try lockVMBundle(vmID)
-        defer { withExtendedLifetime(mutation) {} }
+        defer { mutation.reversed().forEach(ScopedDirectory.unlock) }
         let helpersDir = try ScopedDirectory(root: stateDirectory).directory("helpers", create: true)
         let helperLock: FileHandle
         do {
@@ -117,7 +119,7 @@ extension SupervisorServer {
         } catch SettingsError.busy {
             throw RestRouteError(409, .conflict, "helper still owns \(vmID)")
         }
-        defer { withExtendedLifetime(helperLock) {} }
+        defer { ScopedDirectory.unlock(helperLock) }
 
         let stopped = stateLock.withLock {
             guard helperProcesses[vmID]?.isRunning != true else { return false }

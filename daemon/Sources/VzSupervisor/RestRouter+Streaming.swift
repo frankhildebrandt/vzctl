@@ -8,11 +8,11 @@ extension RestRouter {
 
     func streamEvents(request: RestHTTPRequest, client: Int32) {
         guard let server else {
-            sendError(500, .internalError, "no server", to: client)
+            Self.sendError(500, .internalError, "no server", to: client)
             return
         }
         guard let filter = try? EventFilter(request.query["filter"]) else {
-            sendError(400, .badRequest, "invalid filter", to: client)
+            Self.sendError(400, .badRequest, "invalid filter", to: client)
             return
         }
 
@@ -75,7 +75,7 @@ extension RestRouter {
 
     func streamJobLog(jobId: String, client: Int32) {
         guard jobs.get(jobId) != nil else {
-            sendError(404, .notFound, "job not found", to: client)
+            Self.sendError(404, .notFound, "job not found", to: client)
             return
         }
         guard SocketIO.writeAll(Self.ssePreamble, to: client) else { return }
@@ -105,7 +105,7 @@ extension RestRouter {
     }
 
     /// Answers a request that cannot be taken over as a stream.
-    private func sendError(_ status: Int, _ code: RestErrorCode, _ message: String, to client: Int32) {
+    private static func sendError(_ status: Int, _ code: RestErrorCode, _ message: String, to client: Int32) {
         let response = (try? RestHTTPResponse.error(status, code: code, message: message))
             ?? RestHTTPResponse.text(status, message)
         _ = SocketIO.writeAll(RestHTTP.encodeResponse(response), to: client)
@@ -174,11 +174,33 @@ extension RestRouter {
         do {
             result = try rpcResult("vm.agent.services.stream", params: params)
         } catch {
-            sendError(502, .internalError, String(describing: error), to: client)
+            Self.sendError(502, .internalError, String(describing: error), to: client)
             return
         }
+        Self.forwardGuestServiceLogs(result, to: client)
+    }
+
+    static func forwardGuestServiceLogs(_ result: JSONValue, to client: Int32) {
         guard case let .object(obj) = result, case let .string(socket)? = obj["socket"] else {
             sendError(502, .internalError, "guest service stream missing socket", to: client)
+            return
+        }
+        // Claim the one-shot socket before sending any headers, even on HTTP
+        // errors. Closing it releases the guest without forwarding an error body.
+        let source = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        defer { if source >= 0 { Darwin.close(source) } }
+        let connected = source >= 0 && SocketIO.withUnixAddress(path: socket) { Darwin.connect(source, $0, $1) } == 0
+        guard let status = obj["status"]?.intValue, (200...599).contains(status) else {
+            sendError(502, .internalError, "invalid guest log stream status", to: client)
+            return
+        }
+        guard status < 300 else {
+            sendError(status >= 400 ? status : 502, status == 404 ? .notFound : .internalError,
+                      "guest log stream failed (HTTP \(status))", to: client)
+            return
+        }
+        guard connected else {
+            sendError(502, .internalError, "cannot connect to guest log stream", to: client)
             return
         }
         var contentType = "text/event-stream"
@@ -196,7 +218,7 @@ extension RestRouter {
             """.utf8
         )
         guard SocketIO.writeAll(preamble, to: client) else { return }
-        Self.copyUnixSocket(path: socket, to: client)
+        copyUnixSocket(source: source, to: client)
     }
 
     /// Re-encodes the decoded route for the guest; reserved characters inside a
@@ -218,11 +240,7 @@ extension RestRouter {
     /// Copies the helper's one-shot stream until either side hangs up. A quiet
     /// stream must notice the client leaving, otherwise every closed log view
     /// would keep a thread, both sockets and the guest follower alive.
-    static func copyUnixSocket(path: String, to client: Int32) {
-        let source = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard source >= 0 else { return }
-        defer { Darwin.close(source) }
-        guard SocketIO.withUnixAddress(path: path, { Darwin.connect(source, $0, $1) }) == 0 else { return }
+    private static func copyUnixSocket(source: Int32, to client: Int32) {
         var descriptors = [
             pollfd(fd: source, events: Int16(POLLIN), revents: 0),
             pollfd(fd: client, events: Int16(POLLIN), revents: 0),

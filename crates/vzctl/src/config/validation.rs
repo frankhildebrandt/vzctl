@@ -20,6 +20,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+// Parsing, editing and re-reading a stack all use the same built-in schema.
+// Only its compiled form is shared. Each document and all path-dependent
+// checks are evaluated afresh, including the final read before stack.finish.
+static READABLE_SCHEMA: LazyLock<Result<jsonschema::Validator, String>> = LazyLock::new(|| {
+    jsonschema::validator_for(&schema::readable_schema()).map_err(|error| error.to_string())
+});
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub(crate) struct ValidationIssue {
@@ -65,8 +73,7 @@ pub(crate) fn validate_source_with_base(
         )]
     })?;
 
-    let schema = schema::readable_schema();
-    let compiled = jsonschema::validator_for(&schema).map_err(|error| {
+    let compiled = READABLE_SCHEMA.as_ref().map_err(|error| {
         vec![ValidationIssue::new(
             "$",
             format!("internal hypernetwork schema error: {error}"),
@@ -109,19 +116,64 @@ pub(crate) fn validate_source_with_base(
 /// Settings no run can put into effect. They do not make a config invalid, so
 /// an existing stack that has them can still be inspected, stopped and removed.
 pub(crate) fn unsupported_settings(environment: &Environment) -> Vec<ValidationIssue> {
-    environment
-        .spec
-        .networks
-        .iter()
-        .filter(|(_, network)| matches!(network.mode, NetworkMode::Host))
-        .map(|(name, _)| {
-            ValidationIssue::new(
+    let mut issues = Vec::new();
+    for (name, network) in &environment.spec.networks {
+        if matches!(network.mode, NetworkMode::Host) {
+            issues.push(ValidationIssue::new(
                 format!("{}.mode", json_path_key("$.spec.networks", name)),
                 UNSUPPORTED_HOST_MODE,
                 "semantic",
-            )
-        })
-        .collect()
+            ));
+        }
+        if network
+            .cidr
+            .parse::<Ipv4Net>()
+            .is_ok_and(|cidr| cidr.prefix_len() < crate::network::MIN_NETWORK_PREFIX)
+        {
+            issues.push(ValidationIssue::new(
+                format!("{}.cidr", json_path_key("$.spec.networks", name)),
+                format!(
+                    "network {} is too large; use /{} or a longer prefix",
+                    network.cidr,
+                    crate::network::MIN_NETWORK_PREFIX
+                ),
+                "semantic",
+            ));
+        }
+    }
+    for (name, vm) in &environment.spec.vms {
+        let base = json_path_key("$.spec.vms", name);
+        if let Err(message) = crate::units::parse_vm_disk_gib(&vm.disk) {
+            issues.push(ValidationIssue::new(
+                format!("{base}.disk"),
+                message,
+                "semantic",
+            ));
+        }
+        for (index, attachment) in vm.networks.iter().enumerate() {
+            let Some(network) = environment.spec.networks.get(&attachment.name) else {
+                continue;
+            };
+            let (Ok(cidr), Ok(ip)) = (
+                network.cidr.parse::<Ipv4Net>(),
+                attachment.ip.parse::<Ipv4Addr>(),
+            ) else {
+                continue;
+            };
+            // Mirrors IPv4CIDR.containsAttachment. Cluster and Docker networks
+            // already have stricter checks in validate_references.
+            if cidr.contains(&ip)
+                && (3..crate::network::FIRST_GUEST_OFFSET).contains(&host_offset(cidr, ip))
+            {
+                issues.push(ValidationIssue::new(
+                    format!("{base}.networks[{index}].ip"),
+                    format!("IP {ip} is reserved in {cidr}; use router offset 2 or a guest offset of at least {}", crate::network::FIRST_GUEST_OFFSET),
+                    "semantic",
+                ));
+            }
+        }
+    }
+    issues
 }
 
 fn validate_references(

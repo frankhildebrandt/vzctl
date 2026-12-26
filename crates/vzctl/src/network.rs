@@ -296,8 +296,12 @@ fn parse_attach(args: Vec<String>) -> Result<Options, Failure> {
     })
 }
 
+/// Lower bound accepted by the supervisor's IPv4CIDR parser.
+pub(crate) const MIN_NETWORK_PREFIX: u8 = 8;
 /// Smallest usable vmnet: router `.2` plus the two Mac addresses at the end.
 pub(crate) const MAX_VMNET_PREFIX: u8 = 29;
+/// Guest addresses start at this offset relative to the network address.
+pub(crate) const FIRST_GUEST_OFFSET: u32 = 10;
 
 /// Mac-side gateway and DNS address of a vmnet: the last usable one (`.254` in
 /// a /24). Mirrors `IPv4CIDR.gateway(for:)` in the daemon.
@@ -327,7 +331,7 @@ fn validate_cidr(value: &str) -> Result<(), Failure> {
     let prefix = prefix
         .parse::<u8>()
         .ok()
-        .filter(|prefix| (8..=MAX_VMNET_PREFIX).contains(prefix))
+        .filter(|prefix| (MIN_NETWORK_PREFIX..=MAX_VMNET_PREFIX).contains(prefix))
         .ok_or_else(|| invalid(format!("invalid IPv4 CIDR prefix: {value}")))?;
     let raw = u32::from(address);
     let mask = u32::MAX << (32 - u32::from(prefix));
@@ -543,7 +547,7 @@ fn vm_attachments_from_snapshot(
         let wrapped = json!({
             "network": network,
             "attachment": attachment,
-            "automatic": false,
+            "automatic": attachment["labels"]["vzctl.dev/default-attachment"] == "true",
             "created": false,
             "prefix": network
                 .get("cidr")
@@ -878,13 +882,15 @@ mod tests {
                     "gateway":"10.80.0.254", "dns":"10.80.0.254"
                 }],
                 "attachments": [{
-                    "vm_id":"app/web", "network":"lan", "project":"app", "ip":"10.80.0.10"
+                    "vm_id":"app/web", "network":"lan", "project":"app", "ip":"10.80.0.10",
+                    "labels":{"vzctl.dev/default-attachment":"true"}
                 }]
             }),
             "app/web",
         )
         .unwrap();
         assert_eq!(selected[0].network_id, "lan");
+        assert!(selected[0].automatic);
         assert_eq!(selected[0].project.as_deref(), Some("app"));
     }
 

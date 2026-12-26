@@ -22,6 +22,28 @@ vzctl stack status -C ./examples/edge-dmz
 vzctl stack watch -C ./examples/edge-dmz --interval 5
 ```
 
+### Unterbrochenen Auftrag prüfen
+
+Bei Exitcode 5 zeigt `vzctl plan -C <ordner> --format json` das offene
+`journal`. Prüfe vor dem Fortsetzen `id`, `mode`, `purge` und `resumable`.
+Bei `mode: down` und `purge: true` **löscht eine Fortsetzung die VMs und ihre
+Platten**. Fehlt die Angabe zu `purge`, kläre zuerst den ursprünglichen Auftrag.
+
+- Mit `vzctl apply -C <ordner> --resume --journal-id <id>` setzt du den geprüften Auftrag fort.
+- Mit `vzctl apply -C <ordner> --abort --journal-id <id>` brichst du ihn ab.
+  Bereits abgeschlossene Änderungen bleiben bestehen.
+
+Bei einer geänderten ID prüfst du das Journal erneut. Falls der Supervisor
+die Prüfung noch nicht unterstützt, aktualisiere ihn zusammen mit der CLI.
+
+### Stack entfernen
+
+`down` stoppt die VMs geordnet und erhält die Platten. `down --purge` stoppt
+sie hart und löscht die verwalteten Platten. Fehlt eine früher verwaltete
+VM in der YAML, obwohl ihr Verzeichnis oder Laufzeiteintrag noch existiert,
+bricht der Befehl vor dem ersten Eingriff mit Exitcode 3 ab. Prüfe die
+genannte VM und entscheide, ob sie wieder in die YAML gehört.
+
 ## VMs
 
 ```bash
@@ -31,7 +53,7 @@ vzctl vm display <id>
 vzctl vm modify <id> --graphics on
 vzctl vm stop <id>
 vzctl vm restart <id>
-vzctl vm delete <id>
+vzctl vm delete <id> --instance-id <bestätigte-instanz>
 vzctl vm ps <id>
 vzctl vm inspect <id>
 vzctl vm exec <id> -- <cmd>
@@ -44,6 +66,11 @@ vzctl vm mount|unmount|mounts …
 ```
 
 Runtime-IDs aus Stacks: `{project}/{vm}` (in REST-Pfaden encoded lassen).
+
+Prüfe vor dem Löschen mit `vzctl vm inspect <id> --format json` den Wert
+`identity.instance_id`. Übergib ihn mit `--instance-id`. Wurde die VM
+inzwischen ersetzt, bleibt die neue Instanz erhalten. Nutze bei Stack-VMs
+immer die vollständige ID wie `lab/web`.
 
 Interaktives `vm exec -it` braucht Capability `exec_tty`. Detach am TTY:
 **Ctrl-P Ctrl-Q**.
@@ -71,14 +98,16 @@ vzctl events subscribe --filter 'vm.*,apply.*'
 Host-Port-Forwards lauschen auf `127.0.0.1`. Ohne Stack nutzt `vzctl docker`
 die [Default-Docker-VM](/vzctl/docs/guides/docker/#default-docker-vm).
 
-## Agent-Skill
+## Agent-Skills
 
 ```bash
-vzctl skill                     # Skill vzctl + Anhänge auf stdout
+vzctl skill                     # alle fünf Skills und Anhänge auf stdout
 vzctl skill --install-local     # alle Skills nach ./.agents/skills/
 vzctl skill --install-global    # alle Skills nach ~/.agents/skills/
 ```
 
-Der Skill beschreibt CLI und `hypernetwork.config.yaml`, damit ein LLM einen
-Hypercontainer erzeugen kann. Ohne Flags ist stdout der komplette Skill
-(inkl. YAML-Referenz, CLI-Cheat-Sheet und Minimalbeispiel).
+Die fünf Skills erklären Stack-Konfiguration, Betrieb, Gastdiagnose,
+Hostdienste und Images. Sie enthalten ein vollständiges YAML-Beispiel und
+CLI-Befehle zum Ausprobieren. Der [MCP-Server](/vzctl/docs/guides/mcp/#skills)
+liefert dieselben Inhalte ohne Installation im Projekt. Wenn du die Skills
+erneut installierst, bleiben unveränderte Dateien erhalten.

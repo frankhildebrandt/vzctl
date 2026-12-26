@@ -32,9 +32,10 @@ Neue Stacks ohne UI scaffolden:
 
 ```bash
 vzctl stack init ./my-lab --name my-lab
-vzctl stack vm add web --network lan
-vzctl stack volume add app ./share
-vzctl stack mount add web --source app --target /srv/app
+vzctl stack vm add web -C ./my-lab --network lan
+mkdir -p ./my-lab/share
+vzctl stack volume add app ./share -C ./my-lab
+vzctl stack mount add web --source app --target /srv/app -C ./my-lab
 vzctl validate -C ./my-lab
 vzctl apply -C ./my-lab
 ```
@@ -76,7 +77,9 @@ Clients verbinden Attachments und Aktionen über diese IDs, damit gleichnamige
 Netze verschiedener Projekte getrennt bleiben. IDs werden aus den
 Runtime-Antworten übernommen und nicht aus dem Anzeigenamen erraten.
 
-`disk` ist die nutzbare Root-Kapazität der VM; der APFS Linked Clone wird vor
+`disk` ist die nutzbare Root-Kapazität der VM. Die Größe ist eine positive
+ganze Zahl in GiB (`G`, `Gi`, `GB`, `GiB`) oder TiB (`T`, `Ti`, `TB`, `TiB`).
+Groß- und Kleinschreibung sind gleichwertig. Der APFS Linked Clone wird vor
 dem ersten Boot sparse auf diese Größe erweitert. Alle VMs teilen unveränderte
 Blöcke des read-only Base-Images (sealed oder Upstream), erhalten aber eine
 isolierte COW-Schreibschicht.
@@ -305,7 +308,14 @@ observability:
 `from` ist `host` oder ein VM-Key unter `spec.vms`. `expect` ist `tcp`,
 `http_2xx` oder `dns`. `dataSources` deklariert Postgres/MySQL/NATS für
 read-only Debug-Queries via Via-VM — siehe [debug-sources-v1.md](debug-sources-v1.md).
-`vzctl stack status` führt die Probes aus.
+`vzctl stack status` führt die Probes aus. `http_2xx` führt vom gewählten
+Host oder Gast einen GET auf die angegebene HTTP(S)-URL aus. Nur Antworten
+von 200 bis 299 zählen als Erfolg. Redirects werden nicht verfolgt.
+`dns` prüft, ob die Namensauflösung Adressen liefert. Das aktuelle
+Gastprotokoll versucht bei der Abfrage zusätzlich einen TCP-Verbindungsaufbau
+(standardmäßig Port 22). Dessen Ergebnis beeinflusst den DNS-Befund nicht.
+Für die Erreichbarkeit eines Ports dient `tcp`. Abhängigkeiten von gestoppten VMs werden mit
+`reason: vm_stopped` übersprungen.
 
 ## Git-Sources (optional)
 
@@ -398,7 +408,7 @@ Nach einem Umzug behaltene Platten löscht auch `down --purge` nicht.
 
 - Image-, Network-, Route-, Policy- und VM-Referenzen müssen existieren.
 - `route.via` muss eine Router-VM sein, die an Quell- und Zielnetz hängt.
-- Netz-CIDRs müssen gültige kanonische IPv4-Netze sein.
+- Netz-CIDRs müssen gültige kanonische IPv4-Netze mit einem Präfix ab /8 sein.
 - Überlappungen mit später auftauchenden Host-/VPN-Routen ändern die Config
   nie automatisch; sie werden als Runtime-Konflikt diagnostiziert.
 - `networks.*.backend` (Default `vmnet`): `vmnet` erzeugt ein Custom-vmnet;
@@ -414,10 +424,15 @@ Nach einem Umzug behaltene Platten löscht auch `down --purge` nicht.
   Netz nicht und braucht keine Bestätigung.
 - `networks.*.natEgress` (Default `true`): Host-NAT/Internet. Bei `false`
   ist das Netz host-only; Internet nur über Router + Policy `to: internet`.
-- Statische IPs müssen im CIDR liegen, dürfen weder Netzwerk/Broadcast noch
-  die reservierten Adressen `.1` und die beiden Mac-Adressen am Netzende
-  (`.254` Gateway/DNS, `.253` Ingress in einem /24) verwenden und dürfen nicht
-  doppelt sein. Ein vmnet muss mindestens ein /29 sein.
+- Statische IPs müssen innerhalb ihres Netzes eindeutig sein. Erlaubt sind
+  Netzadresse + 2 für den Router und Gastadressen ab Netzadresse + 10.
+  Die beiden letzten Adressen vor dem Broadcast gehören dem Mac
+  (`.254` Gateway/DNS und `.253` Ingress in einem /24). Ein vmnet muss
+  mindestens ein /29 sein. In einem /29 bleibt nur die Routeradresse.
+- `validate`, `plan`, `diff`, `up` und `apply` melden nicht umsetzbare
+  Disk-Größen, Netzpräfixe und Gastadressen mit Exit `3`. Bestehende
+  Konfigurationen, die ältere Versionen mit diesen Werten geschrieben haben,
+  lassen sich weiter einsehen, schrittweise korrigieren und mit `down` stoppen.
 - DHCP und statische VM-IP auf demselben Netz sind unzulässig. DHCP bleibt
   gemäß G0/Decision Log standardmäßig aus.
 - `dependsOn` darf nur bekannte VMs referenzieren und muss ein DAG bilden.

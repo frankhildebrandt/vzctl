@@ -115,7 +115,8 @@ public final class ProjectOperations {
     }
 
     public func submit(_ action: StackOperation, journalID: String?, force: Bool = false) {
-        guard allows(action), journalID == status?.recovery?.journal?.id else { return }
+        let confirmed = status?.recovery?.journal
+        guard allows(action), journalID == confirmed?.id else { return }
         busy = true
         operation = action
         jobID = nil
@@ -137,7 +138,7 @@ public final class ProjectOperations {
                     observe(active, journalID: latest.recovery?.journal?.id)
                     return
                 }
-                guard permits(action, recovery: latest.recovery), journalID == latest.recovery?.journal?.id else {
+                guard permits(action, recovery: latest.recovery), confirmed == latest.recovery?.journal else {
                     operationError = NativeMessage("Journal oder Lease hat sich geändert. Bitte den aktuellen Vorgang prüfen.", "The journal or lease changed. Check the current operation.")
                     busy = false
                     return
@@ -150,7 +151,9 @@ public final class ProjectOperations {
                 return
             }
             do {
-                let id = try await client.startStackOperation(action, projectID: project.id, force: force)
+                let allowForce = action.allowsForce(mode: confirmed?.mode, purge: confirmed?.purge)
+                let id = try await client.startStackOperation(action, projectID: project.id,
+                                                              force: force && allowForce, journalID: journalID)
                 jobID = id
                 await follow(id, journalID: journalID)
             } catch {

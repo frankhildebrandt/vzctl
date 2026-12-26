@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Package/installer contract tests using fake binaries, services and package tools."""
 import base64
+import contextlib
 import hashlib
 import json
 import os
 import pathlib
 import plistlib
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -56,6 +58,9 @@ elif tool == "launchctl":
     state = root / "loaded.json"
     loaded = json.loads(state.read_text()) if state.exists() else []
     label = args[-1].split("/")[-1].removesuffix(".plist")
+    if args[0] == "getenv":
+        assert args[1] == "VZCTL_API_LISTEN"
+        sys.exit(0)
     if args[0] == "print":
         sys.exit(0 if label in loaded else 1)
     if args[0] == "print-disabled":
@@ -82,6 +87,11 @@ elif tool == "launchctl":
         names = {"com.vzctl.net":["net.sock"],"com.vzctl.edge":["edge.sock"],
                  "com.vzctl.supervisor":["vz.sock","api.sock"],"com.vzctl.mcp":[]}[label]
         for name in names:
+            if name == "net.sock" and os.environ.get("FAKE_NET_SOCKET") == "stale":
+                continue
+            if os.environ.get("PACKAGE_LISTENERS"):
+                (root / ("prepared-" + name)).replace(directory / name)
+                continue
             stream=socket.socket(socket.AF_UNIX)
             stream.bind(str(directory / name))
             stream.close()
@@ -273,6 +283,24 @@ class PackagingTests(unittest.TestCase):
     def calls(self):
         path = self.root / "calls"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_make_install_propagates_failed_runtime_copy(self):
+        shutil.copy2(ROOT / "Makefile", self.project)
+        self.executable(self.project / "daemon/scripts/install.sh", "#!/bin/sh\nexit 0\n")
+        self.applications = self.root / "applications"
+        mocks = self.root / "mock-install"
+        self.executable(mocks / "install", """#!/bin/sh
+case "$4" in
+    */"$FAIL_INSTALL") echo "copy failed: $FAIL_INSTALL" >&2; exit 42 ;;
+esac
+exec /usr/bin/install "$@"
+""")
+        for name in ("vzctl-oidc-simple", "caddy", "dex"):
+            with self.subTest(name=name):
+                result = self.make_install(PATH=f"{mocks}:{os.environ['PATH']}", FAIL_INSTALL=name)
+                self.assertIn(f"copy failed: {name}", result.stderr)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn(f"installed: {self.root}/state/bin/{name}\n", result.stdout)
 
     def test_source_install_requires_opt_in_from_temporary_checkout(self):
         installer = self.root / ".t3/worktrees/vzctl/fixture/daemon/scripts/install.sh"
@@ -905,9 +933,93 @@ exec /bin/mv "$@"
         (self.root / "loaded.json").write_text(json.dumps(["com.vzctl.mcp", "com.vzctl.supervisor", "com.vzctl.edge", "com.vzctl.net"]))
         return directory
 
+    @contextlib.contextmanager
+    def prepared_listeners(self, bound_only=None):
+        # The fake launchctl publishes each listening socket at bootstrap.
+        with contextlib.ExitStack() as listeners:
+            for entry in ("net.sock", "edge.sock", "vz.sock", "api.sock"):
+                prepared = self.root / ("prepared-" + entry)
+                prepared.unlink(missing_ok=True)
+                listener = listeners.enter_context(socket.socket(socket.AF_UNIX))
+                listener.bind(str(prepared))
+                if entry != bound_only:
+                    listener.listen()
+            yield {"PACKAGE_LISTENERS": "1"}
+
     def run_hook(self, directory, name, **extra):
-        return subprocess.run(["sh", str(directory / name)], env=dict(self.env, **extra),
-                              capture_output=True, text=True, timeout=30)
+        with (self.prepared_listeners() if name == "postinstall" else contextlib.nullcontext({})) as prepared:
+            return subprocess.run(["sh", str(directory / name)], env=dict(self.env, **extra, **prepared),
+                                  capture_output=True, text=True, timeout=30)
+
+    def test_shared_socket_probe_rejects_files_links_and_denied_access(self):
+        common = self.project / "packaging/macos/installer-common.sh"
+        def unused(path):
+            probe = subprocess.run(["sh", "-ec", '. "$1"; probe_socket "$2" unused', "sh",
+                                    str(common), str(path)], env=self.env, timeout=3)
+            return probe.returncode == 0
+
+        path = self.root / "net.sock"
+        link = self.root / "edge.sock"
+        link.symlink_to(path)
+        self.assertTrue(unused(path))
+        self.assertFalse(unused(link))
+        path.write_text("keep")
+        self.assertFalse(unused(path))
+        self.assertEqual(path.read_text(), "keep")
+        path.unlink()
+        with socket.socket(socket.AF_UNIX) as stale:
+            stale.bind(str(path))
+        self.assertTrue(unused(path))
+        self.assertFalse(unused(link))
+        self.assertTrue(link.is_symlink())
+        if os.geteuid() != 0:
+            path.chmod(0)
+            self.assertFalse(unused(path))
+
+    def test_package_refuses_unrelated_or_restarted_socket_owners(self):
+        hooks = self.install_hooks()
+        state = self.root / "home with spaces/Library/Application Support/vzctl"
+        state.mkdir(parents=True)
+        path = state / "net.sock"
+        with socket.socket(socket.AF_UNIX) as owner:
+            owner.bind(str(path))
+            inode = path.stat().st_ino
+            # A bound socket is in use even before the listener calls listen().
+            blocked = self.run_hook(hooks, "preinstall")
+            self.assertEqual(blocked.returncode, 5, blocked.stderr)
+            self.assertIn(str(path), blocked.stderr)
+            self.assertEqual(path.stat().st_ino, inode)
+        self.assertEqual(self.run_hook(hooks, "preinstall").returncode, 0)
+        self.assertEqual(path.stat().st_ino, inode)
+        for entry in ("net.sock", "edge.sock", "vz.sock", "api.sock"):
+            with self.subTest(entry=entry), socket.socket(socket.AF_UNIX) as owner:
+                path = state / entry
+                path.unlink(missing_ok=True)
+                owner.bind(str(path))
+                owner.listen()
+                inode = path.stat().st_ino
+                blocked = self.run_hook(hooks, "postinstall")
+                self.assertEqual(blocked.returncode, 5, blocked.stderr)
+                self.assertIn(str(path), blocked.stderr)
+                self.assertEqual(path.stat().st_ino, inode)
+                self.assertEqual(json.loads((self.root / "loaded.json").read_text()), [])
+        # All entries are now stale. The fake services reclaim them at bootstrap.
+        started = self.run_hook(hooks, "postinstall")
+        self.assertEqual(started.returncode, 0, started.stderr)
+
+    def test_package_waits_for_a_listener_before_starting_dependents(self):
+        hooks = self.install_hooks()
+        path = self.root / "home with spaces/Library/Application Support/vzctl/net.sock"
+        path.parent.mkdir(parents=True)
+        with socket.socket(socket.AF_UNIX) as stale:
+            stale.bind(str(path))
+        inode = path.stat().st_ino
+        self.assertEqual(self.run_hook(hooks, "preinstall").returncode, 0)
+        failed = self.run_hook(hooks, "postinstall", FAKE_NET_SOCKET="stale")
+        self.assertEqual(failed.returncode, 5, failed.stderr)
+        self.assertIn("net.sock not ready", failed.stderr)
+        self.assertEqual(path.stat().st_ino, inode)
+        self.assertEqual(json.loads((self.root / "loaded.json").read_text()), ["com.vzctl.net"])
 
     def test_install_order_is_stop_then_replace_then_start(self):
         hooks = self.install_hooks()
@@ -953,23 +1065,108 @@ exec /bin/mv "$@"
             self.assertTrue((self.root / "mcp-disabled").exists())
             self.assertTrue((self.root / "home with spaces/Library/LaunchAgents/com.vzctl.mcp.plist").is_file())
 
-    @unittest.skipUnless(sys.platform == "darwin", "requires plutil and launchd fixtures")
-    def test_source_install_preserves_mcp_opt_in_after_staging(self):
+    def source_installer(self):
         installer = self.project / "daemon/scripts/install.sh"
         shutil.copy2(ROOT / "daemon/scripts/install.sh", installer)
         shutil.copy2(self.tools / "helper-stop", installer.with_name("stop-vz-helpers.sh"))
+        self.executable(self.tools / "sleep", "#!/bin/sh\nexit 0\n")
+        # Keep retries fast and reject process checks outside the fixture UID.
+        self.executable(self.tools / "pgrep", """#!/bin/sh
+[ "$*" = "-U 501 -x vz-net" ] || exit 2
+exit "${PGREP_RESULT:-1}"
+""")
         home = self.root / "home with spaces"
-        plist = home / "Library/LaunchAgents/com.vzctl.mcp.plist"
         binaries = self.project / "target/release"
         swift = self.project / "daemon/.build/release"
         args = [installer, binaries / "vzctl", *(swift / service for service in SWIFT_BINARIES)]
-        env = dict(self.env, HOME=str(home), ALLOW_EPHEMERAL="1", MCP_SOURCE=str(binaries / "vzctl-mcp"),
+        env = dict(PATH=f"{self.tools}:/usr/bin:/bin", PACKAGE_TEST_ROOT=str(self.root),
+                   HOME=str(home), ALLOW_EPHEMERAL="1", MCP_SOURCE=str(binaries / "vzctl-mcp"),
                    VZCTL_STATE_DIR=str(home / "Library/Application Support/vzctl"))
+        return args, env
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires plutil and launchd fixtures")
+    def test_source_install_preserves_live_net_socket_and_binaries(self):
+        args, env = self.source_installer()
+        net = pathlib.Path(env["HOME"]) / ".local/bin/vz-net"
+        self.executable(net, "#!/bin/sh\necho previous\n")
+        path = pathlib.Path(env["VZCTL_STATE_DIR"]) / "net.sock"
+        path.parent.mkdir(parents=True)
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(str(path))
+            listener.listen()
+            inode = path.stat().st_ino
+            for loaded in (False, True):
+                for status, message in (("0", "still running"), ("3", "cannot verify"), ("1", "in use")):
+                    with self.subTest(loaded=loaded, pgrep=status):
+                        (self.root / "calls").write_text("")
+                        labels = ["com.vzctl.net"] if loaded else []
+                        (self.root / "loaded.json").write_text(json.dumps(labels))
+                        result = subprocess.run(args, env=dict(env, ACTIVATE="0", PGREP_RESULT=status),
+                                                text=True, capture_output=True, timeout=30)
+                        self.assertEqual(result.returncode, 5, result.stderr)
+                        self.assertIn(message, result.stderr)
+                        self.assertEqual(path.stat().st_ino, inode)
+                        self.assertIn("previous", net.read_text())
+                        self.assertEqual(self.calls(), [
+                            ["stop-vz-helpers.sh", "501"],
+                            ["launchctl", "bootout", "gui/501/com.vzctl.net"],
+                        ] if loaded else [])
+
+            self.executable(self.tools / "perl", "#!/bin/sh\nexit 1\n")
+            (self.root / "calls").write_text("")
+            failed = subprocess.run(args, env=dict(env, ACTIVATE="1"), text=True,
+                                    capture_output=True, timeout=30)
+            self.assertEqual(failed.returncode, 5, failed.stderr)
+            self.assertIn("cannot be checked", failed.stderr)
+            self.assertEqual(path.stat().st_ino, inode)
+            self.assertIn("previous", net.read_text())
+            self.assertEqual(self.calls(), [])
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires plutil and launchd fixtures")
+    def test_source_install_leaves_stale_net_socket_for_server_and_waits_for_listener(self):
+        args, env = self.source_installer()
+        path = pathlib.Path(env["VZCTL_STATE_DIR"]) / "net.sock"
+        path.parent.mkdir(parents=True)
+        with socket.socket(socket.AF_UNIX) as stale:
+            stale.bind(str(path))
+        inode = path.stat().st_ino
+        staged = subprocess.run(args, env=dict(env, ACTIVATE="0"), text=True, capture_output=True, timeout=30)
+        self.assertEqual(staged.returncode, 0, staged.stderr)
+        self.assertEqual(path.stat().st_ino, inode)
+        failed = subprocess.run(args, env=dict(env, ACTIVATE="1", FAKE_NET_SOCKET="stale"),
+                                text=True, capture_output=True, timeout=30)
+        self.assertEqual(failed.returncode, 5, failed.stderr)
+        self.assertIn("net.sock not ready", failed.stderr)
+        self.assertEqual(path.stat().st_ino, inode)
+        self.assertEqual(json.loads((self.root / "loaded.json").read_text()), ["com.vzctl.net"])
+        with self.prepared_listeners() as prepared:
+            started = subprocess.run(args, env=dict(env, ACTIVATE="1", **prepared),
+                                     text=True, capture_output=True, timeout=30)
+            self.assertEqual(started.returncode, 0, started.stderr)
+            self.assertEqual(json.loads((self.root / "loaded.json").read_text()),
+                             ["com.vzctl.net", "com.vzctl.edge", "com.vzctl.supervisor"])
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires plutil and launchd fixtures")
+    def test_source_install_waits_for_a_fresh_edge_listener_before_starting_supervisor(self):
+        args, env = self.source_installer()
+        with self.prepared_listeners(bound_only="edge.sock") as prepared:
+            result = subprocess.run(args, env=dict(env, ACTIVATE="1", **prepared),
+                                    text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 5, result.stderr)
+        self.assertIn("edge.sock not ready", result.stderr)
+        self.assertEqual(json.loads((self.root / "loaded.json").read_text()),
+                         ["com.vzctl.net", "com.vzctl.edge"])
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires plutil and launchd fixtures")
+    def test_source_install_preserves_mcp_opt_in_after_staging(self):
+        args, env = self.source_installer()
+        plist = pathlib.Path(env["HOME"]) / "Library/LaunchAgents/com.vzctl.mcp.plist"
         for _ in range(2):
             subprocess.run(args, env=dict(env, ACTIVATE="0"), check=True, capture_output=True, timeout=30)
             self.assertTrue(plistlib.loads(plist.read_bytes()).get("Disabled"))
         self.assertFalse(any(call[0] == "launchctl" for call in self.calls()))
-        subprocess.run(args, env=dict(env, ACTIVATE="1"), check=True, capture_output=True, timeout=30)
+        with self.prepared_listeners() as prepared:
+            subprocess.run(args, env=dict(env, ACTIVATE="1", **prepared), check=True, capture_output=True, timeout=30)
         self.assertNotIn("com.vzctl.mcp", json.loads((self.root / "loaded.json").read_text()))
         self.assertTrue((self.root / "mcp-disabled").exists())
 

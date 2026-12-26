@@ -146,6 +146,90 @@ struct UDSJSONRPCServerTests {
         server.stop() // idempotent
     }
 
+    @Test func boundAndBackloggedSocketsSurviveUntilTheOwnerCloses() throws {
+        let path = shortSocketPath("owner")
+        defer { Darwin.unlink(path) }
+        let rival = UDSJSONRPCServer(socketPath: path) { _, _ in .none }
+        defer { rival.stop() }
+        do {
+            let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+            try #require(fd >= 0)
+            defer { Darwin.close(fd) }
+            try #require(SocketIO.withUnixAddress(path: path) { Darwin.bind(fd, $0, $1) } == 0)
+            // Both before listen and at capacity, Darwin can refuse a stream connect.
+            #expect(throws: UDSJSONRPCServerError.socketInUse(path)) { try rival.bindAndListen() }
+            try #require(Darwin.listen(fd, 1) == 0)
+            let queued = try connectUnix(path)
+            defer { Darwin.close(queued) }
+            #expect(throws: UDSJSONRPCServerError.socketInUse(path)) { try rival.bindAndListen() }
+        }
+        // A crash leaves the filesystem entry with no bound socket.
+        let noProbe = UDSJSONRPCServer(socketPath: path, options: .init(probeExistingSocket: false)) { _, _ in .none }
+        #expect(throws: UDSJSONRPCServerError.self) { try noProbe.bindAndListen() }
+        try rival.bindAndListen()
+        Darwin.close(try connectUnix(path))
+    }
+
+    @Test func staleSocketWaitsForAnotherReclaimerInTheSameDirectory() throws {
+        let directory = shortSocketPath("reclaim")
+        try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let path = directory + "/a.sock"
+        let stale = try UnixSocketFile.listen(path: path, backlog: 1)
+        Darwin.close(stale.fd)
+        let lock = Darwin.open(directory, O_RDONLY | O_DIRECTORY)
+        try #require(lock >= 0)
+        defer { Darwin.close(lock) }
+        try #require(flock(lock, LOCK_EX | LOCK_NB) == 0)
+        let released = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            usleep(50_000)
+            _ = flock(lock, LOCK_UN)
+            released.signal()
+        }
+        defer { released.wait() }
+        let replacement = try UnixSocketFile.listen(path: path, backlog: 1)
+        defer { Darwin.close(replacement.fd) }
+        Darwin.close(try connectUnix(path))
+    }
+
+    @Test func deniedProbePreservesTheListener() throws {
+        guard geteuid() != 0 else { return }
+        let path = shortSocketPath("denied")
+        let server = try echoServer(path)
+        defer { server.stop() }
+        try #require(chmod(path, 0) == 0)
+        let rival = UDSJSONRPCServer(socketPath: path) { _, _ in .none }
+        #expect(throws: UDSJSONRPCServerError.system("probe \(path)", EACCES)) { try rival.bindAndListen() }
+        try #require(chmod(path, 0o600) == 0)
+        Darwin.close(try connectUnix(path))
+    }
+
+    @Test func filesAndSymlinksAreNeverReclaimed() throws {
+        let path = shortSocketPath("file")
+        let link = shortSocketPath("link")
+        defer { Darwin.unlink(path); Darwin.unlink(link) }
+        try Data("keep".utf8).write(to: URL(fileURLWithPath: path))
+        try #require(symlink(path, link) == 0)
+        for candidate in [path, link] {
+            let server = UDSJSONRPCServer(socketPath: candidate) { _, _ in .none }
+            #expect(throws: UDSJSONRPCServerError.self) { try server.bindAndListen() }
+        }
+        #expect(try String(contentsOfFile: path, encoding: .utf8) == "keep")
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link) == path)
+    }
+
+    @Test func stoppingTheOldServerPreservesAReplacementListener() throws {
+        let path = shortSocketPath("new")
+        let old = try echoServer(path)
+        defer { old.stop() }
+        try #require(Darwin.unlink(path) == 0)
+        let replacement = try echoServer(path)
+        defer { replacement.stop() }
+        old.stop()
+        Darwin.close(try connectUnix(path))
+    }
+
     @Test func idleConnectionsDoNotExhaustTheHandlers() throws {
         let path = shortSocketPath("idle")
         let server = try echoServer(path)

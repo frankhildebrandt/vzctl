@@ -22,7 +22,6 @@ spec:
     ubuntu-base:
       from: ubuntu-latest       # pull alias
       role: base
-      tag: v1                   # 1–64 [A-Za-z0-9][A-Za-z0-9._-]*
   networks:
     lan:
       cidr: 10.90.0.0/24
@@ -35,23 +34,24 @@ spec:
   vms:
     web:
       from: ubuntu-base         # image key under spec.images
-      disk: 8G                  # root capacity (also accepts 8Gi, 8192MiB)
+      disk: 8G                  # root capacity in GiB or TiB (8Gi, 8GiB, 1T)
       networks:
         - { name: lan, ip: 10.90.0.10 }
 ```
 
-`dns`, `images` (≥1), `networks` (≥1), `routes`, `policies`, and `vms` (≥1)
-are required. Empty `routes`/`policies` must be `[]`.
+`dns`, `images`, `networks`, `routes`, `policies` and `vms` are required.
+Use `[]` for empty routes or policies. An empty stack can use `vms: {}`.
+The project name `default` belongs to the default Docker VM.
 
 ## Images
 
 | Field | Notes |
 |---|---|
-| `from` | Pull alias: `ubuntu-latest`, `ubuntu-26.04`, `ubuntu-24.04`, `ubuntu-22.04`, `ubuntu-20.04`, `debian-latest`, `debian-13`, `debian-12`, `debian-11`, `alpine-latest`, `arch-latest`, `fedora-latest`, `rocky-latest`, `alma-latest`, `opensuse-latest`, `fedora-coreos-latest` (`coreos-latest`), `flatcar-latest`, `photon-latest`, `opensuse-microos-latest`, `talos-latest` |
+| `from` | Pull alias from `vzctl image list --format json`, e.g. `ubuntu-latest` or `debian-13` |
 | `role` | only `base` |
-| `tag` | pins `sealed/<canonical>@<tag>.raw`; apply skips bake/seal when that tag is already sealed |
+| `tag` | Omit for a direct clone if `catalog[].clone_safe` is true. Set e.g. `tag: v1` for a sealed pin. Apply prepares missing images and reuses an existing sealed tag. |
 
-VMs share the sealed base as an APFS linked clone. Identity (machine-id, MAC,
+VMs share a read-only base as an APFS linked clone. Identity (machine-id, MAC,
 SSH host keys, cloud-init instance-id) is reset per clone. Never open the
 base writable.
 
@@ -64,6 +64,8 @@ base writable.
 | `networks[]` | yes | each `{ name, ip }`; name must exist |
 | `clone` | no | only `linked` |
 | `cpus` | no | positive int; default 2 |
+| `graphics` | no | `true` enables the display, keyboard and pointing device at boot |
+| `host` | with `spec.hosts` | name of the Mac running this VM. Placement does not copy disks or connect Macs. |
 | `memory` | no | ≥256 MiB; `2048`, `2048MiB`, `2Gi` |
 | `cloudInit` | no | relative path; merged with system NoCloud; changing it recreates the VM |
 | `dependsOn` | no | known VMs; must be a DAG |
@@ -80,6 +82,11 @@ Stack-level `spec.ports`: `"8080:web:80"` or `"127.0.0.1:8080:web:80"`.
 
 - CIDR must be canonical IPv4. Overlaps with host/VPN routes are runtime
   diagnostics, not silent YAML rewrites.
+- Use /8 through /29 for local vmnet. Count from the network address.
+  Offset 2 is for routers, guests start at offset 10. Reserve the last
+  two usable addresses for ingress and gateway/DNS (.253 and .254 in a /24).
+  Choose /28 or larger for regular guests. DNS uses `{vm}.{net}.{project}.vz.test`.
+- Host port forwards bind to `127.0.0.1`. Docker ports inside a guest are separate.
 - `backend: docker` is a logical subnet on a Docker+router VM (`docker0` bip
   `.2`, no vmnet): `natEgress: false`, no DHCP, exactly one attached VM with
   `roles: [docker, router]` at `.2`, and that VM still needs a vmnet NIC.
@@ -120,7 +127,7 @@ vms:
       redis:
         image: redis:7-alpine
         ports: ["6379:6379"]    # Docker -p, not host forwards
-        env: { REDIS_PASSWORD: dev }
+        env: { TZ: UTC }
         volumes: ["./data/redis:/data"]
         restart: unless-stopped
         command: ["redis-server", "--appendonly", "yes"]
@@ -193,4 +200,6 @@ observability:
 
 `from` is `host` or a VM key. `expect` is `tcp`, `http_2xx`, or `dns`.
 `validate` rejects unknown VM refs and credentials in targets.
-`stack status` runs these probes.
+`stack status` runs these probes. Use `dns` to check resolution, `tcp` for a
+specific port and `http_2xx` for an HTTP(S) GET from the host or guest. A
+redirect fails the HTTP check. Dependent probes on stopped VMs are skipped.

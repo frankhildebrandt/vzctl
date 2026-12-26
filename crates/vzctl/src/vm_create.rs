@@ -547,6 +547,43 @@ pub(crate) fn create_vm_bundle_in_dirs(
     result
 }
 
+/// Check the local inputs of a planned replacement while its old bundle is intact.
+pub(crate) fn check_replacement_inputs(
+    args: impl Iterator<Item = String>,
+    images_directory: &Path,
+) -> Result<(), Failure> {
+    let options = parse_vm_create_options(args)?;
+    Storage::open(&state_dir()).require_for_create(&options.id)?;
+    let (source, _) = check_create_image(&options, images_directory)?;
+    fs::File::open(source.path()).map_err(|error| {
+        Failure::new(
+            EXIT_IMAGE_STATE,
+            format!("cannot read base {}: {error}", source.path().display()),
+        )
+    })?;
+    check_replacement_seed(options.cloud_init.as_deref(), source.needs_agent_payload())
+}
+
+/// Untagged upstream images install the guest agent from the NoCloud seed.
+pub(crate) fn check_replacement_seed(
+    cloud_init: Option<&Path>,
+    needs_agent_payload: bool,
+) -> Result<(), Failure> {
+    if let Some(path) = cloud_init {
+        docker::load_user_cloud_init(path)
+            .map_err(|error| Failure::new(EXIT_INVALID_INPUT, error))?;
+    }
+    if needs_agent_payload {
+        guest_utils::preflight(&state_dir()).map_err(|error| {
+            Failure::new(
+                EXIT_UNAVAILABLE,
+                format!("cannot prepare guest agent payload: {error}"),
+            )
+        })?;
+    }
+    Ok(())
+}
+
 fn check_create_image(
     options: &VmCreateOptions,
     images_directory: &Path,
@@ -756,6 +793,7 @@ pub(crate) fn write_vm_manifest(result: &VmCreateResult) -> Result<(), Failure> 
                     "mac": mac,
                     "address": network.map(|value| value.ip.as_str()).unwrap_or("dhcp"),
                     "network": network.map(|value| value.network.as_str()),
+                    "automatic": network.is_some_and(|value| value.automatic),
                     "cidr": network.map(|value| value.cidr.as_str()),
                 })
             }).collect::<Vec<_>>(),

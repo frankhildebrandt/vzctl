@@ -1,184 +1,106 @@
 # vzctl CLI
 
-Discover live usage from the binary (do not invent flags):
+Use `vzctl help`, `vzctl help <command>` and `vzctl help exit-codes` for the
+installed version. Most commands accept `--format json`. Stdout carries
+data and stderr carries diagnostics. Check the exit code and envelope.
+Most envelopes use `vzctl.dev/v1`, while `vm.create` uses `vzctl.dev/v2`.
+`stack watch` and `events subscribe` stream NDJSON.
+
+## Author a stack
+
+These commands create a new project with one VM declaration. They do not
+start it. Choose an unused directory, project name and nonoverlapping CIDR.
 
 ```bash
-vzctl help
-vzctl help exit-codes
-vzctl <command> help          # same as: vzctl help <command>
+vzctl stack init ./lab --name lab --cidr 10.90.0.0/24 --no-register
+vzctl stack vm add web -C ./lab --from ubuntu-base --network lan --disk 8G
+vzctl validate -C ./lab --format json
 ```
 
-Namespaces with their own help: `stack`, `image`, `vm`, `net`, `route`, `dns`,
-`docker`, `port`, `services`, `certs`, `oidc`, `events`, `skill`, plus
-`validate`, `plan`, `diff`, `up`, `apply`, `down`, `adopt`, `doctor`, `ps`,
-`version`.
+`-C` accepts a directory or YAML file. For a minimal direct-clone example,
+see [example.yaml](example.yaml). `stack init` creates a tagged Ubuntu
+base and an empty VM map. Omit `--no-register` to announce the directory
+to a reachable supervisor. Use `vzctl stack help` for atomic edits to VMs,
+networks, volumes, mounts, containers, Compose files and Git sources.
+Use `vzctl validate --schema` without other options to list the fields.
 
-stdout = data, stderr = diagnostics. Human output is default; `--format json`
-uses envelope `apiVersion: vzctl.dev/v1`. Host baseline: macOS 26, Apple Silicon.
+## Review and deploy
 
-
-## Hypercontainer lifecycle
-
-```bash
-vzctl stack init [DIR] --name <project> [--cidr CIDR] [--force]
-vzctl stack vm add <name> [--from image-key|alias] [--network net] [--ip addr] \
-  [--disk SIZE] [--cpus N] [--memory SIZE] [--role router|docker] [--cloud-init path]
-vzctl stack vm remove <name>
-vzctl stack net add <name> --cidr CIDR [--mode shared] [--backend vmnet|docker] \
-  [--nat-egress|--no-nat-egress]
-vzctl stack net remove <name>
-vzctl stack volume add <name> <path>
-vzctl stack volume remove <name>
-vzctl stack mount add <vm> --source <volume> --target <path> [--read-only]
-vzctl stack mount remove <vm> --target <path>
-vzctl stack container add <vm> <name> (--image IMG | --build CTX [--dockerfile F] [--build-arg K=V]… [--target T])
-  [-p SPEC]… [-e K=V]… [-v SPEC]… [--restart POLICY]   # docker-role VMs only
-vzctl stack container remove <vm> <name>
-vzctl stack compose add <vm> <file> [--profile P]… [--env-file F]… [--build missing|always|never]
-vzctl stack compose remove <vm> <file>
-
-vzctl stack status [-C dir] [--format human|json] [--verbose]
-vzctl stack watch [-C dir] [--filter glob] [--interval sec]
-vzctl status -C dir                                 # alias of stack status
-
-vzctl validate [-C <dir|file>]          # offline schema + refs
-vzctl validate --schema                 # JSON Schema to stdout
-vzctl plan|diff [-C path]
-vzctl up [-C path] [--force] [--progress plain|ui|off]
-vzctl apply [-C path] [--force|--resume|--abort] [--progress plain|ui|off]
-vzctl down [-C path] [--purge]
-vzctl adopt [-C path]                   # report-only stale helper locks
-```
-
-`-C` / `--config` is a stack directory or the YAML file. Default: `.`.
-`stack` mutates only `hypernetwork.config.yaml` (atomic write after validate).
-
-| Command | Effect |
+| Command with `-C <dir>` | Effect |
 |---|---|
-| `validate` | schema + semantics, no supervisor |
-| `plan` / `diff` | desired vs actual, no mutate |
-| `up` | create missing, start stopped; no deletes |
-| `apply` | reconcile drift; breaking VM/net recreate needs confirm or `--force`; changed `from`/`cloudInit` delete and recreate the VM and its disk, changed `mounts` keep it |
-| `down` | graceful stop (reverse dependsOn) |
-| `down --purge` | SIGKILL helpers, delete managed resources |
-| `adopt` | report stale locks only |
-| `stack status` | aggregate VM/agent/DNS/route health; exit 0 ok, 1 degraded, 2 critical |
+| `validate` | Offline schema and reference checks. Invalid input exits 3. |
+| `plan` or `diff` | Read desired and actual state through the supervisor. |
+| `up` | Create missing resources and start stopped VMs. |
+| `apply` | Reconcile changes. Review disk replacements before confirming. |
+| `stack status` | Health and probes. Exit 0 healthy, 1 degraded, 2 critical. |
+| `down` | Gracefully stop VMs and retain disks. |
+| `down --purge` | Hard-stop VMs and delete managed resources, including disks. |
+| `adopt` | Report stale helper locks without reclaiming them. |
 
-Incomplete apply journal → `--resume` or `--abort` (exit 5). Lease held → exit 6.
+If purge exits 3 with VM IDs missing from the current YAML, inspect each
+one with `vzctl vm inspect <project/vm> --format json`. A disk or runtime
+record still exists. Confirm ownership and intent before any cleanup.
 
-Typical first run:
+Exit 5 signals an incomplete journal. Inspect `plan --format json` for
+`journal.id`, `mode`, `purge` and `resumable`. Pass the reviewed ID to
+`apply --resume --journal-id ID` or `apply --abort --journal-id ID`.
+Resuming a purge deletes disks.
+An abort drops the journal without undoing completed steps.
+Exit 6 signals a held lease. Do not
+retry a failed operation with `--force` unless the user approved its effects.
+`up`, `apply` and `down` accept `--progress plain|ui|off`.
+
+## Images and VM diagnostics
+
+`vzctl image list --format json` reports `catalog[].clone_safe`.
+Apply pulls missing images, directly clones eligible untagged bases and
+prepares missing tagged artifacts. See the `vzctl-images` skill for details.
 
 ```bash
-vzctl stack init ./lab --name lab
-# edit lab/hypernetwork.config.yaml
-vzctl validate -C ./lab
-vzctl image pull ubuntu-latest
-vzctl up -C ./lab
+vzctl vm list --format json
+vzctl vm inspect lab/web --format json
+vzctl vm logs lab/web --tail 100
+vzctl vm logs lab/web --list-sources
+vzctl vm services lab/web
+vzctl vm probe lab/web --target db.lan.lab.vz.test:5432 --via both
 ```
 
-## Images
+Only target running guests for agent calls. `vm services` needs the
+`systemd` capability. Interactive `vzctl vm exec lab/web -it -- /bin/sh`
+needs `exec_tty`. Detach with Ctrl-P Ctrl-Q. `vm display` uses a VM with
+graphics enabled. `vm transfer` supports up to 256 KiB. For larger trees
+use a declared volume and virtiofs mount.
+
+For an explicitly approved VM deletion, confirm the full VM ID and the
+`identity.instance_id` from `vm inspect`. Pass both to
+`vzctl vm delete <vm_id> --instance-id <instance_id>`. A mismatch cancels
+the deletion, even with `--force`. Never retry by name alone.
+
+For unavailable external storage, check `vzctl storage status`. A VM with
+`storage.state: missing` needs its APFS volume reconnected (exit 27).
+Storage moves stop running VMs and start them again.
+
+## Host and Docker
 
 ```bash
-vzctl image list
-vzctl image pull <alias>
-vzctl image bake <alias> --tag <tag>
-vzctl image seal <name|path> --tag <tag>
-```
-
-ARM64 cloud/server disks only (not installer ISOs). Apply bakes/seals the
-pinned tag when it is not already sealed.
-
-## VMs (imperative)
-
-Prefer the YAML + apply. Imperative create is for one-off VMs:
-
-```bash
-vzctl vm create <id> --from <sealed> --disk <GiB> [--cpus N] [--memory SIZE] \
-  [--network name] [--role router|docker] [--cloud-init PATH] [--project P] \
-  [--root-password-file PATH | --root-password-stdin]
-vzctl vm list|start|stop|restart|delete|inspect|logs|ps|services <id>
-vzctl vm modify <id> [--cpus N] [--memory SIZE]   # no hotplug; restart needed
-vzctl vm exec <id> [-it] [--cwd PATH] [--env K=V]... -- <cmd> [args...]
-vzctl vm probe <id> --target HOST:PORT [--via dns|ip|both]
-vzctl vm health <id>
-vzctl vm stats <id>
-vzctl vm transfer <id> <src> <dst>                # max 256 KiB
-vzctl vm attach <id>                              # detach: Ctrl-P Ctrl-Q
-vzctl vm mount|unmount|mounts ...
-vzctl vm agent upgrade <id>|--all
-vzctl ps
-```
-
-Stack runtime IDs are `{project}/{vm}`. Config keys stay short (`web`).
-`--project` prefixes a flat create id. Interactive `exec -it` needs guest
-capability `exec_tty`.
-
-## Storage (external volume)
-
-```bash
-vzctl storage status
-vzctl storage default <volume|internal> [--migrate]
-vzctl storage move <stack> --to <volume|internal|default>
-```
-
-VM disks and images can live on an external APFS volume. Moves stop the running
-VMs of the stack and start them again. While the volume is away its VMs stay
-listed (`storage.state: missing`), and starting one exits 27: ask the user to
-connect the volume. Never move without being asked.
-
-## Network, DNS, Docker, host
-
-```bash
-vzctl net create|attach|list|detach|delete
-vzctl net default show|set <name> --cidr CIDR
-vzctl route apply|plan|status [--router <vm-id>]
-vzctl dns status|query <name>
-vzctl dns install-resolver|uninstall-resolver [--project P]
-vzctl dns install-bind-helper|uninstall-bind-helper
-vzctl docker [--project P] ps|inspect|start|stop|restart|run ...
-vzctl docker [--project P] --format json rm [--force] ID | logs [--tail N] ID
-vzctl docker [--project P] --format json image ls|prune|pull IMG|rm IMG
-vzctl docker [--project P] --format json volume ls|create NAME|rm NAME   # rm deletes the data
+vzctl services status --format json
+vzctl doctor
+vzctl dns status
 vzctl port list
-vzctl services status|start|stop|restart [all|net|edge|supervisor]
-vzctl doctor [--stack|-C dir]
-vzctl certs ca init|install
-vzctl oidc status|clients [--project P]
+vzctl docker default status
+vzctl docker --project lab --no-start --format json ps --all
 ```
 
-DNS resolver and bind-helper need privileges (`Permission denied` otherwise).
-`apply`/UI elevate via the admin dialog. Guest DNS is `.254:53` via `vz-dns-bind`.
+Without `--project`, Docker uses the current stack's `spec.project` or the
+default VM `default/docker`. A regular Docker command may create or start
+that VM. Use `--no-start` for queries. Host services, guest workloads and
+Docker containers have separate lifecycles.
 
-Start order: `vz-net` → `vz-edge` → `vz-supervisor`.
-`docker` uses SSH context `vzctl-{project}` (not TCP 2375). Without `--project` it
-uses `spec.project` of `./hypernetwork.config.yaml`, else the default Docker VM
-`default/docker` (project `default` is reserved), created/started on demand and
-awaited until `docker info` works (`--no-start`: only if it runs, not counted as use;
-a direct `docker --context vzctl-default` neither starts it nor counts as use;
-plain `docker` on `<state dir>/docker.sock` does both, and `sudo vzctl docker default
-install-socket` links `/var/run/docker.sock` to it). Published TCP ports answer on the Mac's
-`127.0.0.1` (not UDP, not below 1024); `shares` (default `[~]`, writable) mounts Mac folders at
-the same path from the next VM start;
-lifecycle `vzctl docker default ensure|start|stop|status`;
-`maintain [--now] [--dry-run]` prunes (never volumes or used images), trims, idle-stops
-and samples usage. With `memory: auto` the running VM opens more memory on demand, up to
-`autosize.memory`'s maximum; the Mac gets it back when the VM stops. Fixed sizes apply at the next start.
-Its host settings:
-`vzctl docker default config show|set <key> <value>|unset <key>|replace --stdin`
-(`config/default-docker.yaml`, invalid → exit 3, file unchanged). Host forwards listen on `127.0.0.1`.
+The default host resolver is `127.0.0.1:15353`. Resolver and bind-helper
+installation need privileges. For MCP setup and permissions see [mcp.md](mcp.md).
 
-## Agent skill
+## Agent files
 
-```bash
-vzctl skill                     # print SKILL.md + attachments to stdout
-vzctl skill --install-local     # ./.agents/skills/vzctl
-vzctl skill --install-global    # ~/.agents/skills/vzctl
-vzctl skill help
-```
-
-## Exit codes
-
-Use `vzctl help exit-codes`. Short map: `0` ok (warnings allowed), `1` stack degraded,
-`2` usage or stack critical, `3` invalid, `5` journal, `6` lease, `10` supervisor, `11` host, `12` unavailable,
-`13-16` image/disk, `17` net, `18` route/agent, `19` resolver, `20` DNS query,
-`21-23` image fetch, `24` reconciler, `25` services, `27` external volume missing or move failed.
+`vzctl skill` prints all skills and attachments. `--install-local` writes
+them below `./.agents/skills/` and `--install-global` below
+`~/.agents/skills/`. Both update existing bundled files.

@@ -8,3 +8,4 @@ license-file = "../../LICENSE"
 publish = false
 
 [dependencies]
+tempfile = "3"

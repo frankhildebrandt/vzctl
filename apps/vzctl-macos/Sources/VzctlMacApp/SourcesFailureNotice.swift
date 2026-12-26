@@ -13,6 +13,7 @@ struct SourcesFailureNotice: View {
 
     private struct Recovery: Identifiable {
         let operation: StackOperation
+        let journal: StackPlan.Journal
         var id: String { operation.rawValue }
     }
 
@@ -44,11 +45,13 @@ struct SourcesFailureNotice: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .workspacePanel(padding: 12)
         .sheet(item: $recovering) { recovery in
+            let journal = recovery.journal
+            let prompt = StackOperationPrompt(recovery.operation, mode: journal.mode, purge: journal.purge, language: l)
             ConfirmationSheet(id: "sources.journal." + recovery.operation.rawValue,
                               title: recovery.operation.label(l),
-                              message: recovery.operation.explanation(l),
-                              action: recovery.operation.label(l)) {
-                Task { await model.recoverJournal(recovery.operation) }
+                              message: prompt.message + "\n\nJournal " + journal.id,
+                              action: prompt.button, role: prompt.destructive ? .destructive : nil) {
+                Task { await model.recoverJournal(recovery.operation, confirmed: journal) }
             }
         }
     }
@@ -70,13 +73,13 @@ struct SourcesFailureNotice: View {
 
     @ViewBuilder private func recoveryButtons(_ journal: StackPlan.Journal) -> some View {
         if journal.resumable {
-            Button(l("Journal fortsetzen …", "Resume journal…")) { recovering = Recovery(operation: .resume) }
+            Button(l("Journal fortsetzen …", "Resume journal…")) { recovering = Recovery(operation: .resume, journal: journal) }
                 .disabled(model.busy || model.stackBusy)
                 .accessibilityIdentifier("sources.pending.resume")
         }
         Button(journal.resumable ? l("Journal verwerfen …", "Discard journal…")
                                  : l("Veraltetes Journal verwerfen …", "Discard stale journal…"),
-               role: .destructive) { recovering = Recovery(operation: .abort) }
+               role: .destructive) { recovering = Recovery(operation: .abort, journal: journal) }
             .disabled(model.busy || model.stackBusy)
             .accessibilityIdentifier("sources.pending.abort")
     }

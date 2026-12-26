@@ -32,6 +32,7 @@ struct ConfirmationSheet: View {
     let title: String
     let message: String
     let action: String
+    var role: ButtonRole? = .destructive
     let accept: () -> Void
     @Environment(\.language) private var l
     @Environment(\.dismiss) private var dismiss
@@ -45,7 +46,7 @@ struct ConfirmationSheet: View {
                 Button(l("Abbrechen", "Cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier(id + ".cancel")
-                Button(action, role: .destructive) { dismiss(); accept() }
+                Button(action, role: role) { dismiss(); accept() }
                     .accessibilityIdentifier(id + ".accept")
             }
         }

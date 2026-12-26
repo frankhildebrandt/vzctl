@@ -3,7 +3,7 @@ import Foundation
 
 public enum ProjectScaffold {
     public static func accepts(name: String) -> Bool {
-        name.range(of: #"\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z"#, options: .regularExpression) != nil
+        name != "default" && name.range(of: #"\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z"#, options: .regularExpression) != nil
     }
 
     /// The new directory is claimed before writing. If registration later fails,
@@ -11,8 +11,8 @@ public enum ProjectScaffold {
     public static func create(in parent: URL, name: String) throws -> URL {
         guard parent.isFileURL, !parent.path.utf8.contains(0) else { throw CocoaError(.fileReadInvalidFileName) }
         guard accepts(name: name) else {
-            throw NativeMessage("Der Projektname muss ein gültiger DNS-Name mit maximal 63 Zeichen sein.",
-                                "The project name must be a valid DNS name of at most 63 characters.")
+            throw NativeMessage("Gültiger DNS-Name mit maximal 63 Zeichen erforderlich. „default“ ist reserviert.",
+                                "Use a valid DNS name of at most 63 characters. “default” is reserved.")
         }
         let folder = parent.appendingPathComponent(name, isDirectory: true)
         guard mkdir(folder.path, 0o755) == 0 else {

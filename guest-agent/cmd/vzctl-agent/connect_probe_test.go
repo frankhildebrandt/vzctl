@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -33,6 +34,89 @@ func TestConnectProbeDNSFailTCPOkBoth(t *testing.T) {
 	}
 	if result.ErrorStage != "dns" || result.ChosenIP != "10.90.0.2" {
 		t.Fatalf("summary = %#v", result)
+	}
+}
+
+func TestConnectProbeDNSTimeoutKeepsDirectIPResult(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		timeout := int64(100)
+		start := time.Now()
+		result := runConnectProbe(t.Context(), networkProbeParams{
+			Target: "web.lan.lab.vz.test:80", Via: "both", ConnectIP: "10.80.0.10", TimeoutMS: &timeout,
+		}, connectProbeIO{
+			lookup: func(ctx context.Context, _ string) ([]net.IP, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+			dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				return discardConn{}, nil
+			},
+		})
+		if result.DNS == nil || result.DNS.OK || result.DNS.ErrorStage != "timeout" {
+			t.Fatalf("dns leg = %#v", result.DNS)
+		}
+		if result.IP == nil || !result.IP.OK || result.ChosenIP != "10.80.0.10" || result.ErrorStage != "timeout" {
+			t.Fatalf("direct IP leg = %#v, summary = %#v", result.IP, result)
+		}
+		if elapsed := time.Since(start); elapsed != 100*time.Millisecond {
+			t.Fatalf("probe took %s, expected one shared timeout", elapsed)
+		}
+	})
+}
+
+func TestConnectProbeParentCancelsBothLegs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		start := time.Now()
+		time.AfterFunc(5*time.Millisecond, cancel)
+		waitForCancel := func(ctx context.Context) error {
+			if ctx.Err() != nil {
+				t.Error("both probes must start before cancellation")
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		result := runConnectProbe(ctx, networkProbeParams{
+			Target: "web.lan.lab.vz.test:80", Via: "both", ConnectIP: "10.80.0.10",
+		}, connectProbeIO{
+			lookup: func(ctx context.Context, _ string) ([]net.IP, error) {
+				return nil, waitForCancel(ctx)
+			},
+			dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return nil, waitForCancel(ctx)
+			},
+		})
+		for _, leg := range []*probeLeg{result.DNS, result.IP} {
+			if leg == nil || leg.OK || leg.ErrorStage != "timeout" {
+				t.Fatalf("canceled leg = %#v", leg)
+			}
+		}
+		if elapsed := time.Since(start); elapsed != 5*time.Millisecond {
+			t.Fatalf("probe took %s after parent cancellation", elapsed)
+		}
+	})
+}
+
+func TestConnectProbeBothWithoutConnectIPStillReportsDNS(t *testing.T) {
+	result := runConnectProbe(t.Context(), networkProbeParams{
+		Target: "web.lan.lab.vz.test:80", Via: "both",
+	}, connectProbeIO{
+		lookup: func(context.Context, string) ([]net.IP, error) {
+			return []net.IP{net.ParseIP("10.80.0.10")}, nil
+		},
+		dial: func(context.Context, string, string) (net.Conn, error) {
+			return discardConn{}, nil
+		},
+	})
+	if result.IP == nil || result.IP.OK || result.IP.ErrorStage != "dns" {
+		t.Fatalf("ip without connect_ip = %#v", result.IP)
+	}
+	if result.DNS == nil || !result.DNS.OK || result.ChosenIP != "10.80.0.10" {
+		t.Fatalf("dns leg = %#v, summary = %#v", result.DNS, result)
 	}
 }
 

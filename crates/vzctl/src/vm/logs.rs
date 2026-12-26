@@ -1,4 +1,5 @@
 use super::*;
+use std::io::{self, Read};
 
 /// Guest log filters, mapped onto iwatch `/api/logs` query parameters.
 #[derive(Clone, Copy, Debug, Default)]
@@ -449,18 +450,70 @@ pub(super) fn follow_guest_logs(
             "name": source,
             "method": "GET",
             "path": path,
+            "mux": true,
         }),
     )?;
-    let helper_socket = result["socket"]
-        .as_str()
-        .ok_or_else(|| Failure::new(EXIT_GUEST, "guest log stream did not return a socket"))?;
-    let stream = UnixStream::connect(helper_socket).map_err(|error| {
-        Failure::new(
-            EXIT_SUPERVISOR,
-            format!("guest log stream {helper_socket}: {error}"),
-        )
-    })?;
-    let _ = stream.set_read_timeout(None);
+    // Claim even a rejected stream so the one-shot helper can release the guest
+    // immediately. Never interpret the response body of an HTTP error as SSE.
+    let stream = result["socket"].as_str().map(|path| {
+        UnixStream::connect(path).map_err(|error| {
+            Failure::new(EXIT_SUPERVISOR, format!("guest log stream {path}: {error}"))
+        })
+    });
+    require_service_success(&result, source, "follow logs of")?;
+    let stream = stream
+        .ok_or_else(|| Failure::new(EXIT_GUEST, "guest log stream did not return a socket"))??;
+    if result["mux"] == true {
+        read_guest_events(MuxLogReader {
+            stream: Some(stream),
+            frames: FrameReader::default(),
+            pending: io::Cursor::default(),
+        })
+    } else {
+        // Older helpers return the raw HTTP body and close at EOF.
+        read_guest_events(stream)
+    }
+}
+
+/// Expose only mux stdout to the SSE parser. A dropped connection without a
+/// successful exit frame is an error, even if the last log line was complete.
+struct MuxLogReader {
+    stream: Option<UnixStream>,
+    frames: FrameReader,
+    pending: io::Cursor<Vec<u8>>,
+}
+
+impl Read for MuxLogReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while let Some(stream) = self.stream.as_mut() {
+            let count = self.pending.read(buf)?;
+            if count > 0 || buf.is_empty() {
+                return Ok(count);
+            }
+            match self
+                .frames
+                .next_frame()
+                .map_err(|e| io::Error::other(e.message))?
+            {
+                None => {
+                    let n = stream.read(buf)?;
+                    if n == 0 {
+                        return Err(io::Error::other("connection closed before log stream exit"));
+                    }
+                    self.frames.push(&buf[..n]);
+                }
+                Some((MUX_STDOUT, bytes)) => self.pending = io::Cursor::new(bytes),
+                // Older agents sent the ASCII digit instead of a little-endian i32.
+                Some((MUX_EXIT, bytes)) if bytes == [0; 4] || bytes == b"0" => self.stream = None,
+                Some((MUX_EXIT, _)) => return Err(io::Error::other("guest log stream failed")),
+                Some(_) => return Err(io::Error::other("unexpected log stream frame")),
+            }
+        }
+        Ok(0)
+    }
+}
+
+fn read_guest_events(stream: impl Read) -> Result<(), Failure> {
     let mut reader = BufReader::new(stream);
     let mut event = String::new();
     let mut data = String::new();

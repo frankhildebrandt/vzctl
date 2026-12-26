@@ -1,4 +1,4 @@
-"""Use the real MCP process with an isolated, read-only supervisor fixture."""
+"""Exercise MCP tools against an isolated supervisor fixture."""
 
 import json
 import os
@@ -65,7 +65,7 @@ RESPONSES = {
             "health": {"ok": False, "exit_code": 24, "stderr": "PRIVATE", "data": {
                 "summary": {"health": "degraded"}, "warnings": [{"message": DNS}]}},
             "apply": {"ok": True, "data": {"stack_id": "lab",
-                "journal": {"id": "journal", "step": "apply_routes_policies",
+                "journal": {"id": "journal", "step": "apply_routes_policies", "mode": "apply", "purge": False,
                             "status": "failed", "error": ROUTES, "payload": "PRIVATE"},
                 "lease": {"expires_at": "2026-12-18T13:53:43Z"}}},
             "diff": {"data": "PRIVATE"},
@@ -73,12 +73,27 @@ RESPONSES = {
     },
     STACK + "/sources": {"pending": {"result": "failed", "reason": HOOK}, "hooks": {"cmd": "PRIVATE"}},
     "/v1/stacks/offline/status": {"sections": {"apply": {"ok": False, "data": None}}},
+    "/v1/stacks/demo/diff": {"command": "diff", "status": "fail", "exit_code": 3},
+    "/v1/projects/demo/containers": {"command": "docker.ps", "exit_code": 5},
+    "/v1/projects/demo/images": {"command": "docker.image.list", "status": "ok", "images": []},
+    "/v1/doctor": {"command": "doctor", "status": "warn", "exit_code": 1},
     "/v1/docker/default": {"summary": {"vmId": "default/docker", "state": "stopped",
                                       "controller": {"lastStatus": {"state": "Idle"}}}},
 }
 
 
 class Supervisor(BaseHTTPRequestHandler):
+    def do_POST(self):
+        if self.path not in {"/v1/stacks/demo/apply", "/v1/stacks/demo/recover", "/v1/stacks/legacy/apply"}:
+            self.send_error(404)
+            return
+        args = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        body = json.dumps({"jobId": "fixture", "args": args, "route": self.path}).encode()
+        self.send_response(202)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
         if self.path not in RESPONSES:
             self.send_error(404, "PRIVATE")
@@ -94,6 +109,11 @@ class Supervisor(BaseHTTPRequestHandler):
 
 
 def check_diagnostics(client, logs):
+    for tool, args, code in (("stack_diff", {"stack_id": "demo"}, 3), ("docker_ps", {"project": "demo"}, 5)):
+        failed = client.request("tools/call", {"name": tool, "arguments": args})
+        assert failed["isError"] and json.loads(failed["content"][0]["text"])["exit_code"] == code, failed
+    assert client.call("docker_image_list", {"project": "demo"})["images"] == []
+    assert client.call("doctor", {})["status"] == "warn"
     assert client.call("job_list", {})["jobs"] == [IMAGE, UPDATE]
     assert client.call("job_list", {"stack_id": UPDATE["projectId"]})["jobs"] == [UPDATE]
     assert client.call("job_list", {"status": "failed"})["jobs"] == [UPDATE]
@@ -137,6 +157,7 @@ def check_diagnostics(client, logs):
     assert debug["stack"]["phase"] == "running" and debug["stack"]["vms"]["running"] == 3
     assert debug["health"]["health"] == "degraded" and debug["warnings"] == [{"message": DNS}]
     assert debug["apply"]["journal"]["error"] == ROUTES
+    assert debug["apply"]["journal"]["purge"] is False
     assert debug["apply"]["lease"]["expires_at"] == "2026-12-18T13:53:43Z"
     assert debug["sources"]["pending"]["reason"] == HOOK
     assert debug["lastFailedJob"]["jobId"] == "update" and TIMEOUT in debug["lastFailedJob"]["lines"]

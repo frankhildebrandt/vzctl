@@ -236,14 +236,14 @@ fn apply_with_hooks(
         run_vzctl(request.config_file, args, APPLY_TIMEOUT)?;
     }
     hooks::run_phase(Phase::PostApply, environment, request.checkouts)
-        .map_err(|error| recovery::post_apply_error(&recovery, journal.as_ref(), error))?;
+        .map_err(|error| recovery::post_apply_error(&recovery, error))?;
     Ok(note)
 }
 
 fn recovery_note(recovery: &Recovery, journal: &Journal) -> String {
     let action = match recovery {
-        Recovery::Resume => "resuming it",
-        Recovery::Supersede => "aborting it as superseded and applying again",
+        Recovery::Resume(_) => "resuming it",
+        Recovery::Supersede(_) => "aborting it as superseded and applying again",
         Recovery::Fresh | Recovery::Refuse(_) => "leaving it untouched",
     };
     format!("{}: {action}", journal.describe())

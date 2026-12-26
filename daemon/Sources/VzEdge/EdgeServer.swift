@@ -69,11 +69,7 @@ final class EdgeServer: @unchecked Sendable {
 
     func run() throws {
         SocketIO.raiseFileDescriptorLimit()
-        let server = UDSJSONRPCServer(
-            socketPath: socketPath,
-            // Edge reconcile payloads (Caddyfiles, DNS records) can be large.
-            options: .init(probeExistingSocket: false)
-        ) { [weak self] line, _ in
+        let server = UDSJSONRPCServer(socketPath: socketPath) { [weak self] line, _ in
             guard let self else { return .close }
             return .respond(self.response(for: line))
         }
@@ -83,9 +79,10 @@ final class EdgeServer: @unchecked Sendable {
             return true
         }) else { return }
         do {
-            try prepareSocketPath()
             do {
                 try server.bindAndListen()
+            } catch UDSJSONRPCServerError.socketInUse {
+                throw EdgeServerError.conflict("vz-edge already running")
             } catch let UDSJSONRPCServerError.system(operation, code) {
                 throw EdgeServerError.system(operation, code)
             }
@@ -533,14 +530,6 @@ final class EdgeServer: @unchecked Sendable {
             state: try optionalString("state", item) ?? "active",
             updatedAt: try optionalString("updated_at", item) ?? ""
         )
-    }
-
-    private func prepareSocketPath() throws {
-        if FileManager.default.fileExists(atPath: socketPath) {
-            let probe = VzEdgeClient(socketPath: socketPath, timeoutSeconds: 1)
-            if (try? probe.health()) != nil { throw EdgeServerError.conflict("vz-edge already running") }
-            Darwin.unlink(socketPath)
-        }
     }
 
     private func startIngressWatchdog() {

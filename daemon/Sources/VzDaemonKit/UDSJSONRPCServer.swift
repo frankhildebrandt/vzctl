@@ -37,7 +37,7 @@ public final class UDSJSONRPCServer: @unchecked Sendable {
         /// Answer at most one request per connection (helper control protocol).
         public var singleRequest: Bool
         public var listenBacklog: Int32
-        /// Unlink a stale socket only after a connect probe fails.
+        /// Probe and reclaim stale sockets. When false, bind only to a free path.
         public var probeExistingSocket: Bool
 
         public init(
@@ -98,7 +98,7 @@ public final class UDSJSONRPCServer: @unchecked Sendable {
     private let handler: Handler
     private let lock = NSLock()
     private var listener: Int32 = -1
-    private var ownsSocket = false
+    private var socketFile: UnixSocketFile?
     private var activeConnections: Set<Int32> = []
     private var stopped = false
 
@@ -114,37 +114,13 @@ public final class UDSJSONRPCServer: @unchecked Sendable {
 
     /// Binds, chmods 0600 and listens. Does not accept yet.
     public func bindAndListen() throws {
-        try prepareSocketPath()
-        guard var address = SocketIO.unixAddress(path: socketPath) else {
-            throw UDSJSONRPCServerError.socketPathTooLong(socketPath)
-        }
-        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw UDSJSONRPCServerError.system("socket", errno) }
-        let bound = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
-        }
-        guard bound == 0 else {
-            let code = errno
-            Darwin.close(fd)
-            throw UDSJSONRPCServerError.system("bind \(socketPath)", code)
-        }
-        guard chmod(socketPath, 0o600) == 0 else {
-            let code = errno
-            Darwin.close(fd)
-            Darwin.unlink(socketPath)
-            throw UDSJSONRPCServerError.system("chmod \(socketPath)", code)
-        }
-        guard Darwin.listen(fd, options.listenBacklog) == 0 else {
-            let code = errno
-            Darwin.close(fd)
-            Darwin.unlink(socketPath)
-            throw UDSJSONRPCServerError.system("listen \(socketPath)", code)
-        }
-        lock.withLock {
-            listener = fd
-            ownsSocket = true
+        try lock.withLock {
+            guard listener < 0 else { throw UDSJSONRPCServerError.socketInUse(socketPath) }
+            let bound = try UnixSocketFile.listen(
+                path: socketPath, backlog: options.listenBacklog, probeExisting: options.probeExistingSocket
+            )
+            listener = bound.fd
+            socketFile = bound.file
             stopped = false
         }
     }
@@ -196,20 +172,18 @@ public final class UDSJSONRPCServer: @unchecked Sendable {
 
     /// Closes the listener, unlinks the socket and shuts down open connections.
     public func stop() {
-        let state = lock.withLock { () -> (Int32, Bool, [Int32]) in
-            let state = (listener, ownsSocket, Array(activeConnections))
-            listener = -1
-            ownsSocket = false
+        lock.withLock {
             stopped = true
-            return state
+            if listener >= 0 {
+                try? socketFile?.unlinkIfCurrent()
+                socketFile = nil
+                Darwin.shutdown(listener, SHUT_RDWR)
+                Darwin.close(listener)
+                listener = -1
+            }
+            // Workers remove clients under this lock before closing their descriptors.
+            for client in activeConnections { Darwin.shutdown(client, SHUT_RDWR) }
         }
-        if state.0 >= 0 {
-            Darwin.shutdown(state.0, SHUT_RDWR)
-            Darwin.close(state.0)
-        }
-        if state.1 { Darwin.unlink(socketPath) }
-        // Wake blocked readers; their dispatch block closes the descriptor.
-        for client in state.2 { Darwin.shutdown(client, SHUT_RDWR) }
     }
 
     private func handle(_ client: Int32) {
@@ -245,25 +219,6 @@ public final class UDSJSONRPCServer: @unchecked Sendable {
                 }
                 if options.singleRequest { return }
             }
-        }
-    }
-
-    private func prepareSocketPath() throws {
-        guard FileManager.default.fileExists(atPath: socketPath) else { return }
-        if options.probeExistingSocket, var address = SocketIO.unixAddress(path: socketPath) {
-            let probe = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-            if probe >= 0 {
-                defer { Darwin.close(probe) }
-                let connected = withUnsafePointer(to: &address) {
-                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                        Darwin.connect(probe, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-                    }
-                }
-                if connected == 0 { throw UDSJSONRPCServerError.socketInUse(socketPath) }
-            }
-        }
-        guard Darwin.unlink(socketPath) == 0 || errno == ENOENT else {
-            throw UDSJSONRPCServerError.system("unlink stale socket \(socketPath)", errno)
         }
     }
 }

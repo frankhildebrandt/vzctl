@@ -8,50 +8,54 @@ enum RestStatusBundle {
 
         let configURL = RestStackStore.configURL(for: path)
         let configText = (try? String(contentsOf: configURL, encoding: .utf8)) ?? ""
-        var desired = desiredVMIds(from: configText)
-        var projectName = projectName(from: configText)
-
         let healthResult = try? jobs.runSync(arguments: ["stack", "status", "-C", path, "--format", "json"])
-        sections["health"] = section(healthResult)
-        let health = healthResult.flatMap { decodeJSON($0.stdout) }
+        let health = section(healthResult)
+        sections["health"] = health
+        // Even a degraded report contains the CLI's parsed project identity.
+        // An unscoped OIDC query can select a different project on this host.
+        let report = health.objectFields?["data"]?.objectFields
+        let stack = report?["stack"]?.objectFields
+        let canonicalProject = stack?["project"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+        let projectName = canonicalProject ?? fallbackProject(from: configText)
 
         sections["dns"] = section(try? jobs.runSync(arguments: ["dns", "status", "--format", "json"]))
         sections["certs"] = section(try? jobs.runSync(arguments: ["certs", "fingerprint", "--format", "json"]))
-        var oidcArgs = ["oidc", "status", "--format", "json"]
-        if let projectName {
-            oidcArgs += ["--project", projectName]
-        }
-        if case let .object(report)? = health,
-           case let .object(stack)? = report["stack"],
-           case let .object(oidc)? = stack["oidc"], oidc["enabled"] == .bool(false)
-        {
+        if stack?["oidc"]?.objectFields?["enabled"] == .bool(false) {
             sections["oidc"] = .object([
                 "ok": .bool(true), "data": .object(["enabled": .bool(false), "status": .string("disabled")]),
             ])
+        } else if let canonicalProject {
+            sections["oidc"] = section(try? jobs.runSync(arguments: [
+                "oidc", "status", "--format", "json", "--project", canonicalProject,
+            ]))
         } else {
-            sections["oidc"] = section(try? jobs.runSync(arguments: oidcArgs))
+            sections["oidc"] = section(nil)
         }
         sections["diff"] = section(try? jobs.runSync(arguments: ["diff", "-C", path, "--format", "json"]))
 
         let allVMs: [JSONValue]
-        if case let .object(report)? = health, case let .array(vms)? = report["vms"] {
+        let desired: [String]
+        let inventoryAvailable: Bool
+        if canonicalProject != nil, case let .array(vms)? = report?["vms"] {
             allVMs = vms
-        } else if let rpc = try? rpcVMs(), case let .array(vms) = rpc {
+            desired = vms.compactMap { $0.objectFields?["name"]?.stringValue }
+            inventoryAvailable = desired.count == vms.count
+        } else if projectName != nil, let rpc = try? rpcVMs(), case let .array(vms) = rpc {
             allVMs = vms
+            desired = desiredVMIds(from: configText)
+            inventoryAvailable = !desired.isEmpty
         } else {
             allVMs = []
+            desired = []
+            inventoryAvailable = false
         }
 
-        if case let .object(report)? = health, case let .object(stack)? = report["stack"],
-           case let .string(project)? = stack["project"]
-        {
-            projectName = project
-            desired = allVMs.compactMap { vm in
-                guard case let .object(item) = vm, case let .string(name)? = item["name"] else { return nil }
-                return name
-            }
+        var byID: [String: [String: JSONValue]] = [:]
+        for vm in allVMs {
+            guard case let .object(fields) = vm,
+                  let id = stringField(fields, "id") ?? stringField(fields, "vm_id") else { continue }
+            byID[id] = fields
         }
-
         var items: [JSONValue] = []
         var running = 0
         var starting = 0
@@ -62,8 +66,7 @@ enum RestStatusBundle {
 
         for shortId in desired {
             let runtimeId = projectName.map { "\($0)/\(shortId)" } ?? shortId
-            let found = findVM(in: allVMs, runtimeId: runtimeId, shortId: shortId)
-            let resolvedId = stringField(found, "id") ?? stringField(found, "vm_id") ?? runtimeId
+            let found = byID[runtimeId]
             let state = stringField(found, "state") ?? "missing"
             switch state {
             case "running": running += 1
@@ -74,17 +77,17 @@ enum RestStatusBundle {
             default: other += 1
             }
             var item: [String: JSONValue] = [
-                "id": .string(resolvedId),
+                "id": .string(runtimeId),
                 "name": .string(shortId),
                 "state": .string(state),
-                "present": .bool(found != nil),
+                "present": .bool(state != "missing"),
             ]
             item["storage"] = found?["storage"]
             items.append(.object(item))
         }
 
         let desiredN = desired.count
-        let phase = inventoryPhase(
+        let phase = inventoryAvailable ? inventoryPhase(
             desired: desiredN,
             running: running,
             starting: starting,
@@ -92,27 +95,22 @@ enum RestStatusBundle {
             stopped: stopped,
             missing: missing,
             other: other
-        )
+        ) : "unknown"
 
-        var stackId: JSONValue = .null
-        if case let .object(diffSec)? = sections["diff"],
-           case let .object(data)? = diffSec["data"],
-           let sid = data["stack_id"]
-        {
-            stackId = sid
-        }
-
-        sections["apply"] = applySection(stackID: {
-            if case let .string(id) = stackId { return id }
-            return nil
-        }(), inspect: inspectStack)
+        // A legacy stack can still be stopped or recovered when its settings
+        // prevent a new apply plan. Only use IDs supplied by the CLI. If the
+        // config changed between the two reads, wait for a consistent refresh.
+        let statusID = stack?["stack_id"]?.stringValue
+        let diffID = sections["diff"]?.objectFields?["data"]?.objectFields?["stack_id"]?.stringValue
+        let stackID = statusID != nil && diffID != nil && statusID != diffID ? nil : (statusID ?? diffID)
+        sections["apply"] = applySection(stackID: stackID, inspect: inspectStack)
 
         sections["stack"] = .object([
-            "ok": .bool(true),
+            "ok": .bool(inventoryAvailable),
             "data": .object([
                 "phase": .string(phase),
                 "label": .string(phaseLabel(phase)),
-                "stack_id": stackId,
+                "stack_id": stackID.map(JSONValue.string) ?? .null,
                 "project": projectName.map(JSONValue.string) ?? .null,
                 "vms": .object([
                     "desired": .number(Double(desiredN)),
@@ -164,6 +162,7 @@ enum RestStatusBundle {
                 "id": .string(current.id), "generation": .number(Double(current.generation)),
                 "status": .string(current.status), "step": .string(String(current.step.prefix(128))),
                 "mode": mode.map(JSONValue.string) ?? .null,
+                "purge": current.purge.map(JSONValue.bool) ?? .null,
                 "error": current.error.map { .string(String($0.prefix(4096))) } ?? .null,
                 "updated_at": .string(current.updatedAt),
             ])
@@ -230,43 +229,18 @@ enum RestStatusBundle {
         return ids
     }
 
-    private static func projectName(from yaml: String) -> String? {
+    // Best-effort inventory only. Never use a display name to select a project.
+    private static func fallbackProject(from yaml: String) -> String? {
+        var inSpec = false
         for rawLine in yaml.split(separator: "\n") {
-            let line = String(rawLine).trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("project:") {
-                let value = line.dropFirst("project:".count).trimmingCharacters(in: .whitespaces)
-                let cleaned = value.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-                return cleaned.isEmpty ? nil : cleaned
+            let line = rawLine.prefix { $0 != "#" }
+            if line.first?.isWhitespace == false {
+                inSpec = line.trimmingCharacters(in: .whitespaces) == "spec:"
+            } else if inSpec, line.hasPrefix("  project:") {
+                let value = line.dropFirst("  project:".count).trimmingCharacters(in: .whitespaces)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                return value.isEmpty ? nil : value
             }
-        }
-        // metadata.name
-        var inMetadata = false
-        for rawLine in yaml.split(separator: "\n") {
-            let line = String(rawLine)
-            if line.trimmingCharacters(in: .whitespaces).hasPrefix("metadata:") {
-                inMetadata = true
-                continue
-            }
-            if inMetadata {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.hasPrefix("name:") {
-                    let value = trimmed.dropFirst("name:".count).trimmingCharacters(in: .whitespaces)
-                    let cleaned = value.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-                    return cleaned.isEmpty ? nil : cleaned
-                }
-                if !line.hasPrefix(" ") && !line.hasPrefix("\t") && !trimmed.isEmpty {
-                    break
-                }
-            }
-        }
-        return nil
-    }
-
-    private static func findVM(in vms: [JSONValue], runtimeId: String, shortId: String) -> [String: JSONValue]? {
-        for vm in vms {
-            guard case let .object(obj) = vm else { continue }
-            let id = stringField(obj, "id") ?? stringField(obj, "vm_id")
-            if id == runtimeId || id == shortId { return obj }
         }
         return nil
     }

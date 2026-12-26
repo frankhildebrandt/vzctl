@@ -156,15 +156,41 @@ pub(super) fn restart_vm(id: &str, socket_path: &Path) -> Result<Value, Failure>
     Ok(envelope)
 }
 
-pub(super) fn delete_vm(id: &str, force: bool, socket_path: &Path) -> Result<Value, Failure> {
+pub(super) fn delete_vm(
+    id: &str,
+    force: bool,
+    expected_instance_id: Option<&str>,
+    socket_path: &Path,
+) -> Result<Value, Failure> {
     let _mutation = lock_bundle(id)?;
     let bundle = bundle_path(id);
     let manifest = match read_manifest(&bundle) {
         Ok(manifest) => Some(manifest),
-        Err(failure) if force && failure.code == EXIT_INVALID_INPUT => None,
+        // A missing *manifest* can also mean this path is a project directory
+        // containing several VMs. Only a missing path is a runtime-only orphan.
+        Err(failure)
+            if force
+                && expected_instance_id.is_none()
+                && failure.code == EXIT_INVALID_INPUT
+                && fs::symlink_metadata(&bundle)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            None
+        }
         Err(failure) => return Err(failure),
     };
     if let Some(manifest) = &manifest {
+        // Check the confirmation under the bundle lock, before touching disks
+        // or asking the supervisor to purge a possibly recreated VM.
+        if expected_instance_id
+            .is_some_and(|expected| manifest["identity"]["instance_id"].as_str() != Some(expected))
+            || manifest.get("vm_id").is_some_and(|vm_id| vm_id != id)
+        {
+            return Err(Failure::new(
+                EXIT_INVALID_INPUT,
+                format!("VM instance for {id} changed or cannot be verified; refusing to delete"),
+            ));
+        }
         if manifest["managed-by"] != "vzctl" {
             return Err(Failure::new(
                 EXIT_INVALID_INPUT,
@@ -246,7 +272,7 @@ pub(super) fn delete_vm(id: &str, force: bool, socket_path: &Path) -> Result<Val
     }
 
     let mut abandoned = Vec::new();
-    let purged = if bundle.is_dir() {
+    let purged = if manifest.is_some() && bundle.is_dir() {
         abandoned = storage.remove_bundle(&bundle, force)?;
         for disk in &abandoned {
             eprintln!(

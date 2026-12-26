@@ -95,6 +95,10 @@ extension RestRouter {
                 return try startStackJob(kind: "up", stack: stack, body: request.body)
             case ("apply", "POST"):
                 return try startStackJob(kind: "apply", stack: stack, body: request.body)
+            // An older server may ignore an unfamiliar field on /apply.
+            // A distinct path makes a confirmed recovery fail closed there.
+            case ("recover", "POST"):
+                return try startStackJob(kind: "apply", stack: stack, body: request.body, requireJournalID: true)
             case ("down", "POST"):
                 return try startStackJob(kind: "down", stack: stack, body: request.body)
             default:
@@ -229,7 +233,7 @@ extension RestRouter {
 
     func createStack(_ request: RestHTTPRequest) throws -> RestHTTPResponse {
         let obj = try bodyObject(request)
-        guard case let .string(path)? = obj["path"], !path.isEmpty else {
+        guard case let .string(path)? = obj["path"], !path.isEmpty, !path.utf8.contains(0) else {
             throw RestRouteError(400, .badRequest, "path required")
         }
         let name: String
@@ -238,51 +242,98 @@ extension RestRouter {
         } else {
             name = URL(fileURLWithPath: path).lastPathComponent
         }
-        let createScaffold = optionalBool(obj["create"]) ?? false
-        if createScaffold {
-            try FileManager.default.createDirectory(
-                atPath: path,
-                withIntermediateDirectories: true
-            )
-            let config = RestStackStore.configURL(for: path)
-            let yaml = """
-            apiVersion: hypernetwork/v1
-            kind: Environment
-            metadata:
-              name: \(name)
-            spec:
-              networks: {}
-              vms: {}
-            """
-            try RestStackStore.createScaffold(yaml, at: config)
+        if obj["create"] == .bool(true) {
+            try initializeStackIfMissing(path: path, name: name)
         }
         let record: StackRegistryRecord
         if case let .string(id)? = obj["id"], !id.isEmpty {
             record = StackRegistryRecord(id: id, path: path, name: name, openedAt: ISO8601DateFormatter().string(from: Date()))
+            try database.upsertStack(record)
         } else {
-            var registered = try database.registerStack(path: path, name: name).record
-            registered.name = name
-            registered.openedAt = ISO8601DateFormatter().string(from: Date())
+            var (registered, added) = try database.registerStack(path: path, name: name)
+            if !added {
+                registered.name = name
+                registered.openedAt = ISO8601DateFormatter().string(from: Date())
+                try database.upsertStack(registered)
+            }
             record = registered
         }
-        try database.upsertStack(record)
         server?.stackRegistryChanged(record.id, change: "registered")
         return try RestHTTPResponse.jsonValue(201, record.json)
     }
 
-    func startStackJob(kind: String, stack: StackRegistryRecord, body: Data) throws -> RestHTTPResponse {
-        let obj = (try? JSONDecoder().decode(JSONValue.self, from: body)).flatMap { value -> [String: JSONValue]? in
-            if case let .object(o) = value { return o }
-            return nil
-        } ?? [:]
+    private func initializeStackIfMissing(path: String, name: String) throws {
+        // Opening an existing stack must work even in a read-only directory.
+        let config = RestStackStore.configURL(for: path)
+        var directory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: config.path, isDirectory: &directory) {
+            guard !directory.boolValue else {
+                throw RestRouteError(400, .badRequest, "\(config.lastPathComponent) is a directory")
+            }
+            return
+        }
+        guard !name.utf8.contains(0) else {
+            throw RestRouteError(400, .badRequest, "invalid project name")
+        }
+        // Only REST registers the stack, using the caller's registry ID.
+        let result = try jobs.runSync(arguments: [
+            "stack", "init", "-C", path, "--name", name, "--no-register", "--format", "json",
+        ])
+        guard let envelope = try? JSONDecoder().decode([String: JSONValue].self, from: Data(result.stdout.utf8)),
+              envelope["command"] == .string("stack.init") else {
+            throw RestRouteError(500, .internalError, "invalid response from vzctl stack init")
+        }
+        guard result.exitCode == 0, envelope["status"] == .string("ok") else {
+            if case let .array(issues)? = envelope["errors"],
+               let message = issues.first?.objectFields?["message"]?.stringValue {
+                throw RestRouteError(400, .badRequest, message)
+            }
+            let message = envelope["error"]?.objectFields?["message"]?.stringValue ?? "vzctl stack init failed"
+            throw RestRouteError(400, .badRequest, message)
+        }
+    }
+
+    func startStackJob(kind: String, stack: StackRegistryRecord, body: Data,
+                       requireJournalID: Bool = false) throws -> RestHTTPResponse {
+        // A malformed recovery request must never fall back to a plain apply.
+        let obj: [String: JSONValue]
+        if body.isEmpty {
+            obj = [:]
+        } else if let fields = try? JSONDecoder().decode([String: JSONValue].self, from: body) {
+            obj = fields
+        } else {
+            throw RestRouteError(400, .badRequest, "JSON object required")
+        }
+        // A misspelled journalId must not become an unpinned recovery.
+        if kind == "apply", !Set(obj.keys).isSubset(of: ["force", "resume", "abort", "journalId"]) {
+            throw RestRouteError(400, .badRequest, "expected force, resume, abort or journalId")
+        }
+        for key in ["force", "resume", "abort", "purge"] where obj[key] != nil && optionalBool(obj[key]) == nil {
+            throw RestRouteError(400, .badRequest, "\(key) must be a boolean")
+        }
+        let resume = obj["resume"] == .bool(true)
+        let abort = obj["abort"] == .bool(true)
+        guard !(resume && abort) else {
+            throw RestRouteError(400, .badRequest, "resume and abort are mutually exclusive")
+        }
+        if requireJournalID && obj["journalId"] == nil {
+            throw RestRouteError(400, .badRequest, "recover requires journalId")
+        }
         var args = [kind, "-C", stack.path, "--format", "json", "--progress", "plain"]
         var operation = kind
         if kind == "down" {
             if optionalBool(obj["purge"]) == true { args.append("--purge"); operation = "purge" }
         } else {
             if optionalBool(obj["force"]) == true { args.append("--force") }
-            if optionalBool(obj["resume"]) == true { args.append("--resume"); operation = "resume" }
-            if optionalBool(obj["abort"]) == true { args.append("--abort"); operation = "abort" }
+            if resume { args.append("--resume"); operation = "resume" }
+            if abort { args.append("--abort"); operation = "abort" }
+        }
+        if let value = obj["journalId"] {
+            guard kind == "apply", resume || abort,
+                  case let .string(id) = value, JournalRecord.isValidID(id) else {
+                throw RestRouteError(400, .badRequest, "journalId requires a valid ID and apply with resume or abort")
+            }
+            args += ["--journal-id", id]
         }
         let scope = RestStackJobScope(projectID: stack.id, projectPath: stack.path, operation: operation)
         let jobId = try jobs.start(kind: "stack.\(kind)", arguments: args, stack: scope)

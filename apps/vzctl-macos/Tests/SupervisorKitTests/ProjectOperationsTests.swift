@@ -108,8 +108,9 @@ func ambiguousStartAndLostJobKeepRecoveryReadOnly(lostJob: Bool) async throws {
     operations.submit(.abort, journalID: "journal-23")
     try await until { !operations.busy }
     let posts = fixture.requests.filter { $0.method == "POST" }
-    #expect(posts.map(\.path) == [base + "/apply", base + "/apply"])
-    #expect(try posts.map { try JSONDecoder().decode([String: Bool].self, from: $0.body) } == [["resume": true], ["abort": true]])
+    #expect(posts.map(\.path) == [base + "/recover", base + "/recover"])
+    let bodies = posts.map { String(decoding: $0.body, as: UTF8.self) }
+    #expect(bodies == [#"{"journalId":"journal-23","resume":true}"#, #"{"abort":true,"journalId":"journal-23"}"#])
 }
 
 @MainActor @Test func failedCancelStaysVisibleWhileTheJobRuns() async throws {
@@ -167,7 +168,9 @@ func ambiguousStartAndLostJobKeepRecoveryReadOnly(lostJob: Bool) async throws {
     try Data("keep".utf8).write(to: config)
     #expect(throws: (any Error).self) { try ProjectScaffold.create(in: root, name: "123") }
     #expect(try String(contentsOf: config, encoding: .utf8) == "keep")
-    for name in ["../bad", "bad\n", "-a", ""] { #expect(!ProjectScaffold.accepts(name: name)) }
+    for name in ["../bad", "bad\n", "-a", "", "default"] { #expect(!ProjectScaffold.accepts(name: name)) }
+    #expect(throws: NativeMessage.self) { try ProjectScaffold.create(in: root, name: "default") }
+    #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("default").path))
 }
 
 @MainActor @Test func unavailableJournalKeepsRecoveryClosedAndGracefulDownAvailable() async throws {

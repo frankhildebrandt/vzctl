@@ -29,6 +29,23 @@ pub(crate) fn parse_gib(text: &str) -> Option<u64> {
     mib.is_multiple_of(1024).then_some(mib / 1024)
 }
 
+/// Root capacity in a stack. Keep the historical GB/TB spellings binary.
+pub(crate) fn parse_vm_disk_gib(text: &str) -> Result<u64, String> {
+    let (number, unit) = split_number(text)
+        .filter(|_| !text.starts_with('0'))
+        .ok_or_else(|| format!("invalid VM disk size: {text}"))?;
+    let factor = match unit.to_ascii_lowercase().as_str() {
+        "g" | "gi" | "gb" | "gib" => 1,
+        "t" | "ti" | "tb" | "tib" => 1024,
+        _ => return Err(format!("disk must use GiB/TiB for VM creation: {text}")),
+    };
+    // The byte length passed to ftruncate must fit the signed file offset.
+    number
+        .checked_mul(factor)
+        .filter(|gib| *gib <= (i64::MAX as u64 >> 30))
+        .ok_or_else(|| format!("VM disk size is too large: {text}"))
+}
+
 pub(crate) fn format_gib(gib: u64) -> String {
     format!("{gib}G")
 }

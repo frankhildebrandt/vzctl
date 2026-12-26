@@ -67,8 +67,8 @@ struct VMEditor: View {
         guard id.components(separatedBy: "/").allSatisfy(SupervisorClient.validVMName),
               mode != .create || SupervisorClient.validVMName(key) else { return false }
         if mode == .mount { return !source.isEmpty && target.hasPrefix("/") }
-        guard let n = UInt32(cpus), n > 0, !memory.isEmpty else { return false }
-        return mode == .resources || (!image.isEmpty && (declared ? !disk.isEmpty : (Int(disk) ?? 0) > 0))
+        guard let n = UInt32(cpus), n > 0, VMEditFields.acceptsMemory(memory) else { return false }
+        return mode == .resources || (!image.isEmpty && VMEditFields.acceptsDisk(declared ? disk : disk + "G"))
     }
 
     var body: some View {

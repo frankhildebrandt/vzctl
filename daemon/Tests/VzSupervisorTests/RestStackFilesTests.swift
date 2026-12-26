@@ -6,12 +6,110 @@ import VzDaemonKit
 @testable import VzSupervisor
 
 struct RestStackFilesTests {
-    private func router(for root: URL) throws -> RestRouter {
+    private func router(for root: URL, cli: String = "/usr/bin/false") throws -> RestRouter {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let database = try StateDatabase(path: root.appendingPathComponent("state.sqlite").path)
         try database.upsertStack(StackRegistryRecord(id: "test", path: root.path, name: "test", openedAt: ""))
-        return RestRouter(jobs: RestJobRunner(stateDirectory: root, vzctlPath: "/usr/bin/false"),
+        return RestRouter(jobs: RestJobRunner(stateDirectory: root, vzctlPath: cli),
                           database: database, stateDirectory: root)
+    }
+
+    private func createStack(_ router: RestRouter, directory: URL, name: String, id: String? = nil) throws -> RestHTTPResponse {
+        var body: [String: JSONValue] = ["path": .string(directory.path), "name": .string(name), "create": .bool(true)]
+        if let id { body["id"] = .string(id) }
+        return router.handle(RestHTTPRequest(method: "POST", path: "/v1/stacks", query: [:], headers: [:],
+                                             body: try JSONEncoder().encode(body)))
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VZCTL_TEST_CLI"] != nil))
+    func createStackUsesValidatedCLIDefaultsAndKeepsRegistryID() throws {
+        let cli = try #require(ProcessInfo.processInfo.environment["VZCTL_TEST_CLI"])
+        let root = URL(fileURLWithPath: "/private/tmp/vz-stack-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let router = try router(for: root, cli: cli)
+        let directory = root.appendingPathComponent("infra")
+        let response = try createStack(router, directory: directory, name: "My Lab", id: "local")
+        try #require(response.status == 201)
+        let record = try JSONDecoder().decode([String: JSONValue].self, from: response.body)
+        #expect(record["id"] == .string("local"))
+        #expect(record["name"] == .string("My Lab"))
+        #expect(try router.database.listStacks().map(\.id).sorted() == ["local", "test"])
+        let validation = router.handle(RestHTTPRequest(method: "POST", path: "/v1/stacks/local/validate",
+                                                        query: [:], headers: [:], body: Data()))
+        #expect(validation.status == 200)
+        let result = try JSONDecoder().decode([String: JSONValue].self, from: validation.body)
+        #expect(result["status"] == .string("ok"))
+        #expect(result["config"]?.objectFields?["project"] == .string("my-lab"))
+        let yaml = try String(contentsOf: RestStackStore.configURL(for: directory.path), encoding: .utf8)
+        #expect(yaml.contains("my-lab.vz.test"))
+        #expect(yaml.contains("10.80.0.0/24"))
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VZCTL_TEST_CLI"] != nil))
+    func createStackRejectsInvalidProjectsAndWriteFailuresBeforeRegistration() throws {
+        let cli = try #require(ProcessInfo.processInfo.environment["VZCTL_TEST_CLI"])
+        let root = URL(fileURLWithPath: "/private/tmp/vz-stack-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let router = try router(for: root, cli: cli)
+        let directory = root.appendingPathComponent("infra")
+        for (name, reason) in [("!!!", "invalid"), ("Default", "reserved")] {
+            let response = try createStack(router, directory: directory, name: name)
+            #expect(response.status == 400)
+            let body = try JSONDecoder().decode([String: JSONValue].self, from: response.body)
+            #expect(body["error"]?.objectFields?["message"]?.stringValue?.contains(reason) == true)
+            #expect(!FileManager.default.fileExists(atPath: RestStackStore.configURL(for: directory.path).path))
+        }
+        let blocked = root.appendingPathComponent("blocked")
+        let before = Data("existing file".utf8)
+        try before.write(to: blocked)
+        let response = try createStack(router, directory: blocked, name: "lab", id: "new")
+        #expect(response.status == 400)
+        #expect(try Data(contentsOf: blocked) == before)
+        #expect(try router.database.listStacks().map(\.id) == ["test"])
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VZCTL_TEST_CLI"] != nil))
+    func concurrentConfigCreationCannotBeOverwrittenOrRegistered() throws {
+        let root = URL(fileURLWithPath: "/private/tmp/vz-stack-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let wrapper = root.appendingPathComponent("vzctl")
+        let router = try router(for: root, cli: wrapper.path)
+        let directory = root.appendingPathComponent("infra")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        // Simulate an editor saving after the REST check but before the CLI takes the lock.
+        try """
+        #!/bin/sh
+        set -eu
+        printf '%s\\n' "$@" > "$VZCTL_STATE_DIR/args"
+        printf 'from editor' > "$VZCTL_STATE_DIR/infra/hypernetwork.config.yaml"
+        exec "$VZCTL_TEST_CLI" "$@"
+        """.write(to: wrapper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: wrapper.path)
+        let response = try createStack(router, directory: directory, name: "lab")
+        #expect(response.status == 400)
+        let args = try String(contentsOf: root.appendingPathComponent("args"), encoding: .utf8).split(separator: "\n")
+        #expect(args.contains("--no-register"))
+        #expect(!args.contains("--force"))
+        #expect(try String(contentsOf: RestStackStore.configURL(for: directory.path), encoding: .utf8) == "from editor")
+        #expect(try router.database.listStacks().map(\.id) == ["test"])
+    }
+
+    @Test func createStackRegistersReadOnlyConfigWithoutRunningTheCLI() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let router = try router(for: root)
+        let directory = root.appendingPathComponent("existing")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let config = RestStackStore.configURL(for: directory.path)
+        let original = Data("# user's existing project\n".utf8)
+        try original.write(to: config)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path) }
+        let response = try createStack(router, directory: directory, name: "default")
+        #expect(response.status == 201)
+        #expect(try router.database.getStack(id: "existing")?.name == "default")
+        #expect(try Data(contentsOf: config) == original)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == [config.lastPathComponent])
     }
 
     @Test func missingDiagramIs404ButInvalidFileIsNotHidden() throws {

@@ -329,10 +329,6 @@ private struct VMDetails: View {
         let name = vm.name
         return TopologyTextField(model: model, field: .init(element: element, key: key), label: label, stored: stored, prompt: l("Standard", "Default")) { text in
             let text = text.trimmingCharacters(in: .whitespaces)
-            guard text.range(of: key == "memory" ? "^[1-9][0-9]*([KMGTPkmgtp][Ii]?[Bb]?)?$" : "^[1-9][0-9]*[KMGTPkmgtp][Ii]?[Bb]?$",
-                             options: .regularExpression) != nil else {
-                throw NativeMessage("Größe wie 2048MiB oder 20G angeben.", "Enter a size such as 2048MiB or 20G.")
-            }
             try model.edit { try $0.updateVM(name, changes(text)) }
         }
     }

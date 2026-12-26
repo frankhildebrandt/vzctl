@@ -15,6 +15,7 @@ fn probe(from: &str, target: &str) -> ObservabilityProbe {
 #[test]
 fn stopped_stack_collects_neutral_report_without_dependent_rpc() {
     let mut environment = status_ingress_environment();
+    environment.metadata.name = "lab".into();
     environment
         .spec
         .vms
@@ -62,6 +63,7 @@ fn stopped_stack_collects_neutral_report_without_dependent_rpc() {
     server.join().unwrap();
     std::fs::remove_dir_all(dir).unwrap();
     let result = report.envelope(Duration::ZERO, false);
+    assert_eq!(result["stack"]["stack_id"], "demo:lab");
     assert_eq!(result["summary"]["health"], "ok");
     assert_eq!(result["summary"]["checks"], "skipped");
     assert_eq!(

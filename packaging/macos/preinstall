@@ -59,4 +59,8 @@ for name in vz-helper vzctl-mcp vz-supervisor vz-edge vz-net; do
     [ "$result" -eq 1 ] || fail "cannot verify $name has stopped"
   fi
 done
+if [ -n "$console_user" ]; then
+  # Names alone cannot rule out a manually started or renamed listener.
+  require_control_sockets_unused "$console_home/Library/Application Support/vzctl"
+fi
 echo "preinstall: helpers and agents stopped before payload replacement"

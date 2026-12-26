@@ -8,7 +8,7 @@ public enum StackOperation: String, Decodable, Sendable {
     var route: String {
         switch self {
         case .purge: "down"
-        case .resume, .abort: "apply"
+        case .resume, .abort: "recover"
         case .sourcesUpdate: "sources/update"
         default: rawValue
         }
@@ -16,7 +16,19 @@ public enum StackOperation: String, Decodable, Sendable {
 
     /// `kind` of the supervisor job this operation runs as.
     var jobKind: String {
-        "stack." + (self == .sourcesUpdate ? rawValue : route)
+        switch self {
+        case .resume, .abort: "stack.apply"
+        case .sourcesUpdate: "stack." + rawValue
+        default: "stack." + route
+        }
+    }
+
+    public func allowsForce(mode: String?, purge: Bool?) -> Bool {
+        switch self {
+        case .up, .apply: true
+        case .resume: purge != true && (mode == "up" || mode == "apply")
+        default: false
+        }
     }
 
     var parameters: [String: Bool] {
@@ -37,7 +49,8 @@ public struct StackPlan: Decodable, Sendable {
     /// Incomplete apply journal, as `plan`/`diff` report it.
     public struct Journal: Decodable, Sendable, Equatable {
         public let id, step, status: String
-        public let error: String?
+        public let mode, error: String?
+        public let purge: Bool?
         /// The desired config still matches: `apply --resume` can continue it.
         public let resumable: Bool
     }
@@ -88,9 +101,11 @@ public struct StackStatus: Decodable, Sendable {
     }
 
     public struct Recovery: Decodable, Sendable {
-        public struct Journal: Decodable, Sendable {
+        public struct Journal: Decodable, Sendable, Equatable {
             public let id, status, step: String
             public let mode, error: String?
+            /// An older supervisor may not distinguish down from down --purge.
+            public let purge: Bool?
         }
         public struct Lease: Decodable, Sendable {
             public let holder, expires_at: String?
@@ -147,7 +162,7 @@ public struct StackStatus: Decodable, Sendable {
 public protocol StackOperationsAPI: Sendable {
     func stackStatus(_ id: String) async throws -> StackStatus
     func stackPlan(_ id: String) async throws -> StackPlan
-    func startStackOperation(_ operation: StackOperation, projectID: String, force: Bool) async throws -> String
+    func startStackOperation(_ operation: StackOperation, projectID: String, force: Bool, journalID: String?) async throws -> String
     func job(_ id: String) async throws -> SupervisorJob
     func cancelJob(_ id: String) async throws
 }
@@ -166,11 +181,17 @@ extension SupervisorClient: StackOperationsAPI {
         try await get("/v1/stacks/\(Self.segment(id))/diff", as: StackPlan.self)
     }
 
-    public func startStackOperation(_ operation: StackOperation, projectID: String, force: Bool = false) async throws -> String {
-        var parameters = operation.parameters
+    public func startStackOperation(_ operation: StackOperation, projectID: String, force: Bool = false,
+                                    journalID: String? = nil) async throws -> String {
+        var parameters: [String: Any] = operation.parameters
+        if operation == .resume || operation == .abort {
+            guard let journalID, !journalID.isEmpty else { throw SupervisorProtocolError.unexpectedResponse }
+            parameters["journalId"] = journalID
+        }
         if force && [.apply, .up, .resume].contains(operation) { parameters["force"] = true }
+        let body = try JSONSerialization.data(withJSONObject: parameters, options: [.sortedKeys])
         let response = try await request(.post, path: "/v1/stacks/\(Self.segment(projectID))/\(operation.route)",
-                                         body: JSONEncoder().encode(parameters))
+                                         body: body)
         guard case let .accepted(jobID) = response else { throw SupervisorProtocolError.unexpectedResponse }
         return jobID
     }

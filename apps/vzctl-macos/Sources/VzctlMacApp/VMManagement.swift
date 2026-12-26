@@ -77,7 +77,7 @@ struct VMManagement: View {
         var id: VMEditorMode { mode }
     }
     @State private var editor: Editing?
-    @State private var confirm: Confirmation?
+    @State private var confirm: VMRemovalConfirmation?
     @State private var busy = false
     @State private var message: NativeMessage?
     @State private var error: NativeMessage?
@@ -85,16 +85,6 @@ struct VMManagement: View {
     @State private var contextError: NativeMessage?
     @State private var revision = 0
 
-    enum Confirmation: Hashable, Identifiable {
-        var id: Self { self }
-        case delete, unmount(tag: String, target: String)
-        func button(_ l: NativeLanguage) -> String {
-            switch self {
-            case .delete: l("Löschen", "Delete")
-            case .unmount: l("Aushängen", "Unmount")
-            }
-        }
-    }
     private var inspection: VMInspection? { model.inspection.flatMap { $0.vm.id == id ? $0 : nil } }
     private var declaration: VMDeclaration? { stack?.config.vms[String(id.split(separator: "/").last ?? "")] }
     private var present: Bool { inspection?.vm.present == true }
@@ -126,7 +116,7 @@ struct VMManagement: View {
                              volumes: declaration == nil ? nil : stack?.config.volumes ?? [:],
                              editable: editable && !busy, add: { edit(.mount, source: $0) },
                              unmount: { item in
-                                 if let tag = item.removableTag { confirm = .unmount(tag: tag, target: item.target) }
+                                 if let tag = item.removableTag { ask(.unmount(tag: tag, target: item.target)) }
                              })
             case .services:
                 if inspection?.supports("systemd") == true { VMServices(id: id, client: client) }
@@ -181,15 +171,8 @@ struct VMManagement: View {
             }
         }
         .sheet(item: $confirm) { choice in
-            ConfirmationSheet(id: "vm.confirm", title: choice.button(l) + "?", message: confirmationMessage(choice),
+            ConfirmationSheet(id: "vm.confirm", title: choice.button(l) + "?", message: choice.message(l),
                               action: choice.button(l)) { perform(choice) }
-        }
-    }
-
-    private func confirmationMessage(_ choice: Confirmation) -> String {
-        switch choice {
-        case .delete: l("\(id) und die zugehörigen VM-Daten werden gelöscht.", "\(id) and its VM data will be deleted.")
-        case .unmount(_, let target): l("\(target) von \(id) aushängen?", "Unmount \(target) from \(id)?")
         }
     }
 
@@ -270,7 +253,7 @@ struct VMManagement: View {
                 Button(l("Ersetzen …", "Replace…"), systemImage: "arrow.triangle.2.circlepath") { edit(.replace) }
                     .disabled(!editable || busy).help(l("Ersetzen …", "Replace…"))
                     .accessibilityIdentifier("vm.replace")
-                Button(l("Löschen …", "Delete…"), systemImage: "trash", role: .destructive) { confirm = .delete }
+                Button(l("Löschen …", "Delete…"), systemImage: "trash", role: .destructive) { ask(.delete) }
                     .disabled(!editable || busy).help(l("Löschen …", "Delete…"))
                     .accessibilityIdentifier("vm.delete")
             case .mounts:
@@ -292,25 +275,41 @@ struct VMManagement: View {
         if model.selectedVMID == id { model.refresh() }
     }
 
-    private func perform(_ action: Confirmation) {
+    private func ask(_ action: VMRemovalConfirmation.Action) {
+        guard let inspection, editable, !busy else { return }
+        confirm = VMRemovalConfirmation(action: action, stack: stack, inspection: inspection)
+    }
+
+    private func perform(_ choice: VMRemovalConfirmation) {
         guard !busy else { return }
         busy = true; error = nil; message = nil
         Task {
             defer { busy = false }
             do {
-                switch action {
-                case .delete:
-                    message = try await client.editVM(.delete, id: id, stack: stack, fields: VMEditFields(), present: present)
-                    if model.selectedVMID == id { model.selectVM(nil) }
+                message = try await choice.submit(using: client)
+                if case .delete = choice.action {
+                    if model.selectedVMID == choice.vmID { model.selectVM(nil) }
                     model.refresh()
                     return
-                case .unmount(let tag, let target):
-                    var fields = VMEditFields()
-                    fields.tag = tag; fields.target = target
-                    message = try await client.editVM(.unmount, id: id, stack: stack, fields: fields, present: present)
                 }
             } catch { self.error = NativeMessage(error) }
             refresh()
+        }
+    }
+}
+
+private extension VMRemovalConfirmation {
+    func button(_ l: NativeLanguage) -> String {
+        switch action {
+        case .delete: l("Löschen", "Delete")
+        case .unmount: l("Aushängen", "Unmount")
+        }
+    }
+
+    func message(_ l: NativeLanguage) -> String {
+        switch action {
+        case .delete: l("\(vmID) und die zugehörigen VM-Daten werden gelöscht.", "\(vmID) and its VM data will be deleted.")
+        case .unmount(_, let target): l("\(target) von \(vmID) aushängen?", "Unmount \(target) from \(vmID)?")
         }
     }
 }

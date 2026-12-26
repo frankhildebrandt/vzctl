@@ -98,6 +98,56 @@ import Testing
     #expect(fixture.backendState.releases == 1)
 }
 
+@Test(arguments: [false, true])
+func failedRuntimeReleaseCanBeRetriedWithoutLosingTheReservation(recreate: Bool) throws {
+    let fixture = try RegistryFixture()
+    defer { fixture.cleanup() }
+    let network = try fixture.registry.create(
+        name: "lan", cidr: "10.80.0.0/24", mode: "shared", labels: [:], project: "demo", stack: "demo:lab"
+    )
+    fixture.backendState.failNextRelease()
+    #expect(throws: NetworkRegistryError.self) {
+        if recreate {
+            try fixture.registry.recreateRuntime(name: "lan", project: "demo")
+        } else {
+            try fixture.registry.delete(name: "lan", project: "demo")
+        }
+    }
+    let saved = try #require(fixture.registry.snapshot().networks.first)
+    #expect(saved.id == network.id)
+    #expect(saved.cidr == network.cidr)
+    #expect(fixture.backendState.releases == 0)
+    try fixture.registry.delete(name: "lan", project: "demo")
+    #expect(fixture.backendState.releases == 1)
+    #expect(try fixture.registry.snapshot().networks.isEmpty)
+}
+
+@Test(arguments: ["absent", "present", "unavailable"])
+func remoteReleaseRequiresConfirmedAbsenceAfterAMissingReply(outcome: String) throws {
+    let path = "/tmp/vz-rel-\(UUID().uuidString).sock"
+    let server = UDSJSONRPCServer(socketPath: path) { line, _ in
+        guard let request = try? JSONRPCFraming.decode(JSONRPCRequest.self, from: line) else { return .none }
+        let id = request.id ?? .null
+        if request.method == "net.list", outcome != "unavailable" {
+            let record = VzNetNetworkInfo(
+                name: "demo/lan", cidr: "10.80.0.0/24", mode: "shared", natEgress: true, gateway: "10.80.0.254"
+            )
+            let networks: [JSONValue] = outcome == "present" ? [record.json] : []
+            return .respond(JSONRPCResponse(result: .object(["networks": .array(networks)]), id: id))
+        }
+        return .respond(JSONRPCResponse(error: JSONRPCError(code: -32031, message: "conflict"), id: id))
+    }
+    try server.start()
+    defer { server.stop() }
+    let backend = RemoteVzNetBackend(client: VzNetClient(socketPath: path, timeoutSeconds: 2))
+    let handle = RemoteVmnetHandle(name: "demo/lan")
+    if outcome == "absent" {
+        try backend.release(name: handle.name, handle: handle)
+    } else {
+        #expect(throws: NetworkRegistryError.self) { try backend.release(name: handle.name, handle: handle) }
+    }
+}
+
 @Test func stoppedVMRuleAndUniqueIPAreEnforced() throws {
     let fixture = try RegistryFixture()
     defer { fixture.cleanup() }
@@ -399,6 +449,7 @@ private final class BackendState: @unchecked Sendable {
     private let lock = NSLock()
     private var reservationCount = 0
     private var releaseCount = 0
+    private var failRelease = false
 
     var reservations: Int { lock.withLock { reservationCount } }
     var releases: Int { lock.withLock { releaseCount } }
@@ -407,8 +458,18 @@ private final class BackendState: @unchecked Sendable {
         lock.withLock { reservationCount += 1 }
     }
 
-    func release() {
-        lock.withLock { releaseCount += 1 }
+    func failNextRelease() {
+        lock.withLock { failRelease = true }
+    }
+
+    func release() throws {
+        try lock.withLock {
+            if failRelease {
+                failRelease = false
+                throw NetworkRegistryError.runtime("vz-net unavailable")
+            }
+            releaseCount += 1
+        }
     }
 }
 
@@ -430,7 +491,7 @@ private struct RecordingBackend: NetworkRuntimeBackend {
     func release(name: String, handle: any NetworkRuntimeHandle) throws {
         _ = name
         _ = handle
-        state.release()
+        try state.release()
     }
 }
 

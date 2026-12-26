@@ -13,7 +13,7 @@ public protocol StackSourcesAPI: Sendable {
     /// Incomplete apply journal of the stack, `nil` when there is none.
     func stackJournal(_ stackID: String) async throws -> StackPlan.Journal?
     /// Starts `apply --resume` or `apply --abort` as a stack job.
-    func recoverStackJournal(_ stackID: String, _ operation: StackOperation) async throws -> String
+    func recoverStackJournal(_ stackID: String, _ operation: StackOperation, journalID: String) async throws -> String
 }
 
 extension SupervisorClient: StackSourcesAPI {
@@ -62,9 +62,9 @@ extension SupervisorClient: StackSourcesAPI {
         try await stackPlan(stackID).journal
     }
 
-    public func recoverStackJournal(_ stackID: String, _ operation: StackOperation) async throws -> String {
+    public func recoverStackJournal(_ stackID: String, _ operation: StackOperation, journalID: String) async throws -> String {
         guard operation == .resume || operation == .abort else { throw SupervisorProtocolError.unexpectedResponse }
-        return try await startStackOperation(operation, projectID: stackID)
+        return try await startStackOperation(operation, projectID: stackID, journalID: journalID)
     }
 
     public func resetStackSource(_ stackID: String, source: String) async throws -> StackSources {

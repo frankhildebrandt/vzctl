@@ -3,6 +3,56 @@ import Synchronization
 import Testing
 @testable import VzSupervisor
 
+@Test func stackRecoveryForwardsOnlyValidJournalIDs() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let worker = root.appendingPathComponent("worker")
+    try """
+    #!/bin/sh
+    printf '%s\\n' "$@" > "$VZCTL_STATE_DIR/args"
+    echo '{"status":"ok","exit_code":0}'
+    """.write(to: worker, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: worker.path)
+    let database = try StateDatabase(path: root.appendingPathComponent("state.sqlite").path)
+    try database.upsertStack(.init(id: "s1", path: root.path, name: "test", openedAt: ""))
+    let runner = RestJobRunner(stateDirectory: root, vzctlPath: worker.path)
+    defer { runner.shutdown() }
+    let router = RestRouter(jobs: runner, database: database, stateDirectory: root)
+    func post(_ body: String, kind: String = "apply") -> RestHTTPResponse {
+        router.handle(.init(method: "POST", path: "/v1/stacks/s1/\(kind)", query: [:], headers: [:], body: Data(body.utf8)))
+    }
+    for invalid in [
+        "{", "[]", #"{"journalId":"j1"}"#, #"{"resume":false,"journalId":"j1"}"#,
+        #"{"resume":true,"abort":true}"#, #"{"resume":"true"}"#, #"{"abort":null}"#,
+        #"{"resume":true,"journalId":null}"#, #"{"abort":true,"journalId":42}"#,
+        #"{"resume":true,"journalID":"j1"}"#, #"{"abort":true,"journal_id":"j1"}"#,
+        #"{"resume":true,"journalId":""}"#, #"{"abort":true,"journalId":"  "}"#,
+        #"{"resume":true,"journalId":"--force"}"#, #"{"abort":true,"journalId":"j1\u0000suffix"}"#,
+    ] {
+        #expect(post(invalid).status == 400)
+        #expect(post(invalid, kind: "recover").status == 400)
+    }
+    for missingID in ["", "{}", #"{"resume":true}"#, #"{"abort":true}"#] {
+        #expect(post(missingID, kind: "recover").status == 400)
+    }
+    for kind in ["up", "down"] {
+        #expect(post(#"{"resume":true,"journalId":"j1"}"#, kind: kind).status == 400)
+    }
+    #expect(runner.recentJobs() == .object(["jobs": .array([])]))
+    for operation in ["resume", "abort"] {
+        let response = post(#"{"\#(operation)":true,"journalId":"journal-42"}"#, kind: "recover")
+        #expect(response.status == 202)
+        let id = try #require(JSONDecoder().decode([String: String].self, from: response.body)["jobId"])
+        let deadline = Date().addingTimeInterval(4)
+        while runner.get(id)?.status != .succeeded, Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        #expect(runner.get(id)?.status == .succeeded)
+        #expect(runner.get(id)?.stack?.operation == operation)
+        let args = try String(contentsOf: root.appendingPathComponent("args"), encoding: .utf8)
+        #expect(args.split(separator: "\n").suffix(3) == ["--\(operation)", "--journal-id", "journal-42"])
+    }
+}
+
 @Test func activeStackJobIsProjectScopedUncachedAndAtomicallyAdmitted() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)

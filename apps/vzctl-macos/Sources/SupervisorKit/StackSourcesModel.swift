@@ -96,7 +96,10 @@ public final class StackSourcesModel {
         let key = "\(pending.since ?? "")|\(latest.activeJob?.jobId ?? "")"
         guard key != journalKey else { return }
         do {
-            journal = try await api.stackJournal(stackID)
+            let current = revision
+            let pendingJournal = try await api.stackJournal(stackID)
+            guard !Task.isCancelled, revision == current else { return }
+            journal = pendingJournal
             journalKey = key
         } catch {}
     }
@@ -104,10 +107,19 @@ public final class StackSourcesModel {
     // MARK: Actions
 
     /// `apply --resume` or `apply --abort` for the journal a failed update left.
-    public func recoverJournal(_ operation: StackOperation) async {
-        guard journal != nil, !stackBusy, operation == .resume || operation == .abort else { return }
-        if operation == .resume, journal?.resumable != true { return }
-        await perform { _ = try await api.recoverStackJournal(stackID, operation) }
+    public func recoverJournal(_ operation: StackOperation, confirmed expected: StackPlan.Journal) async {
+        guard !stackBusy, operation == .resume || operation == .abort else { return }
+        if operation == .resume, !expected.resumable { return }
+        await perform {
+            // A different journal may have replaced the cached one without a new Git failure.
+            defer { journalKey = nil }
+            guard expected == journal, try await api.stackJournal(stackID) == expected,
+                  expected == journal, !stackBusy else {
+                throw NativeMessage("Das Journal hat sich geändert. Bitte den aktuellen Vorgang prüfen.",
+                                    "The journal changed. Check the current operation.")
+            }
+            _ = try await api.recoverStackJournal(stackID, operation, journalID: expected.id)
+        }
     }
 
     /// Asks the watcher to fetch now; `checking` ends with its next fetch.

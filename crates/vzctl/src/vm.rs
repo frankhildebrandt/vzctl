@@ -93,6 +93,7 @@ enum Operation {
     Delete {
         id: String,
         force: bool,
+        expected_instance_id: Option<String>,
     },
     Inspect {
         id: String,
@@ -277,7 +278,11 @@ fn execute(options: &Options, socket_path: &Path) -> Result<Value, Failure> {
         Operation::Start { id } => start_vm(id, socket_path),
         Operation::Stop { id, wait } => stop_vm(id, *wait, socket_path),
         Operation::Restart { id } => restart_vm(id, socket_path),
-        Operation::Delete { id, force } => delete_vm(id, *force, socket_path),
+        Operation::Delete {
+            id,
+            force,
+            expected_instance_id,
+        } => delete_vm(id, *force, expected_instance_id.as_deref(), socket_path),
         Operation::Inspect { id } => inspect_vm(id, socket_path),
         Operation::Display { id } => open_display(id, socket_path),
         Operation::Exec {

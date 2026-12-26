@@ -154,6 +154,21 @@ struct RestServerRobustnessTests {
         return String(decoding: response, as: UTF8.self)
     }
 
+    @Test func restListenerRejectsRivalsAndPreservesAReplacementOnStop() throws {
+        let (server, path, dir) = try makeServer()
+        defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
+        let database = try StateDatabase(path: dir.appendingPathComponent("rival.sqlite").path)
+        let router = RestRouter(jobs: RestJobRunner(stateDirectory: dir), database: database, stateDirectory: dir)
+        let rival = try RestServer(listenSpec: .unix(path: path), router: router)
+        defer { rival.stop() }
+        #expect(throws: SupervisorError.self) { try rival.start() }
+        try #require(Darwin.unlink(path) == 0)
+        try rival.start()
+        server.stop()
+        let response = try roundTrip(path, "GET /v1/nope HTTP/1.1\r\nHost: local\r\n\r\n")
+        #expect(response.hasPrefix("HTTP/1.1 404 "))
+    }
+
     @Test func negativeContentLengthGets400AndServerKeepsServing() throws {
         let (server, path, dir) = try makeServer()
         defer { server.stop(); try? FileManager.default.removeItem(at: dir) }

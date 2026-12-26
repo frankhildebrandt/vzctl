@@ -250,9 +250,11 @@ final class GuestAgentClient: @unchecked Sendable {
         try writeAll(frame, deadline: Date().addingTimeInterval(30))
     }
 
-    func readMux(timeout: TimeInterval = 30) throws -> (GuestAgentMuxType, Data) {
+    func readMux(
+        timeout: TimeInterval = 30, watchingOpener opener: Int32? = nil
+    ) throws -> (GuestAgentMuxType, Data) {
         let deadline = Date().addingTimeInterval(timeout)
-        let header = try readExactly(5, deadline: deadline)
+        let header = try readExactly(5, deadline: deadline, watchingOpener: opener)
         let typeRaw = header[header.startIndex]
         guard let type = GuestAgentMuxType(rawValue: typeRaw) else {
             throw GuestAgentError.protocolViolation("unknown mux frame type")
@@ -265,7 +267,7 @@ final class GuestAgentClient: @unchecked Sendable {
         }
         let payload = length == 0
             ? Data()
-            : try readExactly(Int(length), deadline: deadline)
+            : try readExactly(Int(length), deadline: deadline, watchingOpener: opener)
         return (type, payload)
     }
 
@@ -631,13 +633,13 @@ final class GuestAgentClient: @unchecked Sendable {
         }
     }
 
-    private func readExactly(_ count: Int, deadline: Date) throws -> Data {
+    private func readExactly(_ count: Int, deadline: Date, watchingOpener opener: Int32? = nil) throws -> Data {
         var result = Data(count: count)
         var offset = 0
         try result.withUnsafeMutableBytes { rawBuffer in
             guard let baseAddress = rawBuffer.baseAddress else { return }
             while offset < count {
-                try waitFor(events: Int16(POLLIN), deadline: deadline)
+                try waitFor(events: Int16(POLLIN), deadline: deadline, watchingOpener: opener)
                 let received = Darwin.read(
                     fileDescriptor,
                     baseAddress.advanced(by: offset),
@@ -657,7 +659,7 @@ final class GuestAgentClient: @unchecked Sendable {
         return result
     }
 
-    private func waitFor(events: Int16, deadline: Date) throws {
+    private func waitFor(events: Int16, deadline: Date, watchingOpener opener: Int32? = nil) throws {
         while true {
             let remaining = deadline.timeIntervalSinceNow
             guard remaining > 0 else {
@@ -665,7 +667,26 @@ final class GuestAgentClient: @unchecked Sendable {
             }
             var descriptor = pollfd(fd: fileDescriptor, events: events, revents: 0)
             let milliseconds = Int32(min(remaining * 1_000, Double(Int32.max)).rounded(.up))
-            let result = Darwin.poll(&descriptor, 1, milliseconds)
+            let result: Int32
+            if let opener {
+                // Service logs are one-way. Watch for disconnects even midway
+                // through a guest frame, without joining a blocked reader.
+                var watched = [descriptor, pollfd(fd: opener, events: Int16(POLLIN), revents: 0)]
+                result = Darwin.poll(&watched, 2, milliseconds)
+                descriptor = watched[0]
+                if result > 0, watched[1].revents != 0 {
+                    if watched[1].revents & Int16(POLLNVAL | POLLERR | POLLHUP) != 0 {
+                        throw GuestAgentError.unavailable("stream client disconnected")
+                    }
+                    var buffer = [UInt8](repeating: 0, count: 1024)
+                    let received = Darwin.recv(opener, &buffer, buffer.count, MSG_DONTWAIT)
+                    if received == 0 || (received < 0 && errno != EINTR && errno != EAGAIN) {
+                        throw GuestAgentError.unavailable("stream client disconnected")
+                    }
+                }
+            } else {
+                result = Darwin.poll(&descriptor, 1, milliseconds)
+            }
             if result > 0 {
                 if descriptor.revents & events != 0 {
                     return

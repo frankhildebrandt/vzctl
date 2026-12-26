@@ -4,6 +4,17 @@ Planungsartefakte für den Apple-VZ Devstack-Supervisor (Arbeitstitel **vzctl**)
 
 Entstanden in Cursor (Juli 2026): Vergleich → Plan → Features → Fable-Review → Must-Fixes → GPT-SOL-Review → Plan-Update.
 
+## Projektprüfung vom 26.12.2026
+
+Das [Audit-Canvas](canvases/projekt-audit-2026-12-26.canvas.tsx) fasst die
+Korrekturen, die Testabdeckung und sechs offene Erweiterungen zusammen.
+Die Änderungen für Anwender stehen im [Changelog](../../CHANGELOG.md).
+
+| Priorität | GitHub-Issues |
+|---|---|
+| P1 | [#338 Löschvorschau](https://github.com/frankhildebrandt/vzctl/issues/338) · [#339 MCP-Lesetokens pro Projekt](https://github.com/frankhildebrandt/vzctl/issues/339) |
+| P2 | [#340 stack wait](https://github.com/frankhildebrandt/vzctl/issues/340) · [#341 stack logs](https://github.com/frankhildebrandt/vzctl/issues/341) · [#342 stack lock](https://github.com/frankhildebrandt/vzctl/issues/342) · [#343 stack fork](https://github.com/frankhildebrandt/vzctl/issues/343) |
+
 ## Dokumente
 
 | # | Datei | Inhalt |
@@ -34,15 +45,15 @@ Entstanden in Cursor (Juli 2026): Vergleich → Plan → Features → Fable-Revi
 5. Implementation Plan (01) — ursprünglicher Soll-Zustand
 6. GitHub Tracking (06) — Epics/Stories
 
-## Aktueller Arbeitsstand — 20.10.2026
+## Historischer Arbeitsstand vom 20.10.2026
 
-Für die weitere Arbeit gilt der [Abschlussplan](12-release-completion-goal.md).
+Die damalige Arbeit folgte dem [Abschlussplan](12-release-completion-goal.md).
 Er bündelt den unveränderten vereinbarten Umfang in drei Abschlussblöcken.
 Ältere Zwischenstände in den Nachweisberichten sind historisch.
 
 Das [Fertigstellungsdashboard](canvases/stack-review-2026-10-20.canvas.tsx)
 und [Release-Arbeitspaket #73](https://github.com/frankhildebrandt/vzctl/issues/73)
-führen die aktuelle Abarbeitung. Erledigt bedeutet dort Code und Tests;
+dokumentieren die damalige Abarbeitung. Erledigt bedeutet dort Code und Tests.
 Native-Live-Abnahme und Veröffentlichung sind eigene Schritte.
 
 - Bestehende Befunde: REST/Health, Caddy/DNS-Recovery, Lease/Resume, UI-Verträge
@@ -70,5 +81,6 @@ die aktuellen nächsten Schritte; gemeinsame Restkriterien werden einmal geprüf
 
 Virtiofs ist bereits implementiert; es ist kein zukünftiger Grundlagenslice.
 Diagnosebundle und RAMwarnungen aus #48 sind auch live abgenommen; siehe
-[Diagnosenachweis](diagnose-live-2026-10-20.md). Commit/Push und Draft-PR sind nun freigegeben; Übergabe auf
-codex/release-readiness-2026-10-20 in Arbeit. Release noch nicht veröffentlicht.
+[Diagnosenachweis](diagnose-live-2026-10-20.md). Die damalige Freigabe für
+Commit, Push und Draft-PR betraf die Übergabe auf
+`codex/release-readiness-2026-10-20`. Zu dem Zeitpunkt war das Release noch nicht veröffentlicht.

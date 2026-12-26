@@ -173,9 +173,15 @@ extension SupervisorServer {
         case let ReconcileDatabaseError.leaseHeld(lease):
             code = 6
             message = "stack lease held by \(lease.holder) until \(lease.expiresAtText)"
+        case ReconcileDatabaseError.journalChanged:
+            code = 5
+            let operation = request.method.hasSuffix(".abort") ? "abort" : "resume"
+            message = "journal changed before \(operation). Inspect the current journal with `vzctl plan`"
         case ReconcileDatabaseError.generationChanged:
             code = 5
-            message = "desired config changed; run `vzctl apply --abort` before applying"
+            let id = request.params?.objectFields?["expected_journal_id"]?.stringValue
+            let command = Self.abortCommand(id) ?? "`vzctl plan` to inspect the current journal"
+            message = "desired config changed. Run \(command) before applying"
         case ReconcileDatabaseError.noIncomplete:
             code = 5
             message = "no incomplete journal"
@@ -198,14 +204,29 @@ extension SupervisorServer {
         )
     }
 
+    /// Only suggest shell-safe commands bound to the previously reviewed journal.
+    private static func abortCommand(_ id: String?) -> String? {
+        guard let id, id.wholeMatch(of: /[A-Za-z0-9._][A-Za-z0-9._-]*/) != nil else { return nil }
+        return "`vzctl apply --abort --journal-id \(id)`"
+    }
+
     /// Keeps the stable prefix `incomplete journal <id> at <step>` that clients
     /// parse, then says why it stopped and whether resume can work.
     static func incompleteJournalMessage(_ journal: JournalRecord, resumable: Bool) -> String {
         let cause = journal.error.map { " (\(journal.status): \($0))" } ?? " (\(journal.status))"
+        var message = "incomplete journal \(journal.id) at \(journal.step)\(cause)"
+        if journal.operationMode == "down", journal.purge != false {
+            message += journal.purge == true
+                ? ". WARNING: resuming down --purge permanently deletes VMs and their disks"
+                : ". WARNING: unknown purge flag. Verify whether down deletes disks before resuming"
+        }
+        guard let abort = abortCommand(journal.id) else {
+            return message + ". Invalid journal ID. Inspect the current journal with `vzctl plan`"
+        }
         let next = resumable
-            ? "config unchanged: run `vzctl apply --resume` or `vzctl apply --abort`"
-            : "config changed since, resume is not possible: run `vzctl apply --abort`, then apply again"
-        return "incomplete journal \(journal.id) at \(journal.step)\(cause); \(next)"
+            ? "config unchanged: run `vzctl apply --resume --journal-id \(journal.id)` or \(abort)"
+            : "config changed since, resume is not possible: run \(abort), then apply again"
+        return "\(message). \(next)"
     }
 
     func objectParams(

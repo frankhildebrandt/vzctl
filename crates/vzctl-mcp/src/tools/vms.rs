@@ -6,14 +6,14 @@ use serde_json::{json, Map, Value};
 
 use super::params::VmIdParams;
 use crate::api::encode_id;
-use crate::util::{api_delete_json, api_json, api_post_json};
+use crate::util::{api_delete_json, api_json, api_post_json, api_worker_json};
 use crate::VzctlMcp;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct VmCreateParams {
     /// VM name. With `project` the runtime id becomes `project/vm_id`.
     vm_id: String,
-    /// Sealed image reference, e.g. `ubuntu` or `sealed/ubuntu@v1` (see `image_list`).
+    /// Pulled clone-safe alias such as `ubuntu-latest`, or a local sealed image path.
     from: String,
     /// Optional project prefix.
     project: Option<String>,
@@ -56,10 +56,13 @@ impl VmCreateParams {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct VmDeleteParams {
     /// Runtime VM id (`project/vm` or flat id).
     vm_id: String,
-    /// Stop a running VM before deleting it.
+    /// Pin deletion to the reviewed identity.instance_id from vm_inspect.
+    instance_id: Option<String>,
+    /// Allow a hard stop and removal with disconnected storage.
     #[serde(default)]
     force: bool,
 }
@@ -82,7 +85,7 @@ impl VzctlMcp {
         &self,
         Parameters(VmIdParams { vm_id }): Parameters<VmIdParams>,
     ) -> Result<String, String> {
-        api_json(&self.api, &format!("/v1/vms/{}", encode_id(&vm_id)))
+        api_worker_json(&self.api, &format!("/v1/vms/{}", encode_id(&vm_id)))
     }
 
     #[tool(
@@ -97,7 +100,7 @@ impl VzctlMcp {
     }
 
     #[tool(
-        description = "Create a standalone VM from a sealed image (linked clone). Stack VMs belong in hypernetwork.config.yaml instead — use stack_apply.",
+        description = "Create a standalone VM from a pulled clone-safe image or a sealed base. Declare stack VMs in hypernetwork.config.yaml.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     fn vm_create(&self, Parameters(params): Parameters<VmCreateParams>) -> Result<String, String> {
@@ -161,14 +164,18 @@ impl VzctlMcp {
         description = "Delete a VM bundle including its disk. Irreversible; stack VMs come back on the next apply.",
         annotations(read_only_hint = false, destructive_hint = true)
     )]
-    fn vm_delete(
-        &self,
-        Parameters(VmDeleteParams { vm_id, force }): Parameters<VmDeleteParams>,
-    ) -> Result<String, String> {
-        api_delete_json(
-            &self.api,
-            &format!("/v1/vms/{}?force={force}", encode_id(&vm_id)),
-        )
+    fn vm_delete(&self, Parameters(params): Parameters<VmDeleteParams>) -> Result<String, String> {
+        let vm = encode_id(&params.vm_id);
+        let force = params.force;
+        let path = match params.instance_id {
+            Some(id) if id.trim().is_empty() => return Err("instance_id must not be empty".into()),
+            Some(id) => format!(
+                "/v1/vms/{vm}/instance?instance_id={}&force={force}",
+                encode_id(&id)
+            ),
+            None => format!("/v1/vms/{vm}?force={force}"),
+        };
+        api_delete_json(&self.api, &path)
     }
 }
 

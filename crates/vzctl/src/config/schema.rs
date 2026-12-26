@@ -571,7 +571,7 @@ pub(crate) struct VmConfig {
     #[serde(default = "default_clone")]
     pub(crate) clone: CloneMode,
     #[serde(alias = "dataDisk")]
-    #[schemars(regex(pattern = r"^[1-9][0-9]*(?:[KMGTP]i?B?|[kmgpt]i?b?)$"))]
+    #[schemars(regex(pattern = r"^[1-9][0-9]*[GTgt][Ii]?[Bb]?$"))]
     pub(crate) disk: String,
     #[serde(default)]
     #[schemars(range(min = 1))]
@@ -678,6 +678,12 @@ pub(super) fn readable_schema() -> Value {
         .and_then(Value::as_array_mut)
         .expect("network mode is an enum")
         .push(json!("host"));
+    // Older writers accepted sizes that VM creation cannot use. Keep the
+    // stack readable for repairs and down; unsupported_settings checks these.
+    for key in ["disk", "dataDisk"] {
+        schema["definitions"]["VmConfig"]["properties"][key]["pattern"] =
+            json!(r"^[1-9][0-9]*[KMGTPkmgtp][Ii]?[Bb]?$");
+    }
     schema
 }
 

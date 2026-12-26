@@ -1,7 +1,34 @@
 import AppKit
+import SupervisorKit
 import SwiftUI
 import Testing
 @testable import VzctlMacApp
+
+@MainActor @Test(arguments: ["", "web"])
+func smallVMListKeepsAnActiveFilterEditable(query: String) throws {
+    _ = NSApplication.shared
+    // The model starts with an empty inventory and never connects.
+    let client = SupervisorClient(endpoint: try .resolve(environment: ["VZCTL_STATE_DIR": "/tmp/vz-filter-\(UUID())"]))
+    let view = VMListPage(model: ProjectWindowModel(api: client), terminals: TerminalDock(), client: client,
+                          power: VMPower(client: client), query: .constant(query))
+        .environment(\.accessibilityEnabled, true)
+        .frame(width: 720, height: 480)
+    let host = NSHostingView(rootView: view)
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 720, height: 480),
+                          styleMask: [.borderless], backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    defer { window.contentView = nil; window.close() }
+    host.layoutSubtreeIfNeeded()
+    func hasFilter(_ element: AnyObject) -> Bool {
+        // AppKit may expose the field's native cell without SwiftUI's identifier.
+        if element.accessibilityRole?() == .textField { return true }
+        let children: [Any]? = element.accessibilityChildren?()
+        return (children ?? []).contains { hasFilter($0 as AnyObject) }
+    }
+    #expect(hasFilter(host) == !query.isEmpty)
+    #expect(!window.isVisible)
+}
 
 @MainActor @Test func mountEditorExposesReadOnlyCheckbox() throws {
     _ = NSApplication.shared

@@ -90,17 +90,6 @@ fn init_command(args: &[String], requested_format: Format, socket_path: &Path) -
         return ExitCode::from(EXIT_INVALID_INPUT);
     }
     let config_file = config_path(&target_dir);
-    if config_file.exists() && !options.force {
-        let failure = Failure::new(
-            EXIT_INVALID_INPUT,
-            format!(
-                "config already exists: {}; use --force to overwrite",
-                config_file.display()
-            ),
-        );
-        emit_failure(format, "stack.init", &failure);
-        return ExitCode::from(EXIT_INVALID_INPUT);
-    }
     let environment = match scaffold_environment(&options.name, &options.cidr) {
         Ok(environment) => environment,
         Err(message) => {
@@ -109,9 +98,11 @@ fn init_command(args: &[String], requested_format: Format, socket_path: &Path) -
             return ExitCode::from(EXIT_INVALID_INPUT);
         }
     };
-    match write_environment_atomic(&config_file, &environment) {
-        Ok(validated) => {
-            registry::announce(&config_file, &validated, socket_path);
+    match write_environment_atomic(&config_file, &environment, options.force) {
+        Ok(Some(validated)) => {
+            if options.register {
+                registry::announce(&config_file, &validated, socket_path);
+            }
             emit_success(
                 format,
                 "stack.init",
@@ -128,6 +119,17 @@ fn init_command(args: &[String], requested_format: Format, socket_path: &Path) -
             );
             ExitCode::SUCCESS
         }
+        Ok(None) => {
+            let failure = Failure::new(
+                EXIT_INVALID_INPUT,
+                format!(
+                    "config already exists: {}; use --force to overwrite",
+                    config_file.display()
+                ),
+            );
+            emit_failure(format, "stack.init", &failure);
+            ExitCode::from(EXIT_INVALID_INPUT)
+        }
         Err(issues) => {
             emit_validation_failure(format, "stack.init", &config_file, &issues);
             ExitCode::from(EXIT_INVALID_INPUT)
@@ -140,6 +142,7 @@ struct InitOptions {
     name: String,
     cidr: String,
     force: bool,
+    register: bool,
     format: Format,
 }
 
@@ -148,6 +151,7 @@ fn parse_init(args: &[String]) -> Result<InitOptions, Failure> {
     let mut name = None;
     let mut cidr = "10.80.0.0/24".to_string();
     let mut force = false;
+    let mut register = true;
     let mut format = Format::Human;
     let mut index = 0;
     while index < args.len() {
@@ -169,6 +173,10 @@ fn parse_init(args: &[String]) -> Result<InitOptions, Failure> {
             }
             "--force" => {
                 force = true;
+                index += 1;
+            }
+            "--no-register" => {
+                register = false;
                 index += 1;
             }
             "--format" => {
@@ -194,6 +202,7 @@ fn parse_init(args: &[String]) -> Result<InitOptions, Failure> {
         name,
         cidr,
         force,
+        register,
         format,
     })
 }

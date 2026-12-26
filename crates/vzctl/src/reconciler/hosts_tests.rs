@@ -30,7 +30,7 @@ spec:
 /// A Mac with its own state directory, for the span of one test.
 struct Mac {
     state: tempfile::TempDir,
-    previous: Option<std::ffi::OsString>,
+    previous: [(&'static str, Option<std::ffi::OsString>); 3],
     _guard: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -39,10 +39,13 @@ impl Mac {
         let guard = crate::test_env::lock();
         let mac = Self {
             state: tempfile::tempdir().unwrap(),
-            previous: std::env::var_os("VZCTL_STATE_DIR"),
+            previous: ["VZCTL_STATE_DIR", "VZCTL_IMAGES_DIR", "VZCTL_IWATCH_BIN"]
+                .map(|key| (key, std::env::var_os(key))),
             _guard: guard,
         };
         std::env::set_var("VZCTL_STATE_DIR", mac.state.path());
+        std::env::set_var("VZCTL_IMAGES_DIR", mac.state.path().join("images"));
+        std::env::set_var("VZCTL_IWATCH_BIN", mac.state.path().join("iwatch"));
         mac.rename(name);
         mac
     }
@@ -50,6 +53,21 @@ impl Mac {
     fn rename(&self, name: &str) {
         let identity = json!({ "name": name }).to_string();
         fs::write(self.state.path().join("cluster.json"), identity).unwrap();
+    }
+
+    fn pulled_image(&self) {
+        let images = self.state.path().join("images");
+        fs::create_dir_all(images.join("objects")).unwrap();
+        fs::create_dir_all(images.join("aliases")).unwrap();
+        let digest = "a".repeat(64);
+        let object = format!("objects/{digest}.raw");
+        fs::write(images.join(&object), b"base").unwrap();
+        let alias = json!({
+            "apiVersion": "vzctl.dev/image-alias/v1",
+            "canonical_alias": "ubuntu-24.04",
+            "image": {"path": object, "format": "raw", "sha256": digest},
+        });
+        fs::write(images.join("aliases/ubuntu-latest.json"), alias.to_string()).unwrap();
     }
 
     fn desired(&self, source: &str, mode: Mode, actual: &[Resource]) -> Result<Desired, Failure> {
@@ -75,9 +93,11 @@ impl Mac {
 
 impl Drop for Mac {
     fn drop(&mut self) {
-        match &self.previous {
-            Some(path) => std::env::set_var("VZCTL_STATE_DIR", path),
-            None => std::env::remove_var("VZCTL_STATE_DIR"),
+        for (key, value) in &self.previous {
+            match value {
+                Some(path) => std::env::set_var(key, path),
+                None => std::env::remove_var(key),
+            }
         }
     }
 }
@@ -90,6 +110,7 @@ fn options(mode: Mode, config: PathBuf) -> Options {
         force: true,
         resume: false,
         abort: false,
+        journal_id: None,
         abort_reason: None,
         purge: false,
         progress: ProgressMode::Off,
@@ -124,6 +145,7 @@ fn converge_vms(
         options(Mode::Apply, config.to_path_buf()),
         environment,
         plan,
+        true,
     )
 }
 
@@ -131,6 +153,7 @@ fn converge_vms_with(
     options: Options,
     environment: &Environment,
     plan: &Plan,
+    include_vm_creation: bool,
 ) -> (Result<(), Failure>, Vec<String>) {
     let attachment = |vm: &str, network: &str, ip: &str| {
         json!({
@@ -147,7 +170,10 @@ fn converge_vms_with(
         let mut progress = ProgressReporter::new(ProgressMode::Off, None, &[]);
         APPLY_STEPS
             .iter()
-            .filter(|step| matches!(**step, "ensure_nets" | "attach_nets" | "ensure_vms"))
+            .filter(|step| {
+                matches!(**step, "ensure_nets" | "attach_nets")
+                    || (include_vm_creation && **step == "ensure_vms")
+            })
             .try_for_each(|step| {
                 execute_step(step, &options, environment, plan, socket, &mut progress)
             })
@@ -363,6 +389,8 @@ fn first(calls: &[String], call: &str) -> usize {
 #[test]
 fn a_running_vm_is_stopped_before_its_network_changes() {
     let mac = Mac::named("macbook");
+    mac.pulled_image();
+    fs::write(mac.state.path().join("iwatch"), b"fixture").unwrap();
     let before = mac.desired(STACK, Mode::Apply, &[]).unwrap().resources;
     let without_web = STACK
         .lines()
@@ -387,7 +415,9 @@ fn a_running_vm_is_stopped_before_its_network_changes() {
         fs::write(web.join("vm.json"), manifest).unwrap();
         let after = mac.desired(source, Mode::Apply, &before).unwrap();
         let plan = build_plan(Mode::Apply, after.resources, before.clone());
-        let (_, calls) = converge_vms(&after.environment, &plan, mac.state.path());
+        let options = options(Mode::Apply, mac.state.path().to_path_buf());
+        let (result, calls) = converge_vms_with(options, &after.environment, &plan, false);
+        result.unwrap();
         for vm in stopped {
             let stop = first(&calls, &format!("vm.stop {vm}"));
             assert!(stop < first(&calls, &format!("net.detach {vm}")));
@@ -400,6 +430,101 @@ fn a_running_vm_is_stopped_before_its_network_changes() {
 }
 
 #[test]
+fn missing_agent_payload_keeps_the_upstream_vm_running_and_intact() {
+    let mac = Mac::named("macbook");
+    mac.pulled_image();
+    let before = mac.desired(STACK, Mode::Apply, &[]).unwrap().resources;
+    let source = STACK.replace("disk: 4G", "disk: 5G");
+    let after = mac.desired(&source, Mode::Apply, &before).unwrap();
+    let plan = build_plan(Mode::Apply, after.resources, before);
+    let web = mac.bundle("web", 4, "10.90.0.10");
+    mac.bundle("db", 8, "10.90.0.20");
+    let manifest = fs::read(web.join("vm.json")).unwrap();
+    let (result, calls) = tests::network_rpc_requests(json!({"running":["shop/web"]}), |socket| {
+        ensure_vms_with(
+            &after.environment,
+            &plan,
+            mac.state.path(),
+            socket,
+            &mut ProgressReporter::new(ProgressMode::Off, None, &[]),
+            &mac.state.path().join("images"),
+            |_, _| panic!("the configured VZCTL_IWATCH_BIN is missing"),
+        )
+    });
+    let error = result.unwrap_err();
+    assert!(
+        error.message.contains("VZCTL_IWATCH_BIN"),
+        "{}",
+        error.message
+    );
+    assert!(calls.is_empty(), "{calls:?}");
+    assert_eq!(fs::read(web.join("vm.json")).unwrap(), manifest);
+    assert_eq!(fs::read(web.join("root.raw")).unwrap(), b"precious");
+}
+
+#[test]
+fn invalid_cloud_init_is_rejected_before_network_recreation_or_ip_change() {
+    let mac = Mac::named("macbook");
+    let before = mac.desired(STACK, Mode::Apply, &[]).unwrap().resources;
+    let web = mac.bundle("web", 4, "10.90.0.10");
+    mac.bundle("db", 8, "10.90.0.20");
+    fs::write(
+        mac.state.path().join("seed.yaml"),
+        "#cloud-config\npackages: [",
+    )
+    .unwrap();
+    let source = STACK.replace("disk: 4G", "disk: 4G, cloudInit: seed.yaml");
+    for recreate_network in [true, false] {
+        let changed = if recreate_network {
+            // Before ensure_images the new image may still need pulling.
+            source.replace(
+                "mode: shared, span: cluster",
+                "mode: shared, natEgress: false, span: cluster",
+            )
+        } else {
+            mac.pulled_image();
+            source.replace("ip: 10.90.0.10", "ip: 10.90.0.11")
+        };
+        let after = mac.desired(&changed, Mode::Apply, &before).unwrap();
+        let plan = build_plan(Mode::Apply, after.resources, before.clone());
+        let options = options(Mode::Apply, mac.state.path().to_path_buf());
+        let (result, calls) = converge_vms_with(options, &after.environment, &plan, false);
+        let error = result.unwrap_err();
+        assert!(
+            error.message.contains("invalid cloud-init YAML"),
+            "{}",
+            error.message
+        );
+        assert_eq!(calls, ["net.list null"]);
+        assert_eq!(fs::read(web.join("root.raw")).unwrap(), b"precious");
+    }
+}
+
+#[test]
+fn network_preflight_skips_an_already_replaced_vm_without_its_base() {
+    let mac = Mac::named("macbook");
+    let before = mac.desired(STACK, Mode::Apply, &[]).unwrap().resources;
+    fs::write(mac.state.path().join("seed.yaml"), "#cloud-config\n").unwrap();
+    let source = STACK.replace("disk: 8G", "disk: 8G\n      cloudInit: seed.yaml");
+    let after = mac.desired(&source, Mode::Apply, &before).unwrap();
+    let plan = build_plan(Mode::Apply, after.resources, before);
+    assert_eq!(vm_actions(&plan), [("recreate", "shop/db", true)]);
+    let db = mac.bundle("db", 8, "10.90.0.20");
+    let vm = &after.environment.spec.vms["db"];
+    record_creation(
+        "shop/db",
+        &creation_fingerprint(vm, mac.state.path()).unwrap(),
+    )
+    .unwrap();
+
+    let options = options(Mode::Apply, mac.state.path().to_path_buf());
+    let (result, calls) = converge_vms_with(options, &after.environment, &plan, false);
+    result.unwrap();
+    assert_eq!(calls, ["net.list null", "net.list null"]);
+    assert_eq!(fs::read(db.join("root.raw")).unwrap(), b"precious");
+}
+
+#[test]
 fn up_does_not_stop_a_running_vm_for_a_changed_address() {
     let mac = Mac::named("macbook");
     let before = mac.desired(STACK, Mode::Apply, &[]).unwrap().resources;
@@ -407,7 +532,7 @@ fn up_does_not_stop_a_running_vm_for_a_changed_address() {
     let after = mac.desired(&source, Mode::Up, &before).unwrap();
     let plan = build_plan(Mode::Up, after.resources, before);
     let options = options(Mode::Up, mac.state.path().to_path_buf());
-    let (result, calls) = converge_vms_with(options, &after.environment, &plan);
+    let (result, calls) = converge_vms_with(options, &after.environment, &plan, false);
     assert!(result.is_err());
     assert!(
         calls.iter().all(|call| !call.starts_with("vm.stop")),

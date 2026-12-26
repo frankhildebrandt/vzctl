@@ -3,6 +3,18 @@ import Foundation
 import VzDaemonKit
 
 extension SupervisorServer {
+    /// Older clients omit the ID. Never treat a malformed ID as absent.
+    private func expectedJournalID(from params: [String: JSONValue], required: Bool) throws -> String? {
+        guard let value = params["expected_journal_id"] else {
+            if required { throw ReconcileRPCError.invalid("missing expected_journal_id") }
+            return nil
+        }
+        guard case let .string(id) = value, JournalRecord.isValidID(id) else {
+            throw ReconcileRPCError.invalid("invalid expected_journal_id")
+        }
+        return id
+    }
+
     func handleApplyRPC(_ request: JSONRPCRequest) -> JSONRPCResponse? {
         switch request.method {
         case "stacks.list":
@@ -36,15 +48,19 @@ extension SupervisorServer {
             } catch {
                 return reconcileErrorResponse(error, request: request)
             }
-        case "stack.begin":
+        case "stack.begin", "stack.journal.resume":
             do {
-                let params = try objectParams(request.params, context: "stack.begin")
+                let params = try objectParams(request.params, context: request.method)
                 let stackID = try requiredReconcileString("stack_id", from: params)
                 let holder = try requiredReconcileString("holder", from: params)
                 let desiredHash = try requiredReconcileString("desired_hash", from: params)
                 let mode = try requiredReconcileString("mode", from: params)
                 guard ["up", "apply", "down", "resume"].contains(mode) else {
                     throw ReconcileRPCError.invalid("invalid reconcile mode")
+                }
+                let expectedJournalID = try expectedJournalID(from: params, required: request.method == "stack.journal.resume")
+                guard expectedJournalID == nil || mode == "resume" else {
+                    throw ReconcileRPCError.invalid("expected_journal_id requires resume")
                 }
                 let purge = optionalBool("purge", from: params) ?? false
                 let payload = try jsonString([
@@ -57,7 +73,8 @@ extension SupervisorServer {
                     holder: holder,
                     desiredHash: desiredHash,
                     payload: payload,
-                    resume: mode == "resume"
+                    resume: mode == "resume",
+                    expectedJournalID: expectedJournalID
                 )
                 let common: [String: JSONValue] = [
                     "invocation_id": .string(journal.id),
@@ -146,15 +163,17 @@ extension SupervisorServer {
             } catch {
                 return reconcileErrorResponse(error, request: request)
             }
-        case "stack.abort":
+        case "stack.abort", "stack.journal.abort":
             do {
-                let params = try objectParams(request.params, context: "stack.abort")
+                let params = try objectParams(request.params, context: request.method)
                 let stackID = try requiredReconcileString("stack_id", from: params)
                 let holder = try requiredReconcileString("holder", from: params)
+                let expectedJournalID = try expectedJournalID(from: params, required: request.method == "stack.journal.abort")
                 let journal = try database.abortApply(
                     stackID: stackID,
                     holder: holder,
-                    reason: optionalReconcileString("reason", from: params)
+                    reason: optionalReconcileString("reason", from: params),
+                    expectedJournalID: expectedJournalID
                 )
                 emit(type: "apply.finished", data: [
                     "invocation_id": .string(journal.id),

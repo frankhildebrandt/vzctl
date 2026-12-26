@@ -96,7 +96,17 @@ eine vorhandene Build- oder Runtime-Kopie darf das Installationsziel nicht ände
 3. `postinstall` schreibt Runtime-Dateien und LaunchAgent-Plists mit der UID des
    Console-Users. Die Programme liegen bereits vollständig vor; Startreihenfolge
    ist Net → Edge → Supervisor. Jeder Dienst muss seinen Socket bereitstellen.
-   Ein Startfehler wird als Fehler zurückgegeben. Der Job-PATH enthält Homebrew.
+   Der Installer prüft, ob die Listener Verbindungen annehmen. Der Job-PATH enthält Homebrew.
+
+Vor dem Austausch und erneut vor dem Start bleiben belegte oder nicht eindeutig
+prüfbare Kontroll-Sockets erhalten. Das Paket prüft sie mit dem Socket-Modul von
+`/usr/bin/perl`. Nur der Server selbst darf eine nachweislich verwaiste
+Socket-Datei des eigenen Benutzers wiederverwenden.
+
+Auch die lokale Installation aus dem Quellcode prüft `net.sock`, `edge.sock`
+und `vz.sock` durch eine Verbindung. Bei der Standardkonfiguration prüft sie
+zusätzlich `api.sock`. Die Prüfung berücksichtigt eine in launchd gesetzte
+abweichende REST-Adresse.
 
 Installiert wird ausschließlich auf dem aktuellen Startvolume. Ohne Console-User
 werden nur die globalen Dateien installiert. Die Hooks stoppen

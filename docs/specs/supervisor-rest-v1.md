@@ -142,7 +142,7 @@ SSE. stdout bleibt das JSON-Ergebnis.
 | Method | Path | Beschreibung |
 |---|---|---|
 | `GET` | `/v1/stacks` | Registry-Liste |
-| `POST` | `/v1/stacks` | Registrieren/anlegen `{path,name?}` |
+| `POST` | `/v1/stacks` | Registrieren/anlegen `{path,name?,id?,create?}` |
 | `DELETE` | `/v1/stacks/{id}` | Aus Registry entfernen (kein FS-Delete) |
 | `GET` | `/v1/stacks/{id}` | Meta + path |
 | `GET`/`PUT` | `/v1/stacks/{id}/config` | `hypernetwork.config.yaml` (text/plain oder JSON `{content}`) |
@@ -153,8 +153,9 @@ SSE. stdout bleibt das JSON-Ergebnis.
 | `POST` | `/v1/stacks/{id}/validate` | `vzctl validate` |
 | `GET` | `/v1/stacks/{id}/diff` | `vzctl diff` |
 | `GET` | `/v1/stacks/{id}/status` | Status-Bundle |
-| `POST` | `/v1/stacks/{id}/up` | Body `{force?,resume?,abort?}` → Job |
-| `POST` | `/v1/stacks/{id}/apply` | Body `{force?,resume?,abort?}` → Job |
+| `POST` | `/v1/stacks/{id}/up` | Body `{force?}` → Job |
+| `POST` | `/v1/stacks/{id}/apply` | Body `{force?,resume?,abort?,journalId?}` → Job |
+| `POST` | `/v1/stacks/{id}/recover` | Body `{journalId, resume:true, force?}` oder `{journalId, abort:true}` → Apply-Job |
 | `POST` | `/v1/stacks/{id}/down` | Body `{purge?}` → Job |
 | `GET` | `/v1/stacks/{id}/sources` | Git-Sources: Watcher-Snapshot + Host-Schalter (siehe unten) |
 | `POST` | `/v1/stacks/{id}/sources/fetch` | Fetch beim nächsten Watcher-Zyklus, auch pausiert/ohne `poll` → `204` |
@@ -163,6 +164,28 @@ SSE. stdout bleibt das JSON-Ergebnis.
 | `GET` | `/v1/stacks/{id}/sources/{name}/branches` | Lokale und bereits geholte Remote-Branches in `branches[]` mit `ref` und `name` |
 | `POST` | `/v1/stacks/{id}/sources/{name}/reset` | Body `{"confirm":true}` → Worktree zurücksetzen und Snapshot liefern |
 | `POST` | `/v1/stacks/{id}/sources/{name}/switch` | Body `{"ref":"refs/heads/topic"}` oder `{"ref":null}` für die Rückkehr → Snapshot |
+
+`POST /v1/stacks` registriert standardmäßig nur das Verzeichnis. Mit `create: true`
+legt der Supervisor eine fehlende `hypernetwork.config.yaml` über
+`vzctl stack init --no-register` an. Die CLI normalisiert `name` (sonst den
+Verzeichnisnamen) zum Projekt und schreibt die geprüfte Datei atomar. Eine
+vorhandene Datei bleibt auch in schreibgeschützten Verzeichnissen unverändert.
+Scheitert das Anlegen, entfällt die Registrierung. Bei Erfolg liefert `201`
+den Registry-Eintrag.
+
+Für einen bestätigten Auftrag verwenden App und MCP `recover` mit der
+`journalId` aus `status` oder `diff`. Der Worker bindet die Operation an
+diese ID. Der Job behält den Typ `stack.apply`. Ältere Supervisoren können
+bei `apply` unbekannte Felder übergehen. Sie lehnen die neue Route mit 404 ab.
+In diesem Fall den Supervisor aktualisieren. Kein erneuter Versuch über `apply`.
+
+Bei `recover` ist die ID Pflicht, bei `apply` optional. Unbekannte Felder,
+ungültige IDs sowie eine ID ohne genau eine aktive Option `resume` oder
+`abort` führen zu HTTP 400. Das Feld heißt exakt `journalId`.
+
+Die Projektion von `vm-config` enthält unter `networks` die für eine einzelne
+Schnittstelle auswählbaren vmnet-Netze. `declaredNetworks` enthält zusätzlich
+die im Stack deklarierten Docker-Bridges für die Netzwerkübersicht.
 
 Stack-`id` ist ein stabiler Key (Default: Directory-Basename); Registry in SQLite.
 Ist der Basename schon für ein anderes Verzeichnis vergeben, hängt der Supervisor
@@ -242,6 +265,7 @@ standardmäßig ohne Grafik.
 | `GET` | `/v1/vms/{id}/guest-services` | Named guest publishers (`vm.agent.services.list`) |
 | `*` | `/v1/vms/{id}/guest-services/{name}/api/...` | Proxy onto the published loopback API (`services.http`; SSE via `services.stream`). Includes iwatch `POST /api/restart`. A body over the agent's 256 KiB cap returns `502` instead of a truncated `200`; read log tails from `/api/logs/sse?tail=N`. |
 | `DELETE` | `/v1/vms/{id}?force=` | Delete/purge |
+| `DELETE` | `/v1/vms/{id}/instance?instance_id=…&force=…` | Bestätigte Instanz löschen, `instance_id` erforderlich |
 | `PATCH` | `/v1/vms/{id}` | Modify resources |
 | `GET` | `/v1/vms/{id}/mounts` | Mounts |
 | `POST` | `/v1/vms/{id}/mounts` | Add mount |
@@ -250,6 +274,12 @@ standardmäßig ohne Grafik.
 | `GET` | `/v1/vms/{id}/systemd/units?type=&all=` | List units (`vm.agent.systemd.list`) |
 | `GET` | `/v1/vms/{id}/systemd/units/{unit}` | Show unit (`vm.agent.systemd.show`) |
 | `POST` | `/v1/vms/{id}/systemd/units/{unit}/start\|stop\|restart` | Control unit |
+
+Die App bindet das Löschen über `/instance` an die im Dialog bestätigte Instanz.
+Eine fehlende oder ungültige ID ergibt HTTP 400. Bei inzwischen ersetztem
+Bundle liefert der CLI-Worker HTTP 200 mit `status: fail` und `exit_code: 3`.
+Ältere Supervisoren kennen die Unterroute nicht. Ein Client darf nach einem
+Fehler keine zweite Anfrage zum unbedingten Löschen senden.
 
 `POST /v1/vms`, `POST …/check-replacement` und `PATCH /v1/vms/{id}`
 akzeptieren `graphics` als optionalen booleschen Wert. Die Änderung gilt
@@ -416,16 +446,22 @@ das unveränderte `stack.status`-Envelope aus der CLI. `summary.health` ist
 Prozessphase `running` und Health `degraded` sind gleichzeitig möglich. Eine
 fehlgeschlagene Erhebung ist `unknown`, niemals implizit gesund. Nicht
 konfiguriertes OIDC wird als `enabled:false,status:disabled` dargestellt.
+Die OIDC-Abfrage verwendet ausschließlich `stack.project` aus dem CLI-Bericht.
+Fehlt die Kennung, bleibt die Sektion unverfügbar. Bei der Zuordnung von
+Stack-VMs zählt die volle Laufzeit-ID einschließlich Projekt.
 
 `sections.apply` ergänzt den gespeicherten unvollständigen CLI-/UI-Vorgang aus
-dem vorhandenen `stack.inspect`-Datenmodell. Die Zuordnung benutzt die kanonische
-`diff.stack_id`, nicht die ID des UI-Verzeichniseintrags. Bei erfolgreicher
+dem vorhandenen `stack.inspect`-Datenmodell. Die Zuordnung benutzt die
+kanonische Stack-ID aus `stack.status` oder `diff`. Liefern beide verschiedene
+IDs, bleibt das Journal bis zur nächsten konsistenten Abfrage unbekannt.
+Die ID des UI-Verzeichniseintrags spielt dabei keine Rolle. Bei erfolgreicher
 Erhebung enthält `data` die `stack_id`, `journal` und `lease`; `journal:null`
 bedeutet keinen unvollständigen Vorgang. Ein Journal enthält ausschließlich
-`id`, `generation`, `status`, `step`, `mode`, `error` (maximal 4096 Zeichen) und
+`id`, `generation`, `status`, `step`, `mode`, `purge`, `error` (maximal 4096 Zeichen) und
 `updated_at`; Payload und Ressourcen werden nicht veröffentlicht. Die Lease
 enthält `holder` und `expires_at`. Fehlende Identität oder Erhebungsfehler liefern
-`ok:false,data:null`. Die Betriebsseite zeigt Ursache und Schritt auch nach
+`ok:false,data:null`. Bei `mode: down` zeigt `purge: true` eine endgültige Löschung
+an. Bei fehlender Information bleibt `purge` null. Die Betriebsseite zeigt Ursache und Schritt auch nach
 Neustart und verwendet den bestehenden expliziten Resume-/Abort-Pfad.
 Aktive oder unlesbare Leases sperren diese UI-Aktionen; der Server prüft bei
 jeder Mutation erneut. Das Lesen löst weder Resume noch Abort aus.

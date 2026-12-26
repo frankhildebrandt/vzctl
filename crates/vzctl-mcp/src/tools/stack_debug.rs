@@ -35,7 +35,7 @@ fn apply_state(section: &Value) -> Value {
     }
     json!({
         "stack_id": data["stack_id"],
-        "journal": fields(&data["journal"], &["id", "status", "step", "mode", "generation", "updated_at", "error"]),
+        "journal": fields(&data["journal"], &["id", "status", "step", "mode", "purge", "generation", "updated_at", "error"]),
         "lease": fields(&data["lease"], &["holder", "expires_at"]),
     })
 }
