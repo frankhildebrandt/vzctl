@@ -98,7 +98,16 @@ impl VzctlMcp {
         &self,
         Parameters(StackPathParams { stack_path }): Parameters<StackPathParams>,
     ) -> Result<String, String> {
-        Ok(json_pretty(&self.cli.controller_status(&stack_path)?))
+        let mut value = self.cli.controller_status(&stack_path)?;
+        if let Some(stack) = &self.project {
+            if value["data"]["project"] != stack.target.project {
+                return Err("unavailable controller identity".into());
+            }
+            if let Some(data) = value["data"].as_object_mut() {
+                data.remove("supervisor");
+            }
+        }
+        Ok(json_pretty(&value))
     }
 
     #[tool(
@@ -112,11 +121,17 @@ impl VzctlMcp {
             cluster,
         }): Parameters<KubernetesStatusParams>,
     ) -> Result<String, String> {
-        Ok(json_pretty(
-            &self
-                .cli
-                .kubernetes_status(&stack_path, cluster.as_deref())?,
-        ))
+        let value = self
+            .cli
+            .kubernetes_status(&stack_path, cluster.as_deref())?;
+        if self
+            .project
+            .as_ref()
+            .is_some_and(|stack| value["data"]["project"] != stack.target.project)
+        {
+            return Err("unavailable cluster identity".into());
+        }
+        Ok(json_pretty(&value))
     }
 
     #[tool(

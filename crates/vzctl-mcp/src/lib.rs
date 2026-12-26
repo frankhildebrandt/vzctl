@@ -3,13 +3,14 @@
 //! vzctl MCP server: stdio (local user, full access) and Streamable HTTP with
 //! scoped bearer tokens (`vzctl-mcp http`). Serves vzctl tools and skills.
 
-mod api;
+use vzctl_mcp_auth::api;
 mod bounded;
 mod cli;
 mod handler;
 pub mod http;
 mod logs;
 mod operations;
+mod project;
 mod scope;
 mod skills;
 mod tools;
@@ -28,6 +29,10 @@ pub struct VzctlMcp {
     cli: VzctlCli,
     router: Arc<ToolRouter<VzctlMcp>>,
     skills: Option<Arc<SkillCatalog>>,
+    // Only the local transport may run without request credentials.
+    http: bool,
+    // Set on a per-call clone, never on a session or the shared router.
+    project: Option<Arc<vzctl_mcp_auth::StackAccess>>,
 }
 
 impl VzctlMcp {
@@ -38,16 +43,20 @@ impl VzctlMcp {
             cli: VzctlCli::from_env(),
             router: Arc::new(tools::all()),
             skills: skills::load_catalog().map(Arc::new),
+            http: false,
+            project: None,
         })
     }
 
     #[cfg(test)]
     pub(crate) fn for_test() -> Self {
         Self {
-            api: ApiClient::for_test_tcp("127.0.0.1:9".into()),
+            api: ApiClient::from_listen("tcp:127.0.0.1:9").unwrap(),
             cli: VzctlCli::for_test("/usr/bin/false".into()),
             router: Arc::new(tools::all()),
             skills: None,
+            http: false,
+            project: None,
         }
     }
 }

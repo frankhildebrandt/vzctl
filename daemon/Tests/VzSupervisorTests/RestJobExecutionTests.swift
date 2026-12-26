@@ -143,9 +143,8 @@ struct RestJobExecutionTests {
     let database = try StateDatabase(path: root.appendingPathComponent("state.sqlite").path)
     let runner = RestJobRunner(stateDirectory: root, vzctlPath: "/bin/sh")
     let router = RestRouter(jobs: runner, database: database, stateDirectory: root)
-    let stack = StackRegistryRecord(id: "group/one", path: root.path, name: "one", openedAt: "")
-    try database.upsertStack(stack)
-    let scope = RestStackJobScope(projectID: stack.id, projectPath: stack.path, operation: "sources.update")
+    let stack = try database.upsertStack(.init(id: "group/one", path: root.path, name: "one", openedAt: ""))
+    let scope = RestStackJobScope(stack: stack, operation: "sources.update")
     let update = try runner.start(kind: "stack.sources.update",
                                   arguments: ["-c", "echo private >&2; exit 24"], stack: scope)
     let image = try runner.start(kind: "image.pull", arguments: ["-c", "echo private"])
@@ -166,10 +165,15 @@ struct RestJobExecutionTests {
     let job = try #require(recent.first)
     #expect(job["jobId"] == update && job["status"] == "failed")
     #expect(job["projectId"] == stack.id && job["operation"] == "sources.update")
+    #expect(job["registrationId"] == stack.registrationID)
+    #expect(runner.get(update)?.json.objectFields?["registrationId"]?.stringValue == stack.registrationID)
     #expect(job["updatedAt"] != nil && job["createdAt"] != nil)
     #expect(job["log"] == nil && job["error"] == nil && job["result"] == nil && job["projectPath"] == nil)
     try database.upsertStack(.init(id: stack.id, path: "/another/path", name: stack.name, openedAt: ""))
     #expect(try rows(path).isEmpty)
+    try database.upsertStack(stack)
+    #expect(try rows(path).isEmpty)
+    #expect(try rows("/v1/jobs").compactMap { $0["jobId"] } == [image, update])
 }
 
 private func makeRunner(

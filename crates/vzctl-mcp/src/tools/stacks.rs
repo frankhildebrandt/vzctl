@@ -6,7 +6,7 @@ use serde_json::json;
 
 use super::params::StackIdParams;
 use crate::api::encode_id;
-use crate::util::{api_json, api_post_json, api_worker_json};
+use crate::util::{api_json, api_post_json, api_worker_json, json_pretty};
 use crate::VzctlMcp;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -53,6 +53,12 @@ impl VzctlMcp {
         annotations(read_only_hint = true)
     )]
     fn stack_list(&self) -> Result<String, String> {
+        if let Some(stack) = &self.project {
+            return Ok(json_pretty(&json!({"stacks": [{
+                "id": stack.target.stack_id, "path": stack.target.path, "project": stack.target.project,
+                "name": stack.name, "openedAt": stack.opened_at,
+            }]})));
+        }
         api_json(&self.api, "/v1/stacks")
     }
 
@@ -64,6 +70,9 @@ impl VzctlMcp {
         &self,
         Parameters(StackIdParams { stack_id }): Parameters<StackIdParams>,
     ) -> Result<String, String> {
+        if self.project.is_some() {
+            return Ok(json_pretty(&self.status_bundle(&stack_id)?));
+        }
         api_json(
             &self.api,
             &format!("/v1/stacks/{}/status", encode_id(&stack_id)),
@@ -78,6 +87,23 @@ impl VzctlMcp {
         &self,
         Parameters(StackIdParams { stack_id }): Parameters<StackIdParams>,
     ) -> Result<String, String> {
+        if let Some(stack) = &self.project {
+            let path = format!("/v1/stacks/{}/validate", encode_id(&stack_id));
+            let result = self.api.post_json(&path, Some(&json!({})))?;
+            let config = &result["config"];
+            if result["status"] != "ok"
+                || config["project"] != stack.target.project
+                || config["name"].as_str().is_none_or(|name| {
+                    format!("{}:{name}", stack.target.project) != stack.target.apply_id
+                })
+            {
+                return Err("stack validation unavailable".into());
+            }
+            return Ok(json_pretty(
+                &json!({"status":"ok", "command":"validate", "exit_code":0,
+                "config":{"project":stack.target.project, "name":config["name"]}}),
+            ));
+        }
         self.stack_post(&stack_id, "validate", json!({}))
     }
 
@@ -89,6 +115,45 @@ impl VzctlMcp {
         &self,
         Parameters(StackIdParams { stack_id }): Parameters<StackIdParams>,
     ) -> Result<String, String> {
+        if let Some(stack) = &self.project {
+            let path = format!("/v1/stacks/{}/diff", encode_id(&stack_id));
+            let result = self.api.diagnostic_json(&path)?;
+            if result["status"] != "ok" || result["stack_id"] != stack.target.apply_id {
+                return Err("stack diff unavailable".into());
+            }
+            // Resource budgets include host capacity and unrelated workloads.
+            let mut scoped = crate::project::select(
+                &result,
+                &["apiVersion", "command", "status", "exit_code", "stack_id"],
+            );
+            let actions = result["actions"]
+                .as_array()
+                .ok_or("stack actions unavailable")?;
+            scoped["actions"] = json!(actions
+                .iter()
+                .map(|action| {
+                    crate::project::select(action, &["action", "kind", "name", "breaking"])
+                })
+                .collect::<Vec<_>>());
+            scoped["journal"] = json!(result["journal"].as_object().map(|_| {
+                crate::project::select(
+                    &result["journal"],
+                    &[
+                        "id",
+                        "generation",
+                        "step",
+                        "status",
+                        "mode",
+                        "purge",
+                        "updated_at",
+                        "resumable",
+                    ],
+                )
+            }));
+            scoped["summary"] =
+                json!({"changed":result["summary"]["changed"], "actions":actions.len()});
+            return Ok(json_pretty(&scoped));
+        }
         api_worker_json(
             &self.api,
             &format!("/v1/stacks/{}/diff", encode_id(&stack_id)),

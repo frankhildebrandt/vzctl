@@ -655,7 +655,7 @@ echo '{{"command":"diagnose","status":"warn","exit_code":0}}'
             .unwrap();
         });
         let server = crate::VzctlMcp {
-            api: crate::ApiClient::for_test_tcp(address.to_string()),
+            api: crate::ApiClient::from_listen(&format!("tcp:{address}")).unwrap(),
             ..crate::VzctlMcp::for_test()
         };
         let output = server

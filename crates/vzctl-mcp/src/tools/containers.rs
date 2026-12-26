@@ -2,6 +2,7 @@
 
 use rmcp::{handler::server::wrapper::Parameters, schemars, tool, tool_router};
 use serde::Deserialize;
+use serde_json::json;
 
 use super::params::ProjectParams;
 use crate::api::encode_id;
@@ -52,6 +53,63 @@ struct DockerVolumeParams {
 }
 
 impl VzctlMcp {
+    fn docker_read(&self, path: &str, field: &str) -> Result<String, String> {
+        let Some(stack) = &self.project else {
+            return api_worker_json(&self.api, path);
+        };
+        let data = self.api.diagnostic_json(path)?;
+        let summary = &data["summary"];
+        if summary["project"] != stack.target.project
+            || data["exit_code"] != 0
+            || summary.get(field).is_none()
+        {
+            return Err("Docker data unavailable".into());
+        }
+        let mut result =
+            crate::project::select(&data, &["apiVersion", "command", "status", "exit_code"]);
+        let mut scoped = crate::project::select(summary, &["project", "id"]);
+        scoped[field] = match field {
+            "inspect" => {
+                let inspect = &summary["inspect"];
+                let mut value =
+                    crate::project::select(inspect, &["Id", "Name", "Image", "Created"]);
+                // Docker's full State includes free-form health-check logs.
+                if let Some(state) = inspect.get("State") {
+                    value["State"] = crate::project::select(
+                        state,
+                        &[
+                            "Status",
+                            "Running",
+                            "Paused",
+                            "Restarting",
+                            "OOMKilled",
+                            "ExitCode",
+                            "StartedAt",
+                            "FinishedAt",
+                        ],
+                    );
+                }
+                value
+            }
+            "logs" => {
+                let logs = summary["logs"].as_str().ok_or("invalid container logs")?;
+                let tail = crate::logs::log_tail(logs.lines(), 500, None)?;
+                let lines: Vec<_> = tail["lines"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|line| line.as_str())
+                    .collect();
+                scoped["truncated"] = tail["truncated"].clone();
+                scoped["redacted"] = tail["redacted"].clone();
+                json!(lines.join("\n"))
+            }
+            _ => summary[field].clone(),
+        };
+        result["summary"] = scoped;
+        Ok(json_pretty(&result))
+    }
+
     fn container_path(project: &str, container: &str) -> String {
         format!(
             "/v1/projects/{}/containers/{}",
@@ -89,9 +147,9 @@ impl VzctlMcp {
         &self,
         Parameters(ProjectParams { project }): Parameters<ProjectParams>,
     ) -> Result<String, String> {
-        api_worker_json(
-            &self.api,
+        self.docker_read(
             &format!("/v1/projects/{}/containers", encode_id(&project)),
+            "containers",
         )
     }
 
@@ -103,9 +161,9 @@ impl VzctlMcp {
         &self,
         Parameters(params): Parameters<ContainerParams>,
     ) -> Result<String, String> {
-        api_worker_json(
-            &self.api,
+        self.docker_read(
             &Self::container_path(&params.project, &params.container),
+            "inspect",
         )
     }
 
@@ -160,7 +218,7 @@ impl VzctlMcp {
     ) -> Result<String, String> {
         let path = Self::container_path(&params.project, &params.container);
         let tail = params.tail.unwrap_or(500);
-        api_worker_json(&self.api, &format!("{path}/logs?tail={tail}"))
+        self.docker_read(&format!("{path}/logs?tail={tail}"), "logs")
     }
 
     #[tool(
@@ -186,9 +244,9 @@ impl VzctlMcp {
         &self,
         Parameters(ProjectParams { project }): Parameters<ProjectParams>,
     ) -> Result<String, String> {
-        api_worker_json(
-            &self.api,
+        self.docker_read(
             &format!("/v1/projects/{}/images", encode_id(&project)),
+            "images",
         )
     }
 
@@ -216,9 +274,9 @@ impl VzctlMcp {
         &self,
         Parameters(ProjectParams { project }): Parameters<ProjectParams>,
     ) -> Result<String, String> {
-        api_worker_json(
-            &self.api,
+        self.docker_read(
             &format!("/v1/projects/{}/volumes", encode_id(&project)),
+            "volumes",
         )
     }
 

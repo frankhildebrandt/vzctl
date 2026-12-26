@@ -98,6 +98,8 @@ import Testing
     #expect(try status("third") == nil)
     let a = try #require(try status("group%2Fone"))
     #expect(a["jobId"] as? String == jobID && a["projectId"] as? String == first.id)
+    let registration = try #require(try database.getStack(id: first.id)?.registrationID)
+    #expect(a["registrationId"] as? String == registration)
     #expect(a["projectPath"] as? String == first.path && a["operation"] as? String == "resume")
     let b = try #require(try status("other"))
     #expect(b["jobId"] as? String != jobID && b["projectPath"] as? String == second.path && b["operation"] as? String == "purge")
@@ -105,6 +107,7 @@ import Testing
     try database.upsertStack(.init(id: first.id, path: otherPath, name: first.name, openedAt: ""))
     #expect(try status("group%2Fone") == nil)
     try database.upsertStack(first)
+    #expect(try status("group%2Fone") == nil)
     try Data().write(to: root.appendingPathComponent("release"))
     let deadline = Date().addingTimeInterval(4)
     while runner.get(jobID)?.status != .succeeded, Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }

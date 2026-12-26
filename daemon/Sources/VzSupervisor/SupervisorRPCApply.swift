@@ -116,6 +116,7 @@ extension SupervisorServer {
                 )
                 emit(type: "apply.step", data: [
                     "invocation_id": .string(journal.id),
+                    "stack_id": .string(journal.stackID),
                     "step": .string(journal.step),
                     "status": .string(requestedStatus == "completed" ? "done" : journal.status),
                     "error": journal.error.map(JSONValue.string) ?? .null,
@@ -123,6 +124,7 @@ extension SupervisorServer {
                 if requestedStatus == "failed" {
                     emit(type: "apply.failed", data: [
                         "invocation_id": .string(journal.id),
+                        "stack_id": .string(journal.stackID),
                         "mode": .string(journal.operationMode ?? "apply"),
                         "step": .string(journal.step),
                         "exit_code": .number(24),

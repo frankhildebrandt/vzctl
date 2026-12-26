@@ -149,6 +149,7 @@ test-cli: build-cli ## Rust-Tests und MCP-CLI-Vertrag ausführen
 	python3 -B crates/vzctl-mcp/tests/skills.py "$(CARGO_DEBUG_BIN)/vzctl-mcp" "$(VZCTL_TEST_CLI)"
 	python3 -B crates/vzctl-mcp/tests/stack_workloads.py "$(CARGO_DEBUG_BIN)/vzctl-mcp" "$(VZCTL_TEST_CLI)"
 	python3 -B crates/vzctl-mcp/tests/diagnostics.py "$(CARGO_DEBUG_BIN)/vzctl-mcp" "$(VZCTL_TEST_CLI)"
+	python3 -B crates/vzctl-mcp/tests/project_scope.py "$(CARGO_DEBUG_BIN)/vzctl-mcp" "$(VZCTL_TEST_CLI)"
 
 test-daemon: build-cli ## Swift- und Daemon-Script-Tests mit echtem CLI-Vertrag ausführen
 	# Match CI so blocking socket fixtures leave dispatch workers available.

@@ -12,10 +12,18 @@ and `resources/read`, for example `skill://vzctl/yaml.md`.
 it on when requested. The listener accepts loopback clients and rejects
 browser Origin headers.
 
-Use a separate token per client. In Settings → MCP or in a private terminal,
-create a read token for diagnostics with
-`vzctl mcp token create --name app-debug --scope read`. It is displayed
-once. Store it in the client's local secret settings. Keep actual tokens
+Use a separate token per client. For one stack, look up the registry ID
+by path in `stack_list` or `GET /v1/stacks`. With the supervisor running,
+issue a read token for one hour in a private terminal.
+
+```bash
+vzctl mcp token create --name lab-debug --scope read --stack-id lab --ttl-seconds 3600
+```
+
+Both limits are optional for `read` only. Omitting `--stack-id` grants
+host-wide access. Omitting `--ttl-seconds` gives the token no expiry.
+Settings → MCP creates host-wide tokens without expiry. Only creation
+returns the secret. Store it in the client's local secret settings. Keep actual tokens
 out of chat, version control and shell history. Use the URL from status.
 
 ```json
@@ -30,8 +38,11 @@ out of chat, version control and shell history. Use the URL from status.
 }
 ```
 
-`vzctl mcp token list` shows IDs. Revoking a token with
-`vzctl mcp token revoke <id>` takes effect on the next request.
+`vzctl mcp token list` shows IDs and any target and expiry. Revoking a token
+with `vzctl mcp token revoke <id>` takes effect even in an open session.
+Use `POST /v1/mcp/tokens/restricted` with `name`, `scope: "read"`, and
+`stackId` and/or `ttlSeconds` for REST provisioning. Stop on an unsupported
+route. Older supervisors may silently ignore limits on the general route.
 
 **stdio** gives the client the local user's full access (`admin`). It needs
 no HTTP service or token. Adapt both binary paths to the installation.
@@ -51,7 +62,7 @@ no HTTP service or token. Adapt both binary paths to the installation.
 
 | Scope | Examples |
 |---|---|
-| `read` | Status, logs, inspect, validate, diff and read-only debug queries across local projects |
+| `read` | Status, logs, inspect, validate and diff. Host-wide tokens also allow debug queries across local projects. |
 | `control` | Also lifecycle, apply, guest commands, image preparation, adding stack workloads and job cancellation |
 | `admin` | Also forced apply, resume, host service changes, removal, purge and `vzctl_run` |
 
@@ -70,7 +81,18 @@ For CLI envelopes also inspect `status` and `exit_code`.
 | `instance_id` | For an authorized `vm_delete`, pin the confirmed VM using `identity.instance_id` from `vm_inspect`. Stop if it changed or the server rejects the condition. |
 | `job_id` | Returned `jobId` for `job_status` and `job_logs` |
 
-## App diagnosis with read access
+## Stack-limited access
+
+Stay within `tools/list`. Use the one entry in `stack_list` for the
+registry ID, exact canonical path and Docker project. Use full runtime
+IDs from `vm_list`, including the project prefix. Use `job_list` for
+available job IDs and `stack_events` with `stack_id` for up to 64 new
+events (`timeout_ms` from 1 to 5000). Host diagnostics, global logs,
+default Docker, database and NATS queries are unavailable. A missing,
+ambiguous or replaced registration blocks access. On denial, report the
+limit and stop. Never switch to stdio or drop a selector to retry.
+
+## App diagnosis with host-wide read access
 
 1. Use `stack_debug` for health, warnings, Git updates, journal and lease.
    Keep the registry ID from `stack_list` for follow-up calls. The internal

@@ -3,16 +3,17 @@
 use rmcp::{
     handler::server::tool::ToolCallContext,
     model::{
-        CacheScope, CallToolRequestParams, CallToolResponse, GetSkillRequestParams, GetSkillResult,
-        Implementation, ListResourcesResult, ListSkillsResult, ListToolsResult,
-        PaginatedRequestParams, ReadResourceDirectoryRequestParams, ReadResourceDirectoryResult,
-        ReadResourceRequestParams, ReadResourceResponse, ServerCapabilities, ServerConfig, Tool,
+        CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
+        GetSkillRequestParams, GetSkillResult, Implementation, ListResourcesResult,
+        ListSkillsResult, ListToolsResult, PaginatedRequestParams,
+        ReadResourceDirectoryRequestParams, ReadResourceDirectoryResult, ReadResourceRequestParams,
+        ReadResourceResponse, ServerCapabilities, ServerConfig, Tool,
     },
     service::RequestContext,
     ErrorData, RoleServer, ServerHandler,
 };
 
-use crate::scope::{admin_options, caller_scope, required_scope, scoped_tool, Scope};
+use crate::scope::{admin_options, required_scope, scoped_tool, Caller, Scope};
 use crate::VzctlMcp;
 
 const INSTRUCTIONS: &str = "Manage local macOS development stacks with vzctl. \
@@ -42,12 +43,12 @@ impl ServerHandler for VzctlMcp {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let tools = match caller_scope(&context) {
-            Some(scope) => self
+        let tools = match self.caller(&context) {
+            Some(caller) => self
                 .router
                 .list_all()
                 .into_iter()
-                .filter_map(|tool| scoped_tool(tool, scope))
+                .filter_map(|tool| scoped_tool(tool, &caller))
                 .collect(),
             None => Vec::new(),
         };
@@ -60,10 +61,31 @@ impl ServerHandler for VzctlMcp {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        self.authorize(&request, &context)?;
-        self.router
-            .call(ToolCallContext::new(self, request, context))
-            .await
+        let caller = self
+            .caller(&context)
+            .ok_or_else(|| ErrorData::invalid_request("missing access scope", None))?;
+        let mut view = self.clone();
+        view.project = caller.project.clone();
+        view.authorize(&request, &caller)?;
+        let response = self
+            .router
+            .call(ToolCallContext::new(&view, request, context))
+            .await?;
+        if !caller.still_current(self.api.clone()).await {
+            return Err(ErrorData::invalid_request(
+                "MCP access expired or changed",
+                None,
+            ));
+        }
+        // A worker failure can contain raw diagnostics from unrelated host resources.
+        if view.project.is_some()
+            && !matches!(&response, CallToolResponse::Complete(result) if result.is_error != Some(true))
+        {
+            return Ok(
+                CallToolResult::error(vec![ContentBlock::text("Project data unavailable")]).into(),
+            );
+        }
+        Ok(response)
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
@@ -126,11 +148,7 @@ impl ServerHandler for VzctlMcp {
 
 impl VzctlMcp {
     /// Rejects calls to unknown tools or tools above the caller's scope.
-    fn authorize(
-        &self,
-        request: &CallToolRequestParams,
-        context: &RequestContext<RoleServer>,
-    ) -> Result<(), ErrorData> {
+    fn authorize(&self, request: &CallToolRequestParams, caller: &Caller) -> Result<(), ErrorData> {
         let name = request.name.as_ref();
         let tool = self
             .router
@@ -145,14 +163,22 @@ impl VzctlMcp {
         } else {
             required_scope(tool)
         };
-        match caller_scope(context) {
-            Some(scope) if scope.allows(required) => Ok(()),
-            Some(scope) => Err(ErrorData::invalid_request(
-                format!("tool {name} requires scope {required}; this token has {scope}"),
+        if !caller.scope.allows(required) {
+            return Err(ErrorData::invalid_request(
+                format!(
+                    "tool {name} requires scope {required}; this token has {}",
+                    caller.scope
+                ),
                 None,
-            )),
-            None => Err(ErrorData::invalid_request("missing access scope", None)),
+            ));
         }
+        if !caller.allows(tool) || !self.permits_target(tool, request) {
+            return Err(ErrorData::invalid_request(
+                "tool or target outside MCP token grant",
+                None,
+            ));
+        }
+        Ok(())
     }
 
     fn catalog(

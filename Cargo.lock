@@ -2712,8 +2712,10 @@ name = "vzctl-mcp-auth"
 version = "0.3.0-alpha5"
 dependencies = [
  "base64 0.22.1",
+ "libc",
  "serde",
  "serde_json",
+ "serde_yaml",
  "sha2",
 ]
 

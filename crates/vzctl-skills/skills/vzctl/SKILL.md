@@ -19,6 +19,7 @@ VMs and diagnostics.
 - **CLI** — check `vzctl help <command>` for this installation. See
   [cli.md](cli.md) for examples, storage, output and exit codes.
 - **MCP** — see [mcp.md](mcp.md) for setup, scopes and identifiers.
+  Limit HTTP read access with `--stack-id` and `--ttl-seconds`.
   Discover available tools and arguments with `tools/list`.
 - **Existing stack** — use the `vzctl-stacks` skill for changes, Compose,
   apply recovery and removal. For images use `vzctl-images`. For failures

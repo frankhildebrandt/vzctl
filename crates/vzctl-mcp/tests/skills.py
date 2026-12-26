@@ -40,6 +40,9 @@ def check_catalog(client, expected):
 
 def main(mcp, cli):
     expected = files(Path(__file__).resolve().parents[2] / "vzctl-skills/skills")
+    guide = expected["skill://vzctl/mcp.md"].decode()
+    assert "--scope read --stack-id lab --ttl-seconds 3600" in guide
+    assert "stack_events" in guide and "stack_events" in expected["skill://vzctl-vm-debug/SKILL.md"].decode()
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         state = root / "state"
