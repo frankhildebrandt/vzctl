@@ -114,7 +114,10 @@ func checkContainerSequence(_ ui: Window?, lab: Lab) throws {
         for (field, value) in [("image", image), ("name", name), ("env", env), ("ports", port)] {
             try ui.edit("resources.run." + field, value)
         }
-        try ui.click("resources.run.submit") { _ = try ui.text("resources.container.inspect", contains: fullID) }
+        try ui.click("resources.run.submit") {
+            _ = try ui.text("resources.container.logs", contains: "fixture-log-edge-dmz")
+        }
+        try ui.inspect(contains: fullID)
     } else {
         let result = try lab.request(path, post: ["image": image, "name": name, "env": [env], "ports": [port]])
         guard (result["summary"] as? JSON)?["container_id"] as? String == fullID else { throw Failure("Wrong run ID") }
@@ -138,7 +141,7 @@ func checkContainerSequence(_ ui: Window?, lab: Lab) throws {
         } else {
             _ = try lab.request(path + "/" + id + "/" + action, post: [:])
         }
-        expected.append("docker \(action) --project edge-dmz \(id) --format json")
+        expected.append("docker --project edge-dmz --format json \(action) \(id)")
         try verify(state: state, start: generation)
     }
     if let ui {

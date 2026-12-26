@@ -143,6 +143,15 @@ struct Window {
         }
     }
 
+    /// Switches the open container to its Inspect tab and waits for `needle`.
+    func inspect(contains needle: String) throws {
+        let tab = try wait("Inspect tab") {
+            elements.first { read($0, kAXRoleAttribute) as? String == kAXRadioButtonRole && labels($0).contains("Inspect") }
+        }
+        try press(tab, "Inspect tab")
+        _ = try text("resources.container.inspect", contains: needle)
+    }
+
     func dialog(_ button: String, id: String? = nil, expectedText: [String] = []) throws {
         let node: AXUIElement = try wait("confirmation: " + button) {
             for sheet in elements {
@@ -230,15 +239,16 @@ func containers(_ ui: Window, lab: Lab) throws {
     try ui.click("workspace.containers")
     try ui.scoped(visible: "resources.container.b22222222222", absent: "resources.container.a11111111111")
     try ui.click("resources.container.b22222222222")
-    _ = try ui.text("resources.container.inspect", contains: "inspect-edge-alt")
+    _ = try ui.text("resources.container.logs", contains: "fixture-log-edge-alt")
+    try ui.inspect(contains: "inspect-edge-alt")
     try ui.click("workspace.project.edge-dmz")
     try ui.click("workspace.containers")
     try ui.scoped(visible: "resources.container.a11111111111", absent: "resources.container.b22222222222")
     try ui.click("resources.container.a11111111111")
-    _ = try ui.text("resources.container.inspect", contains: "inspect-edge-dmz")
+    try ui.inspect(contains: "inspect-edge-dmz")
     try ui.click("resources.container.start.a11111111111")
     _ = try ui.text("resources.container.inspect", contains: "running")
-    guard lab.actions == ["docker start --project edge-dmz a11111111111 --format json"],
+    guard lab.actions == ["docker --project edge-dmz --format json start a11111111111"],
           !FileManager.default.fileExists(atPath: lab.file("started-b22222222222").path) else {
         throw Failure("unexpected Docker actions")
     }
@@ -282,7 +292,7 @@ func images(_ ui: Window, lab: Lab) throws {
     guard job["status"] as? String == "succeeded", job["jobId"] as? String == id,
           (job["log"] as? [String])?.contains("[builder-serial] fixture sealed") == true,
           tags?.first?["agent_version"] as? String == "fixture-new",
-          lab.actions == ["docker start --project edge-dmz a11111111111 --format json", "image rebake ubuntu --tag v1 --format json"] else {
+          lab.actions == ["docker --project edge-dmz --format json start a11111111111", "image rebake ubuntu --tag v1 --format json"] else {
         throw Failure("unexpected terminal job, image, or mutation count")
     }
     print("images: cancelled unchanged; job=\(id) running -> succeeded; builder log survived navigation; one rebake; fixture-new")
