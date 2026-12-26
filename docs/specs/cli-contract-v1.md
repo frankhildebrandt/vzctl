@@ -257,6 +257,73 @@ Ein Helper mit `state=failed` beendet `await_agents` sofort; dessen
 `last_error` wird auf eine Zeile und 160 Zeichen begrenzt sowie um mögliche
 Secrets bereinigt ausgegeben.
 
+### `vzctl stack fork`
+
+Für einen Feature-Branch eine zweite Konfiguration anlegen. Das
+[YAML-Beispiel](../../examples/stack-fork/hypernetwork.config.yaml) braucht
+keine zusätzlichen Dateien. Alle drei Befehle im selben Verzeichnis ausführen.
+
+```bash
+vzctl stack fork -C ./examples/stack-fork --name feature-x --output ../feature-x --dry-run
+vzctl stack fork -C ./examples/stack-fork --name feature-x --output ../feature-x
+vzctl validate -C ../feature-x
+```
+
+`-C` oder `--config` wählt ein Verzeichnis oder eine YAML-Datei (Standard
+`.`). `--output` ist ein Verzeichnis relativ zum Arbeitsverzeichnis oder ein
+absoluter Pfad. `--name` muss ein freies, kleingeschriebenes DNS-Label sein.
+`default` bleibt reserviert. Der Name wird zu `metadata.name`, `spec.project`
+und zum ersten Teil von `<name>.vz.test`. VM- und Netzschlüssel bleiben
+erhalten. Damit zeigen auch Routen, Policies und `dependsOn` auf die VMs und
+Netze des neuen Projekts.
+
+`--dry-run` liest nur. `--format json` liefert `command: stack.fork` mit
+`dry_run`, `path`, `project`, `domain`, `registry_checked`, `notes` und
+`changes`. Jede Änderung nennt `path`, `from` und `to` als Text. Die Vorschau
+reserviert keine Ressourcen. Vor der Anlage prüft die CLI den Plan erneut.
+Bei geänderten Zuteilungen, unklaren Verweisen oder einer vorhandenen
+Zielkonfiguration bricht sie ab (Exit 3). Es gibt kein `--force`.
+
+**Belegung auf diesem Mac.** Die CLI prüft die Quelle, direkte Nachbarordner
+von Quelle und Ziel mit Stack-YAML, lokale Projektverzeichnisse, IPv4-Routen
+und sichtbare TCP-Listener. Sie liest über den Supervisor registrierte
+Verzeichnisse samt YAML sowie Netz-, Port- und VM-Inventar. Die Projekt-ID
+kommt aus der YAML, auch wenn der Anzeigename in der Registry abweicht.
+Ein frisches State-Verzeichnis ohne Registry erlaubt die lokale Prüfung
+(`registry_checked: false`). Eine vorhandene, unerreichbare Registry oder
+eine fehlgeschlagene Inventarabfrage führt zu Exit 10.
+
+- Die neuen Netze einschließlich Docker, Pod- und Service-CIDRs liegen in
+  privaten IPv4-Bereichen. Präfixlänge und Gast-Offsets bleiben erhalten.
+  Überlappungen in der Quelle müssen vor dem Fork aufgelöst werden.
+- Host-Forwards, Ingress samt Caddy-Ports und OIDC erhalten freie Ports.
+  Gast- und Containerports sowie der gemeinsame DNS-Listener bleiben gleich.
+  Der Fork schaltet kurze Ingress-Aliase wie `web.localhost` ab. Probes,
+  Dienstverweise, OIDC-Issuer und Weiterleitungen folgen den neuen Adressen.
+- Lokale Git-Quellen, Cloud-init, Compose, Build-Kontexte und Manifeste
+  müssen im Ziel-Checkout unter ihren relativen Pfaden bereitliegen.
+  Externe Volumes brauchen weiterhin die Host-Freigabe. Gemeinsame
+  Schreibmounts sind gesperrt. Mit `--volume data=./own-data` bei Vorschau
+  und Anlage wählst du ein eigenes, vorhandenes Verzeichnis unter dem Ziel.
+  Die Option lässt sich für mehrere Volumes wiederholen.
+- Geheimdateien im Checkout müssen separat bereitgestellt werden. Beim
+  OIDC-Uplink bleibt `clientSecretFile: host` ein Verweis. Relative Namen
+  beziehen sich auf das **neue** Projekt im Host-State. Dessen Secret vor
+  dem ersten Apply gesondert bereitstellen. Quell-Hooks, Container-`env`,
+  `command`, Build-Argumente und freie OIDC-Claims außer `role` können
+  Geheimnisse enthalten und werden mit Feldpfad abgewiesen.
+
+Geschrieben wird nur die frisch validierte `hypernetwork.config.yaml` mit
+der üblichen lokalen Schreibsperre. Kommentare, Git-Repos, Lockfiles der
+Quelle, Secrets, VM-Platten und Laufzeitdaten werden nicht kopiert. Ein
+Fork führt weder Registrierung noch Apply aus und startet keine VM.
+
+Ein vorhandenes [`hypernetwork.lock.json`](stack-lock-v1.md) bleibt im
+Quellprojekt unverändert. Auch eine bereits im Ziel vorhandene Lockdatei
+bleibt erhalten. Prüfe sie mit `vzctl stack lock --check -C ../feature-x`.
+Fehlt sie oder soll der neue Branch festgeschrieben werden, erzeuge sie
+nach Prüfung der Eingaben mit `vzctl stack lock -C ../feature-x`.
+
 ### `vzctl stack init|vm|net|volume|mount|container|compose`
 
 ```bash

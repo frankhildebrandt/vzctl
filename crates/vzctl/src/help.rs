@@ -172,6 +172,7 @@ fn print_stack() {
 vzctl stack — write hypernetwork.config.yaml (source of truth)
 
   init [DIR] --name <project> [--cidr CIDR] [--force] [--no-register] [-C path]
+  fork [-C path] --name <project> --output DIR [--dry-run] [--volume NAME=PATH]…
   status [-C dir] [--format human|json] [--verbose]
   watch [-C dir] [--filter glob] [--interval sec]
   wait [-C dir] (--probe NAME | --claim NAME)... [--timeout sec] [--format human|json]
@@ -201,6 +202,15 @@ vzctl stack — write hypernetwork.config.yaml (source of truth)
 
 Mutations validate then write atomically. Default directory is `.`.
 `init --no-register` skips registration with the supervisor.
+
+Fork a parallel stack (no registration, apply, VM start or file copies):
+  vzctl stack fork -C ./lab --name feature-x --output ../feature-x --dry-run
+  vzctl stack fork -C ./lab --name feature-x --output ../feature-x
+  vzctl validate -C ../feature-x
+Prepare relative inputs in the target checkout. For shared writable volumes,
+repeat --volume NAME=PATH with separate existing target directories.
+Preview writes nothing. Creation never replaces an existing configuration.
+
 `container`/`compose` need a VM with the docker role; repeat -p/-e/-v/--build-arg,
 --profile and --env-file. `vzctl apply` builds, (re)creates and removes them.
 `status` aggregates VM/agent/DNS/route health (exit 0 ok, 1 degraded, 2 critical).

@@ -1,3 +1,4 @@
+mod fork;
 pub(crate) mod lock;
 mod logs;
 pub(crate) mod registry;
@@ -37,6 +38,7 @@ pub(crate) fn command(args: impl Iterator<Item = String>, socket_path: &Path) ->
             ExitCode::SUCCESS
         }
         Some("init") => init_command(&args[1..], requested_format, socket_path),
+        Some("fork") => fork::command(&args[1..], requested_format, socket_path),
         Some("vm" | "net" | "volume" | "mount" | "container" | "compose")
             if args
                 .get(1)
@@ -1190,7 +1192,7 @@ fn emit_failure(format: Format, command: &str, failure: &Failure) {
 }
 
 fn usage() -> &'static str {
-    "usage: vzctl stack init|status|watch|wait|sources|lock|logs|vm|net|volume|mount|container|compose …"
+    "usage: vzctl stack init|fork|status|watch|wait|sources|lock|logs|vm|net|volume|mount|container|compose …"
 }
 
 fn vm_usage() -> &'static str {
