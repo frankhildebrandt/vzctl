@@ -30,6 +30,8 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 
 ### Diagnose und Betrieb
 
+- `vzctl stack wait` wartet in CI auf ausgewählte Probes und Claims. Bei
+  Zeitüberschreitung zeigt der Bericht, welche Ziele noch fehlen und warum.
 - HTTP-Probes prüfen den tatsächlichen HTTP-Status. DNS-Probes im Gast
   bewerten die Auflösung unabhängig vom offenen Port. Guest-Agent 0.1.10
   prüft DNS und direkte IP bei `via: both` parallel.
@@ -87,6 +89,9 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
   **Die Netze verbinden die Macs noch nicht.**
 - Wechselt der `host` einer VM, stoppt der alte Mac sie und behält ihre Platte.
   Daten werden nicht kopiert.
+- `vzctl stack lock` hält Git-Commits und die Prüfsummen der Basisimages in
+  `hypernetwork.lock.json` fest. `stack lock --check`, `plan --locked` und
+  `apply --locked` melden geänderte Eingaben vor dem ersten Eingriff.
 
 ### Externer Datenträger
 

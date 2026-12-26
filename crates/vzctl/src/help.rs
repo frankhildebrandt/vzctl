@@ -158,6 +158,8 @@ vzctl exit codes
   25  host service lifecycle failed
   26  debug data source exec or prerequisites failed
   27  external volume missing or unusable, or storage move failed
+  124 stack wait timed out
+  130 stack wait interrupted by Ctrl-C
 
 stdout is data; stderr is diagnostics. JSON uses apiVersion vzctl.dev/v1
 (except vm.create: vzctl.dev/v2). WARN stays exit 0 unless documented as hard-fail."
@@ -172,9 +174,11 @@ vzctl stack — write hypernetwork.config.yaml (source of truth)
   init [DIR] --name <project> [--cidr CIDR] [--force] [--no-register] [-C path]
   status [-C dir] [--format human|json] [--verbose]
   watch [-C dir] [--filter glob] [--interval sec]
+  wait [-C dir] (--probe NAME | --claim NAME)... [--timeout sec] [--format human|json]
   sources status|fetch|pull [name…] [-C path]
   sources branches|reset <name> [-C path]
   sources switch <name> (--branch <ref> | --return) [-C path]
+  lock [-C <directory|config>] [--check] [--format human|json]
   logs [-C path] [--tail N] [--format human|json]
   vm add <name> [-C path] [--from image-key|pull-alias] [--network net] [--ip addr]
        [--disk SIZE] [--cpus N] [--memory SIZE] [--graphics] [--role router|docker] [--cloud-init path]
@@ -201,8 +205,14 @@ Mutations validate then write atomically. Default directory is `.`.
 --profile and --env-file. `vzctl apply` builds, (re)creates and removes them.
 `status` aggregates VM/agent/DNS/route health (exit 0 ok, 1 degraded, 2 critical).
 `watch` emits NDJSON from status ticks plus event-like probe codes.
+`wait` checks all selected YAML probes and service claims together without starting VMs.
+Repeat --probe and --claim as needed. The total timeout defaults to 120 seconds.
+Exit 0 ready, 3 invalid selection, 10 supervisor unavailable, 124 timeout, 130 Ctrl-C.
 `sources` reports Git sources (spec.sources); `pull` only fast-forwards clean,
 non-diverged checkouts and never resets or forces.
+`lock` writes Git commit IDs and local base image digests to hypernetwork.lock.json.
+`lock --check` only verifies them (exit 3 on drift). URL sources use git ls-remote.
+Use `plan --locked` and `apply --locked` to require matching pins before changes.
 `logs` merges the last N messages across VMs, guest services and containers.
 `--format human|json` is accepted except on `watch`, which always emits NDJSON."
     );
@@ -223,8 +233,9 @@ Draft 7 to stdout and cannot be combined with `-C` or `--format`."
 
 fn print_reconcile(mode: &str) {
     let extra = match mode {
+        "plan" => " [--locked]",
         "up" => " [--force] [--progress plain|ui|off]",
-        "apply" => " [--force] [--resume|--abort [--reason <text>]] [--journal-id <id>] [--progress plain|ui|off]",
+        "apply" => " [--locked] [--force] [--resume|--abort [--reason <text>]] [--journal-id <id>] [--progress plain|ui|off]",
         "down" => " [--purge] [--progress plain|ui|off]",
         _ => "",
     };
@@ -252,6 +263,9 @@ vzctl {mode} — stack reconcile
 
 {notes}"
     );
+    if matches!(mode, "plan" | "apply") {
+        println!("`--locked` verifies hypernetwork.lock.json from `vzctl stack lock` before contacting the supervisor.\nGit or image drift fails with exit 3. No fetch, image pull, bake or seal.");
+    }
 }
 
 fn print_image() {

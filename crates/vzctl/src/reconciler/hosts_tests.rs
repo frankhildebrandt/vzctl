@@ -73,7 +73,7 @@ impl Mac {
     fn desired(&self, source: &str, mode: Mode, actual: &[Resource]) -> Result<Desired, Failure> {
         let config = self.state.path().join("hypernetwork.config.yaml");
         fs::write(&config, source).unwrap();
-        desired_state(&options(mode, config), mode, actual)
+        desired_state(&options(mode, config), mode, actual, None)
     }
 
     fn bundle(&self, vm: &str, disk_gib: u64, ip: &str) -> PathBuf {
@@ -107,6 +107,7 @@ fn options(mode: Mode, config: PathBuf) -> Options {
         mode,
         config,
         format: Format::Json,
+        locked: false,
         force: true,
         resume: false,
         abort: false,

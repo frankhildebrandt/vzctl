@@ -51,6 +51,69 @@ pub fn resolve_alias_pulled(images_dir: &Path, alias: &str) -> Result<Option<Pat
     Ok(Some(path))
 }
 
+/// Read a single manifest snapshot and select the base apply would clone.
+/// A locked run cannot repair the store (pull, bake, seal or chmod).
+pub(crate) fn stack_base(
+    images_dir: &Path,
+    alias: &str,
+    tag: Option<&str>,
+) -> Result<(PathBuf, Value), &'static str> {
+    let manifest = read_alias_manifest(images_dir, alias)
+        .map_err(|_| "invalid image alias manifest")?
+        .ok_or("missing image alias, prepare the local image store first")?;
+    let canonical = canonical_alias(&manifest).map_err(|_| "invalid canonical alias")?;
+    let path = if let Some(tag) = tag {
+        let Some(("sealed", path)) = tagged_product(images_dir, &manifest["tags"][tag])
+            .map_err(|_| "invalid sealed image path")?
+        else {
+            return Err("missing sealed image for the configured tag");
+        };
+        path
+    } else {
+        if !is_clone_safe(canonical) {
+            return Err("the canonical alias is not clone-safe");
+        }
+        images_dir.join(safe_object_path(&manifest).map_err(|_| "invalid pull object path")?)
+    };
+    let path = crate::storage::canonical_image_path(images_dir, &path)
+        .map_err(|_| "missing image file")?;
+    let directory = if tag.is_some() { "sealed" } else { "objects" };
+    let root = crate::storage::canonical_image_path(images_dir, images_dir)
+        .map_err(|_| "cannot resolve image store")?;
+    if !path.starts_with(root.join(directory)) || !path.is_file() {
+        return Err("image is not a regular file in the expected store directory");
+    }
+    let marker = crate::image_cli::seal_marker_path(images_dir, &path);
+    if let Some(tag) = tag {
+        let registered = manifest["tags"][tag]["sealed_image"]["marker"]
+            .as_str()
+            .ok_or("missing seal marker")?;
+        let error = "missing or mismatched seal marker";
+        if !marker.is_file()
+            || marker.canonicalize().map_err(|_| error)?
+                != Path::new(registered).canonicalize().map_err(|_| error)?
+        {
+            return Err("missing or mismatched seal marker");
+        }
+        let seal = crate::image_cli::read_existing_seal(&marker, &path, canonical.to_string())
+            .map_err(|_| "invalid seal marker or writable sealed image")?;
+        if seal.image_format != "raw" {
+            return Err("sealed base must be raw");
+        }
+    } else {
+        if marker.is_file() {
+            return Err("unexpected seal marker for the pull object");
+        }
+        // vm create normally repairs legacy permissions. A locked apply must
+        // not change the object (and its verification stamp) mid-run.
+        let metadata = fs::metadata(&path).map_err(|_| "cannot inspect pull object")?;
+        if metadata.permissions().mode() & 0o222 != 0 {
+            return Err("pull object must be read-only");
+        }
+    }
+    Ok((path, manifest))
+}
+
 /// Resolve a tagged sealed (preferred) or baked image path.
 pub fn resolve_alias_tag(
     images_dir: &Path,

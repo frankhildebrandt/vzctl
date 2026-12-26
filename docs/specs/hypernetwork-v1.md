@@ -354,6 +354,15 @@ sources:
 - Updates sind nur Fast-Forward bei sauberem Working Tree; nie `reset` oder
   `force`.
 
+## Gemeinsame Auflösung (optional)
+
+`vzctl stack lock` erfasst alle Schlüssel von `spec.sources` und
+`spec.images` in [hypernetwork.lock.json](stack-lock-v1.md). Die YAML
+bleibt die gewünschte Konfiguration. Das Lockfile ergänzt die aufgelösten
+Git-Commits und Image-Digests und enthält keine Pfade, URLs oder Hooks.
+`plan --locked` und `apply --locked` prüfen auch bei mehreren Macs den
+gesamten Stack, bevor der Reconciler die lokalen VMs auswählt.
+
 ## Mehrere Macs (optional)
 
 ```yaml

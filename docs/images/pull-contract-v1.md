@@ -122,6 +122,13 @@ der Alias bereits auf denselben geprüften Digest und stimmt der lokale
 Raw-SHA256, ist das Ergebnis `unchanged`; das große Image wird nicht erneut
 geladen.
 
+Für [`vzctl stack lock`](../specs/stack-lock-v1.md) zählt das lokal
+registrierte Artefakt. Ohne Tag prüft vzctl die Bytes des Pull-Objekts.
+Mit Tag prüft es den Seal-Marker und den SHA-256 der ausgewählten versiegelten
+Datei. Der Upstream-Digest aus dem Manifest lässt sich als `--expect-digest`
+für einen separaten Pull verwenden. Er belegt nur den Download. Ein erneuter
+Bake kann auch bei identischem Download ein anderes Ergebnis liefern.
+
 ## Normalisierung und Lifecycle
 
 - `debian-13-raw` prüft das Archiv gegen Debians `SHA512SUMS`. Das mit macOS

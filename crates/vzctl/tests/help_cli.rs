@@ -89,6 +89,26 @@ fn net_help_lists_subcommands() {
 }
 
 #[test]
+fn stack_lock_wait_and_logs_are_reachable_and_listed() {
+    let help = help_stdout(&["stack", "--help"]);
+    let missing = vzctl().arg("stack").output().unwrap();
+    assert_eq!(missing.status.code(), Some(2));
+    let usage = String::from_utf8(missing.stderr).unwrap();
+    for (command, option) in [("lock", "--check"), ("wait", "--probe"), ("logs", "--tail")] {
+        assert!(
+            help.lines()
+                .any(|line| line.trim_start().starts_with(&format!("{command} "))),
+            "{help}"
+        );
+        assert!(usage.contains(&format!("|{command}|")), "{usage}");
+        assert!(
+            help_stdout(&["stack", command, "--help"]).contains(option),
+            "{command}"
+        );
+    }
+}
+
+#[test]
 fn stack_vm_help_prints_stack_help() {
     let stdout = help_stdout(&["stack", "vm", "help"]);
     assert!(stdout.contains("vm add"));

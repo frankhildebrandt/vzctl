@@ -120,6 +120,53 @@ fn sealed_image(state: &Path, bytes: u64) -> PathBuf {
     marker
 }
 
+#[test]
+fn locked_create_uses_the_verified_sealed_file_without_resolving_the_alias_again() {
+    let mut environment = scoped_network_environment();
+    environment.spec.vms.retain(|name, _| name == "kube-server");
+    with_state_dir(|state| {
+        let images = state.join("images");
+        sealed_image(state, 16);
+        let path = images
+            .join("sealed/ubuntu-latest@v1.raw")
+            .canonicalize()
+            .unwrap();
+        let file = images.join("aliases/ubuntu-latest.json");
+        let mut alias: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let sha = hex::encode(Sha256::digest([0; 16]));
+        alias["canonical_alias"] = json!("ubuntu-latest");
+        alias["image"] = json!({"sha256": "0".repeat(64)});
+        alias["tags"]["v1"]["sealed_image"]["sha256"] = json!(sha);
+        fs::write(&file, alias.to_string()).unwrap();
+        let lock = json!({
+            "apiVersion":"vzctl.dev/stack-lock/v1", "sources":{},
+            "images":{"ubuntu-base":{
+                "from":"ubuntu-latest", "canonical_alias":"ubuntu-latest", "tag":"v1",
+                "sha256":"0".repeat(64), "sealed_sha256":sha
+            }}
+        });
+        fs::write(state.join("hypernetwork.lock.json"), lock.to_string()).unwrap();
+        let mut plan = no_plan();
+        plan.pins = Some(lock::check(state, &environment).unwrap());
+        fs::remove_file(file).unwrap();
+        let mut progress = ProgressReporter::new(ProgressMode::Off, None, &[]);
+        let result = ensure_vms_with(
+            &environment,
+            &plan,
+            state,
+            &state.join("unused.sock"),
+            &mut progress,
+            &images,
+            |args, _| {
+                assert_eq!(&args[..4], ["vm", "create", VM, "--from"]);
+                assert_eq!(Path::new(args[4]), path);
+                Err(Failure::new(EXIT_OPERATION, "fake create reached"))
+            },
+        );
+        assert_eq!(result.unwrap_err().message, "fake create reached");
+    });
+}
+
 /// Simulate a running VM and its replacement, without invoking a real create.
 fn replacement(
     action_name: &'static str,

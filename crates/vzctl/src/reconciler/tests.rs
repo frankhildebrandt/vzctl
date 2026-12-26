@@ -83,6 +83,7 @@ fn scoped_network_environment() -> Environment {
 
 fn no_plan() -> Plan {
     Plan {
+        pins: None,
         actions: vec![],
         desired: vec![],
         actual: vec![],
@@ -169,6 +170,7 @@ fn apply_delete_and_forced_recreate_respect_bundle_mutation_lock() {
     let held = crate::vm::lock_bundle(id).unwrap();
     for action in ["delete", "update"] {
         let plan = Plan {
+            pins: None,
             actions: vec![PlanAction {
                 action,
                 kind: "vm".into(),

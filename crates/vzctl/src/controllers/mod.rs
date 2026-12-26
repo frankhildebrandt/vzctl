@@ -10,7 +10,7 @@ mod runtime;
 mod s3;
 pub(crate) mod storage;
 pub(crate) use config::*;
-pub(crate) use runtime::{reconcile, run};
+pub(crate) use runtime::{claim_status, provider, reconcile, run};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
