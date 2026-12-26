@@ -146,6 +146,9 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 
 ### Stacks und `apply`
 
+- `vzctl stack fork` erzeugt für einen Feature-Branch eine eigene, geprüfte
+  Stack-YAML mit freien Netzen und Ports. `--dry-run` zeigt die Änderungen.
+  Original, Platten und Secrets bleiben unangetastet. ([#343](https://github.com/frankhildebrandt/vzctl/issues/343))
 - Eine bestätigte Rückfrage wirkt jetzt wie `--force`. Bisher brach `apply` nach
   dem Ja trotzdem ab. Steht eine Rückfrage an, nutzt `apply` die einfache Ausgabe
   statt des Dashboards.

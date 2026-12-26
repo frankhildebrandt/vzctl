@@ -321,6 +321,49 @@ fn identical_checkouts_and_stores_produce_the_same_portable_bytes() {
 }
 
 #[test]
+fn fork_preserves_source_pins_and_resolves_the_feature_checkout_separately() {
+    let lab = Lab::new();
+    fs::rename(&lab.checkout, lab.project.join("app")).unwrap();
+    lab.config(json!({"app": {"path": "./app", "branch": "auto"}}));
+    let original = lab.lock();
+    assert_eq!(original["sources"]["app"]["commit"], lab.commit);
+    let source_bytes = lab.bytes();
+
+    let target = lab.root.path().join("feature");
+    let app = target.join("app");
+    fs::create_dir_all(&app).unwrap();
+    git(&app, &["init", "-q", "-b", "feature"]);
+    let feature_commit = commit(&app, "app", b"feature changes");
+    let fork = [
+        "stack",
+        "fork",
+        "--name",
+        "feature",
+        "--output",
+        "../feature",
+    ];
+    lab.json(&[&fork[..], &["--dry-run"]].concat(), 0);
+    assert!(!target.join(CONFIG).exists());
+    assert!(!target.join(LOCK).exists());
+    lab.json(&fork, 0);
+    assert!(target.join(CONFIG).is_file());
+    assert!(!target.join(LOCK).exists());
+    lab.reject(
+        &["stack", "lock", "-C", "../feature", "--check"],
+        &["missing lockfile"],
+    );
+
+    let result = lab.json(&["stack", "lock", "-C", "../feature"], 0);
+    let pins = &result["lock"];
+    assert_eq!(pins["sources"]["app"]["commit"], feature_commit);
+    assert_ne!(pins["sources"], original["sources"]);
+    assert_eq!(pins["images"], original["images"]);
+    lab.json(&["stack", "lock", "-C", "../feature", "--check"], 0);
+    lab.json(&["stack", "lock", "--check"], 0);
+    assert_eq!(lab.bytes(), source_bytes);
+}
+
+#[test]
 fn moved_head_and_changed_files_stop_all_locked_commands_before_any_rpc() {
     let lab = Lab::new();
     lab.lock();
