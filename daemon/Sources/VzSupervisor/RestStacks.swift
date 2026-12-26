@@ -8,6 +8,8 @@ struct StackRegistryRecord: Sendable {
     var path: String
     var name: String
     var openedAt: String
+    // Independent of the public, reusable ID and the last time the app opened it.
+    var registrationID: String = ""
 
     var json: JSONValue {
         .object([
@@ -15,6 +17,7 @@ struct StackRegistryRecord: Sendable {
             "path": .string(path),
             "name": .string(name),
             "openedAt": .string(openedAt),
+            "registrationId": .string(registrationID),
         ])
     }
 }

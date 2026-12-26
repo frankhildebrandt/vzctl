@@ -12,6 +12,11 @@ warnings, journal, lease and recent failures. Check timestamps before
 attributing a job failure to a journal. For a known VM start directly with
 `vm_inspect` using its full `vm_id`, for example `lab/web`.
 
+Check `tools/list` first. A stack-limited HTTP token only shows one
+registration. Use `stack_events` with its `stack_id` for new VM and apply
+events. Skip unavailable host and data tools. On expiry or denial, stop
+and report the limit without switching to local CLI or stdio.
+
 ## Read only
 
 - For boot issues, check `vm_list` and the serial console with

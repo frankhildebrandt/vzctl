@@ -1,7 +1,10 @@
 //! Maps tools to required scopes and resolves the caller's scope per request.
 
+use crate::{ApiClient, VzctlMcp};
 use rmcp::{model::Tool, service::RequestContext, RoleServer};
+use std::sync::Arc;
 pub(crate) use vzctl_mcp_auth::Scope;
+use vzctl_mcp_auth::{StackAccess, TokenRecord, TokenStore};
 
 /// Non-destructive tools that still act on the host and therefore need `admin`.
 const ADMIN_OVERRIDES: &[&str] = &["services_start"];
@@ -17,8 +20,9 @@ pub(crate) fn admin_options(tool: &str) -> &'static [&'static str] {
 
 /// Describe only the options this token can use. Authorization is enforced
 /// separately on every call, including calls made without tools/list.
-pub(crate) fn scoped_tool(mut tool: Tool, scope: Scope) -> Option<Tool> {
-    if !scope.allows(required_scope(&tool)) {
+pub(crate) fn scoped_tool(mut tool: Tool, caller: &Caller) -> Option<Tool> {
+    let scope = caller.scope;
+    if !caller.allows(&tool) {
         return None;
     }
     let restricted = admin_options(&tool.name);
@@ -58,15 +62,73 @@ pub(crate) fn required_scope(tool: &Tool) -> Scope {
     }
 }
 
-/// Scope of the current caller.
-///
-/// stdio has no HTTP parts and runs as the local user (same trust as the CLI),
-/// so it gets `admin`. HTTP requests carry the scope the bearer-auth layer
-/// attached; a missing scope yields `None` and denies everything.
-pub(crate) fn caller_scope(context: &RequestContext<RoleServer>) -> Option<Scope> {
-    match context.extensions.get::<http::request::Parts>() {
-        None => Some(Scope::Admin),
-        Some(parts) => parts.extensions.get::<Scope>().copied(),
+#[derive(Clone)]
+pub(crate) struct Caller {
+    pub scope: Scope,
+    pub project: Option<Arc<StackAccess>>,
+    guard: Option<(TokenStore, TokenRecord)>,
+}
+
+impl Caller {
+    pub fn from_token(store: TokenStore, token: TokenRecord, api: &ApiClient) -> Option<Self> {
+        let project = if let Some(target) = &token.target {
+            let current = StackAccess::resolve(api, &target.stack_id).ok()?;
+            if &current.target != target || !store.is_current(&token).ok()? {
+                return None;
+            }
+            Some(Arc::new(current))
+        } else {
+            None
+        };
+        Some(Self {
+            scope: token.scope,
+            project,
+            guard: token.restricted().then_some((store, token)),
+        })
+    }
+
+    pub fn allows(&self, tool: &Tool) -> bool {
+        self.scope.allows(required_scope(tool))
+            && (self.project.is_none() || crate::project::rule(&tool.name).is_some())
+    }
+
+    /// Do not release an in-flight response after removal, reassignment, a VM
+    /// membership change, revocation or expiry, including a bounded SSE read.
+    pub async fn still_current(self, api: ApiClient) -> bool {
+        let Some((store, token)) = self.guard else {
+            return true;
+        };
+        tokio::task::spawn_blocking(move || {
+            if let Some(previous) = self.project {
+                let Ok(current) = StackAccess::resolve(&api, &previous.target.stack_id) else {
+                    return false;
+                };
+                if current.target != previous.target || current.vm_ids != previous.vm_ids {
+                    return false;
+                }
+            }
+            store.is_current(&token).unwrap_or(false)
+        })
+        .await
+        .unwrap_or(false)
+    }
+}
+
+impl VzctlMcp {
+    pub(crate) fn caller(&self, context: &RequestContext<RoleServer>) -> Option<Caller> {
+        if !self.http {
+            return Some(Caller {
+                scope: Scope::Admin,
+                project: None,
+                guard: None,
+            });
+        }
+        context
+            .extensions
+            .get::<http::request::Parts>()?
+            .extensions
+            .get::<Caller>()
+            .cloned()
     }
 }
 

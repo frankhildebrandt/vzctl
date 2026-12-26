@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use super::params::VmIdParams;
 use crate::api::encode_id;
-use crate::util::{api_json, api_post_json};
+use crate::util::api_post_json;
 use crate::VzctlMcp;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -47,7 +47,11 @@ impl VzctlMcp {
         &self,
         Parameters(VmIdParams { vm_id }): Parameters<VmIdParams>,
     ) -> Result<String, String> {
-        api_json(&self.api, &format!("/v1/vms/{}/systemd", encode_id(&vm_id)))
+        self.vm_agent_read(
+            &vm_id,
+            &format!("/v1/vms/{}/systemd", encode_id(&vm_id)),
+            &["available", "version"],
+        )
     }
 
     #[tool(
@@ -74,7 +78,7 @@ impl VzctlMcp {
             path.push('?');
             path.push_str(&query.join("&"));
         }
-        api_json(&self.api, &path)
+        self.vm_agent_read(&vm_id, &path, &["units"])
     }
 
     #[tool(

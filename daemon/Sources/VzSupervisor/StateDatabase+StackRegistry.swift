@@ -4,28 +4,36 @@ import VzDaemonKit
 
 /// Repository for the `stacks` registry.
 extension StateDatabase {
+    func migrateStackRegistrations() throws {
+        try addColumnIfMissing(table: "stacks", column: "registration_id", definition: "TEXT")
+        try execute("UPDATE stacks SET registration_id = lower(hex(randomblob(16))) WHERE registration_id IS NULL;")
+    }
+
     func listStacks() throws -> [StackRegistryRecord] {
         try withStatement(
-            "SELECT id, path, name, opened_at FROM stacks ORDER BY opened_at DESC;"
+            "SELECT id, path, name, opened_at, registration_id FROM stacks ORDER BY opened_at DESC;"
         ) { statement in
             var rows: [StackRegistryRecord] = []
-            while sqlite3_step(statement) == SQLITE_ROW {
+            while true {
+                let result = sqlite3_step(statement)
+                if result == SQLITE_DONE { return rows }
+                guard result == SQLITE_ROW else { throw databaseError() }
                 rows.append(
                     StackRegistryRecord(
                         id: text(statement, 0),
                         path: text(statement, 1),
                         name: text(statement, 2),
-                        openedAt: text(statement, 3)
+                        openedAt: text(statement, 3),
+                        registrationID: text(statement, 4)
                     )
                 )
             }
-            return rows
         }
     }
 
     func getStack(id: String) throws -> StackRegistryRecord? {
         try withStatement(
-            "SELECT id, path, name, opened_at FROM stacks WHERE id = ? LIMIT 1;"
+            "SELECT id, path, name, opened_at, registration_id FROM stacks WHERE id = ? LIMIT 1;"
         ) { statement in
             try bind(id, at: 1, to: statement)
             guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
@@ -33,7 +41,8 @@ extension StateDatabase {
                 id: text(statement, 0),
                 path: text(statement, 1),
                 name: text(statement, 2),
-                openedAt: text(statement, 3)
+                openedAt: text(statement, 3),
+                registrationID: text(statement, 4)
             )
         }
     }
@@ -52,27 +61,36 @@ extension StateDatabase {
                 id: RestStackStore.freeStackID(for: path, taken: Set(known.map(\.id))),
                 path: path, name: name, openedAt: ISO8601DateFormatter().string(from: Date())
             )
-            try upsertStack(record)
-            return (record, true)
+            return (try upsertStack(record), true)
         }
     }
 
-    func upsertStack(_ record: StackRegistryRecord) throws {
+    /// Mint a fresh identity on insertion or reassignment, even if an old record
+    /// is submitted again. Reopening the same directory preserves its grants.
+    @discardableResult
+    func upsertStack(_ record: StackRegistryRecord) throws -> StackRegistryRecord {
         try withStatement(
             """
-            INSERT INTO stacks (id, path, name, opened_at)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO stacks (id, path, name, opened_at, registration_id)
+            VALUES (?, ?, ?, ?, lower(hex(randomblob(16))))
             ON CONFLICT(id) DO UPDATE SET
                 path = excluded.path,
                 name = excluded.name,
-                opened_at = excluded.opened_at;
+                opened_at = excluded.opened_at,
+                registration_id = CASE WHEN stacks.path = excluded.path THEN stacks.registration_id
+                                       ELSE excluded.registration_id END
+            RETURNING registration_id;
             """
         ) { statement in
             try bind(record.id, at: 1, to: statement)
             try bind(record.path, at: 2, to: statement)
             try bind(record.name, at: 3, to: statement)
             try bind(record.openedAt, at: 4, to: statement)
+            guard sqlite3_step(statement) == SQLITE_ROW else { throw databaseError() }
+            var stored = record
+            stored.registrationID = text(statement, 0)
             try stepDone(statement)
+            return stored
         }
     }
 

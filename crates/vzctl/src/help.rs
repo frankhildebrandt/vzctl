@@ -528,15 +528,20 @@ vzctl mcp — MCP server (vzctl-mcp) endpoint and access tokens
 
   status [--format human|json]
   token list [--format human|json]
-  token create --name <name> [--scope read|control|admin] [--format human|json]
+  token create --name <name> [--scope read|control|admin]
+               [--stack-id <registry-id>] [--ttl-seconds <seconds>] [--format human|json]
   token revoke <id> [--format human|json]
 
 Scopes: read = status/logs, control = lifecycle/apply/exec,
 admin = host services, delete/purge, generic vzctl. Default scope: read.
-The secret is printed once; only its SHA-256 is stored (0600).
+For read only, limit access to one registered stack and/or a positive lifetime:
+  vzctl mcp token create --name lab-debug --scope read --stack-id lab --ttl-seconds 3600
+Use the registry ID from stack_list. A stack token excludes host tools.
+Without limits the token covers all projects and has no expiry. List shows expires_unix.
+The secret is printed once. The store holds metadata and a SHA-256 hash (0600).
 HTTP agent com.vzctl.mcp listens on 127.0.0.1:7319. New installs default to off.
 Use `vzctl services start mcp` or `vzctl services stop mcp` to change it persistently.
-Use a read token for stack_debug, job_logs, service_logs and VM diagnostics.
+Use a read token for stack_debug, job_logs and VM diagnostics. Host logs need host-wide read.
 Local stdio clients run `vzctl-mcp` independently with full access and no token."
     );
 }

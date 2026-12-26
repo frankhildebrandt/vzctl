@@ -15,6 +15,7 @@ mod params;
 mod service_logs;
 mod services;
 mod stack_debug;
+mod stack_events;
 mod stack_workloads;
 mod stacks;
 mod systemd;
@@ -37,6 +38,7 @@ pub(crate) fn all() -> ToolRouter<VzctlMcp> {
         + VzctlMcp::systemd_router()
         + VzctlMcp::stacks_router()
         + VzctlMcp::stack_debug_router()
+        + VzctlMcp::stack_events_router()
         + VzctlMcp::stack_workloads_router()
         + VzctlMcp::jobs_router()
         + VzctlMcp::images_router()

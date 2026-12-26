@@ -4,6 +4,7 @@
 use super::params::StackIdParams;
 use crate::api::encode_id;
 use crate::logs::diagnostic_text;
+use crate::project::owns_job;
 use crate::util::json_pretty;
 use crate::VzctlMcp;
 use rmcp::{handler::server::wrapper::Parameters, tool, tool_router};
@@ -57,6 +58,86 @@ fn source_status(snapshot: Value) -> Value {
     status
 }
 
+impl VzctlMcp {
+    /// The normal bundle embeds global DNS, certificate and resource reports.
+    /// Project tokens get only sections whose ownership can be established.
+    pub(super) fn status_bundle(&self, stack_id: &str) -> Result<Value, String> {
+        let path = format!("/v1/stacks/{}/status", encode_id(stack_id));
+        let bundle = self.api.diagnostic_json(&path)?;
+        let Some(stack) = &self.project else {
+            return Ok(bundle);
+        };
+        let sections = &bundle["sections"];
+        let inventory = &sections["stack"]["data"];
+        if inventory["project"] != stack.target.project
+            || (!inventory["stack_id"].is_null() && inventory["stack_id"] != stack.target.apply_id)
+        {
+            return Err("unavailable stack identity".into());
+        }
+        let mut data = fields(inventory, &["project", "phase", "stack_id"]);
+        let mut counts = json!({"desired":stack.vm_ids.len(),"running":0,"starting":0,"stopping":0,"stopped":0,"missing":0,"other":0});
+        let mut items = Vec::new();
+        for item in inventory["items"].as_array().into_iter().flatten() {
+            let Some(id) = item["id"]
+                .as_str()
+                .filter(|id| crate::project::matches_vm(stack, item, id))
+            else {
+                continue;
+            };
+            let state = item["state"]
+                .as_str()
+                .filter(|s| {
+                    matches!(
+                        *s,
+                        "running" | "starting" | "stopping" | "stopped" | "missing"
+                    )
+                })
+                .unwrap_or("other");
+            counts[state] = json!(counts[state].as_u64().unwrap_or_default() + 1);
+            let mut row = fields(item, &["id", "state", "present"]);
+            row["name"] = json!(id.split_once('/').map(|(_, key)| key));
+            items.push(row);
+        }
+        data["vms"] = if items.len() == stack.vm_ids.len() {
+            counts
+        } else {
+            Value::Null
+        };
+        data["items"] = Value::Array(items);
+        let report = &sections["health"]["data"];
+        let health = (report["stack"]["project"] == stack.target.project).then(|| {
+            let warnings: Vec<_> = report["warnings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|row| {
+                    row["vm_id"]
+                        .as_str()
+                        .is_some_and(|id| stack.vm_ids.contains(id))
+                })
+                .map(|row| fields(row, &["vm_id", "code", "severity"]))
+                .collect();
+            json!({"ok":sections["health"]["ok"],"data":{
+                "summary":fields(&report["summary"], &["health"]), "warnings":warnings
+            }})
+        });
+        let mut apply = apply_state(&sections["apply"]);
+        if let Some(journal) = apply.get_mut("journal").and_then(Value::as_object_mut) {
+            journal.remove("error");
+        }
+        let active = &bundle["activeJob"];
+        Ok(json!({
+            "observed_at":bundle["observed_at"], "command":"status.bundle",
+            "activeJob":owns_job(stack, active).then(|| fields(active, &["jobId", "operation", "status"])),
+            "sections":{
+                "stack":{"ok":sections["stack"]["ok"],"data":data},
+                "health":health,
+                "apply":(apply["stack_id"] == stack.target.apply_id).then(|| json!({"ok":true,"data":apply}))
+            }
+        }))
+    }
+}
+
 #[tool_router(router = stack_debug_router, vis = "pub(crate)")]
 impl VzctlMcp {
     #[tool(
@@ -68,7 +149,7 @@ impl VzctlMcp {
         Parameters(StackIdParams { stack_id }): Parameters<StackIdParams>,
     ) -> Result<String, String> {
         let base = format!("/v1/stacks/{}", encode_id(&stack_id));
-        let bundle = self.api.diagnostic_json(&format!("{base}/status"))?;
+        let bundle = self.status_bundle(&stack_id)?;
         let sections = &bundle["sections"];
         let inventory = &sections["stack"]["data"];
         let mut stack = fields(inventory, &["phase", "stack_id", "project"]);
@@ -82,11 +163,14 @@ impl VzctlMcp {
         }
         let health = &sections["health"]["data"];
         let warnings = health["warnings"].as_array();
-        let sources = self
-            .api
-            .diagnostic_json(&format!("{base}/sources"))
-            .ok()
-            .map(source_status);
+        let sources = if self.project.is_none() {
+            self.api
+                .diagnostic_json(&format!("{base}/sources"))
+                .ok()
+                .map(source_status)
+        } else {
+            None
+        };
         let jobs = self.recent_jobs(Some(&stack_id)).ok();
         let failed = jobs.iter().flatten().find(|job| job["status"] == "failed");
         let last_failure = failed.map(|job| {

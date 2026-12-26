@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 use crate::api::encode_id;
 use crate::logs::{default_tail, diagnostic_text, log_tail, redact_result, validate_filter};
+use crate::project::{owns_job, select};
 use crate::util::{api_post_json, json_pretty};
 use crate::VzctlMcp;
 
@@ -46,7 +47,12 @@ struct JobLogsParams {
 }
 
 impl VzctlMcp {
-    pub(super) fn recent_jobs(&self, stack: Option<&str>) -> Result<Vec<Value>, String> {
+    pub(crate) fn recent_jobs(&self, stack: Option<&str>) -> Result<Vec<Value>, String> {
+        let stack = self
+            .project
+            .as_ref()
+            .map(|p| p.target.stack_id.as_str())
+            .or(stack);
         let path = match stack {
             Some(id) if id.trim().is_empty() => return Err("stack_id must not be empty".into()),
             Some(id) => format!("/v1/stacks/{}/jobs", encode_id(id)),
@@ -54,7 +60,15 @@ impl VzctlMcp {
         };
         let mut response = self.api.diagnostic_json(&path)?;
         match response.get_mut("jobs").map(Value::take) {
-            Some(Value::Array(jobs)) => Ok(jobs),
+            Some(Value::Array(mut jobs)) => {
+                if let Some(project) = &self.project {
+                    jobs.retain(|job| owns_job(project, job));
+                    for job in &mut jobs {
+                        *job = select(job, JOB_FIELDS);
+                    }
+                }
+                Ok(jobs)
+            }
             _ => Err("expected supervisor job list".into()),
         }
     }
@@ -66,7 +80,12 @@ impl VzctlMcp {
         let job = self
             .api
             .diagnostic_json(&format!("/v1/jobs/{}", encode_id(id)))?;
-        if job["jobId"] != id {
+        if job["jobId"] != id
+            || self
+                .project
+                .as_ref()
+                .is_some_and(|stack| !owns_job(stack, &job))
+        {
             return Err("unexpected supervisor job id".into());
         }
         Ok(job)
@@ -82,15 +101,7 @@ impl VzctlMcp {
         let job = self.job(id)?;
         let lines = job["log"].as_array().ok_or("expected job log lines")?;
         let mut output = log_tail(lines.iter().filter_map(Value::as_str), tail, query)?;
-        for field in [
-            "jobId",
-            "kind",
-            "status",
-            "projectId",
-            "operation",
-            "createdAt",
-            "updatedAt",
-        ] {
+        for &field in JOB_FIELDS {
             if let Some(value) = job[field].as_str() {
                 output[field] = json!(value);
             }
@@ -100,6 +111,16 @@ impl VzctlMcp {
         Ok(output)
     }
 }
+
+const JOB_FIELDS: &[&str] = &[
+    "jobId",
+    "kind",
+    "status",
+    "projectId",
+    "operation",
+    "createdAt",
+    "updatedAt",
+];
 
 #[tool_router(router = jobs_router, vis = "pub(crate)")]
 impl VzctlMcp {
@@ -155,6 +176,15 @@ impl VzctlMcp {
             if let Some(value) = job.get_mut(key) {
                 redact_result(value);
             }
+        }
+        if self.project.is_some() {
+            // A job's complete CLI result can contain a host-wide report.
+            let mut scoped = select(&job, JOB_FIELDS);
+            scoped["log"] = job["log"].take();
+            scoped["logTruncated"] = job["logTruncated"].take();
+            scoped["error"] = json!(job["error"].as_str());
+            scoped["result"] = json!({"exit_code": job["result"]["exit_code"].as_i64()});
+            job = scoped;
         }
         Ok(json_pretty(&job))
     }

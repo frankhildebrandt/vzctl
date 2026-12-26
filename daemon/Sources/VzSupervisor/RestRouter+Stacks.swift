@@ -89,7 +89,7 @@ extension RestRouter {
                 guard case var .object(bundle) = cached else { throw RestRouteError(500, .internalError, "invalid stack status") }
                 // The CLI snapshot is cached. Jobs, journal and lease must be visible immediately.
                 RestStatusBundle.refreshApply(in: &bundle) { try self.database.stackState(stackID: $0) }
-                bundle["activeJob"] = jobs.activeStackJob(projectID: stack.id, path: stack.path)
+                bundle["activeJob"] = jobs.activeStackJob(projectID: stack.id, path: stack.path, registrationID: stack.registrationID)
                 return try RestHTTPResponse.jsonValue(200, .object(bundle))
             case ("up", "POST"):
                 return try startStackJob(kind: "up", stack: stack, body: request.body)
@@ -247,14 +247,15 @@ extension RestRouter {
         }
         let record: StackRegistryRecord
         if case let .string(id)? = obj["id"], !id.isEmpty {
-            record = StackRegistryRecord(id: id, path: path, name: name, openedAt: ISO8601DateFormatter().string(from: Date()))
-            try database.upsertStack(record)
+            record = try database.upsertStack(.init(
+                id: id, path: path, name: name, openedAt: ISO8601DateFormatter().string(from: Date())
+            ))
         } else {
             var (registered, added) = try database.registerStack(path: path, name: name)
             if !added {
                 registered.name = name
                 registered.openedAt = ISO8601DateFormatter().string(from: Date())
-                try database.upsertStack(registered)
+                registered = try database.upsertStack(registered)
             }
             record = registered
         }
@@ -335,7 +336,7 @@ extension RestRouter {
             }
             args += ["--journal-id", id]
         }
-        let scope = RestStackJobScope(projectID: stack.id, projectPath: stack.path, operation: operation)
+        let scope = RestStackJobScope(stack: stack, operation: operation)
         let jobId = try jobs.start(kind: "stack.\(kind)", arguments: args, stack: scope)
         return try RestHTTPResponse.jsonValue(202, .object(["jobId": .string(jobId)]))
     }

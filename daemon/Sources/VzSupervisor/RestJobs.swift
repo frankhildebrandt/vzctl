@@ -3,9 +3,20 @@ import VzDaemonKit
 
 struct RestStackJobScope: Sendable {
     let projectID, projectPath, operation: String
+    var registrationID: String?
 
     func overlaps(_ other: Self) -> Bool {
         projectID == other.projectID || projectPath == other.projectPath
+    }
+}
+
+extension RestStackJobScope {
+    init(stack: StackRegistryRecord, operation: String) {
+        self.init(projectID: stack.id, projectPath: stack.path, operation: operation, registrationID: stack.registrationID)
+    }
+
+    func belongs(to stack: StackRegistryRecord) -> Bool {
+        projectID == stack.id && projectPath == stack.path && registrationID == stack.registrationID
     }
 }
 
@@ -69,21 +80,24 @@ final class RestJobRunner: @unchecked Sendable {
         lock.withLock {
             let rows = order.reversed().compactMap { id -> JSONValue? in
                 guard let job = jobs[id] else { return nil }
-                if let stack, job.stack?.projectID != stack.id || job.stack?.projectPath != stack.path {
-                    return nil
-                }
+                if let stack, job.stack?.belongs(to: stack) != true { return nil }
                 return .object(job.metadata)
             }
             return .object(["jobs": .array(rows)])
         }
     }
 
-    func activeStackJob(projectID: String, path: String) -> JSONValue {
+    func activeStackJob(projectID: String, path: String, registrationID: String? = nil) -> JSONValue {
         lock.withLock {
             for job in jobs.values where job.status == .running || job.status == .queued {
-                guard let scope = job.stack, scope.projectID == projectID, scope.projectPath == path else { continue }
-                return .object(["jobId": .string(job.id), "projectId": .string(projectID), "projectPath": .string(path),
-                                "operation": .string(scope.operation), "status": .string(job.status.rawValue)])
+                guard let scope = job.stack, scope.projectID == projectID, scope.projectPath == path,
+                      scope.registrationID == registrationID else { continue }
+                var active: [String: JSONValue] = [
+                    "jobId": .string(job.id), "projectId": .string(projectID), "projectPath": .string(path),
+                    "operation": .string(scope.operation), "status": .string(job.status.rawValue),
+                ]
+                if let registration = scope.registrationID { active["registrationId"] = .string(registration) }
+                return .object(active)
             }
             return .null
         }
@@ -522,6 +536,7 @@ extension RestJob {
         ]
         if let stack {
             obj["projectId"] = .string(stack.projectID)
+            if let registration = stack.registrationID { obj["registrationId"] = .string(registration) }
             obj["operation"] = .string(stack.operation)
         }
         return obj

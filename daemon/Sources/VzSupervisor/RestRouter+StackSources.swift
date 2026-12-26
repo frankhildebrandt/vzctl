@@ -35,7 +35,7 @@ extension RestRouter {
         guard case var .object(snapshot) = watcher.snapshot(stack) else {
             throw RestRouteError(500, .internalError, "invalid sources snapshot")
         }
-        snapshot["activeJob"] = jobs.activeStackJob(projectID: stack.id, path: stack.path)
+        snapshot["activeJob"] = jobs.activeStackJob(projectID: stack.id, path: stack.path, registrationID: stack.registrationID)
         return try RestHTTPResponse.jsonValue(200, .object(snapshot))
     }
 
@@ -90,7 +90,7 @@ extension RestRouter {
             throw RestRouteError(404, .notFound, "stack sources route")
         }
 
-        let scope = RestStackJobScope(projectID: stack.id, projectPath: stack.path, operation: "sources.\(action)")
+        let scope = RestStackJobScope(stack: stack, operation: "sources.\(action)")
         try jobs.withStackCommand(scope) {
             try watcher.withWorktreeMutation(stack) {
                 _ = try sourceWorker(action, name: name, stack: stack, arguments: arguments)

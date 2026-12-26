@@ -27,9 +27,15 @@ public struct MCPToken: Decodable, Equatable, Identifiable, Sendable {
     public let id, name: String
     public let scope: MCPTokenScope
     public let createdUnix: Int64
+    public let stackID, project, stackPath: String?
+    public let expiresUnix: Int64?
     public var created: Date { Date(timeIntervalSince1970: TimeInterval(createdUnix)) }
+    public var expires: Date? { expiresUnix.map { Date(timeIntervalSince1970: TimeInterval($0)) } }
 
-    private enum CodingKeys: String, CodingKey { case id, name, scope, createdUnix = "created_unix" }
+    private enum CodingKeys: String, CodingKey {
+        case id, name, scope, createdUnix = "created_unix"
+        case stackID = "stack_id", project, stackPath = "stack_path", expiresUnix = "expires_unix"
+    }
 }
 
 /// A freshly created token. The CLI returns `secret` exactly once.

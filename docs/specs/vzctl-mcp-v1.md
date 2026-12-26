@@ -44,12 +44,61 @@ Legacy-Sessions im Speicher.
 |---|---|
 | Anlegen/Widerrufen | `vzctl mcp token create\|list\|revoke` (CLI) bzw. App → REST `/v1/mcp/tokens` → CLI. Mit `admin` ist die CLI auch über `vzctl_run` erreichbar. |
 | Format | `vzmcp_` + 43 Zeichen base64url (256 Bit Zufall) |
-| Speicher | `$VZCTL_STATE_DIR/mcp/tokens.json`, `0600`, Verzeichnis `0700`, atomar geschrieben, exklusiver Lock; nur `sha256` + `id`, `name`, `scope`, `created_unix` |
-| Prüfung | `Authorization: Bearer <secret>`; Store wird pro Anfrage gelesen → Widerruf wirkt sofort. Vergleich in konstanter Zeit. |
+| Speicher | `$VZCTL_STATE_DIR/mcp/tokens.json`, `0600`, Verzeichnis `0700`, atomar geschrieben, exklusiver Lock. Version 1 enthält `sha256`, `id`, `name`, `scope`, `created_unix`, optional `target` und `expires_unix`. Eingeschränkte Tokens verwenden ein eigenes Hash-Präfix, damit ältere Server sie ablehnen. |
+| Prüfung | `Authorization: Bearer <secret>`, Vergleich in konstanter Zeit. Jede HTTP-Anfrage prüft den aktuellen Store. Eine Legacy-Sitzung gehört ausschließlich dem Token, mit dem sie initialisiert wurde. |
 | Fehler | `401` mit `WWW-Authenticate: Bearer realm="vzctl-mcp"` |
 
 Crate `crates/vzctl-mcp-auth` hält Store, Scope-Typ und Endpoint-Defaults;
 CLI (Schreiber) und Server (Leser) teilen sie.
+
+### Projektgebundene Lesetokens
+
+```bash
+vzctl mcp token create --name lab-debug --scope read --stack-id lab --ttl-seconds 3600
+vzctl mcp token list
+```
+
+Die beiden Optionen sind unabhängig und nur bei `read` erlaubt.
+`--ttl-seconds` begrenzt die Laufzeit ab Ausstellung auf 1 bis 4294967295
+Sekunden. Ab `expires_unix` ist der Token ungültig. Ohne `--stack-id` bleibt
+der Zugriff hostweit, ohne Laufzeit unbefristet. Alte Tokens und lokales
+stdio behalten ihre Rechte. Nur beim Anlegen erscheint `token.secret`.
+Die Liste enthält bei einer Bindung `stack_id`, `project`, `stack_path` und
+bei einer Frist `expires_unix`. Abgelaufene Einträge bleiben bis zum Widerruf
+mit `vzctl mcp token revoke <id>` sichtbar.
+
+Über REST verwendet der Client
+[`POST /v1/mcp/tokens/restricted`](supervisor-rest-v1.md#mcp-lesetoken-mit-einschränkung-erstellen)
+mit `{"name":"lab-debug","scope":"read","stackId":"lab","ttlSeconds":3600}`,
+`GET /v1/mcp/tokens` und `DELETE /v1/mcp/tokens/{id}`.
+
+Die Registry-ID stammt aus `stack_list` oder `GET /v1/stacks`. Die Bindung
+umfasst die aktuelle Registrierung, den kanonischen Ordner und dessen
+Dateisystemidentität sowie `spec.project` und `metadata.name` der YAML.
+Die Registrierung bleibt beim erneuten Öffnen erhalten. Löschen und neu
+Registrieren, auch unter demselben Namen und Pfad, erfordert ein neues Token.
+Der Supervisor und die Konfigurationen der Registry müssen lesbar sein.
+Mehrdeutige Pfade oder Projektkennungen, fehlende Ziele und ein geändertes
+Ziel sperren den Zugriff. Änderungen an `spec.vms` aktualisieren die erlaubten
+Laufzeit-IDs bei der nächsten Anfrage. Der Name `default` bleibt reserviert.
+
+Für beide HTTP-Protokollvarianten prüft der Server die Bindung pro Anfrage
+und vor der Ausgabe eines Tool-Ergebnisses erneut. Ein ungültiges Token ergibt
+HTTP `401`, ein unzulässiger Aufruf den JSON-RPC-Fehler `-32600`.
+Für ein gebundenes Lesetoken gilt die folgende vollständige Auswahl.
+
+| Gruppe | Erlaubte Tools und Daten |
+|---|---|
+| Stacks | `stack_list` enthält genau den freigegebenen Eintrag. `stack_status`, `stack_validate`, `stack_diff`, `stack_debug` und `stack_events` benötigen dessen Registry-ID als `stack_id`. Diagnose und Status enthalten nur zuordenbare Felder. |
+| Pfade | `controller_status` und `kubernetes_status` verlangen den exakten kanonischen `stack_path`. |
+| VMs | `vm_list` filtert Einträge und Zähler. `vm_inspect`, `vm_stats`, `vm_logs`, `vm_log_sources`, `vm_disk_usage`, `guest_services_list`, `systemd_status` und `systemd_list_units` benötigen eine deklarierte Laufzeit-ID wie `demo/web`. |
+| Docker | `docker_ps`, `container_inspect`, `container_logs`, `docker_image_list` und `docker_volume_list` erfordern `project` aus `spec.project`. |
+| Jobs | `job_list` ist auch ohne Parameter auf die Registrierung beschränkt. `job_status` und `job_logs` prüfen die ID gegen die Stack-Jobliste und das Detail. Rohe CLI-Ergebnisse entfallen. |
+
+Alle übrigen Tools fehlen im Katalog und werden auch beim direkten Aufruf
+abgelehnt. Dazu gehören Host- und App-Logs, Standard-Docker, SQL- und
+NATS-Abfragen sowie sämtliche Änderungen. Projektlogs können vertraulichen
+Freitext enthalten. Vor einer Weitergabe prüfen.
 
 ## Scopes
 
@@ -80,7 +129,7 @@ er das Tool als potenziell destruktiv. Jeder Aufruf prüft die Optionen erneut.
 | VMs | `vm_list`, `vm_inspect`, `vm_stats` · `vm_create`, `vm_start`, `vm_stop`, `vm_restart` · `vm_delete` | read · control · admin |
 | Gast | `vm_logs`, `vm_log_sources`, `vm_disk_usage`, `guest_services_list` · `vm_exec`, `guest_service_request` | read · control |
 | systemd | `systemd_status`, `systemd_list_units` · `systemd_start_unit`, `systemd_stop_unit`, `systemd_restart_unit` | read · control |
-| Stacks | `stack_list`, `stack_status`, `stack_validate`, `stack_diff` · `stack_register`, `stack_apply`, `stack_down` · `stack_purge` | read · control · admin |
+| Stacks | `stack_list`, `stack_status`, `stack_validate`, `stack_diff`, `stack_events` · `stack_register`, `stack_apply`, `stack_down` · `stack_purge` | read · control · admin |
 | Docker im Stack | `stack_container_add`, `stack_compose_add` · `stack_container_remove`, `stack_compose_remove` | control · admin |
 | App und Betrieb | `stack_debug`, `app_session_errors`, `service_logs`, `docker_default_status` | read |
 | Jobs | `job_list`, `job_logs`, `job_status` · `job_cancel` | read · control |
@@ -91,12 +140,13 @@ er das Tool als potenziell destruktiv. Jeder Aufruf prüft die Optionen erneut.
 
 ### App-Diagnose und Logs
 
-Für den ganzen Ablauf genügt `read`. Ein Token gilt für den lokalen Host und
-alle Projekte. Keines der folgenden Tools startet gestoppte VMs.
+Für den ganzen Ablauf genügt hostweites `read`. Bei einer Projektbindung
+gilt die Auswahl oben. Keines der folgenden Tools startet gestoppte VMs.
 
 | Tool | Eingabe und Ergebnis |
 |---|---|
 | `stack_debug` | `stack_id` aus `stack_list`. Liefert den Betriebszustand mit VM-Zahlen, bis zu 32 Health-Warnungen, Apply-Journal, Lease, Git-Update, aktivem Job, den fünf neuesten Jobs und den letzten 30 Logzeilen des jüngsten fehlgeschlagenen Jobs. |
+| `stack_events` | `stack_id` aus `stack_list`, optional `timeout_ms` von 1 bis 5000 (Standard 1000). Bis zu 64 neue VM-, Apply-, Registry- und Quellereignisse aus einem Lesefenster von höchstens 1 MiB. Kein Replay. Nur eindeutig zugeordnete Felder, keine freien Fehlertexte. |
 | `job_list` | Optional `stack_id` und `status` (`queued`, `running`, `succeeded` oder `failed`). Liefert die Metadaten der noch verfügbaren Supervisor-Jobs, neueste zuerst. Stack-Zuordnung über ID und Pfad. |
 | `job_logs` | `job_id`, optional `tail` und `query`. Metadaten, Fehler, Exitcode und gefiltertes Fortschrittslog. Das CLI-Ergebnis bleibt beim Supervisor. |
 | `service_logs` | `service` aus `supervisor`, `edge`, `net`, `mcp`. Optional `stream` aus `stderr` (Default) und `stdout`, `tail` und `query`. Liest nur die festen LaunchAgent-Dateien im Logverzeichnis, auch ohne Supervisor. Keine Pfadeingabe oder verlinkten Dateien. |

@@ -18,8 +18,17 @@ extension RestRouter {
             return try workerJSON(["services", enabled ? "start" : "stop", "mcp", "--format", "json"])
         case ("tokens", 2, "GET"):
             return try workerJSON(["mcp", "token", "list", "--format", "json"])
-        case ("tokens", 2, "POST"):
-            return try workerJSON(mcpCreateTokenArgs(try bodyObject(request)))
+        case ("tokens", 2, "POST"),
+             ("tokens", 3, "POST") where rest[2] == "restricted":
+            guard let body = try? bodyObject(request) else {
+                throw RestRouteError(400, .badRequest, "JSON object required")
+            }
+            // Older supervisors silently ignore new fields on /tokens. Clients
+            // can require support by using /restricted without any fallback.
+            if rest.count == 3 && body["stackId"] == nil && body["ttlSeconds"] == nil {
+                throw RestRouteError(400, .badRequest, "stackId or ttlSeconds required")
+            }
+            return try workerJSON(mcpCreateTokenArgs(body))
         case ("tokens", 3, "DELETE"):
             return try workerJSON(mcpRevokeTokenArgs(id: rest[2]))
         default:
@@ -27,16 +36,35 @@ extension RestRouter {
         }
     }
 
-    /// Maps `{"name", "scope"}` onto `mcp token create`. Names must not look like CLI flags.
+    /// Never let a malformed or misspelled restriction become an unrestricted token.
     func mcpCreateTokenArgs(_ body: [String: JSONValue]) throws -> [String] {
+        guard Set(body.keys).isSubset(of: ["name", "scope", "stackId", "ttlSeconds"]) else {
+            throw RestRouteError(400, .badRequest, "expected name, scope, stackId or ttlSeconds")
+        }
         guard let name = optionalString(body["name"])?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !name.isEmpty, !name.hasPrefix("-") else {
+              !name.isEmpty, !name.hasPrefix("-"), !name.contains("\0") else {
             throw RestRouteError(400, .badRequest, "name required")
         }
         guard let scope = optionalString(body["scope"]), Self.mcpScopes.contains(scope) else {
             throw RestRouteError(400, .badRequest, "scope must be read, control or admin")
         }
-        return ["mcp", "token", "create", "--name", name, "--scope", scope, "--format", "json"]
+        var args = ["mcp", "token", "create", "--name", name, "--scope", scope]
+        if let value = body["stackId"] {
+            guard scope == "read", case let .string(id) = value, !id.hasPrefix("-"),
+                  !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !id.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+                throw RestRouteError(400, .badRequest, "stackId requires a registry ID and scope read")
+            }
+            args += ["--stack-id", id]
+        }
+        if let value = body["ttlSeconds"] {
+            guard scope == "read", case let .number(raw) = value,
+                  let seconds = UInt32(exactly: raw), seconds > 0 else {
+                throw RestRouteError(400, .badRequest, "ttlSeconds requires an integer in 1...4294967295 and scope read")
+            }
+            args += ["--ttl-seconds", String(seconds)]
+        }
+        return args + ["--format", "json"]
     }
 
     /// Maps a token ID onto `mcp token revoke`; IDs are `[a-z0-9_]{1,32}`.
