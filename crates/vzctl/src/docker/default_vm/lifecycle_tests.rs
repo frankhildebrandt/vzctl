@@ -116,7 +116,7 @@ fn a_stopped_vm_is_started_and_awaited() {
 }
 
 #[test]
-fn a_stopped_vm_takes_its_learned_size_before_it_starts() {
+fn a_stopped_vm_is_resized_before_it_starts() {
     let mut host = FakeHost::new(Presence::Stopped);
     host.resize_to = Some(Size {
         cpus: 3,
@@ -262,10 +262,8 @@ fn status_shows_configured_and_active_sizes() {
         serde_json::Value::Null
     );
 
-    assert_eq!(
-        document["resources"]["learned"]["reasons"],
-        json!(["no samples yet"])
-    );
+    assert_eq!(document["resources"]["learned"]["memory"], "4GiB");
+    assert_eq!(document["resources"]["memoryOpen"], serde_json::Value::Null);
     let missing = status::document(&inputs(Presence::Missing, None));
     assert_eq!(missing["resources"]["active"], serde_json::Value::Null);
     assert_eq!(missing["resources"]["learned"], serde_json::Value::Null);

@@ -26,6 +26,16 @@ func TestParseCPUStatAndMeminfo(t *testing.T) {
 	}
 }
 
+func TestReservedHugePagesAreNotUsed(t *testing.T) {
+	used, all, _, err := parseMeminfo("MemTotal: 12288000 kB\nMemAvailable: 1024000 kB\nHugePages_Free: 5000\nHugepagesize: 2048 kB\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if used != 1000 || all != 12000 {
+		t.Fatalf("used=%d total=%d", used, all)
+	}
+}
+
 func TestParseDiskstatsSkipsPartitionsAndLoop(t *testing.T) {
 	reads, writes := parseDiskstats(`
    7       0 loop0 9 0 0 0 0 0 0 0 0 0 0

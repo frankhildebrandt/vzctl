@@ -218,7 +218,7 @@ invalid.
 Capability `stats` samples guest CPU, memory and disk IOPS from `/proc`.
 The agent keeps the previous `/proc/stat` and `/proc/diskstats` snapshot;
 `cpu.percent` and `disk.*_iops` are deltas and `null` on the first call.
-Memory comes from `MemTotal`/`MemAvailable`. IOPS sum whole disks (`vda`,
+Memory comes from `MemTotal`/`MemAvailable`; free huge pages count as unused. IOPS sum whole disks (`vda`,
 `nvme0n1`) and skip partitions plus loop/ram/zram devices.
 
 ```json

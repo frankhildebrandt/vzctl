@@ -172,6 +172,10 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 - `docker run -v "$PWD":/app` findet Ordner des Mac. **Das Home-Verzeichnis ist ab
   dem nächsten Start der VM beschreibbar geteilt**; abschalten mit
   `vzctl docker default config set shares '[]'`.
+- **Die Default-VM bekommt RAM im laufenden Betrieb:** Bei `memory: auto` öffnet
+  sie bis zu 12 GiB, sobald Container ihn brauchen, ohne Neustart. CPUs stehen
+  immer alle erlaubten bereit. Der Mac bekommt den RAM beim Stopp der VM zurück.
+  Bestehende VMs wechseln ab dem zweiten Start nach dem Update.
 - Die automatische Wartung stoppt `default/docker` nicht mehr, während der
   Start auf Docker wartet oder wenn die VM beim Aufräumen erneut genutzt wurde.
 

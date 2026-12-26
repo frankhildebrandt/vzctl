@@ -267,26 +267,34 @@ meldet das Event `docker.default.status.changed`; REST: `GET
 `projects/default/docker/maintenance.json` (`lastPrune`, `lastTrim`, `lastRun`
 mit Aktionen, `keptBecause` und freigegebenen Bytes) und in `status`.
 
-### Autosizing
+### Größe: `auto` wächst im Betrieb
 
-Größen auf `auto` lernt die VM aus ihrer Nutzung. Jeder Wartungslauf bei
-laufender VM nimmt ein Sample: RAM ohne Page-Cache, belegte CPU-Kerne,
-Füllstand des Docker-Dateisystems und OOM-Kills seit dem Boot. Gespeichert
-werden die Tagesspitzen der letzten 7 Tage (`projects/default/docker/sizing.json`).
+- **RAM:** Die VM startet mit dem Maximum aus `autosize.memory`. Der Gast hält
+  alles oberhalb des Minimums zurück und verdoppelt den geöffneten RAM, sobald
+  weniger als 1 GiB verfügbar ist, ohne Neustart. Braucht ein Container
+  schlagartig viel, wartet er kurz, statt beendet zu werden. Der Mac belegt nur,
+  was der Gast wirklich benutzt hat. **Zurück bekommt er diesen RAM erst beim Stopp der
+  VM**, also spätestens beim Idle-Stop.
+- **CPUs:** immer das Maximum aus `autosize.cpus`. Ungenutzte Kerne kosten fast
+  nichts; das Minimum hat keine Wirkung mehr.
+- **Disk:** über 75 % Füllstand wächst die (sparse) Disk beim nächsten Start um
+  25 %, nie kleiner; der Gast vergrößert das Dateisystem beim Boot.
+- **Grenzen des Mac:** nie mehr CPUs als der Mac hat, und mindestens 20 % seines
+  RAM (2 GiB) bleiben macOS.
+- **Feste Größen** (`cpus: 4`, `memory: 6GiB`) gelten genau so und ab dem nächsten
+  Start.
 
-- **CPUs/RAM:** p95 der Tagesspitzen × 1,25, CPUs aufgerundet, RAM in
-  512-MiB-Stufen, innerhalb `autosize`. Ein Tag mit OOM-Kill zählt als voll
-  ausgelasteter RAM (die Spitze wurde abgeschnitten), und ein OOM seit dem
-  letzten Start hebt den RAM eine Stufe über die aktive Größe (× 1,25).
-- **Disk:** über 75 % Füllstand wächst die (sparse) Disk um 25 %, nie kleiner;
-  der Gast vergrößert das Dateisystem beim Boot (cloud-init growpart).
-- **Angewendet** wird nur bei gestoppter VM direkt vor dem nächsten Start,
-  also nach einem Idle-Stop beim nächsten `vzctl docker`-Aufruf. Eine feste
-  Größe in den Einstellungen schaltet das Lernen für diese Ressource ab.
+Eine neue VM läuft beim ersten Start mit 2 CPUs und 4 GiB und richtet dabei die
+Reserve ein; ab dem zweiten Start gilt die volle Größe. Im Gast erledigt das der
+Dienst `vzctl-memory-reserve` mit reservierten Huge Pages und einem weichen
+Limit für `system.slice`. Der Kernel startet
+dafür mit `init_on_alloc=0`, sonst würde schon das Reservieren den Speicher
+beschreiben. `free` im Gast zählt die Reserve als belegt, ebenso
+ein älterer Guest-Agent (`vzctl vm agent upgrade default/docker`).
 
-`vzctl docker default status` zeigt je Ressource aktiv, gelernt und
-konfiguriert, dazu die Gründe, und bei laufender VM den frühesten Idle-Stop
-(`idleStopAt` = letzte Nutzung + `idleStop`).
+`vzctl docker default status` zeigt aktive, nächste und konfigurierte Größe, bei
+laufender VM den geöffneten RAM (`open`, höchstens eine Minute alt) und den
+frühesten Idle-Stop (`idleStopAt` = letzte Nutzung + `idleStop`).
 
 ### Einstellungen der Default-Docker-VM
 
@@ -297,12 +305,12 @@ andere hat diese Defaults:
 ```yaml
 enabled: true
 image: ubuntu-latest        # versiegeltes Image wie bei vm create --from
-cpus: auto                  # oder Zahl (schaltet Autosizing für CPUs ab)
+cpus: auto                  # oder feste Zahl
 memory: auto                # oder z. B. 6GiB
 disk: auto                  # oder z. B. 80G
 autosize:
-  cpus: [2, 6]
-  memory: [2GiB, 12GiB]
+  cpus: [2, 6]              # auto nimmt das Maximum
+  memory: [2GiB, 12GiB]     # Start und Obergrenze im Betrieb
   disk: [40G, 200G]
 idleStop: 30m               # 0 = nie
 prune:

@@ -16,7 +16,8 @@ private let status = #"""
    "reclaimed":{"dockerBytes":1573000000,"hostBytes":2544750592},"skipped":null,"vmId":"default/docker"}},
  "resources":{"active":{"cpus":2,"disk":"70G","memory":"5GiB"},
   "configured":{"cpus":"auto","disk":"80G","memory":"auto"},
-  "learned":{"cpus":2,"disk":"80G","memory":"6GiB","reasons":["memory: OOM kill since start"]}},
+  "memoryOpen":"3GiB",
+  "learned":{"cpus":2,"disk":"80G","memory":"6GiB","reasons":["disk: 80% full"]}},
  "controller":{"lastAttemptAt":1765000000,"lastStatus":{"state":"Degraded","reason":"MaintainFailed"}}}}
 """#
 
@@ -37,7 +38,8 @@ private let config = #"""
     #expect(value.isRunning && value.exists && value.enabled)
     #expect(value.resources.active?.memory == "5GiB" && value.resources.active?.cpus == "2")
     #expect(value.resources.configured.cpus == "auto" && value.resources.configured.disk == "80G")
-    #expect(value.resources.learned?.reasons == ["memory: OOM kill since start"])
+    #expect(value.resources.learned?.reasons == ["disk: 80% full"])
+    #expect(value.resources.memoryOpen == "3GiB")
     #expect(value.maintenance.lastRun?.reclaimed?.hostBytes == 2_544_750_592)
     #expect(value.maintenance.lastRun?.keptBecause == "used recently")
     #expect(value.idleStopAt == "2026-12-05T16:50:07Z")

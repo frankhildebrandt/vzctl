@@ -1,8 +1,8 @@
 //! The real [`Host`]: supervisor RPC, `vm create` and the Docker context.
-use super::autosize;
 use super::lifecycle::{presence_from, Host, Presence};
 use super::settings::{Settings, Size};
 use super::shares;
+use super::{autosize, load_settings, memory};
 use super::{PROJECT, VM};
 use crate::docker::context::{ensure_context, ssh_command};
 use crate::docker::exec::docker_output;
@@ -43,6 +43,23 @@ impl SupervisorHost {
         let args = ["info", "--format", "{{.ServerVersion}}"].map(String::from);
         let ssh = ssh_command(&self.state_dir, PROJECT);
         docker_output(context, &ssh, &args).is_ok_and(|(code, _, _)| code == 0)
+    }
+
+    /// Without the reserve the VM keeps its present memory.
+    fn reserve_memory(&self) {
+        let installed = load_settings(&self.state_dir)
+            .and_then(|settings| memory::install(&self.state_dir, &settings));
+        let reserves = installed.is_ok();
+        let remembered = autosize::remember(&self.state_dir, |record| {
+            record.reserves_memory = reserves;
+            record.memory_open_mib = None;
+        });
+        if let Err(failure) = installed.and(remembered) {
+            progress(&format!(
+                "warning: memory does not grow: {}",
+                failure.message
+            ));
+        }
     }
 
     /// Stops the VM gracefully and waits until it is down.
@@ -116,13 +133,15 @@ impl Host for SupervisorHost {
         poll(deadline, "Docker", || {
             self.docker_ready(&context).then_some(())
         })?;
+        self.reserve_memory();
         progress(&format!("{} is ready", vm_id()));
         Ok(())
     }
 
     fn resize_target(&self, settings: &Settings) -> Option<Size> {
         let active = autosize::active(&self.manifest()?)?;
-        autosize::target(settings, active, &autosize::load(&self.state_dir))
+        let next = autosize::next(settings, active, &autosize::load(&self.state_dir));
+        Some(next.size).filter(|size| *size != active)
     }
 
     fn resize(&self, target: Size) -> Result<(), Failure> {

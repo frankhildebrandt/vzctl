@@ -1,16 +1,15 @@
-//! Autosizing on the host: samples of the running VM go to `sizing.json`;
-//! the learned size is applied to the stopped VM before its next start
-//! (CPUs and memory are fixed while it runs, the disk only grows).
+//! Applies the size of the next start to the stopped VM (CPUs and memory are
+//! fixed while it runs, the disk only grows) and keeps what it depends on in
+//! `sizing.json`.
 use super::host::vm_id;
 use super::settings::{Settings, Size};
-use super::sizing::{self, Record, Sample};
+use super::sizing::{self, Mac, Next, Record};
 use super::{guest, state_file};
 use crate::exit::EXIT_VM_DISK;
 use crate::failure::Failure;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
-use time::OffsetDateTime;
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
@@ -31,45 +30,34 @@ pub(crate) fn active(manifest: &Value) -> Option<Size> {
     })
 }
 
-/// The learned size when it differs from `active`.
-pub(super) fn target(settings: &Settings, active: Size, record: &Record) -> Option<Size> {
-    Some(sizing::recommend(settings, active, record).size).filter(|size| *size != active)
+/// What this Mac can give to one VM; memory leaves macOS its share.
+pub(crate) fn mac() -> Mac {
+    let cpus = std::thread::available_parallelism().map_or(u32::MAX, |count| count.get() as u32);
+    let memory_mib = crate::resource_budget::vm_memory_mib().unwrap_or(u64::MAX);
+    Mac { cpus, memory_mib }
 }
 
-/// Records one sample of the running VM; `stats` is this run's
-/// `vm.agent.stats`. Busy cores come from the CPU percent, else from load1.
-pub(super) fn sample(
-    state_dir: &Path,
-    stats: &Value,
-    cpus: u32,
-    now: OffsetDateTime,
-) -> Result<(), Failure> {
-    let Some(memory_mib) = stats["memory"]["used_mib"].as_u64() else {
-        return Ok(()); // The agent did not answer; nothing to learn this run.
-    };
-    let cores = stats["cpu"]["percent"]
-        .as_f64()
-        .map(|percent| percent / 100.0 * f64::from(cpus))
-        .or_else(|| stats["load1"].as_f64())
-        .unwrap_or_default();
-    let (disk_used_percent, oom_kills) = guest::usage(state_dir)?;
-    let sample = Sample {
-        memory_mib,
-        memory_total_mib: stats["memory"]["total_mib"].as_u64().unwrap_or(memory_mib),
-        cores,
-        disk_used_percent,
-        oom_kills,
-    };
-    let day = now.date().to_string();
-    state_file::update(&path(state_dir), |record: &mut Record| {
-        sizing::record(record, &sample, &day)
+pub(crate) fn next(settings: &Settings, active: Size, record: &Record) -> Next {
+    sizing::next(settings, active, record, mac())
+}
+
+/// Records the disk fill and open memory of the running guest.
+pub(super) fn sample(state_dir: &Path) -> Result<(), Failure> {
+    let (disk_used_percent, memory_open_mib) = guest::usage(state_dir)?;
+    remember(state_dir, |record| {
+        record.disk_used_percent = Some(disk_used_percent);
+        record.memory_open_mib = Some(memory_open_mib);
     })
-    .map_err(|message| Failure::new(EXIT_VM_DISK, message))
+}
+
+/// Changes `sizing.json`.
+pub(super) fn remember(state_dir: &Path, change: impl FnOnce(&mut Record)) -> Result<(), Failure> {
+    state_file::update(&path(state_dir), change)
+        .map_err(|message| Failure::new(EXIT_VM_DISK, message))
 }
 
 /// Resizes the stopped VM from `active` to `target`; the guest grows its
-/// root filesystem on boot (cloud-init growpart). Clears the OOM mark, since
-/// the next start runs with the raised memory.
+/// root filesystem on boot (cloud-init growpart).
 pub(super) fn apply(state_dir: &Path, active: Size, target: Size) -> Result<(), Failure> {
     eprintln!(
         "default Docker VM: resizing {} to {} vCPU, {}MiB, {}G",
@@ -91,10 +79,7 @@ pub(super) fn apply(state_dir: &Path, active: Size, target: Size) -> Result<(), 
     if target.disk_gib > active.disk_gib {
         grow_disk(state_dir, target.disk_gib)?;
     }
-    state_file::update(&path(state_dir), |record: &mut Record| {
-        record.oom_since_start = false
-    })
-    .map_err(|message| Failure::new(EXIT_VM_DISK, message))
+    Ok(())
 }
 
 /// Extends the sparse root disk to `gib` and records it in the manifest.

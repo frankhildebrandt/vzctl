@@ -12,6 +12,12 @@ struct DefaultDockerStatusPanel: View {
         VStack(alignment: .leading, spacing: 8) {
             LabeledContent(l("Zustand", "State")) { Text(verbatim: stateText) }
             LabeledContent(l("Größe", "Size")) { Text(verbatim: status.resources.active.map(sizeText) ?? "—") }
+            if let open = status.resources.memoryOpen {
+                LabeledContent(l("Speicher geöffnet", "Memory opened")) {
+                    Text(verbatim: open).help(l("Mehr Speicher öffnet die VM selbst, sobald sie ihn braucht.",
+                                                "The VM opens more memory by itself when it needs it."))
+                }
+            }
             if let learned = status.resources.learned, learned != status.resources.active {
                 LabeledContent(l("Beim nächsten Start", "At next start")) {
                     VStack(alignment: .leading, spacing: 2) {

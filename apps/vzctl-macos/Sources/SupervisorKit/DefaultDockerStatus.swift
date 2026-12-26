@@ -8,7 +8,7 @@ public struct DefaultDockerStatus: Decodable, Equatable, Sendable {
         public let cpus: String
         public let memory: String
         public let disk: String
-        /// Why the learned size differs (learned size only).
+        /// Why the next size differs (`learned` only).
         public let reasons: [String]
 
         public init(from decoder: any Decoder) throws {
@@ -26,6 +26,8 @@ public struct DefaultDockerStatus: Decodable, Equatable, Sendable {
         public let configured: Size
         /// The size the VM runs with; nil before it was created.
         public let active: Size?
+        /// Memory the running guest opened so far; nil when not known.
+        public let memoryOpen: String?
         /// The size it takes at its next start.
         public let learned: Size?
     }

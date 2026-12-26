@@ -19,6 +19,7 @@ mod lifecycle;
 mod lifecycle_cli;
 mod maintain;
 mod maintenance;
+mod memory;
 mod parse;
 mod ports;
 mod relay;

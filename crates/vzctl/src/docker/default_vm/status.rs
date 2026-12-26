@@ -23,7 +23,7 @@ pub(super) struct Inputs<'a> {
 
 /// Status as JSON. `active` holds the sizes the VM was created or last
 /// resized with, `learned` the size it takes at its next start (with the
-/// reasons), `configured` the settings (`auto` or a fixed size).
+/// reasons), `memoryOpen` the memory the running guest opened so far, `configured` the settings (`auto` or a fixed size).
 pub(super) fn document(inputs: &Inputs) -> Value {
     let Inputs {
         presence,
@@ -36,7 +36,7 @@ pub(super) fn document(inputs: &Inputs) -> Value {
     } = *inputs;
     let configured = settings.to_json();
     let active = manifest.and_then(autosize::active);
-    let learned = active.map(|active| sizing::recommend(settings, active, sizing));
+    let learned = active.map(|active| autosize::next(settings, active, sizing));
     json!({
         "vmId": super::host::vm_id(),
         "state": presence.as_str(),
@@ -53,6 +53,9 @@ pub(super) fn document(inputs: &Inputs) -> Value {
                 "disk": configured["disk"],
             },
             "active": active.map(size_json),
+            "memoryOpen": sizing.memory_open_mib
+                .filter(|_| presence == Presence::Running)
+                .map(format_mib),
             "learned": learned.map(|learned| {
                 let mut size = size_json(learned.size);
                 size["reasons"] = json!(learned.reasons);
@@ -99,7 +102,7 @@ pub(super) fn print_human(status: &Value) {
     let resources = &status["resources"];
     for key in ["cpus", "memory", "disk"] {
         println!(
-            "  {:<11} {} (learned: {}, configured: {})",
+            "  {:<11} {} (next start: {}, configured: {})",
             format!("{key}:"),
             text(&resources["active"][key]),
             text(&resources["learned"][key]),
@@ -111,7 +114,10 @@ pub(super) fn print_human(status: &Value) {
         .into_iter()
         .flatten()
     {
-        println!("  learned:    {}", text(reason));
+        println!("  next start: {}", text(reason));
+    }
+    if resources["memoryOpen"].is_string() {
+        println!("  open:       {} of memory", text(&resources["memoryOpen"]));
     }
     let maintenance = &status["maintenance"];
     for (label, value) in [

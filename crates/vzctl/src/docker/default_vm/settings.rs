@@ -1,5 +1,5 @@
 //! Host settings of the default Docker VM (`config/default-docker.yaml`).
-//! Missing keys use the defaults below; `auto` sizes are learned (D8).
+//! Missing keys use the defaults below; `auto` sizes follow the bounds in `autosize`.
 use crate::units::{format_duration, format_gib, format_mib};
 use serde_json::{json, Value as JsonValue};
 use std::time::Duration;
@@ -79,7 +79,7 @@ pub(crate) struct Size {
 
 const HOUR: u64 = 3600;
 
-/// Size of a new VM whose sizes are `auto`, before autosizing learned any.
+/// Size of a new VM whose sizes are `auto`.
 const START: Size = Size {
     cpus: 2,
     memory_mib: 4096,
@@ -126,7 +126,7 @@ impl Default for Settings {
 
 impl Settings {
     /// Size of a new VM: fixed sizes as set, `auto` ones start at [`START`]
-    /// kept within the autosize bounds.
+    /// kept within the autosize bounds. The second start uses the full size.
     pub(crate) fn start_size(&self) -> Size {
         Size {
             cpus: pick(self.cpus, START.cpus, self.autosize.cpus),
