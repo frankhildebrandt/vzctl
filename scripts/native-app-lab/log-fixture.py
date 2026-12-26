@@ -78,7 +78,7 @@ class LogSource:
             raise ValueError("fixture supports reading its log source only")
         path = urlsplit(params["path"]).path
         if method == "agent.services.stream" and path == "/api/logs/sse":
-            return {"socket": str(self.stream_path), "content_type": "text/event-stream"}
+            return {"socket": str(self.stream_path), "status": 200, "content_type": "text/event-stream"}
         if method == "agent.services.http" and path in ("/api/status", "/api/logs"):
             latest = self.latest()
             if path == "/api/status":
