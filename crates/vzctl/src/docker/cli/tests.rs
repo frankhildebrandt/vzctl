@@ -168,6 +168,30 @@ fn parse_no_start_before_the_passthrough_boundary() {
 }
 
 #[test]
+fn targeted_docker_reads_require_a_stack_and_no_start() {
+    let parse =
+        |args: &str| parse_docker_args(args.split_whitespace().map(str::to_owned).collect());
+    let read = parse("--project lab --no-start --vm app -- logs --timestamps cache").unwrap();
+    assert!(read.no_start);
+    assert_eq!(read.vm_key.as_deref(), Some("app"));
+    assert_eq!(read.project.as_deref(), Some("lab"));
+    for args in [
+        "--project lab --vm app ps",
+        "--no-start --vm app ps",
+        "--project default --no-start --vm docker ps",
+        "--project lab --no-start --vm other/app ps",
+    ] {
+        assert!(parse(args).is_err(), "{args}");
+    }
+    let passthrough = parse("--no-start -- run --vm app").unwrap();
+    assert_eq!(passthrough.vm_key, None);
+    assert_eq!(
+        passthrough.op,
+        DockerOp::Passthrough(vec!["run".into(), "--vm".into(), "app".into()])
+    );
+}
+
+#[test]
 fn undecodable_inspect_output_is_an_error_for_the_envelope() {
     let error = inspected_object("no json").unwrap_err();
     assert!(error.starts_with("docker inspect decode failed"), "{error}");

@@ -1,5 +1,6 @@
 use super::*;
 use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
 
 /// Guest log filters, mapped onto iwatch `/api/logs` query parameters.
 #[derive(Clone, Copy, Debug, Default)]
@@ -108,14 +109,59 @@ pub(super) fn read_serial_tail(path: &Path, tail: usize) -> Result<(Vec<String>,
             format!("cannot read serial log {}: {error}", path.display()),
         )
     })?;
-    let content = String::from_utf8_lossy(&bytes);
-    let lines: Vec<&str> = content.lines().collect();
-    let shown: Vec<(String, bool)> = lines[lines.len().saturating_sub(tail)..]
-        .iter()
-        .map(|line| redact_log_line(line))
+    let shown: Vec<(String, bool)> = tail_lines(&String::from_utf8_lossy(&bytes), tail)
+        .into_iter()
+        .map(redact_log_line)
         .collect();
     let redacted = shown.iter().filter(|(_, hit)| *hit).count();
     Ok((shown.into_iter().map(|(line, _)| line).collect(), redacted))
+}
+
+fn tail_lines(content: &str, tail: usize) -> Vec<&str> {
+    let mut lines: Vec<_> = content.lines().rev().take(tail).collect();
+    lines.reverse();
+    lines
+}
+
+/// Read only the end of a regular serial file. The stack reader extracts the
+/// timestamp before redacting the message, just as for guest and Docker logs.
+pub(crate) fn serial_snapshot(
+    id: &str,
+    tail: usize,
+    limit: u64,
+) -> io::Result<(Vec<String>, bool)> {
+    if !bundle_path(id).join("vm.json").metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(serial_log_path(id))?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    // Include one byte before the window to distinguish a complete first
+    // line from a fragment that may be missing its sensitive field name.
+    let start = metadata.len().saturating_sub(limit + 1);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    let truncated = bytes.len() as u64 > limit;
+    let bytes = if truncated {
+        bytes
+            .splitn(2, |&byte| byte == b'\n')
+            .nth(1)
+            .unwrap_or_default()
+    } else {
+        &bytes
+    };
+    let content = String::from_utf8_lossy(bytes);
+    let lines = tail_lines(&content, tail)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    Ok((lines, truncated))
 }
 
 pub(super) fn follow_serial_log(path: &Path) -> Result<(), Failure> {
@@ -396,30 +442,13 @@ pub(super) fn guest_logs_vm(
         }));
     }
 
-    let path = iwatch_logs_path(false, &query);
     let result = rpc(
         socket_path,
         "vm.agent.services.http",
-        json!({
-            "vm_id": id,
-            "name": source,
-            "method": "GET",
-            "path": path,
-        }),
+        snapshot_params(id, source, iwatch_logs_path(false, &query)),
     )?;
     require_service_success(&result, source, "read logs of")?;
-    let body = decode_services_body(&result)?;
-    let parsed: Value = serde_json::from_slice(&body).map_err(|error| {
-        Failure::new(
-            EXIT_GUEST,
-            format!("invalid log response from {source}: {error}"),
-        )
-    })?;
-    let lines = parsed
-        .get("lines")
-        .cloned()
-        .or_else(|| parsed.get("items").cloned())
-        .unwrap_or(parsed);
+    let lines = snapshot_lines(&result, source)?;
     Ok(json!({
         "apiVersion": API_VERSION,
         "command": "vm.logs",
@@ -433,6 +462,48 @@ pub(super) fn guest_logs_vm(
         "source": source,
         "lines": lines,
     }))
+}
+
+fn snapshot_params(id: &str, source: &str, path: String) -> Value {
+    json!({
+        "vm_id": id,
+        "name": source,
+        "method": "GET",
+        "path": path,
+    })
+}
+
+pub(crate) fn stack_snapshot_params(id: &str, source: &str, tail: usize) -> Value {
+    // The guest's journalctl reader uses tail, iwatch uses limit.
+    let path = if crate::config::is_valid_systemd_unit(source) {
+        format!("/api/logs?tail={tail}")
+    } else {
+        iwatch_logs_path(
+            false,
+            &LogQuery {
+                tail,
+                ..LogQuery::default()
+            },
+        )
+    };
+    snapshot_params(id, source, path)
+}
+
+pub(crate) fn snapshot_lines(result: &Value, source: &str) -> Result<Value, Failure> {
+    let body = decode_services_body(result)?;
+    let mut parsed: Value = serde_json::from_slice(&body).map_err(|error| {
+        Failure::new(
+            EXIT_GUEST,
+            format!("invalid log response from {source}: {error}"),
+        )
+    })?;
+    Ok(match &mut parsed {
+        Value::Object(object) => object
+            .remove("lines")
+            .or_else(|| object.remove("items"))
+            .unwrap_or(parsed),
+        _ => parsed,
+    })
 }
 
 pub(super) fn follow_guest_logs(

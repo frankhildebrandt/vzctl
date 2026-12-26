@@ -35,6 +35,9 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
   prüft DNS und direkte IP bei `via: both` parallel.
 - Binäre VM-Transfers nutzen die vollen 256 KiB. `vm logs -f` meldet
   fehlgeschlagene Streams, und der Helper beendet auch stille Verbindungen.
+- `vzctl stack logs -C ./lab --tail 200` zeigt die letzten 200 Meldungen aus
+  seriellen Logs, journald, iwatch und Containern des Stacks in zeitlicher
+  Reihenfolge. Ausfälle einzelner Quellen und auffällige Zeiten sind markiert.
 - CLI und Supervisor verwenden dieselbe Vorlage für neue Stacks. Parallele
   Aufrufe von `stack init` überschreiben keine vorhandene Konfiguration.
   Pro CLI-Prozess wird das eingebaute Prüfschema nur einmal kompiliert.

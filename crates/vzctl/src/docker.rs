@@ -28,6 +28,7 @@ pub(crate) use cloud_init::{
 pub(crate) use context::{ensure_context, ensure_ssh_keypair, remove_context};
 pub(crate) use dns::collect_vm_container_dns;
 pub(crate) use doctor::{default_project_check, doctor_check};
+pub(crate) use manage::log_args;
 pub(crate) use workloads::{ensure_vm_containers, remove_vm_workloads, DockerVm};
 
 const API_VERSION: &str = "vzctl.dev/v1";

@@ -1080,7 +1080,7 @@ pub(crate) fn validate_ingress_host(host: &str, domain: &str) -> Result<(), Stri
     Ok(())
 }
 
-pub(super) fn valid_dns_label(name: &str) -> bool {
+pub(crate) fn valid_dns_label(name: &str) -> bool {
     name != "svc"
         && (1..=63).contains(&name.len())
         && name.bytes().enumerate().all(|(index, byte)| {

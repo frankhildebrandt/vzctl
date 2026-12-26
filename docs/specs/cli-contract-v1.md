@@ -640,6 +640,61 @@ nächsten Helper-Start. Läuft die VM, liefert das Envelope
 `vm.resources`. Usage ohne Flags liefert `2`, ungültige IDs/Werte `3`,
 fehlendes/ungültiges Manifest `16`.
 
+### `vzctl stack logs`
+
+```bash
+vzctl stack logs [-C DIR|FILE] [--tail N] [--format human|json]
+```
+
+`stack.logs` liefert einmalig die letzten N Meldungen über alle Quellen
+zusammen (Standard 200, zulässig 1 bis 1000). `-C` oder `--config` wählt
+das Verzeichnis oder die YAML-Datei, ohne Angabe gilt das Arbeitsverzeichnis.
+Der Befehl berücksichtigt nur lokale VMs aus der geprüften Konfiguration.
+Er liest vorhandene serielle Logs auch nach einem Stop. Nur bei `running`
+fragt er die konfigurierten journald-Units, veröffentlichte iwatch-Dienste
+und zugehörige Container ab. Docker läuft mit `--no-start`, Projekt und
+VM-Schlüssel. Container müssen laut Konfiguration und Labels von dieser VM
+verwaltet werden oder zu einem ihrer deklarierten Compose-Projekte gehören.
+Auch beendete Container können noch Logs liefern.
+
+Jede Abfrage hat eine eigene Frist von 3 Sekunden. Pro Quelle werden höchstens
+N Zeilen berücksichtigt. Die CLI liest höchstens das letzte MiB der seriellen
+Datei und überspringt einen angeschnittenen Zeilenanfang. Sie begrenzt
+RPC-Antworten und jeden Docker-Ausgabestrom auf je 1 MiB. Es gelten zusätzlich
+die Grenzen der Gast-API. Zeilen mit erkennbaren Zugangsdaten und private
+Schlüsselblöcke ersetzt sie vor der Zusammenführung durch `[redacted]`.
+Text wird nach der Prüfung bei 4096 Byte UTF-8-sicher gekürzt. Diese Filter
+können nicht alle vertraulichen Inhalte erkennen.
+
+Das v1-Envelope enthält `stack.project` aus `spec.project` und `stack.name` aus
+`metadata.name`. `summary` nennt `tail`, die ausgegebenen `lines`, davon
+`redacted`, und die Zahl der Fehlschläge `failed_sources`.
+
+- `lines[]` enthält `vm_id` als `projekt/vm`, `source` (`serial`, `journald`,
+  `iwatch` oder `container`), gegebenenfalls `service` oder `container`, dazu
+  `timestamp`, `time_status` und `text`. Zeitstempel bleiben im Original.
+  RFC 3339 wird mit Zeitzone und Sekundenbruchteilen ausgewertet. Fehlende
+  Zeiten (`null`, `missing`) und nicht lesbare Gastzeiten (`invalid`) stehen
+  vor datierten Zeilen. Dann folgt die Zeit aufsteigend. Bei Gleichstand
+  entscheiden VM-ID, Quellenart, Name und die Reihenfolge innerhalb der Quelle.
+  Ohne lesbare Zeit kann eine Meldung deshalb aus dem gemeinsamen Auszug fallen.
+- `time_status` ist sonst `ok` oder `clock_skew`. Letzteres markiert einen
+  Zeitpunkt mehr als fünf Minuten nach Beginn der Abfrage auf dem Mac oder
+  einen Rücksprung um mehr als fünf Minuten innerhalb der Quelle. Es erfolgt
+  keine Zeitkorrektur.
+- `sources[]` nennt die gleiche Zuordnung, `status` (`ok`, `skipped`, `fail`),
+  `lines` vor der gemeinsamen Auswahl, `truncated` bei erkannter Begrenzung
+  und bei Bedarf `reason`. Die Quellen `vm`, `services` und `docker` melden
+  zusätzlich Probleme bei der Ermittlung des Zustands oder der Quellen.
+  `vm_stopped` ist neutral. Fehler laufender Gäste bleiben sichtbar.
+
+Leer oder vollständig übersprungen ergibt `ok` mit Exit 0. Bei Teilausfall
+bleiben die erfolgreichen Quellen erhalten (`warn`, Exit 0). Schlägt jede
+versuchte Logabfrage fehl, gilt `fail` mit Exit 26, auch bei `lines: []`.
+Ungültige Optionen liefern Exit 2, eine ungültige Stack-Auswahl Exit 3.
+Im Textformat steht je eine Meldung mit Zeit, VM-ID und Quelle auf stdout.
+Hinweise zu Ausfällen und übersprungenen Quellen gehen an stderr.
+
 ### `vzctl vm inspect|logs|exec|transfer|attach|services|ps|probe|health|stats`
 
 ```bash
@@ -1055,6 +1110,10 @@ Ohne `--project` gilt `spec.project` aus `./hypernetwork.config.yaml`, sonst das
 `--no-start` nutzt die Default-Docker-VM nur, wenn sie läuft (sonst Exit `24`),
 und zählt nicht als Nutzung für Idle-Stop; vor einem `--` wirkt es wie die
 anderen globalen Flags.
+`docker --project P --no-start --vm KEY -- <docker-args...>` bindet die
+Abfrage an die laufende Docker-VM `P/KEY` eines Stacks. `--vm` steht vor dem
+Verb oder der Passthrough-Grenze und setzt ein explizites Projekt außer
+`default` sowie `--no-start` voraus. Diesen Aufruf verwendet `stack logs`.
 `rm`, `logs`, `image …` und `volume …` sind nur mit `--format json` und genau in
 den oben genannten Formen strukturiert; sonst gehen dieselben Wörter unverändert
 an die Docker-CLI. Payloads: `logs` → `{id, logs}` (stdout und stderr nach Zeit

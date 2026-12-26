@@ -81,6 +81,23 @@ Bei einer einzeln verwalteten VM ändert `vm modify <id> --graphics on|off`
 die Einstellung für den nächsten Start. Im Stack setzt du `graphics: true`
 oder `graphics: false` in der YAML-Datei.
 
+## Logs eines Stacks lesen
+
+```bash
+vzctl stack logs -C ./lab --tail 200
+vzctl stack logs -C ./lab --tail 50 --format json
+```
+
+Du erhältst die letzten Meldungen aller lokalen Stack-VMs zusammen. Jede Zeile
+zeigt die ursprüngliche Zeit, die VM-ID und die Quelle. So erkennst du auch
+bei gleichnamigen Diensten, welcher Gast die Meldung erzeugt hat. Das Limit
+gilt zusammen für serielle Logs, journald, iwatch und zugeordnete Container.
+Zeilen ohne Zeit stehen am Anfang und können bei knappem Limit entfallen.
+
+Gestoppte VMs bleiben aus. Vorhandene serielle Logs sind weiter lesbar.
+Bei Ausfällen zeigt `sources` im JSON, welche Abfragen fehlgeschlagen sind.
+Prüfe die Ausgabe vor dem Weitergeben auf vertrauliche Daten.
+
 ## Images, DNS, Docker, Ports
 
 ```bash

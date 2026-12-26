@@ -1,20 +1,20 @@
 //! A clean stop is neutral. Failed/unknown helpers remain diagnostic failures.
 use super::*;
 
-pub(super) struct Activity<'a> {
+pub(crate) struct Activity<'a> {
     environment: &'a Environment,
     runtime: &'a Value,
 }
 
 impl<'a> Activity<'a> {
-    pub(super) fn new(environment: &'a Environment, runtime: &'a Value) -> Self {
+    pub(crate) fn new(environment: &'a Environment, runtime: &'a Value) -> Self {
         Self {
             environment,
             runtime,
         }
     }
 
-    pub(super) fn state(&self, name: &str) -> &str {
+    pub(crate) fn state(&self, name: &str) -> &str {
         let id = format!("{}/{}", self.environment.spec.project, name);
         self.runtime
             .as_array()
@@ -136,7 +136,7 @@ pub(super) fn skipped(vm: Option<&str>) -> Value {
 }
 
 /// Only a complete, unambiguous inventory can establish absence as a clean stop.
-pub(super) fn validate_inventory(runtime: &Value) -> Result<(), (String, u8)> {
+pub(crate) fn validate_inventory(runtime: &Value) -> Result<(), (String, u8)> {
     let mut ids = std::collections::BTreeSet::new();
     if runtime.as_array().is_some_and(|records| {
         records.iter().all(|record| {

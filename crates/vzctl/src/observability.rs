@@ -5,7 +5,8 @@ mod activity_tests;
 mod dns_tests;
 #[cfg(test)]
 mod http_tests;
-use activity::{skipped, validate_inventory, Activity};
+use activity::skipped;
+pub(crate) use activity::{validate_inventory, Activity};
 
 use crate::config::{
     config_path, validate_path, Environment, ObservabilityProbe, ProbeExpect, ValidationIssue,

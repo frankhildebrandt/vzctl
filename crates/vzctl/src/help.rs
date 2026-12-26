@@ -175,6 +175,7 @@ vzctl stack — write hypernetwork.config.yaml (source of truth)
   sources status|fetch|pull [name…] [-C path]
   sources branches|reset <name> [-C path]
   sources switch <name> (--branch <ref> | --return) [-C path]
+  logs [-C path] [--tail N] [--format human|json]
   vm add <name> [-C path] [--from image-key|pull-alias] [--network net] [--ip addr]
        [--disk SIZE] [--cpus N] [--memory SIZE] [--graphics] [--role router|docker] [--cloud-init path]
        [--host mac]
@@ -202,6 +203,7 @@ Mutations validate then write atomically. Default directory is `.`.
 `watch` emits NDJSON from status ticks plus event-like probe codes.
 `sources` reports Git sources (spec.sources); `pull` only fast-forwards clean,
 non-diverged checkouts and never resets or forces.
+`logs` merges the last N messages across VMs, guest services and containers.
 `--format human|json` is accepted except on `watch`, which always emits NDJSON."
     );
 }
@@ -305,6 +307,21 @@ one in `host`; every Mac applies the same config and manages only its own VMs.
 If a VM's `host` changes, its old Mac stops it and keeps the disk; the new Mac
 creates it with an empty one. Nothing is copied. `vzctl vm delete` removes the
 kept disk. Networks do not connect the Macs yet."
+    );
+}
+
+pub(crate) fn print_stack_logs() {
+    println!(
+        "\
+vzctl stack logs — recent messages from the local VMs of one stack
+
+  vzctl stack logs [-C DIR|FILE] [--tail N] [--format human|json]
+
+Merge serial, journald, iwatch and stack container logs. The last N messages
+across all sources are printed oldest first (default 200, range 1..1000).
+Undated messages sort first. Original times and suspected clock skew are shown.
+Each read has a 3s deadline. Stopped VMs stay off. Docker uses --no-start.
+Partial results include source failures. Exit 26 if all reads fail."
     );
 }
 
@@ -437,6 +454,7 @@ vzctl docker — Docker via SSH context vzctl-{{project}} (not TCP 2375)
   vzctl docker [--project P] [--format human|json] run --image <img> [--name N]
        [-e K=V]... [-p host:guest]... [-- <cmd>...]
   vzctl docker [--project P] [--] <docker-args...>
+  vzctl docker --project P --no-start --vm KEY -- <docker-args...>
   vzctl docker default ensure|start|stop|status
   vzctl docker default maintain [--now] [--dry-run]
   vzctl docker default install-socket|uninstall-socket   (/var/run/docker.sock; sudo)

@@ -51,6 +51,7 @@ pub(super) enum DockerOp {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ParsedDockerArgs {
     pub(super) project: Option<String>,
+    pub(super) vm_key: Option<String>,
     pub(super) format: OutputFormat,
     /// `--no-start`: use the default Docker VM only if it already runs, and
     /// leave its idle clock alone (read-only callers such as the app).
@@ -66,7 +67,26 @@ pub(super) fn parse_docker_args(args: Vec<String>) -> Result<ParsedDockerArgs, S
     let (no_start, args) = extract_switch(args, "--no-start");
 
     let mut rest = Vec::new();
-    let mut iter = args.into_iter();
+    let mut iter = args.into_iter().peekable();
+    // Stack log collection must never resolve to a different Docker VM in
+    // the same project. Leave flags after the verb or `--` to Docker.
+    let vm_key = if iter.peek().is_some_and(|arg| arg == "--vm") {
+        iter.next();
+        if !no_start
+            || project
+                .as_deref()
+                .is_none_or(default_vm::is_default_project)
+        {
+            return Err("--vm requires --no-start and an explicit stack --project".into());
+        }
+        Some(
+            iter.next()
+                .filter(|key| crate::vm_create::valid_vm_id_segment(key))
+                .ok_or("--vm requires a VM key")?,
+        )
+    } else {
+        None
+    };
 
     if let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -77,6 +97,7 @@ pub(super) fn parse_docker_args(args: Vec<String>) -> Result<ParsedDockerArgs, S
                 rest.extend(iter);
                 return Ok(ParsedDockerArgs {
                     project,
+                    vm_key,
                     format,
                     no_start,
                     op: DockerOp::Passthrough(rest),
@@ -89,6 +110,7 @@ pub(super) fn parse_docker_args(args: Vec<String>) -> Result<ParsedDockerArgs, S
                 rest.extend(iter);
                 return Ok(ParsedDockerArgs {
                     project,
+                    vm_key,
                     format,
                     no_start,
                     op: DockerOp::Passthrough(rest),
@@ -108,6 +130,7 @@ pub(super) fn parse_docker_args(args: Vec<String>) -> Result<ParsedDockerArgs, S
     if let Some(op) = ManageOp::parse(&rest).filter(|_| format == OutputFormat::Json) {
         return Ok(ParsedDockerArgs {
             project,
+            vm_key,
             format,
             no_start,
             op: DockerOp::Manage(op),
@@ -117,6 +140,7 @@ pub(super) fn parse_docker_args(args: Vec<String>) -> Result<ParsedDockerArgs, S
     if !STRUCTURED_VERBS.contains(&verb) {
         return Ok(ParsedDockerArgs {
             project,
+            vm_key,
             format,
             no_start,
             op: DockerOp::Passthrough(rest),
@@ -126,6 +150,7 @@ pub(super) fn parse_docker_args(args: Vec<String>) -> Result<ParsedDockerArgs, S
     let op = parse_structured_op(verb, &rest[1..])?;
     Ok(ParsedDockerArgs {
         project,
+        vm_key,
         format,
         no_start,
         op,
@@ -373,7 +398,7 @@ pub(crate) fn command(args: impl Iterator<Item = String>, state_dir: &Path) -> E
         }
     }
 
-    let context = match ensure_context(&project, state_dir, None) {
+    let context = match ensure_context(&project, state_dir, parsed.vm_key.as_deref()) {
         Ok(name) => name,
         Err(error) => {
             return docker_failure(
