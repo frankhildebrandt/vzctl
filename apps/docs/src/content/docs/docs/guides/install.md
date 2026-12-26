@@ -83,7 +83,7 @@ swift test --package-path apps/vzctl-macos -Xswiftc -warnings-as-errors
 apps/vzctl-macos/build-app.sh
 ```
 
-Die frühere Tauri-UI unter `apps/vzctl-ui` wird nicht mehr gebaut oder ausgeliefert.
+Die frühere Tauri-UI ist entfernt. Ihre Quellen liegen im Tag `v0.3.0-alpha5`.
 
 ### Umstieg von der Tauri-App
 

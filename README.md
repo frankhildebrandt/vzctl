@@ -111,7 +111,6 @@ fehlendem OpenSSL nicht übersprungen.
 | `crates/vzctl` | Rust CLI (`doctor`, stacks, certs, oidc, …) |
 | `daemon/` | Swift `vz-net`, `vz-edge`, `vz-supervisor` und `vz-helper` (ADR 0002) |
 | `daemon/Vendor/` | Gepinnte Caddy/Dex/qemu-img-Binaries (`make vendor`) |
-| `apps/vzctl-ui/` | Frühere Tauri-UI; nicht mehr gebaut, nur Referenz für Protokolle |
 | `apps/vzctl-macos/` | Native SwiftUI-App für macOS 26 und neuer, Standard für `make package` |
 | `guest-agent/` | vsock Guest-Agent |
 | `docs/adr/` | Accepted ADRs (macOS 26, process ownership, apply) |

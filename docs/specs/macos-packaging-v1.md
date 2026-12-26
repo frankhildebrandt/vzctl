@@ -8,8 +8,8 @@
 
 PKG und DMG enthalten die native Swift/AppKit-App (Executable `vzctl-macos`).
 Die Dateinamen enden vor `.pkg`, `.dmg` und `.tar.gz` auf `-darwin-arm64-native`.
-Die frühere Tauri-App (`apps/vzctl-ui`) wird nicht mehr gebaut oder paketiert;
-`v0.3.0-alpha5` war das letzte Release mit `-tauri-compat`-Paketen.
+Die frühere Tauri-App ist entfernt; `v0.3.0-alpha5` war das letzte Release mit
+`-tauri-compat`-Paketen und enthält ihre Quellen.
 
 Die App liegt unter `/Applications/vzctl.app` und verwendet die App-ID
 `dev.vzctl.ui` und den Installer-Beleg `dev.vzctl.installer`.
