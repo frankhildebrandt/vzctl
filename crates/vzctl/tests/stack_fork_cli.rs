@@ -177,7 +177,7 @@ fn preview_is_read_only_and_creation_only_publishes_valid_independent_yaml() {
     let source = format!("# {SECRET}\n{EXAMPLE}");
     fs::write(lab.source.join(YAML), &source).unwrap();
     for file in [
-        "hypernetwork.lock.yaml",
+        "hypernetwork.lock.json",
         ".hypernetwork.config.yaml.lock",
         "disk.raw",
         "private.key",
@@ -497,7 +497,12 @@ fn separate_checkout_keeps_relative_paths_and_does_not_copy_input_files() {
     lab.fails("$.spec.vms.web.cloudInit");
     fs::remove_file(lab.target.join("cloud/seed.yaml")).unwrap();
     fs::write(lab.target.join("cloud/seed.yaml"), "#cloud-config\n").unwrap();
+    let existing_lock = lab.target.join("hypernetwork.lock.json");
+    fs::write(&existing_lock, SECRET).unwrap();
+    lab.run(&["--dry-run"], 0);
+    assert_eq!(fs::read_to_string(&existing_lock).unwrap(), SECRET);
     lab.run(&[], 0);
+    assert_eq!(fs::read_to_string(existing_lock).unwrap(), SECRET);
     let doc = lab.verify();
     assert_eq!(doc["spec"]["vms"]["web"]["cloudInit"], "cloud/seed.yaml");
     assert_eq!(doc["spec"]["volumes"]["data"], "./data");

@@ -318,6 +318,12 @@ der üblichen lokalen Schreibsperre. Kommentare, Git-Repos, Lockfiles der
 Quelle, Secrets, VM-Platten und Laufzeitdaten werden nicht kopiert. Ein
 Fork führt weder Registrierung noch Apply aus und startet keine VM.
 
+Ein vorhandenes [`hypernetwork.lock.json`](stack-lock-v1.md) bleibt im
+Quellprojekt unverändert. Auch eine bereits im Ziel vorhandene Lockdatei
+bleibt erhalten. Prüfe sie mit `vzctl stack lock --check -C ../feature-x`.
+Fehlt sie oder soll der neue Branch festgeschrieben werden, erzeuge sie
+nach Prüfung der Eingaben mit `vzctl stack lock -C ../feature-x`.
+
 ### `vzctl stack init|vm|net|volume|mount|container|compose`
 
 ```bash

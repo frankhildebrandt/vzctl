@@ -37,7 +37,10 @@ vzctl validate -C ../feature-x
 Prepare relative inputs in a separate checkout. Keep existing target files.
 For a shared writable volume, use e.g. `--volume data=./own-data` on both
 fork commands after preparing the independent directory under the target.
-Never copy secrets, lockfiles, runtime data or disks. Resolve errors at the
+Never copy secrets, lockfiles, runtime data or disks. If the target checkout
+already has `hypernetwork.lock.json`, run `vzctl stack lock --check -C ../feature-x`.
+Report drift before changing any pins. When asked to pin the new branch, run
+`vzctl stack lock -C ../feature-x` and verify it with `--check`. Resolve errors at the
 reported YAML path. Check OIDC references and provide new credentials separately.
 Fork neither registers the project nor runs apply. Stop after validation unless
 deployment is also authorized.
