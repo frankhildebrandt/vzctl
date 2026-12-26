@@ -22,6 +22,34 @@ vzctl stack status -C ./examples/edge-dmz
 vzctl stack watch -C ./examples/edge-dmz --interval 5
 ```
 
+### In CI auf Dienste warten
+
+Im Beispiel deklariert der Stack `./lab` die Probe `api` unter
+`spec.observability.probes` und den Claim `app-db` unter `spec.serviceClaims`.
+Der nächste CI-Schritt läuft erst, wenn beide in derselben Prüfrunde bereit sind.
+
+```bash
+set -e
+vzctl up -C ./lab --progress off
+vzctl stack wait -C ./lab --probe api --claim app-db --timeout 120 \
+  --format json > readiness.json || {
+    code=$?
+    cat readiness.json >&2
+    exit "$code"
+  }
+```
+
+Wähle mindestens eine Probe oder einen Claim. Du kannst beide Optionen
+mehrfach angeben. Die Frist gilt für alle Abfragen zusammen und beträgt
+standardmäßig 120 Sekunden. `wait` startet keine VM. Eine übersprungene
+Prüfung bleibt offen.
+
+Bei Timeout (Exitcode 124) zeigt `targets[]` in `readiness.json` für jedes
+Ziel den letzten Zustand, die Ursache und den Zeitpunkt in Millisekunden
+seit dem Start. `Http503` weist auf den HTTP-Status hin, `vm_stopped` auf
+eine gestoppte VM. Eine ungültige Auswahl liefert 3, ein unerreichbarer
+Supervisor 10 und Strg-C 130.
+
 ### Unterbrochenen Auftrag prüfen
 
 Bei Exitcode 5 zeigt `vzctl plan -C <ordner> --format json` das offene

@@ -45,6 +45,27 @@ pub(crate) struct ClaimConfig {
     pub consumers: Vec<Consumer>,
 }
 
+impl ClaimConfig {
+    /// The ingress controller routes a Kubernetes NodePort through its server VM.
+    pub(crate) fn backend_vm<'a>(
+        &'a self,
+        environment: &'a crate::config::Environment,
+    ) -> Option<&'a str> {
+        if self.kind != ServiceKind::Ingress {
+            return None;
+        }
+        match self.backend.as_ref()? {
+            Backend::Vm(target) => Some(&target.vm),
+            Backend::Kubernetes(target) => environment
+                .spec
+                .kubernetes
+                .clusters
+                .get(&target.kubernetes.cluster)
+                .map(|config| config.server.as_str()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub(crate) enum Consumer {

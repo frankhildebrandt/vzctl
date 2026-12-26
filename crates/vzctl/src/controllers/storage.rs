@@ -90,6 +90,15 @@ pub(crate) struct PrivateDirectory {
 
 impl PrivateDirectory {
     pub(crate) fn open(path: &Path) -> ControllerResult<Self> {
+        Self::open_path(path, true)
+    }
+
+    /// Status queries must neither create directories nor change their modes.
+    pub(super) fn open_existing(path: &Path) -> ControllerResult<Self> {
+        Self::open_path(path, false)
+    }
+
+    fn open_path(path: &Path, create: bool) -> ControllerResult<Self> {
         let path = if path.is_absolute() {
             path.to_path_buf()
         } else {
@@ -121,7 +130,10 @@ impl PrivateDirectory {
             let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
             // SAFETY: `parent` is the open directory fd in `directory`; `name` is a live NUL-terminated CString.
             let mut fd = unsafe { libc::openat(parent, name.as_ptr(), flags) };
-            if fd < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::NotFound {
+            if create
+                && fd < 0
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::NotFound
+            {
                 // SAFETY: same live `parent` fd and CString as the openat above.
                 let created = unsafe { libc::mkdirat(parent, name.as_ptr(), 0o700) };
                 if created != 0
@@ -146,7 +158,7 @@ impl PrivateDirectory {
             return Err(failure());
         }
         // SAFETY: `directory` owns the descriptor for the duration of the call.
-        if unsafe { libc::fchmod(directory.as_raw_fd(), 0o700) } != 0 {
+        if create && unsafe { libc::fchmod(directory.as_raw_fd(), 0o700) } != 0 {
             return Err(failure());
         }
         Ok(Self { directory })
