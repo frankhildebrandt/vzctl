@@ -1,7 +1,7 @@
 ---
 name: vzctl-stacks
 description: >-
-  Edit Docker and Compose declarations, compare a vzctl stack to its runtime,
+  Fork a stack for a feature branch, edit Docker and Compose declarations, compare a vzctl stack to its runtime,
   deploy it, recover interrupted changes, or stop and remove a stack.
 ---
 
@@ -21,6 +21,26 @@ after validation without changing running VMs.
   declarations, `controller_status` and `kubernetes_status`.
 - Use `spec.project` as `project` for Docker commands. A VM key such as
   `web` becomes `project/web` in runtime calls.
+
+## Fork a stack for parallel work
+
+Use the CLI from the same directory for all three commands. Preview first.
+Check the new project, domain, CIDRs, guest IPs and host ports. Only create
+the configuration when requested, then validate the new directory.
+
+```bash
+vzctl stack fork -C ./lab --name feature-x --output ../feature-x --dry-run
+vzctl stack fork -C ./lab --name feature-x --output ../feature-x
+vzctl validate -C ../feature-x
+```
+
+Prepare relative inputs in a separate checkout. Keep existing target files.
+For a shared writable volume, use e.g. `--volume data=./own-data` on both
+fork commands after preparing the independent directory under the target.
+Never copy secrets, lockfiles, runtime data or disks. Resolve errors at the
+reported YAML path. Check OIDC references and provide new credentials separately.
+Fork neither registers the project nor runs apply. Stop after validation unless
+deployment is also authorized.
 
 ## Deploy and recover
 
