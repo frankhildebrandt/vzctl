@@ -17,7 +17,7 @@ crossterm = "0.29"
 ctrlc = "3.4"
 hex = "0.4"
 ipnet = "2.12"
-jsonschema = { version = "0.61", default-features = false }
+jsonschema = { version = "0.65", default-features = false }
 libc = "0.2"
 pem = "4"
 rcgen = { version = "0.14", features = ["pem", "x509-parser"] }
