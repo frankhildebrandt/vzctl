@@ -399,7 +399,7 @@ fn resume_rejects_a_different_journal_in_the_supervisor_response() {
             let method = request["method"].as_str().unwrap();
             let result = match method {
                 "stack.inspect" => json!({"resources": [], "journal": {
-                    "id": "original", "payload": r#"{"mode":"down","purge":true}"#
+                    "id": "original", "payload": r#"{"mode":"down","purge":false}"#
                 }}),
                 "stack.journal.resume" => {
                     assert_eq!(request["params"]["expected_journal_id"], "original");
@@ -486,6 +486,8 @@ fn resumed_purge_reports_undeclared_local_vms_before_acquiring_a_lease() {
                 }
             }],"journal":{"id":"original","payload":r#"{"mode":"down","purge":true}"#}}}),
             "vm.list" => json!({"result":[{"vm_id":"edge-dmz/retired","state":"running"}]}),
+            "net.list" => json!({"result":{"networks":[],"attachments":[]}}),
+            "port.list" => json!({"result":{"ports":[]}}),
             _ => panic!("unexpected RPC before the missing VM is resolved: {request}"),
         },
     );
@@ -517,6 +519,15 @@ fn resume_progress_and_begin_share_the_first_unpinned_inspection() {
                     return json!({"result":{"resources": [], "journal":{
                         "id":"first", "payload":json!({"mode":"down","purge":purge}).to_string()
                     }}});
+                }
+                if purge {
+                    // This legacy journal has no bound targets. Refuse it before acquiring a lease.
+                    return match request["method"].as_str().unwrap() {
+                        "vm.list" => json!({"result":[]}),
+                        "net.list" => json!({"result":{"networks":[],"attachments":[]}}),
+                        "port.list" => json!({"result":{"ports":[]}}),
+                        _ => panic!("unverified purge must not start"),
+                    };
                 }
                 assert_eq!(request["method"], "stack.journal.resume");
                 assert_eq!(request["params"]["expected_journal_id"], "first");
@@ -568,7 +579,7 @@ fn older_supervisors_cannot_silently_drop_journal_preconditions() {
         let output = run_recovery(&[flag, "--journal-id", "original"], move |request| {
             if request["method"] == "stack.inspect" {
                 return json!({"result":{"resources": [], "journal":{
-                    "id":"original", "payload":r#"{"mode":"down","purge":true}"#
+                    "id":"original", "payload":r#"{"mode":"down","purge":false}"#
                 }}});
             }
             assert_eq!(
@@ -591,7 +602,7 @@ fn pinned_recovery_passes_the_id_and_propagates_a_late_conflict() {
         let output = run_recovery(&[flag, "--journal-id", "original"], move |request| {
             if request["method"] == "stack.inspect" {
                 return json!({"result":{"resources": [], "journal":{
-                    "id":"original", "payload":r#"{"mode":"down","purge":true}"#
+                    "id":"original", "payload":r#"{"mode":"down","purge":false}"#
                 }}});
             }
             assert_eq!(request["method"], method);

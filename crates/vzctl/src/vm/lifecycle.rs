@@ -156,6 +156,34 @@ pub(super) fn restart_vm(id: &str, socket_path: &Path) -> Result<Value, Failure>
     Ok(envelope)
 }
 
+/// Shared by a single delete and stack purge. Mutators check again under
+/// the same bundle lock used by create and by the supervisor's vm.start.
+pub(crate) fn verify_delete_manifest(
+    id: &str,
+    manifest: &Value,
+    expected_instance_id: Option<&str>,
+) -> Result<(), Failure> {
+    if expected_instance_id
+        .is_some_and(|expected| manifest["identity"]["instance_id"].as_str() != Some(expected))
+        || manifest.get("vm_id").is_some_and(|vm_id| vm_id != id)
+    {
+        return Err(Failure::new(
+            EXIT_INVALID_INPUT,
+            format!("VM instance for {id} changed or cannot be verified; refusing to delete"),
+        ));
+    }
+    if manifest["managed-by"] != "vzctl" {
+        return Err(Failure::new(
+            EXIT_INVALID_INPUT,
+            format!(
+                "refusing to delete unmanaged VM bundle {}",
+                bundle_path(id).display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn delete_vm(
     id: &str,
     force: bool,
@@ -180,26 +208,7 @@ pub(super) fn delete_vm(
         Err(failure) => return Err(failure),
     };
     if let Some(manifest) = &manifest {
-        // Check the confirmation under the bundle lock, before touching disks
-        // or asking the supervisor to purge a possibly recreated VM.
-        if expected_instance_id
-            .is_some_and(|expected| manifest["identity"]["instance_id"].as_str() != Some(expected))
-            || manifest.get("vm_id").is_some_and(|vm_id| vm_id != id)
-        {
-            return Err(Failure::new(
-                EXIT_INVALID_INPUT,
-                format!("VM instance for {id} changed or cannot be verified; refusing to delete"),
-            ));
-        }
-        if manifest["managed-by"] != "vzctl" {
-            return Err(Failure::new(
-                EXIT_INVALID_INPUT,
-                format!(
-                    "refusing to delete unmanaged VM bundle {}",
-                    bundle.display()
-                ),
-            ));
-        }
+        verify_delete_manifest(id, manifest, expected_instance_id)?;
     }
 
     let storage = Storage::open(&crate::state_dir());

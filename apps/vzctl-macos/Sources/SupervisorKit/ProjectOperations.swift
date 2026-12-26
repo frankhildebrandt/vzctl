@@ -96,6 +96,10 @@ public final class ProjectOperations {
         try await client.stackPlan(project.id)
     }
 
+    public func readPurgePlan() async throws -> StackPurgePlan {
+        try await client.stackPurgePlan(project.id)
+    }
+
     public func allows(_ action: StackOperation) -> Bool {
         !busy && statusIsCurrent && permits(action, recovery: status?.recovery)
     }
@@ -114,9 +118,11 @@ public final class ProjectOperations {
         }
     }
 
-    public func submit(_ action: StackOperation, journalID: String?, force: Bool = false) {
+    public func submit(_ action: StackOperation, journalID: String?, force: Bool = false,
+                       purgePlan: StackPurgePlan? = nil) {
         let confirmed = status?.recovery?.journal
         guard allows(action), journalID == confirmed?.id else { return }
+        guard action == .purge ? purgePlan?.permitsRemoval(of: project.id) == true : purgePlan == nil else { return }
         busy = true
         operation = action
         jobID = nil
@@ -153,7 +159,8 @@ public final class ProjectOperations {
             do {
                 let allowForce = action.allowsForce(mode: confirmed?.mode, purge: confirmed?.purge)
                 let id = try await client.startStackOperation(action, projectID: project.id,
-                                                              force: force && allowForce, journalID: journalID)
+                                                              force: force && allowForce, journalID: journalID,
+                                                              purgePlan: purgePlan)
                 jobID = id
                 await follow(id, journalID: journalID)
             } catch {

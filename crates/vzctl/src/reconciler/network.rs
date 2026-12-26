@@ -391,29 +391,6 @@ pub(super) fn prune_networks(
     Ok(())
 }
 
-pub(super) fn detach_networks(
-    environment: &Environment,
-    socket_path: &Path,
-) -> Result<(), Failure> {
-    let snapshot = rpc(socket_path, "net.list", json!({}))?;
-    for attachment in snapshot["attachments"].as_array().into_iter().flatten() {
-        if attachment["project"] == environment.spec.project
-            && attachment["stack"] == stack_id(environment)
-        {
-            rpc(
-                socket_path,
-                "net.detach",
-                json!({
-                    "vm_id": attachment["vm_id"],
-                    "network": attachment["network"],
-                    "project": environment.spec.project,
-                }),
-            )?;
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn ensure_ports(environment: &Environment, socket_path: &Path) -> Result<(), Failure> {
     let forwards = config::collect_port_forwards(environment).map_err(|issues| {
         Failure::new(

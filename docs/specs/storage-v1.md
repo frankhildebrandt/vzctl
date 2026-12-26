@@ -91,9 +91,14 @@ nicht, sie brechen mit Exit `27` ab.
   des Volumes. Der Supervisor lehnt den Start auch direkt ab (`409
   failed_precondition`). Das gilt auch, solange macOS den Zugriff sperrt oder auf
   eine Antwort wartet. Der Start hängt dann nicht.
-- `vm delete` verweigert ebenfalls. `--force` und `down --purge` löschen das
-  Bundle und melden die Dateien, die auf dem Volume zurückbleiben, als
-  `abandoned_disks`.
+- `vm delete` verweigert ebenfalls. Mit `--force` bleiben unerreichbare
+  Platten als `abandoned_disks` auf dem Volume zurück. `down --purge --dry-run`
+  zeigt eine eindeutig zugeordnete, getrennte Platte mit `external: true`
+  und `action: keep`. Beim Entfernen des Bundles bleibt die Platte erhalten.
+  Die CLI listet ihren Pfad in `abandoned_disks` auf.
+  Eine fehlende Datei auf einem erreichbaren Volume, unklare Links oder
+  gesperrter Zugriff blockieren Purge. Nach dem Wiederverbinden ist eine
+  neue Vorschau erforderlich.
 - Verschwindet das Volume im Betrieb, beendet der Supervisor die VM hart und
   setzt sie auf `failed`. Damit schreibt sie nicht weiter auf ein Laufwerk, das
   es nicht mehr gibt. Nicht geschriebene Daten sind verloren. Deshalb VMs vor

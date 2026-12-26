@@ -246,7 +246,7 @@ fn print_reconcile(mode: &str) {
         "plan" => " [--locked]",
         "up" => " [--force] [--progress plain|ui|off]",
         "apply" => " [--locked] [--force] [--resume|--abort [--reason <text>]] [--journal-id <id>] [--progress plain|ui|off]",
-        "down" => " [--purge] [--progress plain|ui|off]",
+        "down" => " [--purge [--dry-run | --plan-id <sha256>]] [--progress plain|ui|off]",
         _ => "",
     };
     let notes = match mode {
@@ -260,7 +260,7 @@ fn print_reconcile(mode: &str) {
             "Reconcile drift. Breaking VM/net recreate needs confirm or `--force`.\nIncomplete journal: `--resume` (config unchanged, see `plan`) or `--abort` (exit 5). Lease held: exit 6.\nWith `--resume` or `--abort`, `--journal-id <id>` requires the journal from `plan` (exit 5 if changed or closed).\nStep timeout (exit 24): `VZCTL_STEP_TIMEOUT[_<STEP>]=<seconds>`, 0 disables."
         }
         "down" => {
-            "Graceful stop in reverse dependsOn order. `--purge` SIGKILLs helpers and deletes managed resources."
+            "Graceful stop in reverse dependsOn order. Preview with `--purge --dry-run`. `--purge --plan-id <sha256>` rechecks the plan, hard-stops helpers and deletes managed resources."
         }
         "adopt" => "Report-only stale helper locks. No lease, journal, or mutate.",
         _ => "",

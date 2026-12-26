@@ -460,6 +460,13 @@ func checkOperations(_ ui: WindowUI, lab: URL) throws {
         try pressEnabled(control)
         let sheet = try ui.confirmationSheet(title: title, runLabel: runLabel)
         _ = try waitFor(explanation) { find(in: sheet.root) { ui.hasLabel($0, explanation) } }
+        if control == "stack.purge" {
+            _ = try waitFor("loaded purge preview") {
+                find(in: sheet.root) {
+                    read($0, kAXIdentifierAttribute) as? String == "stack.confirm.run" && read($0, kAXEnabledAttribute) as? Bool == true
+                }
+            }
+        }
         try sheet.press("stack.confirm.cancel")
         _ = try waitFor("dismiss " + title) {
             find(in: ui.root, where: { ui.hasLabel($0, title) }) == nil ? ui.root : nil
@@ -490,7 +497,7 @@ func checkOperations(_ ui: WindowUI, lab: URL) throws {
     try cancelStackAction("stack.down", title: "Down · edge-dmz",
                           explanation: "Die VMs des Stacks geordnet herunterfahren. Ihre Daten bleiben erhalten.", runLabel: "Down")
     try cancelStackAction("stack.purge", title: "Stack entfernen … · edge-dmz",
-                          explanation: "down --purge beendet die VMs sofort und löscht die verwalteten Ressourcen. VM-Daten gehen dabei verloren.",
+                          explanation: "down --purge stoppt die ausgewählten VMs sofort und löscht die markierten Festplatten samt Daten unwiderruflich.",
                           runLabel: "Endgültig entfernen")
     try confirm("stack.apply")
     try visible("Lab-Worker gestartet")

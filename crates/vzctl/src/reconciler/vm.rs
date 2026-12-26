@@ -521,28 +521,11 @@ pub(super) fn failed_helper_diagnostics(records: &Value, wanted: &BTreeSet<Strin
         .collect()
 }
 
-pub(super) fn stop_helpers(
-    environment: &Environment,
-    socket_path: &Path,
-    force: bool,
-) -> Result<(), Failure> {
-    let mut order = dependency_order(&environment.spec.vms)?;
-    order.reverse();
-    for name in order {
+pub(super) fn stop_helpers(environment: &Environment, socket_path: &Path) -> Result<(), Failure> {
+    for name in dependency_order(&environment.spec.vms)?.into_iter().rev() {
         let runtime_id = vm_runtime_id(environment, &name);
-        if force {
-            // Stack remove / purge: hard-kill, no data-loss courtesy.
-            // Bookkeeping is cleared immediately; brief settle so disk handles drop.
-            let _ = rpc(
-                socket_path,
-                "vm.stop",
-                json!({"vm_id": runtime_id, "force": true}),
-            );
-            std::thread::sleep(Duration::from_millis(250));
-        } else {
-            stop_one(&runtime_id, socket_path)?;
-            wait_stopped(&runtime_id, socket_path)?;
-        }
+        stop_one(&runtime_id, socket_path)?;
+        wait_stopped(&runtime_id, socket_path)?;
     }
     Ok(())
 }
@@ -596,100 +579,6 @@ pub(super) fn stop_for_network_change(
     progress.log(format!("vm {vm_id}: stopping it, its network changes"));
     stop_one(vm_id, socket_path)?;
     wait_stopped(vm_id, socket_path)
-}
-
-/// Purge clears the recorded resources at stack.finish. A VM removed from
-/// YAML since the last apply is no longer in the confirmed deletion set.
-/// Never erase its history while the disk or a live runtime is still there.
-pub(super) fn check_purge_inventory(
-    environment: &Environment,
-    actual: &[Resource],
-    socket_path: &Path,
-) -> Result<(), Failure> {
-    let mut missing = BTreeSet::new();
-    for vm in actual.iter().filter(|resource| resource.kind == "vm") {
-        let (_, key) = vm
-            .name
-            .split_once('/')
-            .filter(|(project, key)| {
-                *project == environment.spec.project && crate::vm_create::valid_vm_id_segment(key)
-            })
-            .ok_or_else(|| {
-                Failure::new(
-                    EXIT_INVALID_INPUT,
-                    format!("recorded VM {} does not match the project", vm.name),
-                )
-            })?;
-        if !environment.spec.vms.contains_key(key) {
-            missing.insert(vm.name.as_str());
-        }
-    }
-    if missing.is_empty() {
-        return Ok(());
-    }
-    // Already removed through the app or a prior manual cleanup is fine.
-    let runtime = rpc(socket_path, "vm.list", json!({}))?;
-    let active = runtime
-        .as_array()
-        .and_then(|entries| {
-            entries
-                .iter()
-                .map(|vm| vm["vm_id"].as_str())
-                .collect::<Option<BTreeSet<_>>>()
-        })
-        .ok_or_else(|| Failure::new(EXIT_SUPERVISOR, "cannot verify VM inventory before purge"))?;
-    let bundles = crate::state_dir().join("vms");
-    let unresolved = missing
-        .into_iter()
-        .filter(|id| {
-            !fs::symlink_metadata(bundles.join(id))
-                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-                || active.contains(id)
-        })
-        .collect::<Vec<_>>();
-    if unresolved.is_empty() {
-        return Ok(());
-    }
-    Err(Failure::new(
-        EXIT_INVALID_INPUT,
-        format!(
-            "cannot purge: recorded VMs are missing from the current configuration: {}. Inspect these IDs and restore their declarations or remove the confirmed instances first",
-            unresolved.join(", ")
-        ),
-    ))
-}
-
-pub(super) fn purge_managed(
-    environment: &Environment,
-    socket_path: &Path,
-    progress: &mut ProgressReporter,
-) -> Result<(), Failure> {
-    for name in environment.spec.vms.keys() {
-        let runtime_id = vm_runtime_id(environment, name);
-        // vm delete --force already supports runtime-only orphans. Propagate
-        // errors for an unverified directory instead of forgetting ownership.
-        run_self(
-            &["vm", "delete", &runtime_id, "--force", "--format", "json"],
-            progress,
-        )?;
-    }
-    let snapshot = rpc(socket_path, "net.list", json!({}))?;
-    for network in snapshot["networks"].as_array().into_iter().flatten() {
-        if network["project"] == environment.spec.project
-            && network["stack"] == stack_id(environment)
-            && network["labels"]["managed-by"] == "vzctl"
-        {
-            rpc(
-                socket_path,
-                "net.delete",
-                json!({
-                    "name": network.get("id").unwrap_or(&network["name"]),
-                    "project": environment.spec.project,
-                }),
-            )?;
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn remove_managed_vm(vm_id: &str) -> Result<(), Failure> {

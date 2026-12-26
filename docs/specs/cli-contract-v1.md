@@ -147,7 +147,7 @@ vzctl plan [-C <directory|config>] [--locked] [--format human|json]
 vzctl diff [-C <directory|config>] [--format human|json]
 vzctl up [-C <directory|config>] [--force] [--progress plain|ui|off] [--format human|json]
 vzctl apply [-C <directory|config>] [--locked] [--force] [--resume|--abort [--reason <text>]] [--journal-id <id>] [--progress plain|ui|off] [--format human|json]
-vzctl down [-C <directory|config>] [--purge] [--progress plain|ui|off] [--format human|json]
+vzctl down [-C <directory|config>] [--purge [--dry-run | --plan-id <id>]] [--progress plain|ui|off] [--format human|json]
 vzctl adopt [-C <directory|config>] [--format human|json]
 ```
 
@@ -199,8 +199,48 @@ Bei `plan`/`diff` ist `journal` das unvollständige Journal (`id`, `generation`,
 `step`, `status`, `error`, `mode`, `purge`, `updated_at`, `resumable`) oder `null`.
 Bei `mode: down` und `purge: true` setzt Resume das endgültige Löschen der VMs
 und ihrer Platten fort. Bei unbekanntem `purge` vorab den ursprünglichen Auftrag prüfen.
-`resumable` ist `true`, solange der Desired-Hash noch dem des Journals
-entspricht; sonst geht nur `--abort`. Human-Output nennt den nächsten Schritt.
+`resumable` setzt den ursprünglichen Desired-Hash voraus. Für Purge muss
+außerdem der geprüfte Plan im Journal stehen. Human-Output nennt den nächsten Schritt.
+
+#### Löschvorschau
+
+```bash
+vzctl down -C ./shop --purge --dry-run --format json
+# Erst nach Prüfung die plan_id aus genau dieser Antwort übergeben.
+vzctl down -C ./shop --purge --plan-id <plan_id>
+```
+
+Die Vorschau liest YAML, Inventar, Bundles, Hilfsprozesse, Netze und
+Portweiterleitungen. Sie schreibt keine Dateien, repariert keine Links,
+registriert keinen Stack und
+öffnet weder Lease noch Journal. Sie startet und stoppt keine VM.
+Das [JSON-Beispiel](../../crates/vzctl/tests/golden/down-purge.json) zeigt
+`dry_run: true`, `summary.changed: false`, `stack_id`, `config_revision` und
+`plan_id`. Beide Revisionen sind 64 kleine Hex-Zeichen. Die Plan-ID ist
+undurchsichtig und gilt nur für die geprüfte Auswahl auf diesem Mac.
+
+Jede Zeile in `actions[]` nennt `kind`, `name`, `owner`, `reason`, `breaking`
+und `action` (`delete`, `keep` oder `unresolved`). Je nach Ressource kommen
+`vm_id`, `instance_id`, `path`, `host`, `state` oder `cidr` hinzu. Bei Platten
+steht `external`, bei Basisimages `read_only: true`. Host-Volumes, Basisimages,
+nach einem Hostwechsel zurückbehaltene VMs und Platten auf bekannten,
+getrennten Datenträgern bleiben erhalten. Unklare Besitzer, widersprüchliche
+Pfade, fremde Netz- oder Portzuordnungen an ausgewählten VMs und fehlende
+Platten auf erreichbaren Datenträgern blockieren alle Löschungen.
+Eine vollständige Vorschau hat auch dann Exit `0` und meldet
+`executable: false`. Eine Freigabe erfordert `executable: true`.
+
+Die Ausführung prüft Konfigurationsdatei, Inventar, Instanz- und
+Dateiidentitäten sowie Laufzeit erneut, auch unter den Schreibsperren.
+Eine abweichende Plan-ID oder ungeklärte Ressource liefert Exit `3` vor
+dem ersten Eingriff. Neue Vorschau einholen und erneut bestätigen.
+Ohne `--plan-id` prüft `down --purge` den aktuellen Stand im selben Aufruf.
+Die Flags `--dry-run` und `--plan-id` schließen einander aus und erfordern
+`down --purge` (sonst Exit `2`). Resume darf nur verbliebene, bereits
+bestätigte Ziele löschen. Ein älteres Journal ohne Plan oder ein geändertes
+Ziel liefert Exit `5`. Dann das Journal prüfen und gegebenenfalls abbrechen.
+
+#### Weitere Plan- und Journalfelder
 
 Plan-/Diff-Kategorien umfassen auch `port`, `volume`, `certs`, `ingress`, `oidc`,
 `resilience`, `observability` und `input` (Fingerprint einer referenzierten Datei).

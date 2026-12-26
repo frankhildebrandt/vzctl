@@ -55,7 +55,8 @@ pub(super) fn journal_summary(state: &Value, desired_digest: &str) -> Value {
         "mode": payload["mode"],
         "purge": payload["purge"].as_bool(),
         "updated_at": journal["updated_at"],
-        "resumable": recorded == Some(desired_digest),
+        "resumable": recorded == Some(desired_digest)
+            && (payload["purge"] != true || payload["purge_plan"].is_object()),
     });
     if recorded.is_some_and(|digest| digest.starts_with(LOCKED_PREFIX)) {
         summary["locked"] = json!(true);
@@ -107,7 +108,7 @@ pub(super) fn journal_hint(journal: &Value) -> Option<String> {
         ));
     } else {
         hint.push_str(&format!(
-            "\n  config changed since: resume is not possible; `vzctl apply --abort --journal-id {id}`, then `vzctl apply`"
+            "\n  config changed or purge plan missing: resume is not possible; review `vzctl apply --abort --journal-id {id}`"
         ));
     }
     Some(hint)

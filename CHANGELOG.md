@@ -9,6 +9,10 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 
 ### Schutz vor Datenverlust
 
+- `down --purge --dry-run` und **Stack entfernen** in der Mac-App zeigen,
+  welche Instanzen, Platten, Volumes und Netze gelöscht werden oder bleiben.
+  Die App und `--plan-id` prüfen vor der Löschung den bestätigten Stand.
+  Unklare Besitzverhältnisse blockieren den Vorgang (#338).
 - `vm delete --force` konnte einen Projektordner samt aller enthaltenen VMs
   löschen, wenn als ID nur der Projektname angegeben war. Vorhandene Ordner
   ohne VM-Manifest bleiben jetzt erhalten. Verwaiste Laufzeiteinträge ohne

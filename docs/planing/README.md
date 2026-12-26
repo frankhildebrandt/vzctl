@@ -7,13 +7,18 @@ Entstanden in Cursor (Juli 2026): Vergleich → Plan → Features → Fable-Revi
 ## Projektprüfung vom 26.12.2026
 
 Das [Audit-Canvas](canvases/projekt-audit-2026-12-26.canvas.tsx) fasst die
-Korrekturen, die Testabdeckung und sechs offene Erweiterungen zusammen.
+[Korrekturen aus #344](https://github.com/frankhildebrandt/vzctl/pull/344), die
+Prüfergebnisse und die sechs umgesetzten Erweiterungen zusammen.
 Die Änderungen für Anwender stehen im [Changelog](../../CHANGELOG.md).
 
-| Priorität | GitHub-Issues |
-|---|---|
-| P1 | [#338 Löschvorschau](https://github.com/frankhildebrandt/vzctl/issues/338) · [#339 MCP-Lesetokens pro Projekt](https://github.com/frankhildebrandt/vzctl/issues/339) |
-| P2 | [#340 stack wait](https://github.com/frankhildebrandt/vzctl/issues/340) · [#341 stack logs](https://github.com/frankhildebrandt/vzctl/issues/341) · [#342 stack lock](https://github.com/frankhildebrandt/vzctl/issues/342) · [#343 stack fork](https://github.com/frankhildebrandt/vzctl/issues/343) |
+| Priorität | Erweiterung | Umsetzung |
+|---|---|---|
+| P1 | [#338 Löschvorschau](https://github.com/frankhildebrandt/vzctl/issues/338) | [PR #351](https://github.com/frankhildebrandt/vzctl/pull/351) |
+| P1 | [#339 MCP-Lesetokens pro Stack](https://github.com/frankhildebrandt/vzctl/issues/339) | [PR #350](https://github.com/frankhildebrandt/vzctl/pull/350) |
+| P2 | [#340 stack wait](https://github.com/frankhildebrandt/vzctl/issues/340) | [PR #345](https://github.com/frankhildebrandt/vzctl/pull/345) |
+| P2 | [#341 stack logs](https://github.com/frankhildebrandt/vzctl/issues/341) | [PR #346](https://github.com/frankhildebrandt/vzctl/pull/346) |
+| P2 | [#342 stack lock](https://github.com/frankhildebrandt/vzctl/issues/342) | [PR #347](https://github.com/frankhildebrandt/vzctl/pull/347) |
+| P2 | [#343 stack fork](https://github.com/frankhildebrandt/vzctl/issues/343) | [PR #348](https://github.com/frankhildebrandt/vzctl/pull/348) |
 
 ## Dokumente
 

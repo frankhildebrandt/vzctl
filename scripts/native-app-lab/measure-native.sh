@@ -40,14 +40,16 @@ if [[ ${2:-} == operations || ${2:-} == lifecycle ]]; then
         touch "$lab/lifecycle-argv.jsonl"
         mkdir "$lab/project/cycle"
         cp "$here/lifecycle.config.yaml" "$lab/project/cycle/hypernetwork.config.yaml"
+        # Existing writer lock is part of the before/after project snapshot.
+        touch "$lab/project/cycle/.hypernetwork.config.yaml.lock"
         VZCTL_STATE_DIR="$lab/state" "$validator" validate -C "$lab/project/cycle" --format json
         for id in cycle/web edge-dmz/web cycle/unmanaged; do
             bundle="$lab/state/vms/$id"
             mkdir -p "$bundle"
             owner=vzctl
             [[ $id != cycle/unmanaged ]] || owner=manual
-            printf '{"vm_id":"%s","managed-by":"%s"}\n' "$id" "$owner" > "$bundle/vm.json"
-            printf 'lab disk %s %s\n' "$id" "$(uuidgen)" > "$bundle/data.raw"
+            printf '{"vm_id":"%s","managed-by":"%s","identity":{"instance_id":"lab-%s"}}\n' "$id" "$owner" "$id" > "$bundle/vm.json"
+            printf 'lab disk %s %s\n' "$id" "$(uuidgen)" > "$bundle/disk.raw"
         done
         python3 "$here/check-workspace-fixture.py" "$lab" dataplane &
         primary=$!

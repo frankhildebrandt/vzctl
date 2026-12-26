@@ -227,6 +227,7 @@ impl ConfigLock {
             .read(true)
             .write(true)
             .mode(0o644)
+            .custom_flags(libc::O_NOFOLLOW)
             .open(&path)
             .map_err(|error| format!("cannot open lock {}: {error}", path.display()))?;
         let started = Instant::now();

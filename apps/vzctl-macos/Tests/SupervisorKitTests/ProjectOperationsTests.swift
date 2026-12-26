@@ -148,13 +148,16 @@ func ambiguousStartAndLostJobKeepRecoveryReadOnly(lostJob: Bool) async throws {
     defer { fixture.close() }
     let client = SupervisorClient(endpoint: try .resolve(environment: fixture.environment))
     #expect(try await client.stackPlan(project.id).actions.first?.breaking == true)
-    for action: StackOperation in [.up, .apply, .down, .purge] {
+    for action: StackOperation in [.up, .apply, .down] {
         _ = try await client.startStackOperation(action, projectID: project.id, force: action == .apply)
     }
-    #expect(fixture.requests.map(\.path) == ["diff", "up", "apply", "down", "down"].map { base + "/" + $0 })
+    await #expect(throws: SupervisorProtocolError.self) {
+        try await client.startStackOperation(.purge, projectID: project.id)
+    }
+    #expect(fixture.requests.map(\.path) == ["diff", "up", "apply", "down"].map { base + "/" + $0 })
     #expect(try fixture.requests.dropFirst().map {
         try JSONDecoder().decode([String: Bool].self, from: $0.body)
-    } == [[:], ["force": true], [:], ["purge": true]])
+    } == [[:], ["force": true], [:]])
 }
 
 @Test func creationClaimsNewFolderAndPreservesExistingYAML() throws {

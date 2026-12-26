@@ -34,6 +34,7 @@ pub(super) fn network_rpc_requests(
             let vm_id = &request["params"]["vm_id"];
             let response = match request["method"].as_str().unwrap() {
                 "net.list" => json!({ "result": snapshot }),
+                "port.list" => json!({ "result": {"ports": []} }),
                 "vm.list" => {
                     let record = |vm_id| json!({ "vm_id": vm_id, "state": "running" });
                     json!({ "result": running.iter().map(record).collect::<Vec<_>>() })
@@ -367,20 +368,31 @@ fn network_overlap_gate_rejects_foreign_cidr_before_any_forced_mutation() {
 fn purge_preserves_unconfirmed_vms_removed_from_the_config() {
     let environment = scoped_network_environment();
     drift::with_state_dir(|state| {
-        let stale = resource("vm", "kube-lab/retired", "{}", "running");
-        let live = resource("vm", "kube-lab/kube-server", "{}", "running");
-        let moved = resource("remote_vm", "kube-lab/moved", "{}", "remote");
-        let actual = [stale, live, moved];
+        let owned = |kind, id| {
+            let mut item = resource(kind, id, "{}", "running");
+            item.labels.extend([
+                ("managed-by".into(), "vzctl".into()),
+                ("project".into(), "kube-lab".into()),
+                ("stack_id".into(), stack_id(&environment)),
+            ]);
+            item
+        };
+        let actual = [
+            owned("vm", "kube-lab/retired"),
+            owned("remote_vm", "kube-lab/moved"),
+        ];
+        let options = purge_options();
+        let desired = desired_state(&options, Mode::Down, &actual, None).unwrap();
         let folder = state.join("vms/kube-lab/retired");
         let disk = folder.join("root.raw");
         fs::create_dir_all(&folder).unwrap();
         fs::write(&disk, b"still owned").unwrap();
         let check = |running: &[&str]| {
-            let (result, calls) = network_rpc_requests(json!({"running":running}), |path| {
-                check_purge_inventory(&environment, &actual, path)
-            });
-            assert_eq!(calls.len(), 1);
-            assert_eq!(calls[0]["method"], "vm.list");
+            let (result, calls) = network_rpc_requests(
+                json!({"running":running,"networks":[],"attachments":[]}),
+                |path| PurgePlan::read(&options, &desired, &actual, path)?.require(None),
+            );
+            assert_eq!(drift::methods(&calls), ["vm.list", "net.list", "port.list"]);
             result
         };
         let failure = check(&[]).unwrap_err();
@@ -389,8 +401,15 @@ fn purge_preserves_unconfirmed_vms_removed_from_the_config() {
         assert_eq!(fs::read(&disk).unwrap(), b"still owned");
         fs::remove_dir_all(&folder).unwrap();
         assert!(check(&["kube-lab/retired"]).is_err());
-        check(&["kube-lab/kube-server", "other/retired"]).unwrap();
+        check(&["other/retired"]).unwrap();
     });
+}
+
+fn purge_options() -> Options {
+    let mut options = parse("down", ["--purge".to_string()].into_iter()).unwrap();
+    options.config = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/validate/valid-kubernetes.yaml");
+    options
 }
 
 #[test]
@@ -423,20 +442,22 @@ fn network_down_and_forced_recreate_only_address_scoped_owner() {
         .iter()
         .skip(1)
         .all(|r| r["params"]["project"] == "kube-lab"));
-    let mut no_vms = environment.clone();
-    no_vms.spec.vms.clear();
-    let (result, requests) = network_rpc_requests(snapshot, |path| {
-        detach_networks(&no_vms, path)?;
-        purge_managed(
-            &no_vms,
-            path,
-            &mut ProgressReporter::new(ProgressMode::Off, None, &[]),
-        )
+    let (result, requests) = drift::with_state_dir(|_| {
+        let options = purge_options();
+        let desired = desired_state(&options, Mode::Down, &[], None).unwrap();
+        network_rpc_requests(snapshot, |path| {
+            let plan = PurgePlan::read(&options, &desired, &[], path)?;
+            plan.require(None)?;
+            plan.detach(&options, &environment, path)?;
+            plan.destroy(&options, &environment, path)
+        })
     });
     result.unwrap();
     let mutations: Vec<_> = requests
         .iter()
-        .filter(|r| r["method"] != "net.list")
+        .filter(|r| {
+            r["method"] != "net.list" && r["method"] != "vm.list" && r["method"] != "port.list"
+        })
         .collect();
     assert_eq!(mutations.len(), 2);
     assert_eq!(mutations[0]["params"]["vm_id"], "kube-lab/kube-server");
@@ -1068,7 +1089,7 @@ fn resume_keeps_original_down_purge_context() {
     let state = json!({
         "journal": {
             "id": "j-7",
-            "payload": r#"{"desired_hash":"abc","mode":"down","purge":true}"#
+            "payload": r#"{"desired_hash":"abc","mode":"down","purge":true,"purge_plan":{"scope":"abc","targets":[]}}"#
         }
     });
     assert_eq!(journal_context(&state).unwrap(), (Mode::Down, true));
@@ -1078,6 +1099,9 @@ fn resume_keeps_original_down_purge_context() {
     assert!(hint.contains(RESUME_PURGE_WARNING));
     assert!(hint.contains("apply --resume --journal-id j-7"));
     assert!(hint.contains("apply --abort --journal-id j-7"));
+    let unbound =
+        json!({"journal":{"payload":r#"{"mode":"down","purge":true,"desired_hash":"abc"}"#}});
+    assert_eq!(journal_summary(&unbound, "abc")["resumable"], false);
     let legacy = json!({"journal":{"payload":r#"{"mode":"down","desired_hash":"abc"}"#}});
     let summary = journal_summary(&legacy, "abc");
     assert!(summary["purge"].is_null());

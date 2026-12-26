@@ -80,10 +80,14 @@ impl Storage {
 
     /// Storage of `state_dir`, with the links of remounted volumes repaired.
     pub(crate) fn open(state_dir: &Path) -> Self {
-        let state_dir = std::path::absolute(state_dir).unwrap_or_else(|_| state_dir.into());
-        let storage = Self::at(state_dir);
+        let storage = Self::read_only(state_dir);
         storage.relink_volumes();
         storage
+    }
+
+    /// Do not repair links while inspecting the targets of a deletion.
+    pub(crate) fn read_only(state_dir: &Path) -> Self {
+        Self::at(std::path::absolute(state_dir).unwrap_or_else(|_| state_dir.into()))
     }
 
     fn at(state_dir: PathBuf) -> Self {

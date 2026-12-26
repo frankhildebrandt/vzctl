@@ -26,8 +26,21 @@ pub(super) fn require_supported(environment: &Environment, mode: Mode) -> Result
 }
 
 pub(super) fn load_config(path: &Path) -> Result<Environment, Failure> {
+    load_config_with_revision(path).map(|(environment, _)| environment)
+}
+
+/// Use the same bytes for validation and the revision shown in a purge plan.
+pub(super) fn load_config_with_revision(path: &Path) -> Result<(Environment, String), Failure> {
     let path = config::config_path(path);
-    config::validate_path(&path).map_err(|issues| invalid_config(&issues))
+    let source = fs::read_to_string(&path).map_err(|error| {
+        Failure::new(
+            EXIT_INVALID_INPUT,
+            format!("cannot read {}: {error}", path.display()),
+        )
+    })?;
+    let stack = config::validate_source_with_base(&source, path.parent())
+        .map_err(|issues| invalid_config(&issues))?;
+    Ok((stack, hex::encode(Sha256::digest(source.as_bytes()))))
 }
 
 fn invalid_config(issues: &[config::ValidationIssue]) -> Failure {

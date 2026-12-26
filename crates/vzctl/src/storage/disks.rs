@@ -137,11 +137,20 @@ impl Storage {
                 Err(failure) => return Err(failure),
             }
         }
-        for file in external {
-            remove_if_present(&file).map_err(|error| storage_failure("delete", &file, &error))?;
-        }
-        fs::remove_dir_all(bundle).map_err(|error| storage_failure("delete", bundle, &error))?;
+        Self::remove_confirmed_bundle(bundle, &external)?;
         Ok(abandoned)
+    }
+
+    /// Use only the external files checked by the caller. A fresh directory
+    /// scan could expand the deletion set, e.g. after a volume reconnects.
+    pub(crate) fn remove_confirmed_bundle(
+        bundle: &Path,
+        external: &[PathBuf],
+    ) -> Result<(), Failure> {
+        for file in external {
+            remove_if_present(file).map_err(|error| storage_failure("delete", file, &error))?;
+        }
+        fs::remove_dir_all(bundle).map_err(|error| storage_failure("delete", bundle, &error))
     }
 
     /// Fails when a disk of `vm_id` is out of reach.

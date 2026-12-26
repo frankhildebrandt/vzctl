@@ -2,7 +2,13 @@
 
 Die SwiftUI-App läuft ab macOS 26. Das Dashboard zeigt registrierte Projekte mit Stack- und Dienstzustand. **Projekt anlegen** schreibt eine `hypernetwork.config.yaml` in einen neuen Unterordner und registriert diesen beim Supervisor. **Ablage → Projektordner öffnen** öffnet vorhandene Stacks.
 
-Ein Projekt in der Seitenleiste öffnet den Betrieb. Die Karte unter dem Stackzustand nennt den nächsten sinnvollen Schritt: **Up** bei einem gestoppten Stack, **Fortsetzen** nach einer Unterbrechung, **Plan ansehen** bei einem laufenden Stack. **Plan** zeigt die geplanten Aktionen, **Diff** zusätzlich deren Gründe. Beide lesen den Maßnahmenplan über den REST-Endpunkt `/diff`. **Up**, **Apply** und **Down** zeigen vor dem Start den betroffenen Stack. **Stack entfernen** führt nach Bestätigung `down --purge` aus.
+Ein Projekt in der Seitenleiste öffnet den Betrieb. Die Karte unter dem Stackzustand nennt den nächsten sinnvollen Schritt: **Up** bei einem gestoppten Stack, **Fortsetzen** nach einer Unterbrechung, **Plan ansehen** bei einem laufenden Stack. **Plan** zeigt die geplanten Aktionen, **Diff** zusätzlich deren Gründe. Beide lesen den Maßnahmenplan über den REST-Endpunkt `/diff`. **Up**, **Apply** und **Down** zeigen vor dem Start den betroffenen Stack.
+
+**Stack entfernen** zeigt über `GET /purge-plan` die betroffenen Instanzen,
+Platten, Volumes und Netze. Ungeklärte Einträge sperren die Bestätigung.
+Abbrechen bleibt folgenlos. Nach Bestätigung übergibt die App die angezeigte
+Plan-ID an `POST /purge`. Hat sich die Auswahl geändert, den Dialog erneut
+öffnen und prüfen. Ein bestätigtes `down --purge` stoppt die VMs sofort.
 
 Die Job-ID, der letzte Fortschritt und das Log bleiben beim Wechsel zwischen Projekten, VM-Ansicht und Fenstern erhalten. Nach Verbindungsverlust fragt die App denselben Job erneut ab. Bei verlorenem Startbeleg oder entferntem Job zeigt sie den unklaren Ausgang. Das Apply-Journal kommt aus dem Supervisor und ist auch nach einem App-Neustart verfügbar. **Auftrag abbrechen** hält einen laufenden Job nach Bestätigung an. Erledigte Schritte bleiben bestehen. Eine aktive oder unlesbare Lease sperrt die Recovery. Fortsetzen und Abbrechen haben eigene Bestätigungen.
 

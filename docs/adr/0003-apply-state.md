@@ -118,7 +118,17 @@ release_lease → done
 ### Purge-Regeln (`down --purge`)
 
 Löscht **nur** Ressourcen mit Label/Attribut `managed-by=vzctl` **und** `project=<id>`.
-Helper werden hart gestoppt (`SIGKILL` / `vm delete --force`); kein graceful Shutdown.
+Helper werden hart gestoppt (`SIGKILL`).
+
+`--dry-run` verwendet denselben Planer wie die Ausführung und legt keine
+Sperre an. `--plan-id` bindet die Bestätigung an YAML-Revision, Inventar,
+Mac, Hilfsprozesse, Netzzuordnungen, Instanzen und Platten. Vor dem ersten
+Eingriff prüft die CLI den Plan unter Konfigurations-, Speicher- und
+VM-Sperren erneut, vor und nach Erwerb der Lease. Das Journal enthält unter
+`purge_plan` nur Prüfsummen für den Kontext (`scope`) und die ausgewählten
+Ziele (`targets`). Beim Fortsetzen dürfen bereits entfernte Ziele fehlen,
+aber keine neuen oder ausgetauschten Ziele hinzukommen. Ungebundene
+Purge-Journale erfordern Prüfung und Abbruch.
 
 Vor der Lease prüft Purge, ob früher lokal verwaltete VMs aus der YAML
 verschwunden sind. Verbleibende Bundles oder Laufzeiteinträge stoppen den
@@ -129,6 +139,7 @@ Zuordnung geklärt ist. Allein der alte Name belegt keine Instanzidentität.
 |---|---|
 | Linked-Clone Disks + dataDisk | ja |
 | Base-Image | **nein** |
+| Host-Volume, nach Umzug behaltene VM, getrennte externe Platte | **nein** |
 | vmnet (Supervisor-Registry) | ja, inkl. Ref-Release |
 | `/etc/resolver/<project>.vz.test` | ja |
 | Docker context `vzctl-*` | ja |

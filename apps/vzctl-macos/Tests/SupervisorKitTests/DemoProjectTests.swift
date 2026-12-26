@@ -31,7 +31,12 @@ private func example() throws -> (yaml: String, diagram: String) {
     #expect(try await one.job(job).status == .succeeded)
     await #expect(throws: (any Error).self) { try await two.job(job) }
     #expect(try await one.stackPlan(id).actions.isEmpty)
-    _ = try await one.startStackOperation(.purge, projectID: id, force: false)
+    let preview = try await one.stackPurgePlan(id)
+    #expect(preview.actions.contains { $0.vm_id == "edge-dmz/explorer" })
+    await #expect(throws: (any Error).self) {
+        try await two.startStackOperation(.purge, projectID: id, force: false, purgePlan: preview)
+    }
+    _ = try await one.startStackOperation(.purge, projectID: id, force: false, purgePlan: preview)
     #expect(try await one.stackStatus(id).inventory?.items.allSatisfy { !$0.present } == true)
     #expect(try await two.stackStatus(id).inventory?.phase == "running")
     await #expect(throws: (any Error).self) { try await one.startStackOperation(.down, projectID: "different", force: false) }

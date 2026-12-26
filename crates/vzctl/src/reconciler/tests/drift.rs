@@ -178,7 +178,15 @@ fn disabled_edge_sections_are_withdrawn_once() {
                 let options =
                     parse("apply", ["--format", "json"].map(String::from).into_iter()).unwrap();
                 let step = format!("ensure_{section}");
-                execute_step(&step, &options, &environment, plan, socket, &mut progress)
+                execute_step(
+                    &step,
+                    &options,
+                    &environment,
+                    plan,
+                    None,
+                    socket,
+                    &mut progress,
+                )
             });
             result.unwrap();
             calls
