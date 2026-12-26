@@ -48,7 +48,7 @@ export default function ProjektAudit() {
         ]}
       />
 
-      <H2>Prüfnachweise</H2>
+      <H2>Prüfnachweise für das Audit in #344</H2>
       <Text>
         Das einmal pro Prozess kompilierte YAML-Schema verkürzt die Laufzeit der 71 seriellen Konfigurationstests
         von 2,09 auf 0,72 Sekunden im Median. Drei Läufe je Variante, ohne Kompilierzeit, auf demselben Mac.
@@ -79,40 +79,76 @@ export default function ProjektAudit() {
         ]}
       />
 
-      <H2>Sechs Erweiterungen auf GitHub</H2>
-      <Text tone="secondary">
-        Die ersten beiden Aufgaben haben Priorität P1, die weiteren P2. Alle sechs sind Vorschläge für die nächste Entwicklung.
+      <H2>Sechs umgesetzte Erweiterungen</H2>
+      <Link href="https://github.com/frankhildebrandt/vzctl/pull/344">Ausgangspunkt · Projektprüfung und KI-Setup in #344</Link>
+      <Stack gap={4}>
+        <Row gap={8}>
+          <Link href="https://github.com/frankhildebrandt/vzctl/issues/338">#338 · Löschvorschau</Link>
+          <Link href="https://github.com/frankhildebrandt/vzctl/pull/351">PR #351</Link>
+        </Row>
+        <Text>down --purge --dry-run zeigt, was gelöscht wird, erhalten bleibt oder noch ungeklärt ist. Die App und --plan-id prüfen die bestätigte Vorschau erneut. Direkte Aufrufe ohne Plan-ID prüfen den aktuellen Stand. Alte Löschjournale ohne Plan lassen sich nur abbrechen.</Text>
+      </Stack>
+      <Stack gap={4}>
+        <Row gap={8}>
+          <Link href="https://github.com/frankhildebrandt/vzctl/issues/339">#339 · MCP-Lesetokens pro Stack</Link>
+          <Link href="https://github.com/frankhildebrandt/vzctl/pull/350">PR #350</Link>
+        </Row>
+        <Text>CLI und REST begrenzen HTTP-Lesetokens mit --stack-id und --ttl-seconds einzeln oder zusammen. Die App zeigt die Grenzen an. Nach einer Neuregistrierung desselben Ordners gilt das bisherige Stack-Token nicht mehr.</Text>
+      </Stack>
+      <Stack gap={4}>
+        <Row gap={8}>
+          <Link href="https://github.com/frankhildebrandt/vzctl/issues/340">#340 · stack wait</Link>
+          <Link href="https://github.com/frankhildebrandt/vzctl/pull/345">PR #345</Link>
+        </Row>
+        <Text>Alle gewählten Probes und Claims müssen in derselben Runde bereit sein. Die Frist gilt für den gesamten Aufruf. Der JSON-Bericht nennt je Ziel den letzten Zustand und den Grund.</Text>
+      </Stack>
+      <Stack gap={4}>
+        <Row gap={8}>
+          <Link href="https://github.com/frankhildebrandt/vzctl/issues/341">#341 · stack logs</Link>
+          <Link href="https://github.com/frankhildebrandt/vzctl/pull/346">PR #346</Link>
+        </Row>
+        <Text>Die Zeitleiste fasst standardmäßig 200 Meldungen aus seriellen Logs, journald, iwatch und Containern zusammen. Gestoppte VMs bleiben aus. Fehlen SSH-Schlüssel oder ein passender Eintrag in known_hosts, meldet die CLI die fehlende Containerquelle.</Text>
+      </Stack>
+      <Stack gap={4}>
+        <Row gap={8}>
+          <Link href="https://github.com/frankhildebrandt/vzctl/issues/342">#342 · stack lock</Link>
+          <Link href="https://github.com/frankhildebrandt/vzctl/pull/347">PR #347</Link>
+        </Row>
+        <Text>hypernetwork.lock.json hält Git-Stände und Image-Prüfsummen fest. stack lock --check prüft sie ohne Supervisor. Ein mit --locked gestarteter Apply lässt sich nur mit denselben Eingaben und --locked fortsetzen.</Text>
+      </Stack>
+      <Stack gap={4}>
+        <Row gap={8}>
+          <Link href="https://github.com/frankhildebrandt/vzctl/issues/343">#343 · stack fork</Link>
+          <Link href="https://github.com/frankhildebrandt/vzctl/pull/348">PR #348</Link>
+        </Row>
+        <Text>Ein zweiter Stack bekommt eine eigene Projekt-ID, Domäne, Netzbereiche und Ports. --dry-run zeigt die Änderungen ohne Reservierung. Der Fork schreibt nur die geprüfte YAML. Secrets, Platten und Lockdateien der Quelle bleiben dort.</Text>
+      </Stack>
+      <H2>Gemeinsame Abnahme</H2>
+      <Text>
+        Die Tests trennen Registry-ID, Projekt und VM-Schlüssel. Auch bei einer ausgetauschten
+        Instanz bleibt der abgewiesene Löschauftrag der richtigen Registrierung zugeordnet.
+        Ein Apply mit --locked kann keinen früheren Löschauftrag übernehmen.
       </Text>
-      <Stack gap={4}>
-        <Link href="https://github.com/frankhildebrandt/vzctl/issues/338">#338 · down --purge --dry-run</Link>
-        <Text>Die Vorschau nennt betroffene Instanzen, Platten und ungeklärte Zuordnungen. Eine geänderte YAML oder Instanz macht die vorherige Bestätigung ungültig.</Text>
-      </Stack>
-      <Stack gap={4}>
-        <Link href="https://github.com/frankhildebrandt/vzctl/issues/339">#339 · Projektgebundene MCP-Lesetokens</Link>
-        <Text>Ein Lesetoken gilt für genau einen Stack und läuft automatisch ab. Listen, Einzelzugriffe, Jobs und Ereignisse beachten die gleiche Grenze.</Text>
-      </Stack>
-      <Stack gap={4}>
-        <Link href="https://github.com/frankhildebrandt/vzctl/issues/340">#340 · stack wait</Link>
-        <Text>CI-Läufe warten mit einer Frist auf ausgewählte Dienste und Claims. Der Bericht unterscheidet bereit, fehlgeschlagen und übersprungen.</Text>
-      </Stack>
-      <Stack gap={4}>
-        <Link href="https://github.com/frankhildebrandt/vzctl/issues/341">#341 · stack logs</Link>
-        <Text>Die letzten 200 Einträge aus Gästen und Containern erscheinen in einer gemeinsamen Zeitleiste mit Quelle. Fehlende Daten und abweichende Uhren bleiben sichtbar.</Text>
-      </Stack>
-      <Stack gap={4}>
-        <Link href="https://github.com/frankhildebrandt/vzctl/issues/342">#342 · stack lock</Link>
-        <Text>Git-Stände und Image-Digests machen einen Stack auf einem zweiten Mac reproduzierbar. Abweichungen werden vor Apply gemeldet.</Text>
-      </Stack>
-      <Stack gap={4}>
-        <Link href="https://github.com/frankhildebrandt/vzctl/issues/343">#343 · stack fork</Link>
-        <Text>Ein zweiter Stack für einen Feature-Branch erhält eine eigene Projekt-ID, freie Netzbereiche und Ports. Die Vorschau kopiert keine Secrets oder Platten und startet keine VM.</Text>
-      </Stack>
+      <Text tone="secondary">
+        992 Rust- und 679 Swift-Tests bestanden. Zwei Rust-Livetests und vier optionale Swift-Tests
+        blieben aus. Vier MCP-Vertragsprüfungen, vier Go-Pakete mit Race-Detector und der Bau der
+        16 Dokumentationsseiten liefen erfolgreich. Die Tests verwenden isolierte Stack-Daten und simulierte Gäste.
+      </Text>
+      <Text tone="secondary">
+        Im Beispiel stack-fork stimmten Vorschau und Ergebnis bei allen 14 Änderungen überein.
+        Die neue YAML bestand validate. Ein zweiter Fork ins gleiche Ziel scheiterte ohne Änderung.
+        Die Quelldatei blieb bytegleich, die Testdateien mit Zugangsdaten und Lock blieben im Quellordner.
+      </Text>
+      <Callout tone="warning" title="Abhängigkeiten vor dem Release prüfen">
+        Der Go-Check bestand mit Go 1.26.12 aus der CI-Reihe. Mit der lokalen Version 1.27.3 meldete
+        govulncheck fünf Befunde in der Standardbibliothek. Cargo Audit meldete zwei nicht mehr
+        gepflegte Pakete und vier zurückgezogene Versionen. Die neun fehlenden Lizenztexte bleiben offen.
+      </Callout>
       <Callout tone="info" title="Folgeprompt">
-        Setze zuerst Issue #338 um. Beginne mit einer rein lesenden Vorschau für vzctl down --purge --dry-run.
-        Nutze die bestehende Besitzprüfung und unterscheide Löschen, Behalten und ungeklärte Zuordnung.
-        Gib Instanz-IDs und Pfade als JSON und lesbaren Text aus. Erweitere danach die App-Bestätigung
-        und verweigere die Ausführung bei geänderten Eingaben. Teste mit künstlichen Bundles, auch bei
-        Hostwechsel und wiederverwendeter VM-ID. Halte Vertrag, Tests und Canvas aktuell.
+        Ergänze in der Mac-App beim Anlegen eines MCP-Lesetokens die Auswahl des registrierten Stacks
+        und der Laufzeit. Nutze die bestehende REST-Route für eingeschränkte Tokens. Prüfe mit zwei
+        gleichnamigen VMs in verschiedenen Projekten, dass eine fehlende Registrierung oder ein älterer
+        Supervisor niemals zu einem unbeschränkten Token führt. Aktualisiere Tests, Anleitung und Canvas.
       </Callout>
     </Stack>
   );
