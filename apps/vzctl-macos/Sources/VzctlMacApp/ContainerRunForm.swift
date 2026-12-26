@@ -9,6 +9,7 @@ struct ContainerRunForm: View {
     @State private var name = ""
     @State private var env = ""
     @State private var ports = ""
+    @State private var volumes = ""
     @State private var cmd = ""
     let submit: (ContainerRunRequest) -> Void
 
@@ -22,6 +23,9 @@ struct ContainerRunForm: View {
                 .accessibilityIdentifier("resources.run.env")
             TextField(l("Ports (Host:Gast je Zeile)", "Ports (host:guest per line)"), text: $ports, axis: .vertical)
                 .accessibilityIdentifier("resources.run.ports")
+            TextField(l("Volumes (Name oder Mac-Ordner:Ziel je Zeile)", "Volumes (name or Mac folder:target per line)"),
+                      text: $volumes, axis: .vertical)
+                .accessibilityIdentifier("resources.run.volumes")
             TextField(l("Befehl und Argumente (je eine Zeile)", "Command and arguments (one per line)"), text: $cmd, axis: .vertical)
             HStack {
                 Spacer()
@@ -29,7 +33,7 @@ struct ContainerRunForm: View {
                 Button(l("Erstellen", "Create")) {
                     submit(ContainerRunRequest(image: image.trimmingCharacters(in: .whitespacesAndNewlines),
                                                name: name.isEmpty ? nil : name, env: lines(env),
-                                               ports: lines(ports), cmd: lines(cmd)))
+                                               ports: lines(ports), volumes: lines(volumes), cmd: lines(cmd)))
                 }.keyboardShortcut(.defaultAction).disabled(image.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("resources.run.submit")
             }

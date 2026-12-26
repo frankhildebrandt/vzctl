@@ -345,8 +345,22 @@ erstellen“ startet eine gestoppte VM zuerst. Die Einstellungen stehen unter
 **Einstellungen → Default-Docker-VM**. Die Seite aktualisiert sich über die
 Events `docker.default.status.changed` und `vm.state`.
 
-Strukturierte Verben (`ps`, `inspect`, `start`, `stop`, `restart`, `run`) liefern
-mit `--format json` ein Envelope für CLI/UI. `run` ist immer detached (`-d`).
+### Container, Images und Volumes
+
+Die Seite **Container** eines Stacks und **Default-Docker** haben drei Bereiche:
+
+- **Container:** erstellen (auch mit Volumes), starten, stoppen, neu starten,
+  löschen, Logs und Inspect. Volumes bleiben beim Löschen erhalten.
+- **Images:** laden, löschen und „Aufräumen“ (nur Images ohne Tag).
+- **Volumes:** anlegen und löschen, mit Größe und den Containern, die sie nutzen.
+
+Löschen fragt immer nach. Images und Volumes, die ein Container nutzt, lassen
+sich nicht löschen. Container aus der Stack-Config legt das nächste
+`vzctl apply` wieder an.
+
+Strukturierte Verben (`ps`, `inspect`, `start`, `stop`, `restart`, `run`, dazu
+nur mit JSON `rm`, `logs`, `image`, `volume`) liefern mit `--format json` ein
+Envelope für CLI/UI. `run` ist immer detached (`-d`).
 `ps` zeigt pro Container die Herkunft (`SOURCE`): `stack` (aus
 `vms.*.containers`), `compose:{project}` oder `manual`.
 

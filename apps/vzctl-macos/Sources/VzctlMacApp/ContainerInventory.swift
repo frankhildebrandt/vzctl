@@ -3,7 +3,7 @@ import SupervisorKit
 import SwiftUI
 
 /// The containers of one running Docker VM, grouped by origin. A row opens
-/// its `docker inspect`; stop and restart need a confirmation. While a
+/// its logs and `docker inspect`; stop, restart and delete need a confirmation. While a
 /// container is open, its actions sit in the title bar.
 struct ContainerInventory: View {
     @Environment(\.language) private var l
@@ -17,7 +17,10 @@ struct ContainerInventory: View {
     @Binding var selectedID: String?
     /// Runs a container action, then reloads the page.
     let perform: @MainActor (@escaping @MainActor () async throws -> Void) async -> Void
-    @State private var inspect = ""
+    private enum Tab { case logs, inspect }
+    @State private var tab = Tab.logs
+    /// Nil until the open tab was read once.
+    @State private var text: String?
     @State private var inspectError: NativeMessage?
     @State private var inspectRevision = 0
     private struct PendingAction: Identifiable {
@@ -43,13 +46,28 @@ struct ContainerInventory: View {
         }
         .toolbar { openActions }
         .sheet(item: $pending) { operation in
-            ConfirmationSheet(id: "resources.container.confirm",
-                              title: operation.action == .restart ? l("Container neu starten?", "Restart container?") : l("Container stoppen?", "Stop container?"),
-                              message: operation.container.names ?? operation.container.id,
-                              action: operation.action == .restart ? l("Neu starten", "Restart") : l("Stoppen", "Stop")) {
-                run(operation.action, on: operation.container)
-            }
+            confirmation(operation)
         }
+    }
+
+    private func confirmation(_ operation: PendingAction) -> some View {
+        let name = operation.container.names ?? operation.container.id
+        let (title, message, action) = switch operation.action {
+        case .restart: (l("Container neu starten?", "Restart container?"), name, l("Neu starten", "Restart"))
+        case .remove: (l("Container löschen?", "Delete container?"), name + "\n" + removalNote(operation.container), l("Löschen", "Delete"))
+        case .start, .stop: (l("Container stoppen?", "Stop container?"), name, l("Stoppen", "Stop"))
+        }
+        return ConfirmationSheet(id: "resources.container.confirm", title: title, message: message, action: action) {
+            run(operation.action, on: operation.container)
+        }
+    }
+
+    private func removalNote(_ container: ProjectContainer) -> String {
+        if container.source == .stack {
+            return l("Er steht in der Stack-Konfiguration und kommt beim nächsten Anwenden wieder. Volumes bleiben.",
+                     "The stack config declares it, so the next apply brings it back. Volumes stay.")
+        }
+        return l("Daten im Container gehen verloren. Volumes bleiben.", "Data inside the container is lost. Volumes stay.")
     }
 
     private var list: some View {
@@ -93,6 +111,9 @@ struct ContainerInventory: View {
                     .help(l("Starten", "Start"))
                     .accessibilityIdentifier("resources.container.start." + row.id)
             }
+            Button(l("Löschen …", "Delete…"), systemImage: "trash") { confirm(.remove, row) }
+                .help(l("Löschen …", "Delete…"))
+                .accessibilityIdentifier("resources.container.remove." + row.id)
         }
         .disabled(locked)
         if let target = terminalTarget(row) {
@@ -116,15 +137,23 @@ struct ContainerInventory: View {
     private func detail(_ row: ProjectContainer) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(row.names ?? row.id).font(.title2)
+            Picker(l("Ansicht", "View"), selection: $tab) {
+                Text("Logs").tag(Tab.logs)
+                Text("Inspect").tag(Tab.inspect)
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            .accessibilityIdentifier("resources.container.tab")
             if let inspectError { ResourceMessage(error: inspectError) }
-            else if inspect.isEmpty { ProgressView(l("Details laden …", "Loading details…")) }
-            else {
+            else if let text {
+                if text.isEmpty { Text(l("Keine Ausgabe", "No output")).foregroundStyle(.secondary) }
                 ScrollView {
-                    Text(inspect).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                        .accessibilityIdentifier("resources.container.inspect")
+                    Text(text).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                        .accessibilityIdentifier(tab == .logs ? "resources.container.logs" : "resources.container.inspect")
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-            }
+                .defaultScrollAnchor(tab == .logs ? .bottom : .top)
+                .id(tab)
+            } else { ProgressView(l("Laden …", "Loading…")) }
         }
         .padding(.horizontal, 20).padding(.vertical, 8)
         // Tells the window which container shell tab belongs to this page.
@@ -132,11 +161,15 @@ struct ContainerInventory: View {
                     value: terminalTarget(row).flatMap { target in
                         terminals.selected(.container(target)).map { .init(projectID: scopeID, tabID: $0) }
                     })
-        .onChange(of: row.id) { inspect = ""; inspectError = nil }
-        .polling(id: "\(row.id)/\(inspectRevision)") {
+        .onChange(of: row.id) { text = nil; inspectError = nil }
+        .onChange(of: tab) { text = nil; inspectError = nil }
+        .polling(id: "\(row.id)/\(tab)/\(inspectRevision)") {
             do {
-                let text = try await client.inspectContainer(projectName: resources.projectName, id: row.id)
-                if !Task.isCancelled { inspect = text; inspectError = nil }
+                let latest = switch tab {
+                case .logs: try await client.containerLogs(projectName: resources.projectName, id: row.id)
+                case .inspect: try await client.inspectContainer(projectName: resources.projectName, id: row.id)
+                }
+                if !Task.isCancelled { text = latest; inspectError = nil }
             } catch { if !Task.isCancelled { inspectError = NativeMessage(error) } }
         }
     }
@@ -151,6 +184,7 @@ struct ContainerInventory: View {
             } else {
                 Button(l("Starten", "Start"), systemImage: "play.fill") { run(.start, on: row) }
             }
+            Button(l("Löschen …", "Delete…"), systemImage: "trash", role: .destructive) { confirm(.remove, row) }
         }
         .disabled(locked)
         if row.running, let target = terminalTarget(row) {
@@ -173,7 +207,10 @@ struct ContainerInventory: View {
     private func run(_ action: ContainerAction, on row: ProjectContainer) {
         let project = resources.projectName
         Task {
-            await perform { try await client.updateContainer(action, projectName: project, id: row.id) }
+            await perform {
+                try await client.updateContainer(action, projectName: project, id: row.id)
+                if action == .remove { selectedID = nil }
+            }
             inspectRevision += 1
         }
     }

@@ -45,8 +45,8 @@ struct ContainerPage: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 case .running(let vmID):
-                    ContainerInventory(resources: value, vmID: vmID, scopeID: project.id, client: client,
-                                       terminals: terminals, locked: locked, selectedID: $selectedID) { action in
+                    DockerInventory(resources: value, vmID: vmID, scopeID: project.id, client: client,
+                                    terminals: terminals, locked: locked, selectedID: $selectedID) { action in
                         await feed.perform(action, then: read)
                     }
                 }

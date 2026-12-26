@@ -1,7 +1,8 @@
 //! `vzctl docker`: argument parsing, docker CLI passthrough and the structured
 //! (`ps|inspect|start|stop|restart|run`) operations with JSON envelopes.
 use super::context::{ensure_context, ssh_command};
-use super::exec::{docker_command, docker_output};
+use super::exec::{docker_command, docker_output, DockerSession};
+use super::manage::ManageOp;
 use super::API_VERSION;
 use super::{default_vm, project, ps};
 use crate::exit::{EXIT_OPERATION, EXIT_USAGE};
@@ -20,6 +21,8 @@ pub(super) enum OutputFormat {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum DockerOp {
     Passthrough(Vec<String>),
+    /// Selected by `--format json` only.
+    Manage(ManageOp),
     Ps {
         all: bool,
     },
@@ -40,6 +43,7 @@ pub(super) enum DockerOp {
         name: Option<String>,
         env: Vec<String>,
         ports: Vec<String>,
+        volumes: Vec<String>,
         cmd: Vec<String>,
     },
 }
@@ -101,6 +105,14 @@ pub(super) fn parse_docker_args(args: Vec<String>) -> Result<ParsedDockerArgs, S
         return Err("usage".into());
     }
 
+    if let Some(op) = ManageOp::parse(&rest).filter(|_| format == OutputFormat::Json) {
+        return Ok(ParsedDockerArgs {
+            project,
+            format,
+            no_start,
+            op: DockerOp::Manage(op),
+        });
+    }
     let verb = rest[0].as_str();
     if !STRUCTURED_VERBS.contains(&verb) {
         return Ok(ParsedDockerArgs {
@@ -233,6 +245,7 @@ fn parse_structured_op(verb: &str, args: &[String]) -> Result<DockerOp, String> 
             let mut name = None;
             let mut env = Vec::new();
             let mut ports = Vec::new();
+            let mut volumes = Vec::new();
             let mut cmd = Vec::new();
             let mut iter = args.iter().peekable();
             while let Some(arg) = iter.next() {
@@ -269,6 +282,13 @@ fn parse_structured_op(verb: &str, args: &[String]) -> Result<DockerOp, String> 
                             .ok_or_else(|| format!("{arg} requires host:guest"))?;
                         ports.push(value);
                     }
+                    "-v" | "--volume" => {
+                        let value = iter
+                            .next()
+                            .cloned()
+                            .ok_or_else(|| format!("{arg} requires source:target"))?;
+                        volumes.push(value);
+                    }
                     other if other.starts_with('-') => {
                         return Err(format!("unknown docker run option: {other}"));
                     }
@@ -289,6 +309,7 @@ fn parse_structured_op(verb: &str, args: &[String]) -> Result<DockerOp, String> 
                 name,
                 env,
                 ports,
+                volumes,
                 cmd,
             })
         }
@@ -455,6 +476,7 @@ fn structured_command(op: &DockerOp) -> Option<&'static str> {
         DockerOp::Stop { .. } => Some("docker.stop"),
         DockerOp::Restart { .. } => Some("docker.restart"),
         DockerOp::Run { .. } => Some("docker.run"),
+        DockerOp::Manage(op) => Some(op.command()),
         DockerOp::Passthrough(_) => None,
     }
 }
@@ -496,6 +518,20 @@ fn run_structured_op(
 ) -> Result<ExitCode, String> {
     match op {
         DockerOp::Passthrough(_) => unreachable!("passthrough handled by caller"),
+        DockerOp::Manage(op) => {
+            let session = DockerSession {
+                context: context.into(),
+                ssh_command: ssh_command.into(),
+            };
+            let (code, summary) = op.run(&session, project)?;
+            Ok(print_envelope_or_human(
+                format,
+                op.command(),
+                code,
+                summary,
+                || {},
+            ))
+        }
         DockerOp::Ps { all } => {
             let mut args = vec!["ps".to_string()];
             if *all {
@@ -590,6 +626,7 @@ fn run_structured_op(
             name,
             env,
             ports,
+            volumes,
             cmd,
         } => {
             let mut args = vec!["run".to_string(), "-d".into()];
@@ -603,6 +640,10 @@ fn run_structured_op(
             }
             for value in ports {
                 args.push("-p".into());
+                args.push(value.clone());
+            }
+            for value in volumes {
+                args.push("-v".into());
                 args.push(value.clone());
             }
             args.push(image.clone());

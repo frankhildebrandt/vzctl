@@ -829,7 +829,14 @@ Kollisionen mit einem fremden Reverse-Scope liefern ebenfalls Exit `19`.
 vzctl docker [--project <name>] [--format human|json] ps [--all]
 vzctl docker [--project <name>] [--format human|json] inspect <id>
 vzctl docker [--project <name>] [--format human|json] start|stop|restart <id>
-vzctl docker [--project <name>] [--format human|json] run --image <img> [--name N] [-e K=V]... [-p host:guest]... [-- <cmd>...]
+vzctl docker [--project <name>] [--format human|json] run --image <img> [--name N] [-e K=V]... [-p host:guest]... [-v source:path]... [-- <cmd>...]
+vzctl docker [--project <name>] --format json rm [--force] <id>
+vzctl docker [--project <name>] --format json logs [--tail N] <id>
+vzctl docker [--project <name>] --format json image ls|prune
+vzctl docker [--project <name>] --format json image pull <image>
+vzctl docker [--project <name>] --format json image rm [--force] <image>
+vzctl docker [--project <name>] --format json volume ls
+vzctl docker [--project <name>] --format json volume create|rm <name>
 vzctl docker [--project <name>] [--] <docker-args...>
 vzctl port list [--project <name>] [--stack <name>] [--format human|json]
 ```
@@ -1010,6 +1017,14 @@ Ohne `--project` gilt `spec.project` aus `./hypernetwork.config.yaml`, sonst das
 `--no-start` nutzt die Default-Docker-VM nur, wenn sie läuft (sonst Exit `24`),
 und zählt nicht als Nutzung für Idle-Stop; vor einem `--` wirkt es wie die
 anderen globalen Flags.
+`rm`, `logs`, `image …` und `volume …` sind nur mit `--format json` und genau in
+den oben genannten Formen strukturiert; sonst gehen dieselben Wörter unverändert
+an die Docker-CLI. Payloads: `logs` → `{id, logs}` (stdout und stderr nach Zeit
+sortiert, Default 500 Zeilen); `image ls` → `images[]` mit `{id, reference,
+repository, tag, size, created, containers}` (`repository`/`tag` sind `null` ohne
+Tag, `reference` ist dann die ID); `volume ls` → `volumes[]` mit `{name, driver,
+size, containers, usedBy}`. `containers` zählt die Container, die das Objekt
+nutzen, auch gestoppte. Lehnt Docker ab, steht der Grund in `summary.message`.
 Exitcodes: `0`, `2` (Usage), `24` (Docker-/Kontextfehler). Startet Docker erfolgreich, wird dessen Prozess-Exitcode
 auch bei strukturierten Verben unverändert in Prozess und Envelope übernommen;
 der Payload dieser Verben liegt unter `summary`.

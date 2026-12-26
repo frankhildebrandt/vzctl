@@ -314,11 +314,26 @@ destruktive Aktionen gesperrt.
 | `GET` | `/v1/projects/{project}/containers` | `docker ps` |
 | `GET` | `/v1/projects/{project}/containers/{id}` | Inspect |
 | `POST` | `…/start\|stop\|restart` | Lifecycle |
-| `POST` | `/v1/projects/{project}/containers` | Run with required `image`, optional `name`, and string arrays `env`, `ports`, `cmd`. Each command element is a separate guest argument. |
+| `POST` | `/v1/projects/{project}/containers` | Run with required `image`, optional `name`, and string arrays `env`, `ports`, `volumes`, `cmd`. Each command element is a separate guest argument. |
+| `DELETE` | `/v1/projects/{project}/containers/{id}` | Gestoppten Container löschen; `?force=true` auch einen laufenden. Volumes bleiben |
+| `GET` | `/v1/projects/{project}/containers/{id}/logs` | `summary.logs`: die letzten `?tail=` Zeilen (1–5000, Default 500) mit Zeitstempel |
+| `GET` | `/v1/projects/{project}/images` | `summary.images` |
+| `POST` | `/v1/projects/{project}/images/pull` | Body `{ "image": "redis:7" }` → Job `docker.image.pull` |
+| `DELETE` | `/v1/projects/{project}/images/{ref}` | Unbenutztes Image löschen; `ref` prozentkodiert |
+| `POST` | `/v1/projects/{project}/images/prune` | Images ohne Tag löschen, die kein Container nutzt |
+| `GET` | `/v1/projects/{project}/volumes` | `summary.volumes` |
+| `POST` | `/v1/projects/{project}/volumes` | Body `{ "name": "data" }` |
+| `DELETE` | `/v1/projects/{project}/volumes/{name}` | Unbenutztes Volume **samt Daten** löschen |
 
 Die `GET`-Routen lesen mit `--no-start`: Die Default-Docker-VM (Projekt
 `default`) wird dafür weder gestartet noch als benutzt gezählt; ist sie
-gestoppt, kommt `exit_code` 24. Run und Lifecycle bringen sie wie die CLI hoch.
+gestoppt, kommt `exit_code` 24. Alle anderen Routen bringen sie wie die CLI hoch.
+Lehnt Docker etwas ab (z. B. ein benutztes Volume), antwortet die Route mit
+`200`, `status: "fail"` und dem Grund in `summary.message`.
+
+Die Felder der Images und Volumes stehen in
+[`cli-contract-v1.md`](cli-contract-v1.md#vzctl-docker). Einen Weg, alle
+unbenutzten Volumes auf einmal zu löschen, gibt es bewusst nicht.
 
 `GET /v1/projects/{project}/containers` liefert das Envelope von
 `vzctl docker ps --all --no-start --format json`; jede Zeile in `summary.containers` trägt

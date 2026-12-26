@@ -17,8 +17,26 @@ guard state.lastPathComponent == "state", lab.lastPathComponent.hasPrefix("vzn-"
       URL(fileURLWithPath: marked.trimmingCharacters(in: .whitespacesAndNewlines)).resolvingSymlinksInPath().path == lab.path
 else { fail("expected private M0 laboratory") }
 
+/// The arguments without global options, which may stand before the verb.
+func words(_ args: [String]) -> [String] {
+    var rest = args[...], words: [String] = []
+    while let word = rest.popFirst() {
+        switch word {
+        case "--project", "--format": rest = rest.dropFirst()
+        case "--no-start": continue
+        default: words.append(word)
+        }
+    }
+    return words
+}
+
 let args = Array(CommandLine.arguments.dropFirst())
-let operation = args.prefix(2).joined(separator: " ")
+// The supervisor keeps this one running and closes its stdin to end it.
+if args == ["docker", "default", "serve"] {
+    _ = try? FileHandle.standardInput.readToEnd()
+    exit(0)
+}
+let operation = words(args).prefix(2).joined(separator: " ")
 let projects = ["edge-dmz", "edge-alt"]
 
 func value(after flag: String) -> String? {
@@ -84,6 +102,8 @@ func docker() throws {
     case "docker inspect" where args.contains(id):
         try emit(["summary": ["inspect": ["Id": id, "Name": project + "-app",
                                         "State": ["Status": row["state"]!], "fixture": "inspect-" + project]]])
+    case "docker logs":
+        try emit(["summary": ["logs": "fixture-log-" + project]])
     case "docker start" where args.contains(id):
         try Data().write(to: path)
         try emit()
@@ -169,7 +189,7 @@ func images() throws {
 }
 
 do {
-    if args.first == "docker", !["docker ps", "docker inspect"].contains(operation) {
+    if args.first == "docker", !["docker ps", "docker inspect", "docker logs"].contains(operation) {
         try record(args.joined(separator: " "))
     } else if args.first == "image", operation != "image list" {
         try record(args.joined(separator: " "))
