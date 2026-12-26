@@ -321,6 +321,8 @@ Merge serial, journald, iwatch and stack container logs. The last N messages
 across all sources are printed oldest first (default 200, range 1..1000).
 Undated messages sort first. Original times and suspected clock skew are shown.
 Each read has a 3s deadline. Stopped VMs stay off. Docker uses --no-start.
+Container logs use the project's SSH key and known_hosts directly. No Docker
+context or SSH files are changed. Missing or untrusted keys fail that source.
 Partial results include source failures. Exit 26 if all reads fail."
     );
 }
@@ -454,13 +456,13 @@ vzctl docker — Docker via SSH context vzctl-{{project}} (not TCP 2375)
   vzctl docker [--project P] [--format human|json] run --image <img> [--name N]
        [-e K=V]... [-p host:guest]... [-- <cmd>...]
   vzctl docker [--project P] [--] <docker-args...>
-  vzctl docker --project P --no-start --vm KEY -- <docker-args...>
   vzctl docker default ensure|start|stop|status
   vzctl docker default maintain [--now] [--dry-run]
   vzctl docker default install-socket|uninstall-socket   (/var/run/docker.sock; sudo)
   vzctl docker default config show|set <key> <value>|unset <key>|replace --stdin
 
 Structured verbs return a JSON envelope. Unknown args pass through to docker.
+The --vm selector is reserved for read-only queries from stack logs.
 VM needs roles: [docker]. Without --project: spec.project of ./hypernetwork.config.yaml,\nelse the default Docker VM default/docker, created and started on demand.\n--no-start uses it only when it runs and does not count as use for idle-stop."
     );
 }

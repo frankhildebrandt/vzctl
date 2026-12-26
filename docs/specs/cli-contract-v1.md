@@ -657,6 +657,15 @@ VM-Schlüssel. Container müssen laut Konfiguration und Labels von dieser VM
 verwaltet werden oder zu einem ihrer deklarierten Compose-Projekte gehören.
 Auch beendete Container können noch Logs liefern.
 
+Für Container ermittelt die CLI bei jeder Abfrage die laufende Docker-VM
+und deren eindeutige Management-IP. Sie verbindet sich per SSH direkt mit
+dieser Adresse und liest den Docker-Socket im Gast. Der private Schlüssel
+`id_ed25519` und der passende Hostschlüssel in `known_hosts` müssen im
+Verzeichnis `projects/<projekt>/docker` des lokalen Zustands vorhanden sein.
+Die CLI legt keine Schlüssel an und ändert weder bekannte Hosts noch die
+SSH-Konfiguration oder Docker-Kontexte. Fehlt eine Voraussetzung, weicht sie
+auf keine andere VM aus. Die betroffene Quelle meldet einen Fehler.
+
 Jede Abfrage hat eine eigene Frist von 3 Sekunden. Pro Quelle werden höchstens
 N Zeilen berücksichtigt. Die CLI liest höchstens das letzte MiB der seriellen
 Datei und überspringt einen angeschnittenen Zeilenanfang. Sie begrenzt
@@ -1110,10 +1119,13 @@ Ohne `--project` gilt `spec.project` aus `./hypernetwork.config.yaml`, sonst das
 `--no-start` nutzt die Default-Docker-VM nur, wenn sie läuft (sonst Exit `24`),
 und zählt nicht als Nutzung für Idle-Stop; vor einem `--` wirkt es wie die
 anderen globalen Flags.
-`docker --project P --no-start --vm KEY -- <docker-args...>` bindet die
-Abfrage an die laufende Docker-VM `P/KEY` eines Stacks. `--vm` steht vor dem
-Verb oder der Passthrough-Grenze und setzt ein explizites Projekt außer
-`default` sowie `--no-start` voraus. Diesen Aufruf verwendet `stack logs`.
+
+`stack logs` nutzt intern `docker --project P --no-start --vm KEY -- …`
+für die laufende VM `P/KEY`. Dieser Modus erlaubt ausschließlich die feste
+Containerliste mit Zuordnungslabels und `logs --timestamps --tail N ID`
+mit hexadezimaler Container-ID. Ein explizites Projekt außer `default` und
+`--no-start` sind Pflicht. Andere Befehle und freie Optionen werden abgewiesen.
+
 `rm`, `logs`, `image …` und `volume …` sind nur mit `--format json` und genau in
 den oben genannten Formen strukturiert; sonst gehen dieselben Wörter unverändert
 an die Docker-CLI. Payloads: `logs` → `{id, logs}` (stdout und stderr nach Zeit

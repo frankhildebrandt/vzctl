@@ -1,5 +1,5 @@
-//! End-to-end snapshots with a private supervisor socket, Docker CLI, SSH
-//! setup and serial logs. The fixture accepts no lifecycle or mutation RPCs.
+//! End-to-end snapshots with a private supervisor socket, fake SSH and serial
+//! logs. Neither host Docker nor key setup may run, even on a failed read.
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::fs;
@@ -48,7 +48,12 @@ struct Lab(tempfile::TempDir);
 
 impl Lab {
     fn new(extra: &str) -> Self {
-        let lab = Self(tempfile::tempdir_in("/tmp").unwrap());
+        let lab = Self(
+            tempfile::Builder::new()
+                .prefix("vz logs ")
+                .tempdir_in("/tmp")
+                .unwrap(),
+        );
         let root = lab.0.path();
         fs::write(
             root.join("hypernetwork.config.yaml"),
@@ -69,20 +74,39 @@ impl Lab {
             )
             .unwrap();
         }
-        let docker = root.join("projects/lab/docker");
-        fs::create_dir_all(&docker).unwrap();
-        for file in ["id_ed25519", "id_ed25519.pub"] {
-            fs::write(docker.join(file), "fixture").unwrap();
+        for (file, contents) in [
+            ("projects/lab/docker/id_ed25519", "PRIVATE fixture key"),
+            ("projects/lab/docker/id_ed25519.pub", "fixture public key"),
+            (
+                "projects/lab/docker/known_hosts",
+                "10.90.0.10 fixture\n10.90.0.33 other\n",
+            ),
+            (
+                "projects/lab/docker/ssh_config",
+                "Host docker.svc.lab.vz.test\n  HostName 10.90.0.33\n",
+            ),
+            (".ssh/config", "Host *\n  HostName 10.90.0.33\n"),
+            (".ssh/known_hosts", "previous guest keys"),
+            (".docker/config.json", r#"{"currentContext":"foreign"}"#),
+            (
+                ".docker/contexts/meta/other/meta.json",
+                r#"{"Name":"vzctl-lab","Endpoints":{"docker":{"Host":"ssh://vzctl@10.90.0.33"}}}"#,
+            ),
+        ] {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
         }
-        lab.script("ssh-keygen", r#"[ "$1" = -R ]"#);
+        for tool in ["docker", "ssh-keygen"] {
+            lab.script(tool, r#"echo "$0 $*" >> "$HOME/forbidden"; exit 91"#);
+        }
         lab.script(
-            "docker",
+            "ssh",
             r#"
 echo "$*" >> "$HOME/calls"
-case "$*" in
-  'context ls --format {{.Name}}') echo vzctl-lab ;;
-  'context update vzctl-lab --docker host=ssh://vzctl@docker.svc.lab.vz.test') ;;
-  '--context vzctl-lab ps --all --no-trunc --format '*)
+for remote do :; done
+case "$remote" in
+  *'docker --host unix:///var/run/docker.sock ps --all --no-trunc --format '*)
     echo '["ab0123456789","cache","true","app",""]'
     echo '["cd0123456789","app-compose-worker-1","","","app-compose"]'
     echo '["dead","wrong","true","db",""]'
@@ -90,8 +114,8 @@ case "$*" in
     echo '["feed","foreign","","","other-compose"]'
     echo '["bad","stale","true","app",""]'
     ;;
-  '--context vzctl-lab logs --timestamps --tail '*)
-    case "$7" in
+  *'docker --host unix:///var/run/docker.sock logs --timestamps --tail '*)
+    case "${remote##* }" in
       ab0123456789)
         echo '-----BEGIN PRIVATE KEY-----'
         echo 'PRIVATE'
@@ -115,6 +139,31 @@ esac
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
 
+    fn protected_files(&self) -> Vec<(std::path::PathBuf, Vec<u8>, u32, std::time::SystemTime)> {
+        let mut files = Vec::new();
+        for dir in [
+            ".ssh",
+            ".docker",
+            ".docker/contexts/meta/other",
+            "projects/lab/docker",
+        ] {
+            for entry in fs::read_dir(self.0.path().join(dir)).unwrap() {
+                let path = entry.unwrap().path();
+                let metadata = path.metadata().unwrap();
+                if metadata.is_file() {
+                    files.push((
+                        path.clone(),
+                        fs::read(path).unwrap(),
+                        metadata.permissions().mode(),
+                        metadata.modified().unwrap(),
+                    ));
+                }
+            }
+        }
+        files.sort();
+        files
+    }
+
     fn serial(&self, key: &str, text: &str) {
         let hash = format!("lab/{key}")
             .bytes()
@@ -136,6 +185,9 @@ esac
             .env("VZCTL_LOGS_DIR", root)
             .env("HOME", root)
             .env("PATH", root)
+            .env("DOCKER_CONTEXT", "default")
+            .env("DOCKER_HOST", "unix:///var/run/docker.sock")
+            .env("DOCKER_SSH_COMMAND", "forbidden")
             .args(["stack", "logs"]);
         cmd
     }
@@ -143,6 +195,7 @@ esac
     /// Keep a deliberately slow connection open, but continue serving all
     /// other queries. An empty connection after CLI exit stops the listener.
     fn run(&self, args: &[&str], respond: impl Fn(&Value) -> Option<Value> + Send) -> Output {
+        let before = self.protected_files();
         let socket = self.0.path().join("vz.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let result = thread::scope(|scope| {
@@ -175,6 +228,12 @@ esac
             output
         });
         fs::remove_file(socket).unwrap();
+        assert_eq!(
+            self.protected_files(),
+            before,
+            "SSH/Docker configuration changed"
+        );
+        assert!(!self.0.path().join("forbidden").exists());
         assert!(!self.0.path().join("projects/default").exists());
         for stream in [&result.stdout, &result.stderr] {
             assert!(
@@ -216,7 +275,10 @@ fn active(request: &Value) -> Option<Value> {
         "net.list" => ok(json!({
             "networks":[{"id":"lab/lan","name":"lan","cidr":"10.90.0.0/24","backend":"vmnet",
                          "project":"lab","gateway":"10.90.0.254","dns":"10.90.0.254"}],
-            "attachments":[{"vm_id":"lab/app","network_id":"lab/lan","network":"lan","ip":"10.90.0.10","project":"lab"}]
+            "attachments":[
+                {"vm_id":"lab/other","network_id":"lab/lan","network":"lan","ip":"10.90.0.33","project":"lab"},
+                {"vm_id":"lab/app","network_id":"lab/lan","network":"lan","ip":"10.90.0.10","project":"lab"}
+            ]
         })),
         "vm.agent.services.list" => {
             assert!(matches!(
@@ -307,6 +369,37 @@ fn shared_tail_is_chronological_stable_and_scoped_to_stack_owners() {
         "{calls}"
     );
     assert!(!calls.contains("default"));
+    let project = lab.0.path().join("projects/lab/docker");
+    for read in calls.lines() {
+        for flag in [
+            "-F none",
+            "-oStrictHostKeyChecking=yes",
+            "-oUpdateHostKeys=no",
+            "-oIdentitiesOnly=yes",
+            "-oIdentityAgent=none",
+            "-oControlPath=none",
+            "-oBatchMode=yes",
+        ] {
+            assert!(read.contains(flag), "{read}");
+        }
+        for option in ["UserKnownHostsFile", "GlobalKnownHostsFile"] {
+            assert!(
+                read.contains(&format!(
+                    r#"-o{option}="{}/known_hosts""#,
+                    project.display()
+                )),
+                "{read}"
+            );
+        }
+        assert!(
+            read.contains(&format!(
+                r#"-oIdentityFile="{}/id_ed25519" vzctl@10.90.0.10 exec "#,
+                project.display()
+            )),
+            "{read}"
+        );
+        assert!(!read.contains("10.90.0.33"));
+    }
     let human = lab.run(&[], active);
     assert!(human.status.success(), "{human:?}");
     let stdout = String::from_utf8(human.stdout).unwrap();
@@ -571,15 +664,13 @@ fn foreign_container_with_declared_name_is_skipped_and_docker_failure_is_local()
     lab.serial("app", "");
     lab.serial("db", "");
     lab.script(
-        "docker",
+        "ssh",
         r#"
 case "$*" in
-  'context ls --format {{.Name}}') echo vzctl-lab ;;
-  'context update vzctl-lab '*) ;;
-  '--context vzctl-lab ps '*)
+  *'docker --host unix:///var/run/docker.sock ps '*)
     echo '["ab0123456789","cache","true","db",""]'
     echo '["cd0123456789","worker","","","app-compose"]' ;;
-  '--context vzctl-lab logs --timestamps --tail 200 cd0123456789')
+  *'docker --host unix:///var/run/docker.sock logs --timestamps --tail 200 cd0123456789')
     echo PRIVATE >&2; exit 7 ;;
   *) echo unexpected > "$HOME/unexpected"; exit 99 ;;
 esac
@@ -601,4 +692,88 @@ esac
         .unwrap()
         .iter()
         .any(|l| l["vm_id"] == "lab/db"));
+}
+
+fn docker_failure_only(result: &Value) -> &str {
+    assert_eq!(result["status"], "warn", "{result}");
+    assert_eq!(result["summary"]["failed_sources"], 1);
+    let failure = result["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|source| source["status"] == "fail")
+        .unwrap();
+    assert_eq!(failure["source"], "docker");
+    assert_eq!(failure["vm_id"], "lab/app");
+    assert!(result["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|line| line["vm_id"] == "lab/db" && line["service"] == "web.service"));
+    failure["reason"].as_str().unwrap()
+}
+
+#[test]
+fn missing_ssh_prerequisites_are_not_created_and_only_fail_docker() {
+    for (file, reason) in [
+        ("id_ed25519", "Docker project SSH key unavailable"),
+        ("known_hosts", "Docker project known_hosts unavailable"),
+    ] {
+        let lab = Lab::new(TWO_VMS);
+        lab.serial("app", "");
+        lab.serial("db", "");
+        let missing = lab.0.path().join("projects/lab/docker").join(file);
+        fs::remove_file(&missing).unwrap();
+        let result = envelope(&lab.run(&["--format", "json"], active), 0);
+        assert_eq!(docker_failure_only(&result), reason);
+        assert!(!missing.exists());
+        assert!(!lab.0.path().join("calls").exists());
+    }
+}
+
+#[test]
+fn rejected_ssh_host_key_is_not_replaced_or_retried() {
+    let lab = Lab::new(TWO_VMS);
+    lab.serial("app", "");
+    lab.serial("db", "");
+    lab.script(
+        "ssh",
+        r#"
+echo "$*" >> "$HOME/calls"
+echo 'Host key verification failed. PRIVATE' >&2
+exit 255
+"#,
+    );
+    let result = envelope(&lab.run(&["--format", "json"], active), 0);
+    assert_eq!(docker_failure_only(&result), "Docker SSH connection failed");
+    let calls = fs::read_to_string(lab.0.path().join("calls")).unwrap();
+    assert_eq!(calls.lines().count(), 1);
+    assert!(calls.contains("-oStrictHostKeyChecking=yes"));
+    assert!(calls.contains("vzctl@10.90.0.10"));
+}
+
+#[test]
+fn a_vm_stopped_between_inventory_and_read_has_no_fallback() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let lab = Lab::new(TWO_VMS);
+    lab.serial("app", "");
+    lab.serial("db", "");
+    let inventories = AtomicUsize::new(0);
+    let result = envelope(
+        &lab.run(&["--format", "json"], |request| {
+            if request["method"] == "vm.list" && inventories.fetch_add(1, Ordering::SeqCst) > 0 {
+                return ok(json!([
+                    {"vm_id":"lab/other","state":"running"},
+                    {"vm_id":"default/docker","state":"running"},
+                    {"vm_id":"lab/app","state":"stopped"}
+                ]));
+            }
+            assert_ne!(request["method"], "net.list");
+            active(request)
+        }),
+        0,
+    );
+    docker_failure_only(&result);
+    assert_eq!(inventories.load(Ordering::SeqCst), 2);
+    assert!(!lab.0.path().join("calls").exists());
 }

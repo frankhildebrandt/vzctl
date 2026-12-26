@@ -1,8 +1,7 @@
-//! Docker reads use the normal no-start transport, pinned to a single VM.
-//! Run them serially: the SSH context is shared by the project's Docker VMs.
+//! Each bounded no-start read targets one guest without changing Docker contexts.
 use super::{Message, Report, Source, MAX_BYTES, TIMEOUT};
 use crate::config::VmConfig;
-use crate::docker::log_args;
+use crate::docker::{log_args, log_failure, LOG_INVENTORY};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::os::unix::process::CommandExt;
@@ -10,13 +9,9 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-// Ask Docker for exact label values. The comma-separated .Labels field is
-// ambiguous and full inspect output would include the container environment.
-const ROW: &str = r#"[{{json .ID}},{{json .Names}},{{json (.Label "vzctl.dev/managed")}},{{json (.Label "vzctl.dev/vm")}},{{json (.Label "com.docker.compose.project")}}]"#;
-
 pub(super) fn collect(project: &str, key: &str, vm: &VmConfig, report: &mut Report) {
     let vm_id = crate::vm_create::runtime_vm_id(project, key);
-    let listing = docker(project, key, ["ps", "--all", "--no-trunc", "--format", ROW]);
+    let listing = docker(project, key, LOG_INVENTORY);
     let (stdout, _) = match listing {
         Ok(result) => result,
         Err(error) => return report.fail(Source::new(&vm_id, "docker"), error),
@@ -141,7 +136,7 @@ fn run(command: &mut Command, timeout: Duration) -> Result<(String, String), Str
                     let stdout = stdout.join().map_err(|_| "Docker stdout failed")??;
                     let stderr = stderr.join().map_err(|_| "Docker stderr failed")??;
                     if !status.success() {
-                        return Err(format!("Docker failed ({status})"));
+                        return Err(log_failure(status, &stderr));
                     }
                     return Ok((stdout, stderr));
                 }

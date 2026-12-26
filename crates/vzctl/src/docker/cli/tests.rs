@@ -171,20 +171,37 @@ fn parse_no_start_before_the_passthrough_boundary() {
 fn targeted_docker_reads_require_a_stack_and_no_start() {
     let parse =
         |args: &str| parse_docker_args(args.split_whitespace().map(str::to_owned).collect());
-    let read = parse("--project lab --no-start --vm app -- logs --timestamps cache").unwrap();
+    let read =
+        parse("--project lab --no-start --vm app -- logs --timestamps --tail 200 ab0123456789")
+            .unwrap();
     assert!(read.no_start);
-    assert_eq!(read.vm_key.as_deref(), Some("app"));
+    assert_eq!(
+        read.op,
+        DockerOp::LogRead {
+            key: "app".into(),
+            read: LogRead::Lines {
+                id: "ab0123456789".into(),
+                tail: 200
+            },
+        }
+    );
     assert_eq!(read.project.as_deref(), Some("lab"));
     for args in [
-        "--project lab --vm app ps",
-        "--no-start --vm app ps",
-        "--project default --no-start --vm docker ps",
-        "--project lab --no-start --vm other/app ps",
+        "--project lab --vm app -- logs --timestamps --tail 1 ab0123456789",
+        "--no-start --vm app -- logs --timestamps --tail 1 ab0123456789",
+        "--project default --no-start --vm docker -- logs --timestamps --tail 1 ab0123456789",
+        "--project lab --no-start --vm other/app -- logs --timestamps --tail 1 ab0123456789",
+        "--project lab --no-start --vm app start cache",
+        "--project lab --no-start --vm app -- run image",
+        "--project lab --no-start --vm app -- --context default ps",
+        "--project lab --no-start --vm app -- ps --all --no-trunc --format forbidden",
+        "--project lab --no-start --vm app -- logs --timestamps --tail 1001 ab0123456789",
+        "--project lab --no-start --vm app -- logs --timestamps --tail 5 ab0123456789;pwd",
+        "--project lab --no-start --vm app -- logs --timestamps --tail 5 ab0123456789 --follow",
     ] {
         assert!(parse(args).is_err(), "{args}");
     }
     let passthrough = parse("--no-start -- run --vm app").unwrap();
-    assert_eq!(passthrough.vm_key, None);
     assert_eq!(
         passthrough.op,
         DockerOp::Passthrough(vec!["run".into(), "--vm".into(), "app".into()])

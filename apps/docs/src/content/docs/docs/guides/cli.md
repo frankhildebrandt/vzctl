@@ -95,6 +95,9 @@ gilt zusammen für serielle Logs, journald, iwatch und zugeordnete Container.
 Zeilen ohne Zeit stehen am Anfang und können bei knappem Limit entfallen.
 
 Gestoppte VMs bleiben aus. Vorhandene serielle Logs sind weiter lesbar.
+Für Container nutzt die CLI den vorhandenen SSH-Schlüssel des Projekts
+und prüft den Hostschlüssel der VM. Die SSH-Dateien und der Docker-Kontext
+bleiben unverändert. Fehlt ein Schlüssel, siehst du die anderen Logs trotzdem.
 Bei Ausfällen zeigt `sources` im JSON, welche Abfragen fehlgeschlagen sind.
 Prüfe die Ausgabe vor dem Weitergeben auf vertrauliche Daten.
 
