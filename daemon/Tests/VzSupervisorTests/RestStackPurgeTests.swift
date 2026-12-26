@@ -106,6 +106,7 @@ func confirmedPurgeUsesTheReviewedCLIPlanAndRejectsAnInstanceSwap() throws {
         web: { from: base, disk: 4G, networks: [{ name: lan, ip: 10.90.0.10 }] }
     """.write(to: config, atomically: true, encoding: .utf8)
     try db.upsertStack(.init(id: "group/site", path: project.path, name: "test", openedAt: ""))
+    let registration = try #require(try db.getStack(id: "group/site")?.registrationID)
     let stack = "shop:front"
     let holder = "test:\(ProcessInfo.processInfo.processIdentifier)"
     let journal = try db.beginApply(stackID: stack, holder: holder, desiredHash: "v1", payload: "{}", resume: false)
@@ -141,6 +142,8 @@ func confirmedPurgeUsesTheReviewedCLIPlanAndRejectsAnInstanceSwap() throws {
         let job = try #require(jobs.get(id))
         #expect(job.kind == "stack.down" && job.stack?.operation == "purge")
         #expect(job.stack?.projectID == "group/site")
+        #expect(job.stack?.projectPath == project.path)
+        #expect(job.stack?.registrationID == registration)
         return job
     }
     try manifest("original")

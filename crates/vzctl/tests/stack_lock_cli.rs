@@ -823,6 +823,32 @@ fn a_branch_move_after_the_lease_stops_apply_before_the_first_network_change() {
 }
 
 #[test]
+fn locked_resume_cannot_turn_a_purge_journal_into_an_apply() {
+    let lab = Lab::new();
+    lab.lock();
+    let calls = lab.recorded(
+        || {
+            let error = lab.json(
+                &["apply", "--locked", "--resume", "--journal-id", "purge"],
+                5,
+            );
+            assert!(error["summary"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("same --locked setting"));
+        },
+        |request| {
+            assert_eq!(request["method"], "stack.inspect");
+            json!({"result":{"resources":[], "journal":{
+                "id":"purge","step":"stop_vms","status":"failed",
+                "payload":json!({"desired_hash":"old","mode":"down","purge":true}).to_string()
+            }}})
+        },
+    );
+    assert_eq!(calls.len(), 1);
+}
+
+#[test]
 fn resume_requires_the_original_lock_and_can_finish_with_unchanged_pins() {
     let lab = Lab::new();
     lab.lock();
