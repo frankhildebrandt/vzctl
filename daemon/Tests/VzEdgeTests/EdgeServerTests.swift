@@ -51,6 +51,26 @@ import VzDaemonKit
     #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
 }
 
+@Test func edgeDeletesUnusedCaddyfilesAfterReconcile() throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("vzctl-edge-prune-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let server = try EdgeServer(
+        stateDirectory: root,
+        dnsConfiguration: DNSConfiguration(
+            hostAddress: "127.0.0.1", hostPort: 25_357,
+            guestPort: 25_358, ttl: 15, upstream: "system"
+        )
+    )
+    defer { server.stop() }
+    let project = root.appendingPathComponent("runtime/edge/ingress/neti", isDirectory: true)
+    let unused = try EdgeServiceConfiguration.write("old", directory: project, prefix: "Caddyfile")
+
+    _ = try server.reconcile(generation: 1, digest: "one", desired: .object([:]))
+
+    #expect(!FileManager.default.fileExists(atPath: unused))
+}
+
 @Test func edgeRejectsStaleAndConflictingGenerations() throws {
     let root = FileManager.default.temporaryDirectory
         .appendingPathComponent("vzctl-edge-generation-\(UUID().uuidString)", isDirectory: true)

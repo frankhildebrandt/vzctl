@@ -357,6 +357,11 @@ final class EdgeServer: @unchecked Sendable {
             targetCIDRs: targetAliasCIDRs,
             targetFirewall: targetFirewall
         )
+        EdgeServiceConfiguration.prune(
+            root: runtimeDirectory.appendingPathComponent("ingress", isDirectory: true),
+            prefix: "Caddyfile",
+            active: Set(caddyIntents.map(\.configPath) + serviceSpecs.flatMap(\.arguments))
+        )
     }
 
     func status() -> JSONValue {
