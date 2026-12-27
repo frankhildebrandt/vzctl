@@ -52,6 +52,8 @@ bis `v0.2.0-alpha3`) sind nur über ihre GitHub-Releases dokumentiert.
 - Installer prüfen die Erreichbarkeit lokaler Dienste und melden Kopierfehler.
   Laufende Dienste behalten ihre Sockets. Scheitert die Freigabe eines
   vmnet-Netzes, bleibt der Eintrag für den nächsten Versuch erhalten.
+- `vz-edge` löscht nach jedem erfolgreichen Abgleich Caddyfiles, die kein
+  Ingress mehr nutzt. Altbestände verschwinden in Schritten von 1.000 Dateien.
 
 ### KI-Clients
 

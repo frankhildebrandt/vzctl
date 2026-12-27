@@ -94,9 +94,11 @@ Unexpected exits use bounded exponential restart backoff (1–30 seconds).
 Intentional removal never restarts a child. Caddy config is validated before
 the running instance is replaced. Caddy, Dex and oidc-simple must accept a TCP
 connection on their configured loopback listener before the generation commits.
-Shared Caddy writes `runtime/edge/ingress/Caddyfile.{generation}` and reaps
-stale `caddy-{project}` workDirs. Per-project Caddy, Dex and oidc-simple stay
-under `runtime/edge/{ingress,oidc}/{project}/`. Gateway bindings are unique by
+Shared Caddy writes `runtime/edge/ingress/Caddyfile.{sha256}` and reaps
+stale `caddy-{project}` workDirs. After a successful apply, vz-edge deletes
+Caddyfiles that no current ingress intent or child uses, at most 1,000 per pass.
+Per-project Caddy, Dex and oidc-simple stay under
+`runtime/edge/{ingress,oidc}/{project}/`. Gateway bindings are unique by
 `gatewayIP:port` so two stacks cannot double-map loopback `:80`/`:443`.
 
 ## Failure semantics
